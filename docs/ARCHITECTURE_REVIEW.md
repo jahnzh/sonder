@@ -149,3 +149,137 @@ Bodies of `server/series-*.ts`, `server/ebook-set-consensus*.ts`, `server/acquis
 
 - Glossary: "Alignment job", "Worker client" (candidate 8), plus the three terms listed above.
 - ADR: no import cycles between server modules (candidate 9).
+
+---
+
+# Update 2026-11-30: status of candidates and new findings
+
+Method: the `improve-codebase-architecture` skill (now installed) with the `codebase-design` vocabulary. Two read-only explorers walked `server/` and `src/` through CodeGraph, starting from the hot spots since 16 Nov (`src/App.tsx`, `components/Reader.tsx`, `server/app.ts`, `alignment*.ts`, `library-works*`, `series-*`, `acquisitions.ts`). Nothing was changed in code. The headline claims (the user-deletion gap, `ALIGNMENT_BOOK_JOBS=1` in production, and the admin regex) were checked again by hand. Numbering continues from 10.
+
+## Status of earlier candidates
+
+| # | Candidate | Status | Evidence |
+|---|---|---|---|
+| 1 | Admin access as a regex list | **Open, grew** | `server/app.ts:334-337` now also covers mam, zlib, torrents/health, alignments/pool/staging, keep, faults/server-copy. There are 74 more inline `requireAdmin` calls, so access is decided in two places. |
+| 2 | User deletion's hand list of tables | **Open, now incomplete** | `server/users.ts:9-35` misses `metadata_match_jobs`, `series_resave`, `torbox_previews` (all have `user_id`, `db.ts:26,244,250`). See 15. |
+| 3 | Progress rules in `POST /api/progress` | Open | `server/app.ts:475-538`. |
+| 4 | `hardcover.ts` too wide | **Obsolete** | Hardcover was removed (#721); 130 lines of read-only remnant remain. |
+| 5 | `createApp()` holds feature logic | Partly done | Many features register their own routes (`app.ts:369-425`). Settings, TorBox import, discover add routes, ebooks and `/api/import` (`:1082-1226`) are still inline. |
+| 6 | `App.tsx` holds screens and data | Partly done | Screens moved to `src/pages/`. App still owns the legacy `Book[]` load, every device-holdings read, the server-activity poll, Library prefs, the Keep saver's lifecycle and the "what is shown" rule. 17, 18 and 19 are what would shrink it; a `useLibrary()` hook alone would only move code. |
+| 7 | Schema twice, no drift test | Open | No test compares `db.ts` DDL with `schema.ts`. |
+| 8 | `alignment.ts` five modules in one | Partly done | Transitions, book job, scheduler and pool moved out. The file is still 2,060 lines, 35 exports, 8 `*ForTests` hooks. Candidate 11 removes most of the rest. |
+| 9 | Import cycles | Mostly done | One cycle left: `alignment.ts:20` ↔ `reader.ts:1` (`extractBook` / `autoQueueAlignmentsForWork`). There is still no check that fails on a new cycle. |
+| 10 | Tickers started by hand | **Done** | `server/background-runner.ts` (ADR 0010). One unstated order: `backgroundRunner(app)` is get-or-create, so test options apply only because `app.ts:396` runs before `registerAlignment` (`:397`). |
+
+## New candidates: server
+
+### 11. Retire the window runner in `alignment.ts`: Strong
+- **Files:** `server/alignment.ts:735-1305` (anchor-batch probe, `workerRequest`, `processAnchored`), `:1460-1660` (chapter-pair loop), `alignment-engine.ts:15`, `alignment-rebuild.ts:22-37`.
+- **Problem (Verified):** production sets `ALIGNMENT_BOOK_JOBS=1`. Book-engine jobs return at `alignment.ts:1448` through `runBookJob`, and older-engine jobs are replanned first (`replanRetiredEngineJob`, `:671`). So `processAnchored` and all five `workerRequest` calls never run in production. The flag is off by default, so unit tests and dev do still exercise them, along with four `*ForTests` hooks (`:698-761`). The tests guard code that production does not run.
+- **Deepening:** make the whole-book job the only runner and delete the window runner, the flag and its hooks. Short of that, move the window runner into its own module so `alignment.ts` keeps jobs, queue and routes.
+- **Wins:** about 770 fewer lines (locality). Tests cover what production runs. Old 8 mostly closes.
+- **Dependency:** ports & adapters (the CTC worker is true-external).
+- **Risk:** medium. First check for in-flight older-engine jobs and whether any `mode:"chapters"` rebuild must survive.
+- **ADR:** completes 0016; 0006 unchanged.
+
+### 12. One transition module for series acquisition jobs: Strong
+- **Files:** `server/series-acquisition.ts` (21 writes to `series_acquisition_jobs`), `series-queue.ts:196,208,238,248`, `series-pack-step.ts:146`, `series-removal.ts:388,747`.
+- **Problem (Verified):** four modules write job status, some as raw SQL and some through `setJobState`. The `error` column also carries state codes (`SERIES_ACQUISITION_CANCELLED_ERROR`, `"no_permission"`). Alignment jobs (ADR 0012) and acquisitions (`acquisition-status.ts`) already have one writer each; series jobs are the outlier.
+- **Deepening:** one module with a named function per transition and a table-driven test of the allowed ones.
+- **Wins:** locality, because one place answers "can a failed job start searching again?". Leverage, because retry, front-of-queue and pack paths share one guard.
+- **Dependency:** in-process. **Risk:** low to medium. **ADR:** applies 0012's pattern; worth a short ADR of its own.
+
+### 13. Make the release-source seam real (ABB, Prowlarr, MAM): Strong
+- **Files:** `server/app.ts:868-942`, `mam-routes.ts:88-92`, `series-audio.ts:701-715`, `series-release-search.ts:235-242`, `series-queue.ts:318-320`, `series-acquisition.ts:938`, `ebooks.ts:173-181`.
+- **Problem (Verified):** three adapters exist, but each call site switches on the source and repeats the steps: make the work, attach the pack, replace the active acquisition, pick the title. Magnet lookup and id handling are repeated in the series code.
+- **Deepening:** one release-source module with an adapter per source (release by key, magnet or link, display metadata), and one "get this release" path that does make-work, pack and replace once.
+- **Wins:** a new source is one adapter. The MAM API-only rule (1.7) lives in one place. The add routes shrink to parsing.
+- **Dependency:** ports & adapters. **Risk:** medium; keep the routes tolerant of older request shapes.
+
+### 14. One torrent-backend seam (TorBox, Transmission): Worth exploring
+- **Files:** `server/acquisitions.ts:193-287,318-348,413-560,644,685,786`, `acquisition-packs.ts:105-170`, `acquisitions-activity.ts:180`, `series-removal.ts:358`.
+- **Problem (Verified):** 18 `backend === …` branches across 5 files. `refreshAcquisition` (177 lines) runs both backends inline. The source id and label logic is copied between `acquisitions.ts` and `acquisition-packs.ts`.
+- **Deepening:** one backend module with two adapters (add, poll status and files, cancel, label). `acquisitions.ts` keeps the routing rule (a cache hit goes to TorBox) and the import.
+- **Wins:** each backend's polling can be tested against a fake, and the copied label logic goes.
+- **Dependency:** ports & adapters. **Risk:** medium (the live download path).
+
+### 15. Removal lists checked against the schema: Strong (cheap)
+- **Files:** `server/users.ts:9-35,71,128`, `series-removal.ts:398-438` (`deleteRecordingRows`), `new-book.ts:54-77`, `ebook-set.ts:184-210`, `db.ts` (75 `REFERENCES`, no `ON DELETE CASCADE`).
+- **Problem (Verified):** each removal (user, recording, work) lists its dependent tables by hand, and nothing checks the lists. `USER_DATA_TABLES` already misses three tables (see old 2). `onUserDeleted` has no subscribers, and the only test checks one name. **Hypothesis:** a deleted user's pending `metadata_match_jobs` rows keep being processed.
+- **Deepening:** each removal owns its list, and a test reads `PRAGMA table_info` / `foreign_key_list` on a fresh DB and fails on any table that references the entity but is not covered.
+- **Wins:** a new feature table cannot be forgotten. This closes old 2 and gives old 7's drift test a start.
+- **Dependency:** local-substitutable (temp SQLite). **Risk:** low.
+
+### Note: test-only exports
+There are 31 `set*Deps` / `*ForTests` exports in 17 server files (8 in `alignment.ts`). Some exports are kept alive only by tests: `autoAcquireSeriesVolumes` (`series-audio.ts:718`) has no server caller, and `cancelInflightSeriesAudioJobs` and `claimInflightSeriesAudioJobsForManualSelect` (`series-acquisition.ts:233-251`) have no caller at all. `check-unused-modules` finds dead files, not dead exports. An export-level check would be the next structural check.
+
+## New candidates: client
+
+### 16. One request module instead of `api()` plus seven hand-written fetches: Strong
+- **Files:** `src/lib.ts:79-111` (`api`), `library-works-store.ts:114,282`, `reading.ts:53,339`, `prepared-book.ts:220`, `keep-text-store.ts:59,69`, `keep-runtime.ts:308`.
+- **Problem (Verified):** `api()` always parses JSON, so any request that needs a 304, text or a blob goes around it. Each bypass then redoes only part of `api()`'s work:
+  - the 401 → `sonder:unauthorized` dispatch is copied four times;
+  - only `reading.ts` sends `X-Sonder-User-Id`, the header the server uses to refuse a write for another account (`server/app.ts:330`);
+  - no bypass reports to `connection`, so those requests never move the offline line;
+  - `library-works-store.ts` checks `owner !== userId()` nine times.
+- **Deepening:** one request module owns the account header, 401, connection state, the account-changed check and `ApiError`, and returns JSON, text, a blob or "not modified".
+- **Wins:** locality for the auth and offline rules. Leverage, because seven call sites stop re-deriving them. One test with a fake fetch.
+- **Dependency:** local-substitutable. **Risk:** low to medium.
+- **Keep separate (deliberate):** `media-download.ts:167` (Range chunks with a watchdog), `device-fallback.ts:42` (Range probe, injected fetcher), `lib.ts:585` (service worker HEAD, a Firefox quirk), `shell.tsx:83` (the health ping that drives the offline line), `app-update.ts:24`, `components/DeviceReset.tsx:18` (`build.json` is not under `/api`).
+
+### 17. One device-holdings module: Strong
+- **Files:**
+  - `src/App.tsx:408-420` (`refreshDownloads`, passed on as `downloads`/`downloadParts`/`records` to four pages);
+  - `keep-runtime.ts:101-117,409-436,503-530,581-605` (`useKeptNeeds`, `readDeviceBook`, `useDeviceBook`);
+  - `pages/book-model.ts:216-300` (`deviceHold`, `keepState`), `keep-device.ts`, `device-saves.ts`.
+- **Problem (Verified):** the same Dexie tables are read three ways with different validity rules. App and the saver count a file only once `getDownloadedBlob` confirms its bytes; `readDeviceBook` counts every row. `useKeptNeeds` mixes App's prop with its own read, and the snapshots refresh at different moments. **Hypothesis:** while the bytes behind a row are missing, screens disagree about a book's state and size.
+- **Deepening:** one module owns the read, the validity rule and the change events, and answers per work. Pages ask it instead of taking props and re-deriving.
+- **Wins:** one validity rule, about five props gone from four pages, App about 60 lines shorter, a test against fake-indexeddb.
+- **Dependency:** local-substitutable. **Risk:** medium (the Keep tests guard it). **ADR:** inside 0018/0021.
+
+### 18. One "playable recording of this work" join: Strong
+- **Files:** `src/App.tsx:247,442-452`, `lib.ts:409-434` (`loadBooks`, `GET /api/books`), `library-works-store.ts` (`GET /api/library`). The hand joins are in:
+  - `library-page.tsx:402`, `series-page.tsx:278`, `now-playing.tsx:97`, `reader-pages.tsx:167`, `audiobook-page.tsx:167`;
+  - `book-page.tsx:146`, `activity-device.tsx:167`, `activity-now.ts:371`, `device-saves.ts:299`, `device-part.ts:89`;
+  - `components/Reader.tsx:697`, `reader-map.ts:31`, `player.tsx:156`.
+- **Problem (Verified):** pages hold a `LibraryWork` but play a `Book` (one per recording), and each finds it with its own `books.find`. The fallbacks differ: by recording only; with `tracks.length > 0`; then by `workId`; or by `bookId` then `workId`. Both models reload on every `sonder:library-changed` (dispatched from 19 sites), and `Book[]` is passed through about 12 props.
+- **Deepening:** one module answers the join with one fallback rule. Longer term, the player reads from the work model and the client stops loading `GET /api/books`.
+- **Wins:** locality for the fallback rule, `books` gone from most props, a unit test of the join.
+- **Dependency:** in-process. **Risk:** medium, because some fallbacks may encode real cases, so read them before unifying. **ADR:** in line with 0002/0011.
+
+### 19. Routes answer "what is shown", not App: Strong
+- **Files:** `src/App.tsx:228-237` (`shownPage`), `:258-283` (`pageRoute`, sheet flags), the render chain about `:834-1000`, `routes.ts:235-252` (`placeOf`), `:298-300` (`coversPage`), `navigation.ts:488` (`coveredPage`).
+- **Problem (Verified):** App keeps its own list of covering pages (get, get-magnet, discover-get, listen, read), which differs from `routes.coversPage` (that list also has series-add, series-book and gallery-sheet). `shownPage` is a second, sticky `placeOf`. The page choice is a nested ternary that only browser tests reach.
+- **Deepening:** routes/navigation return one pure answer: the page in place, the sheets over it, the highlighted place and the offline-line flag. App renders that answer.
+- **Wins:** one rule per question, unit-tested in `routes.test.ts`, App about 100 lines shorter.
+- **Dependency:** in-process. **Risk:** low to medium. **ADR:** fits 0020.
+
+### 20. One readiness rule for a reading sync map: Worth exploring
+- **Files:** `src/status-lines.ts:176-185` (`readsAsReady`), `:436-439` (`finishedLine`), `activity-now.ts:225`, `keep.ts:179` (`mapReady`), `reading-types.ts:174` (`alignmentMapUsable`), `pages/reading-sync-model.ts:254,416`.
+- **Problem (Verified):** there are five rules. `finishedLine` reapplies the 95% coverage rule without the outcome check, so `activity-now.ts` has to guard `unsynced` first, and `mapReady` and `alignmentMapUsable` are looser still. A behaviour rule lives in the wording module.
+- **Deepening:** one module for a map's state (ready, partly ready, unusable, and why), which wording and Keep both read.
+- **Wins:** edge cases are fixed once, and `status-lines.ts` goes back to wording only. Some differences may be deliberate ("usable to read with" against "reads as ready"); if so, name both in `GLOSSARY.md`.
+- **Dependency:** in-process. **Risk:** low.
+
+### 21. The following module brackets its own operations: Worth exploring
+- **Files:** `src/components/Reader.tsx:440-441,505-530,543-549,633-637,790-791` (52 `following.` calls), `reader-following.ts:131-564`.
+- **Problem (Verified):** Reader must call the module in a fixed order. `navigate()`, `beginNavigation()`, the view call and `.finally(ended)` are written out four times; `beginOwnDisplay()` wraps every relayout; jumps are bracketed by `beginExplicitJump` and `endExplicitJump`. Ordering that ADR 0014 put in one module is partly back in the React file. **Hypothesis:** `prepared-view`'s own epoch counter and the time windows sized for epub.js (gone since #806) now overlap as two ways of discarding stale reports.
+- **Deepening:** the module takes the view operation ("navigate to X by running this") and brackets it itself; Reader passes intents.
+- **Wins:** the remaining ordering rules come under `reader-following.test.ts`, and fewer races can only be caught in the browser.
+- **Dependency:** in-process (fake clock already injected). **Risk:** medium. **ADR:** completes 0014; re-measuring the windows stays a separate change.
+
+## Checked and left alone
+- `src/prepared-view.ts`: deep (about 15 methods and 9 events in front of 1,196 lines). Its gap is no unit test, because column layout needs a browser.
+- `src/keep-saver.ts`: deep, with injected `SaverDeps` (two adapters, a real seam) and tests.
+- `src/status-lines.ts`: a deliberate home for wording; only the readiness rule (20) is misplaced.
+
+## Suggested order
+1. **15** (removal lists and schema test): small, closes a real gap and old 2.
+2. **11** (retire the window runner): the largest locality gain, and tests stop guarding dead code.
+3. **16** (one request module): closes the account-header and offline-line gaps on the client.
+4. **12** (series job transitions), then **19** and **18** (shrink App by moving rules out, not code).
+5. **1**, **3** and the rest of **5** in one pass over `createApp`; **13**, **14**, **17**, **20**, **21** after.
+
+## Glossary and ADR additions proposed (not written)
+- Glossary: "Device holdings" (17), "Release source" (13), "Torrent backend" (14), and, if 20's differences are deliberate, separate terms for a map that is usable and one that reads as ready.
+- ADR: one writer for series acquisition job status (12). Also: the window runner is retired and the whole-book job is the only runner (11), if the owner agrees.
