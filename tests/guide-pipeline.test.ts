@@ -526,3 +526,17 @@ test("removing an edition removes its Guide; its spend stays in the ledger", asy
   assert.ok(Math.abs(monthSpent() - spent) < 1e-9, "what was paid still counts toward the cap");
   assert.equal(count("SELECT COUNT(*) AS n FROM guide_spend_log WHERE ebook_edition_id IS NULL"), ledger);
 });
+
+test("a single transient 502 during extraction retries once and commits the chunk", async () => {
+  const bookE = await preparedFixture({ chapters: { "one.xhtml": chapter("One", `Captain Rhea sailed again. ${filler(38)}`) } });
+  const editionE = await importBook("work-guide-e", "Guide E", bookE);
+  let failures = 0;
+  answer = (asked) => (++failures === 1 ? 502 : answerB(asked));
+  const started = await call(admin, "POST", `/api/ebooks/${editionE}/guide/prepare`);
+  const buildId = started.json().active.buildId as string;
+  await tick();
+  assert.equal(failures, 2);
+  assert.equal(job(buildId).status, "ready");
+  assert.equal(job(buildId).completed_chunks, 1);
+  assert.equal(entries(buildId).length, 1);
+});

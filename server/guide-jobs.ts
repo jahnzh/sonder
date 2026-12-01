@@ -49,7 +49,8 @@ export function guideSpendCap(): number | null {
  * a model not listed is counted at the dearest rate here, so the cap stops early rather than late.
  */
 const RATES: Array<[RegExp, { input: number; output: number }]> = [
-  [/hydrogen|flash-?lite|nano/i, { input: 0.1, output: 0.4 }],
+  [/hydrogen/i, { input: 1.5, output: 7.5 }],
+  [/flash-?lite|nano/i, { input: 0.1, output: 0.4 }],
   [/flash/i, { input: 0.3, output: 2.5 }],
   [/mini|luna/i, { input: 0.25, output: 2 }],
   [/haiku/i, { input: 1, output: 5 }],
@@ -98,11 +99,20 @@ function prefixRegistry(buildId: string, beforeOrdinal: number): RegistryEntry[]
 }
 
 type Usage = { inputTokens: number; outputTokens: number; costUsd: number; model: string };
+const isTransientProviderError = (error: unknown) =>
+  error instanceof Error && /(?:timed out|could not be reached|HTTP (?:429|5\d\d))/.test(error.message);
 
-/** One chunk's call: the answer, asked again once for a missing mentions list and once for a meta-reference. */
+/** One chunk's call: retries a transient provider failure once, then asks again once for a missing mentions list and once for a meta-reference. */
 async function extractChunk(provider: GuideProvider, connection: NonNullable<ReturnType<typeof guideConnection>>, prompt: string, usage: Usage) {
   const ask = async (suffix = "") => {
-    const answer = await provider.completeJson({ ...connection, prompt: prompt + suffix, maxOutputTokens: MAX_OUTPUT_TOKENS });
+    let answer;
+    try {
+      answer = await provider.completeJson({ ...connection, prompt: prompt + suffix, maxOutputTokens: MAX_OUTPUT_TOKENS });
+    } catch (error) {
+      if (!isTransientProviderError(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      answer = await provider.completeJson({ ...connection, prompt: prompt + suffix, maxOutputTokens: MAX_OUTPUT_TOKENS });
+    }
     usage.inputTokens += answer.inputTokens;
     usage.outputTokens += answer.outputTokens;
     usage.costUsd += estimateCostUsd(connection.model, answer.inputTokens, answer.outputTokens);
