@@ -251,8 +251,10 @@ export function readMentions(text: string): ProposedMention[] | null {
   let answer: unknown;
   try {
     answer = JSON.parse(text);
-  } catch {
-    return null;
+  } catch (error) {
+    // Text that is not JSON has no list (the caller asks once more); anything else is not the answer's fault.
+    if (error instanceof SyntaxError) return null;
+    throw error;
   }
   const list = (answer as { mentions?: unknown })?.mentions;
   if (!Array.isArray(list)) return null;
@@ -311,12 +313,16 @@ export function resolveChunk(chunk: GuideChunk, registry: readonly RegistryEntry
   const aliases: NewAlias[] = [];
   const log: ChunkResolution["log"] = [];
   const live = () => all.filter((entry) => !entry.merged);
-  const globalNames = (entry: Working) => [entry.name, ...entry.aliases];
-  const byName = (text: string, byStem = false) => live().filter((entry) => globalNames(entry).some((name) => (byStem ? stem(name) === stem(text) : norm(name) === norm(text))));
-  const addAliases = (entry: Working, forms: string[], source: NewAlias["source"], global = true) => {
+  // Guard 2 for every name: a bare generic word ("System", "Commit") is never a global match string, also as the
+  // canonical name of a concept or term. It still names its entry when the model proposes it again (`byName`).
+  const globalNames = (entry: Working) => [...(isBareGeneric(entry.name) ? [] : [entry.name]), ...entry.aliases];
+  const allNames = (entry: Working) => [entry.name, ...entry.aliases];
+  const byName = (text: string, byStem = false) => live().filter((entry) => allNames(entry).some((name) => (byStem ? stem(name) === stem(text) : norm(name) === norm(text))));
+  const addAliases = (entry: Working, forms: string[], source: NewAlias["source"], asGlobal = true) => {
     for (const form of forms) {
       const known = [entry.name, ...entry.aliases, ...entry.local].some((name) => norm(name) === norm(form));
       if (known || !clean(form)) continue;
+      const global = asGlobal && !isBareGeneric(form);
       (global ? entry.aliases : entry.local).push(form);
       aliases.push({ entry: entry.ref, surface: form, global, source });
     }
@@ -364,6 +370,8 @@ export function resolveChunk(chunk: GuideChunk, registry: readonly RegistryEntry
     if (exact.length === 1) {
       target = exact[0];
       outcome = "exact";
+      // A generic canonical name is no match string: this chunk's use of it is recorded as a local mention.
+      if (isBareGeneric(surface) && !globalNames(target).some((name) => norm(name) === norm(surface))) target.local.push(surface);
     } else if (suggested) {
       if (!kindsCompatible(suggested.kind, mention.kind)) outcome = "kind-blocked";
       else if (qualifierConflict(surface, suggested)) outcome = "qualifier-blocked";
@@ -388,6 +396,11 @@ export function resolveChunk(chunk: GuideChunk, registry: readonly RegistryEntry
       }
       target = { ref: { key: `new-${fresh}` }, name: surface, kind: mention.kind, aliases: [], local: [], snapshot: null, fresh: true };
       all.push(target);
+      // A concept or term named by a bare generic word: its name is stored as a local-only alias, never matched globally.
+      if (isBareGeneric(surface)) {
+        target.local.push(surface);
+        aliases.push({ entry: target.ref, surface, global: false, source: "model" });
+      }
       outcome = outcome ? `new(${outcome})` : "new";
     }
     if (!touched.has(refKey(target.ref))) touched.set(refKey(target.ref), { entry: target, mention });

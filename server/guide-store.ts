@@ -42,7 +42,8 @@ export const RESUMABLE: readonly GuideJobStatus[] = ["stopped", "failed"];
 export const CANCELLABLE: readonly GuideJobStatus[] = ["queued", "preparing", "stopped", "failed"];
 
 const failure = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
-const BUILD_TABLES = ["guide_entries", "guide_aliases", "guide_snapshots", "guide_mentions"] as const;
+/** Children first: the entries are referenced by the other three. */
+const BUILD_TABLES = ["guide_aliases", "guide_snapshots", "guide_mentions", "guide_entries"] as const;
 
 export const jobByBuild = (buildId: string) =>
   (sqlite.prepare("SELECT * FROM guide_jobs WHERE build_id=?").get(buildId) as GuideJobRow | undefined) ?? null;

@@ -484,3 +484,45 @@ test("a build cancelled while its chunk's call runs commits nothing of that chun
   assert.deepEqual(item.actions, []);
   assert.equal((await call(admin, "POST", "/api/activity/items/cancel", { id: `guide:${buildId}` })).statusCode, 409);
 });
+
+test("guard 2 for concepts and terms: an entry named System or Commit is never a global match string (ADR 0009)", async () => {
+  const bookD = await preparedFixture({
+    chapters: {
+      "one.xhtml": chapter("One", `A commit records a snapshot of the project. The system stores every snapshot. ${filler(37)}`),
+      "two.xhtml": chapter("Two", `Each commit points to its parent. The system is fast. ${filler(37)}`),
+    },
+  });
+  const editionD = await importBook("work-guide-d", "Guide D", bookD);
+  answer = (asked) => [
+    { surface: "Commit", kind: "concept", entityId: null, coreIdentity: "A commit is a recorded snapshot of a project.", recentContext: asked.passage.includes("parent") ? "It points to its parent." : "It records a snapshot." },
+    { surface: "System", kind: "term", entityId: null, coreIdentity: "The system stores snapshots.", recentContext: "It stores every snapshot." },
+  ];
+  const buildId = (await call(admin, "POST", `/api/ebooks/${editionD}/guide/prepare`)).json().active.buildId as string;
+  const before = calls.length;
+  await tick();
+  await tick();
+  assert.equal(job(buildId).status, "ready");
+  assert.deepEqual(calls[before + 1].registry, [], "a generic name does not match the next chunk, so it is not shown to the model");
+  assert.deepEqual(entries(buildId).map((entry) => [entry.canonical_name, entry.kind]), [["Commit", "concept"], ["System", "term"]], "one entry each, not one per chunk");
+  const aliases = sqlite.prepare("SELECT surface,is_global_match AS global FROM guide_aliases WHERE build_id=? ORDER BY id").all(buildId);
+  assert.deepEqual(aliases, [{ surface: "Commit", global: 0 }, { surface: "System", global: 0 }], "kept as local-only aliases");
+  // Each chunk records its uses as mentions of the one entry, as local mentions.
+  const mentions = sqlite.prepare("SELECT e.canonical_name AS name,m.surface FROM guide_mentions m JOIN guide_entries e ON e.id=m.entry_id WHERE m.build_id=? ORDER BY m.ordinal").all(buildId);
+  assert.deepEqual(mentions, [{ name: "Commit", surface: "commit" }, { name: "System", surface: "system" }, { name: "Commit", surface: "commit" }, { name: "System", surface: "system" }]);
+});
+
+test("removing an edition removes its Guide; its spend stays in the ledger", async () => {
+  const editionD = (sqlite.prepare("SELECT id FROM ebook_editions WHERE work_id='work-guide-d'").get() as { id: string }).id;
+  const buildIds = jobs(editionD).map((row) => row.build_id as string);
+  assert.ok(buildIds.length > 0 && entries(buildIds[0]).length > 0);
+  const spent = monthSpent();
+  const ledger = count("SELECT COUNT(*) AS n FROM guide_spend_log WHERE ebook_edition_id=?", editionD);
+  assert.ok(ledger > 0);
+  sqlite.prepare("DELETE FROM work_ebook_set_members WHERE ebook_id=?").run(editionD);
+  sqlite.prepare("DELETE FROM ebook_editions WHERE id=?").run(editionD);
+  assert.equal(jobs(editionD).length, 0);
+  for (const table of ["guide_entries", "guide_aliases", "guide_snapshots", "guide_mentions"])
+    assert.equal(count(`SELECT COUNT(*) AS n FROM ${table} WHERE build_id=?`, buildIds[0]), 0, table);
+  assert.ok(Math.abs(monthSpent() - spent) < 1e-9, "what was paid still counts toward the cap");
+  assert.equal(count("SELECT COUNT(*) AS n FROM guide_spend_log WHERE ebook_edition_id IS NULL"), ledger);
+});

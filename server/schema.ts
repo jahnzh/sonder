@@ -459,7 +459,7 @@ export const guideJobs = sqliteTable("guide_jobs", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   /** One preparation of the edition; Prepare again makes a new one. */
   buildId: text("build_id").notNull().unique(),
-  ebookEditionId: text("ebook_edition_id").notNull(),
+  ebookEditionId: text("ebook_edition_id").notNull().references(() => ebookEditions.id, { onDelete: "cascade" }),
   /** The build readers see: the first one from its start, a later one only once it is ready. */
   isActive: integer("is_active", { mode: "boolean" }).notNull().default(false),
   status: text("status", { enum: GUIDE_JOB_STATUSES }).notNull(),
@@ -481,8 +481,8 @@ export const guideJobs = sqliteTable("guide_jobs", {
 export const GUIDE_ENTRY_KINDS = ["person", "place", "group", "concept", "term", "event", "object", "other"] as const;
 export const guideEntries = sqliteTable("guide_entries", {
   id: text("id").primaryKey(),
-  buildId: text("build_id").notNull(),
-  ebookEditionId: text("ebook_edition_id").notNull(),
+  buildId: text("build_id").notNull().references(() => guideJobs.buildId, { onDelete: "cascade" }),
+  ebookEditionId: text("ebook_edition_id").notNull().references(() => ebookEditions.id, { onDelete: "cascade" }),
   canonicalName: text("canonical_name").notNull(),
   kind: text("kind").notNull(),
   firstOrdinal: integer("first_ordinal").notNull(),
@@ -491,8 +491,8 @@ export const guideEntries = sqliteTable("guide_entries", {
 }, (t) => [index("guide_entries_build").on(t.buildId, t.firstOrdinal)]);
 export const guideAliases = sqliteTable("guide_aliases", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  entryId: text("entry_id").notNull(),
-  buildId: text("build_id").notNull(),
+  entryId: text("entry_id").notNull().references(() => guideEntries.id, { onDelete: "cascade" }),
+  buildId: text("build_id").notNull().references(() => guideJobs.buildId, { onDelete: "cascade" }),
   surface: text("surface").notNull(),
   normalizedSurface: text("normalized_surface").notNull(),
   firstOrdinal: integer("first_ordinal").notNull(),
@@ -502,8 +502,8 @@ export const guideAliases = sqliteTable("guide_aliases", {
 }, (t) => [index("guide_aliases_build").on(t.buildId, t.entryId)]);
 export const guideSnapshots = sqliteTable("guide_snapshots", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  entryId: text("entry_id").notNull(),
-  buildId: text("build_id").notNull(),
+  entryId: text("entry_id").notNull().references(() => guideEntries.id, { onDelete: "cascade" }),
+  buildId: text("build_id").notNull().references(() => guideJobs.buildId, { onDelete: "cascade" }),
   chunkIndex: integer("chunk_index").notNull(),
   startOrdinal: integer("start_ordinal").notNull(),
   endOrdinal: integer("end_ordinal").notNull(),
@@ -516,8 +516,8 @@ export const guideSnapshots = sqliteTable("guide_snapshots", {
 }, (t) => [index("guide_snapshots_build").on(t.buildId, t.entryId, t.endOrdinal)]);
 export const guideMentions = sqliteTable("guide_mentions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  entryId: text("entry_id").notNull(),
-  buildId: text("build_id").notNull(),
+  entryId: text("entry_id").notNull().references(() => guideEntries.id, { onDelete: "cascade" }),
+  buildId: text("build_id").notNull().references(() => guideJobs.buildId, { onDelete: "cascade" }),
   sentenceId: text("sentence_id").notNull(),
   ordinal: integer("ordinal").notNull(),
   sectionIndex: integer("section_index").notNull(),
@@ -532,7 +532,7 @@ export const guideMentions = sqliteTable("guide_mentions", {
 export const guideSpendLog = sqliteTable("guide_spend_log", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   kind: text("kind", { enum: ["prepare", "live_ai", "jev"] }).notNull(),
-  ebookEditionId: text("ebook_edition_id"),
+  ebookEditionId: text("ebook_edition_id").references(() => ebookEditions.id, { onDelete: "set null" }),
   modelId: text("model_id"),
   inputTokens: integer("input_tokens").notNull().default(0),
   outputTokens: integer("output_tokens").notNull().default(0),
