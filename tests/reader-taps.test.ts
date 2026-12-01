@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BAND_CONTROLS, bandTapToggles, DOUBLE_TAP_MS, DOUBLE_TAP_REACH, EDGE, readRelease, readTap, type Tap } from "../src/reader-taps";
+import { BAND_CONTROLS, bandTapToggles, DOUBLE_TAP_MS, DOUBLE_TAP_REACH, EDGE, isSecondTap, readRelease, readTap, type Tap } from "../src/reader-taps";
 
 // The reader's taps on the text band (#932, #947, ADR 0019 amended 2026-12-01): in pages mode a tap on the outer 15%
 // of the band turns the page at once; a second tap close by and soon after the first, in the middle band (pages) or
@@ -166,4 +166,15 @@ test("a mouse's double click still listens though its second press selected the 
   const none = () => false;
   assert.deepEqual(readRelease(null, null, { onTerm: true, selected: none, dx: -120, dy: 2 }, "pages").release, { kind: "turn", action: "next" });
   assert.deepEqual(readRelease(null, null, { onTerm: false, selected: none, dx: 20, dy: 80 }, "scroll").release, { kind: "none" });
+});
+
+test("isSecondTap identifies candidate double-tap presses for selection suppression (#949)", () => {
+  const first = at(0.5, 1000);
+  assert.equal(isSecondTap(null, first, "pages"), false);
+  assert.equal(isSecondTap(first, at(0.51, 1000 + DOUBLE_TAP_MS), "pages"), true);
+  assert.equal(isSecondTap(first, at(0.51, 1000 + DOUBLE_TAP_MS + 1), "pages"), false);
+  assert.equal(isSecondTap(first, { ...first, y: first.y + DOUBLE_TAP_REACH + 1, time: 1100 }, "pages"), false);
+  // Outer 15% edge taps in pages mode turn pages, never double-tap Listen.
+  assert.equal(isSecondTap(at(0.9, 1000), at(0.9, 1100), "pages"), false);
+  assert.equal(isSecondTap(at(0.05, 1000), at(0.05, 1100), "scroll"), true);
 });
