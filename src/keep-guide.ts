@@ -293,7 +293,7 @@ export async function guideEntry(id: string, entryId: string, at: Pick<GuideStat
  * The Lookup card's answer: the server's, else the kept Guide's, with the earlier mentions from the book's sentences
  * (the reader's open book, or the kept one). A book with no kept Guide still answers its earlier mentions.
  */
-export async function guideLookup(id: string, request: LocalLookupRequest & { positionOrdinal?: number | null }, open?: Pick<ReaderBook, "sections"> | null, place?: number | null): Promise<LookupAnswer> {
+export async function guideLookup(id: string, request: LocalLookupRequest & { entryId?: string | null; positionOrdinal?: number | null }, open?: Pick<ReaderBook, "sections"> | null, place?: number | null): Promise<LookupAnswer> {
   if (!offline())
     try {
       const answer = await api<LookupAnswer>(`${address(id)}/lookup`, { method: "POST", body: JSON.stringify(request) });

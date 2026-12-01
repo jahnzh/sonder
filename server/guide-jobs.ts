@@ -16,6 +16,7 @@ import { extractBook } from "./reader.ts";
 import { requireAdmin } from "./users.ts";
 import type { BackgroundProcess } from "./background-runner.ts";
 import type { GuideModelProvider, GuideProvider } from "./guide-provider.ts";
+import { choiceProbability, optionalJev } from "./guide-jev.ts";
 import {
   JSON_RETRY, META_RETRY, chunkSections, hasMetaReference, norm, promptFor, readMentions, resolveChunk,
   type ChunkResolution, type EntryRef, type GuideChunk, type GuideKind, type ProposedMention, type RegistryEntry,
@@ -126,7 +127,9 @@ const logSpend = (editionId: string, usage: Usage, now: number) => {
  * Writes one chunk's resolution, its spend and the job's counters, all or nothing. Returns false (and writes only the
  * spend) when the build no longer waits for this chunk: it was cancelled, stopped or moved on meanwhile.
  */
-function commitChunk(job: GuideJobRow, chunk: GuideChunk, chunks: readonly GuideChunk[], resolution: ChunkResolution, usage: Usage, now: number) {
+const refKey = (ref: EntryRef) => "id" in ref ? `id:${ref.id}` : `key:${ref.key}`;
+
+function commitChunk(job: GuideJobRow, chunk: GuideChunk, chunks: readonly GuideChunk[], resolution: ChunkResolution, usage: Usage, now: number, scores: Map<string, number>) {
   return sqlite.transaction(() => {
     logSpend(job.ebook_edition_id, usage, now);
     const current = jobByBuild(job.build_id);
@@ -170,7 +173,7 @@ function commitChunk(job: GuideJobRow, chunk: GuideChunk, chunks: readonly Guide
       const last = prior.get(entryId);
       const firstInSection = last !== chunk.sectionIndex;
       const gap = last === undefined ? null : firstInSection ? chunk.bodyPosition - (position.get(last) ?? chunk.bodyPosition) : 0;
-      const score = gap === null ? 2 : gap >= 5 ? Math.max(1.5, salience(entryId)) : salience(entryId);
+      const score = scores.get(refKey(mention.entry)) ?? (gap === null ? 2 : gap >= 5 ? Math.max(1.5, salience(entryId)) : salience(entryId));
       insertMention.run(entryId, buildId, mention.sentenceId, mention.ordinal, chunk.sectionIndex, mention.charStart, mention.charEnd, mention.surface, firstInSection ? 1 : 0, gap, score);
       prior.set(entryId, chunk.sectionIndex);
     }
@@ -180,7 +183,7 @@ function commitChunk(job: GuideJobRow, chunk: GuideChunk, chunks: readonly Guide
     );
     for (const snapshot of resolution.snapshots) {
       const entryId = idOf(snapshot.entry);
-      insertSnapshot.run(entryId, buildId, chunk.index, chunk.startOrdinal, chunk.endOrdinal, chunk.endSentenceId, chunk.sectionIndex, snapshot.coreIdentity, snapshot.recentContext, JSON.stringify(snapshot.dontConfuseWith), salience(entryId));
+      insertSnapshot.run(entryId, buildId, chunk.index, chunk.startOrdinal, chunk.endOrdinal, chunk.endSentenceId, chunk.sectionIndex, snapshot.coreIdentity, snapshot.recentContext, JSON.stringify(snapshot.dontConfuseWith), scores.get(refKey(snapshot.entry)) ?? salience(entryId));
     }
     sqlite
       .prepare(
@@ -199,6 +202,38 @@ const nextJob = () =>
 
 export type GuideTickResult = "idle" | "chunk" | "ready" | "stopped" | "failed" | "cancelled" | "discarded";
 
+/** Ambiguous named sections at the edges are triaged once per build, so a resumed job keeps identical chunk positions. */
+async function sectionIsBody(provider: GuideProvider, job: GuideJobRow, chunk: GuideChunk, chunks: readonly GuideChunk[], title: string) {
+  if (!/\b(?:foreword|preface|introduction|prologue|afterword|appendix|postscript)\b/i.test(title)) return true;
+  const sectionIndexes = [...new Set(chunks.map((item) => item.sectionIndex))];
+  const position = sectionIndexes.indexOf(chunk.sectionIndex);
+  if (position > 1 && position < sectionIndexes.length - 2) return true;
+  const saved = sqlite.prepare("SELECT is_body FROM guide_section_triage WHERE build_id=? AND section_index=?").get(job.build_id, chunk.sectionIndex) as { is_body: number } | undefined;
+  if (saved) return !!saved.is_body;
+  const answers = await optionalJev(provider, job.ebook_edition_id, { title, text: chunk.text.slice(0, 2500) }, {
+    section: { type: "choice", instructions: "Is this the book's substantive reading text, or only publishing, promotional, reference or other non-body matter? Choose body if uncertain.", criteria: { body: "Substantive book text", non_body: "Publishing or other non-body matter" } },
+  });
+  const value = answers?.section as { choice?: string; confidence?: number; probabilities?: Record<string, number>; prob?: number } | undefined;
+  const body = !(value?.choice === "non_body" && typeof value.confidence === "number" && value.confidence >= 0.8 && choiceProbability(value) >= 0.85);
+  sqlite.prepare("INSERT OR IGNORE INTO guide_section_triage(build_id,section_index,is_body) VALUES(?,?,?)").run(job.build_id, chunk.sectionIndex, body ? 1 : 0);
+  return body;
+}
+
+async function salienceScores(provider: GuideProvider, job: GuideJobRow, chunk: GuideChunk, resolution: ChunkResolution) {
+  const scores = new Map<string, number>();
+  if (!resolution.snapshots.length) return scores;
+  const questions = Object.fromEntries(resolution.snapshots.map((snapshot, index) => [`entry${index}`, {
+    type: "score" as const, instructions: `Score the importance of entry ${index} in this chunk from 0 to 2 for a reader's term highlights.`,
+    criteria: ["0 = passing mention", "1 = relevant", "2 = central or newly important"],
+  }]));
+  const answers = await optionalJev(provider, job.ebook_edition_id, { text: chunk.text, entries: resolution.snapshots.map((snapshot) => ({ coreIdentity: snapshot.coreIdentity, recentContext: snapshot.recentContext })) }, questions);
+  for (const [index, snapshot] of resolution.snapshots.entries()) {
+    const value = answers?.[`entry${index}`] as { score?: unknown } | undefined;
+    if (typeof value?.score === "number" && Number.isFinite(value.score)) scores.set(refKey(snapshot.entry), Math.max(0, Math.min(2, value.score)));
+  }
+  return scores;
+}
+
 /** One round of the loop: one chunk of the next build. Never throws; what goes wrong is written to the build. */
 export async function runGuideTick(provider: GuideProvider, now: () => number = Date.now): Promise<GuideTickResult> {
   const job = nextJob();
@@ -209,6 +244,7 @@ export async function runGuideTick(provider: GuideProvider, now: () => number = 
     return "stopped";
   }
   let chunks: GuideChunk[];
+  let sectionTitles: Map<number, string>;
   try {
     const book = await extractBook(job.ebook_edition_id);
     if (job.fingerprint && job.fingerprint !== book.fingerprint) {
@@ -217,6 +253,7 @@ export async function runGuideTick(provider: GuideProvider, now: () => number = 
       return "cancelled";
     }
     chunks = chunkSections(book.sections);
+    sectionTitles = new Map(book.sections.map((section) => [section.index, section.title]));
     if (!chunks.length) {
       endJob(job.build_id, "failed", "This EPUB has no body text to prepare.", now());
       return "failed";
@@ -241,6 +278,20 @@ export async function runGuideTick(provider: GuideProvider, now: () => number = 
     return "stopped";
   }
   const chunk = chunks[current.completed_chunks];
+  if (!(await sectionIsBody(provider, job, chunk, chunks, sectionTitles.get(chunk.sectionIndex) ?? ""))) {
+    const skipped = sqlite.transaction(() => {
+      const latest = jobByBuild(job.build_id);
+      if (!latest || latest.status !== "preparing" || latest.completed_chunks !== chunk.index) return false;
+      sqlite.prepare("UPDATE guide_jobs SET completed_chunks=completed_chunks+1,completed_end_ordinal=?,updated_at=? WHERE build_id=?").run(chunk.endOrdinal, now(), job.build_id);
+      if (chunk.index + 1 >= chunks.length) finishGuideBuild(job.build_id, now());
+      return true;
+    })();
+    return !skipped ? "discarded" : chunk.index + 1 >= chunks.length ? "ready" : "chunk";
+  }
+  if (cap !== null && monthSpend(now()) >= cap) {
+    endJob(job.build_id, "stopped", SPEND_CAP_REACHED(cap), now());
+    return "stopped";
+  }
   const registry = prefixRegistry(job.build_id, chunk.startOrdinal);
   const usage: Usage = { inputTokens: 0, outputTokens: 0, costUsd: 0, model: connection.model };
   let proposed: ProposedMention[];
@@ -253,7 +304,9 @@ export async function runGuideTick(provider: GuideProvider, now: () => number = 
     })();
     return "failed";
   }
-  const committed = commitChunk(current, chunk, chunks, resolveChunk(chunk, registry, proposed), usage, now());
+  const resolution = resolveChunk(chunk, registry, proposed);
+  const scores = cap !== null && monthSpend(now()) + usage.costUsd >= cap ? new Map<string, number>() : await salienceScores(provider, job, chunk, resolution);
+  const committed = commitChunk(current, chunk, chunks, resolution, usage, now(), scores);
   if (!committed) return "discarded";
   return chunk.index + 1 >= chunks.length ? "ready" : "chunk";
 }

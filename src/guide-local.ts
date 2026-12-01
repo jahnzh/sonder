@@ -248,7 +248,7 @@ function findEntry(bundle: Bundle, input: LocalLookupRequest, place: number | nu
   const entries = new Map(bundle.entries.map((entry) => [entry.id, entry]));
   if (input.sentenceId) {
     const mentions = bundle.mentions
-      .filter((mention) => mention.sentenceId === input.sentenceId && (entries.get(mention.entryId)?.firstOrdinal ?? Infinity) <= limit)
+      .filter((mention) => mention.sentenceId === input.sentenceId && mention.ordinal <= limit && (entries.get(mention.entryId)?.firstOrdinal ?? Infinity) <= limit)
       .map((mention, at) => ({ mention, at })).sort((a, b) => a.mention.charStart - b.mention.charStart || a.at - b.at).map(({ mention }) => mention);
     const { charStart, charEnd } = input;
     const overlapping = typeof charStart === "number" && typeof charEnd === "number" && charEnd > charStart
@@ -326,7 +326,7 @@ export function queryLocalLookup(bundle: Bundle | null, saved: GuideState, input
       ? passageOf(book, recent.ordinal) ?? { sentenceId: recent.sentenceId, ordinal: recent.ordinal, sectionIndex: recent.sectionIndex, sectionTitle: bundle!.sections.find((section) => section.index === recent!.sectionIndex)?.title ?? "", quote: "" }
       : null;
     return {
-      kind: "entry", query, state: shownState,
+      kind: "entry", query, state: shownState, liveAiEnabled: false, cachedAi: null,
       entry: {
         id: entry.id, canonicalName: entry.canonicalName, entryKind: entry.kind, coreIdentity: latest!.coreIdentity, recentContext: latest!.recentContext,
         dontConfuseWith: latest!.dontConfuseWith.filter((name) => typeof name === "string" && !!name.trim()), aliases, firstIntroduced, mostRecentBeforeHere,
@@ -339,5 +339,5 @@ export function queryLocalLookup(bundle: Bundle | null, saved: GuideState, input
   }
   const before = place === null ? Number.POSITIVE_INFINITY : place - 1;
   const limit = spoilerFree ? Math.min(cutoff, before) : Math.min(book.sentences.length - 1, before);
-  return { kind: "fallback", query, state: shownState, guidePrepared: prepared, earlierMentions: limit >= 0 ? localEarlierMentions(book, query, limit) : [] };
+  return { kind: "fallback", query, state: shownState, guidePrepared: prepared, earlierMentions: limit >= 0 ? localEarlierMentions(book, query, limit) : [], liveAiEnabled: false, cachedAi: null };
 }

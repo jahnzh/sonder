@@ -33,12 +33,18 @@ export type LookupEntry = {
   mostRecentBeforeHere: LookupPassage | null;
   milestones: LookupMilestone[];
 };
-export type LookupAnswer =
+export type LiveAiAnswer = {
+  cached: boolean; answer: string; modelId: string | null; cutoffOrdinal: number; cutoffSectionTitle: string | null;
+  mode: GuideMode; stale: boolean; newerMentions: number; createdAt: number;
+};
+export type GuideSuggestion = { entryId: string; canonicalName: string; kind: string };
+export type LookupAnswer = (
   | { kind: "entry"; query: string; state: GuideState; entry: LookupEntry }
-  | { kind: "fallback"; query: string; state: GuideState; guidePrepared: boolean; earlierMentions: LookupPassage[] };
+  | { kind: "fallback"; query: string; state: GuideState; guidePrepared: boolean; earlierMentions: LookupPassage[]; suggestion?: GuideSuggestion }
+) & { liveAiEnabled?: boolean; cachedAi?: LiveAiAnswer | null };
 
 /** What was looked up: the words and where they stand in their sentence. */
-export type LookupRequest = { surface: string; sentence: string; charStart: number; charEnd: number };
+export type LookupRequest = { surface: string; sentence: string; charStart: number; charEnd: number; entryId?: string };
 
 /** The two passage links of an entry, in the board's words. */
 export const PASSAGE_LABELS = { first: "First introduced", recent: "Most recent before here" } as const;
