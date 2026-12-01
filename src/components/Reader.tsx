@@ -819,12 +819,12 @@ export function ReaderView({
   };
   doubleTap.current = (sentence) => listenAt(sentence, true);
   // ---- The Lookup card (#936) ------------------------------------------------------------------------------------
-  // The narrated sentence while following the narration, sent with a lookup or a cutoff change: the server's reading
-  // place may lag behind it, and the server lets it only lower its own (guide-state.ts, readingOrdinal). A page
-  // paged to is not the reader's position, so nothing is sent then.
+  // The narrated sentence while actively listening and following the narration: when audio is paused at 0:00 while the
+  // user reads silently, never send the stale audio position (which would pull the spoiler-free ceiling back to 0).
   const positionOrdinal = () => {
     const player = playerRef.current;
-    const narrated = follow ? following.narratedSentence(mapRef.current, placeOf(player.book, player.track?.id, player.position)) : null;
+    const activeAudio = !!recording && player.playing && !!player.book && player.book.workId === book?.workId;
+    const narrated = follow && activeAudio ? following.narratedSentence(mapRef.current, placeOf(player.book, player.track?.id, player.position)) : null;
     const at = narrated ? places.ordinalOf(narrated.paragraphId) : -1;
     return at >= 0 ? at : null;
   };
