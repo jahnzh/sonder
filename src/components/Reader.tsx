@@ -37,7 +37,8 @@ import { ReaderFootMessage, tappedControl, useReaderMessages, useReaderUpdate } 
 import { messagePlace, messageToShow, type ReaderError, type ReaderNotice } from "../reader-messages";
 import { dismissUpdate, reloadForUpdate } from "../app-update";
 import { usePlayer, type SeekTarget } from "../player";
-import { api, forgetPositionHistory, localDB } from "../lib";
+import { api, forgetPositionHistory, localDB, userStorageKey } from "../lib";
+import { offlineLookup } from "../lookup-offline";
 import {
   loadPreparedReader,
   loadReaderText,
@@ -833,6 +834,7 @@ export function ReaderView({
       method: "POST",
       body: JSON.stringify({
         surface: request.surface,
+        entryId: request.entryId,
         sentenceId: request.sentence,
         ordinal: places.ordinalOf(request.sentence) >= 0 ? places.ordinalOf(request.sentence) : null,
         charStart: request.charStart,
@@ -845,10 +847,21 @@ export function ReaderView({
   const answerLookup = (request: LookupRequest, state?: Pick<GuideState, "mode" | "cutoffOrdinal">) => {
     const run = ++lookupRun.current;
     setLookup((current) => (current ? { ...current, failed: false } : current));
-    void askLookup(request, state).then(
-      (answer) => { if (lookupRun.current === run) setLookup((current) => (current ? { ...current, answer, failed: false, changing: false } : current)); },
-      () => { if (lookupRun.current === run) setLookup((current) => (current ? { ...current, failed: !current.answer, changing: false } : current)); },
-    );
+    const cacheKey = userStorageKey(`guide-state:${id}:${book?.fingerprint ?? ""}`);
+    const localAnswer = async () => {
+      if (!book) return null;
+      const [savedRow, textRow] = await Promise.all([localDB.preferences.get(cacheKey), localDB.preferences.get(`reader-book:${id}`)]);
+      const saved = savedRow?.value as GuideState | undefined;
+      const local = textRow?.value as ReaderBook | undefined;
+      if (!saved || !local || local.fingerprint !== book.fingerprint) return null;
+      return offlineLookup(local.sections, request, saved, positionOrdinal(), state);
+    };
+    const pending = navigator.onLine ? askLookup(request, state) : localAnswer();
+    void pending.catch(() => localAnswer()).then((answer) => {
+      if (lookupRun.current !== run) return;
+      if (answer && navigator.onLine) void localDB.preferences.put({ key: cacheKey, value: answer.state }).catch(() => {});
+      setLookup((current) => current ? { ...current, answer: answer ?? current.answer, failed: !answer && !current.answer, changing: false } : current);
+    }, () => { if (lookupRun.current === run) setLookup((current) => current ? { ...current, failed: !current.answer, changing: false } : current); });
   };
   openLookup.current = (request) => {
     const view = engine.current;
@@ -866,6 +879,13 @@ export function ReaderView({
     lookupRun.current++;
     engine.current?.setLookupHighlight(null);
     setLookup(null);
+  };
+  const chooseSuggestion = (suggestion: { entryId: string; canonicalName: string }) => {
+    const current = lookupRef.current;
+    if (!current?.answer) return;
+    const request = { ...current.request, surface: suggestion.canonicalName, entryId: suggestion.entryId };
+    setLookup({ ...current, request, answer: null, failed: false });
+    answerLookup(request, current.answer.state);
   };
   // The Guide's browser in the desktop's side slot, in a Lookup card's place.
   const showGuidePanel = () => {
@@ -891,6 +911,8 @@ export function ReaderView({
     }).then(
       (saved) => {
         if (lookupRun.current !== run) return;
+        // Once the server saves a lower cutoff, an older answer must not reappear if the next lookup fails.
+        setLookup((open) => open ? { ...open, answer: null } : open);
         answerLookup(current.request, saved);
       },
       () => {
@@ -1302,6 +1324,9 @@ export function ReaderView({
         {sideShown === "lookup" && lookup && (
           <ReaderLookupCard
             layout={"side"}
+            editionId={id}
+            ordinal={places.ordinalOf(lookup.request.sentence) >= 0 ? places.ordinalOf(lookup.request.sentence) : null}
+            positionOrdinal={positionOrdinal}
             request={lookup.request}
             answer={lookup.answer}
             failed={lookup.failed}
@@ -1311,6 +1336,7 @@ export function ReaderView({
             onPassage={showPassage}
             onCutoff={changeCutoff}
             onAllEntries={allEntries}
+            onSuggest={chooseSuggestion}
           />
         )}
         {sideShown === "guide" && book && <aside className="reader-desktop-guide" aria-label="Guide"><GuideBrowsePanel editionId={id} currentSectionIndex={locator?.section} onClose={() => setSidePanel(null)} onSearchBook={() => openPage("search")} onSentence={(paragraphId) => showPlace.current({ kind: "sentence", paragraphId, from: "guide" })} /></aside>}
@@ -1321,6 +1347,9 @@ export function ReaderView({
         {!desktop && lookup && (
           <ReaderLookupCard
             layout={"dock"}
+            editionId={id}
+            ordinal={places.ordinalOf(lookup.request.sentence) >= 0 ? places.ordinalOf(lookup.request.sentence) : null}
+            positionOrdinal={positionOrdinal}
             request={lookup.request}
             answer={lookup.answer}
             failed={lookup.failed}
@@ -1330,6 +1359,7 @@ export function ReaderView({
             onPassage={showPassage}
             onCutoff={changeCutoff}
             onAllEntries={allEntries}
+            onSuggest={chooseSuggestion}
           />
         )}
         {appearanceOpen && (

@@ -22,12 +22,12 @@ const tokens = (value: unknown) => typeof value === "number" && Number.isFinite(
 
 /** URL overrides are bases for the LLM APIs and the complete /v1/systemone URL for Jev. */
 export function createGuideProvider(options: { llmUrl?: string; jevUrl?: string } = {}): GuideProvider {
-  const post = async (url: string, headers: Record<string, string>, body: unknown): Promise<any> => {
+  const post = async (url: string, headers: Record<string, string>, body: unknown, timeoutMs = 30_000): Promise<any> => {
     let response: Response;
     try {
       response = await fetch(url, {
         method: "POST", headers: { "content-type": "application/json", ...headers },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(30_000), redirect: "error",
+        body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs), redirect: "error",
       });
     } catch (cause) {
       throw new Error("The provider could not be reached.", { cause });
@@ -88,7 +88,7 @@ export function createGuideProvider(options: { llmUrl?: string; jevUrl?: string 
     completeText: (request) => complete(request, false),
     async assessJev({ apiKey, state, questions, model = "jev-1.14.0" }) {
       if (!apiKey) throw new Error("Enter the TypeSafe Jev key first.");
-      const answer = await post(options.jevUrl || process.env.SONDER_GUIDE_JEV_URL || "https://api.typesafe.ai/v1/systemone", { authorization: `Bearer ${apiKey}` }, { model, state, questions });
+      const answer = await post(options.jevUrl || process.env.SONDER_GUIDE_JEV_URL || "https://api.typesafe.ai/v1/systemone", { authorization: `Bearer ${apiKey}` }, { model, state, questions }, 3_000);
       if (!answer.answers || typeof answer.answers !== "object" || Array.isArray(answer.answers) ||
           Object.entries(questions).some(([name, question]) => {
             const value = answer.answers[name];

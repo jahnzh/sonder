@@ -104,6 +104,7 @@ import { createGuideProvider, type GuideModelProvider, type GuideProvider } from
 import { guideLoop, registerGuide } from "./guide-jobs.ts";
 import { registerGuideState } from "./guide-state.ts";
 import { registerGuideLookup } from "./guide-lookup.ts";
+import { registerGuideLive } from "./guide-live.ts";
 import { registerGuideRead } from "./guide-read.ts";
 import { cancelGuideBuild, resumeGuideBuild } from "./guide-store.ts";
 import {
@@ -1139,7 +1140,8 @@ export async function createApp(options?: {
   // A reader's Guide mode and knowledge cutoff, the Guide page's reads (#935) and the Lookup card's answer (#936).
   registerGuideState(app);
   registerGuideRead(app);
-  registerGuideLookup(app);
+  registerGuideLookup(app, guideProvider);
+  registerGuideLive(app, guideProvider);
   background.add(guideLoop(guideProvider));
   app.post("/api/import", async (req) => {
     ensureMediaStorage();
