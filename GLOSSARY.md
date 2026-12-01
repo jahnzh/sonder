@@ -147,7 +147,7 @@ One of the two sides of the screen for the work in use: Listen, the player, or R
 _Avoid_: View, tab, mode (which is pages or scroll)
 
 **Head**:
-The band at the top of the reader's page, 44 high plus the phone's safe area. At rest it names the book and chapter; a tap on the text shows the reader's controls in it. It keeps its height either way, so the text never moves.
+The band at the top of the reader's page, 44 high plus the phone's safe area. At rest it names the book and chapter; tapping the head or the foot shows the reader's controls in them. It keeps its height either way, so the text never moves.
 _Avoid_: Top bar, toolbar, header
 
 **Foot**:
@@ -155,7 +155,7 @@ The band at the bottom of the reader's page, 72 high plus the phone's safe area.
 _Avoid_: Player bar, bottom bar, footer, toast
 
 **Text band**:
-The part of the reader's page between the head and the foot, or a docked panel, where the book's text is laid out. It changes size only with the window or when Appearance docks or closes, never on a tap.
+The part of the reader's page between the head and the foot, or a docked panel, where the book's text is laid out. It changes size only with the window or when Appearance or a Lookup card docks or closes, never on a tap for controls.
 _Avoid_: Viewport, page area, reading area
 
 **Pages mode**:
@@ -238,39 +238,39 @@ _Avoid_: Page bookmark, marker
 The action that moves the narration to a chosen sentence in the ebook.
 _Avoid_: Jump audio, seek to text
 
-## Book knowledge
+## Guide
 
-**Book knowledge**:
-The characters, terms and relationships described by a work, available through chat, a character index and glossary, and a relationship graph.
-_Avoid_: Book chat (when all three experiences are meant)
+**Guide**:
+The pre-processed, spoiler-safe index of people, places, groups, concepts, terms, events and objects in an ebook edition, browsed as a page or consulted inline while reading.
+_Avoid_: Book knowledge, reading notes, reference, book chat, wiki
+
+**Guide entry**:
+One indexed person, place, group, concept, term, event or object in a work's Guide, with its milestone snapshots, aliases revealed so far and supporting passages.
+_Avoid_: Knowledge entity, node, character (when places, concepts or terms are included)
+
+**Milestone snapshot**:
+A short summary of a Guide entry recorded at a specific point in the text when something meaningful about it is introduced or changes, available only once the knowledge cutoff reaches that point.
+_Avoid_: Knowledge fact, full-book biography, static bio
+
+**Lookup card**:
+The compact docked panel below the text band on a phone, or beside it on a desktop, that displays a Guide entry, fallback suggestions or an optional cached AI explanation while keeping playback running.
+_Avoid_: Popover, modal, sheet, tooltip, drawer
 
 **Knowledge cutoff**:
-The position a user explicitly chooses as the end of the text available to spoiler-free book knowledge. It stays fixed while Book knowledge is open until explicitly changed, and can move backward independently of the furthest position reached.
+The position a user explicitly chooses as the end of the text available to the Guide in spoiler-free mode. It stays fixed while a Lookup card or the Guide is open until explicitly changed, and can move backward independently of the furthest position reached.
 _Avoid_: Progress (when the chosen limit is meant), furthest read
 
-**Knowledge fact**:
-A statement about a knowledge entity, such as a name, description, relationship or identity link, supported by passages in the selected ebook edition and available only once the text needed to establish it has been reached.
-_Avoid_: Full-book biography (when an individual statement is meant)
-
-**Knowledge entity**:
-A character, place, group, important object or unfamiliar term that book knowledge describes, and that knowledge facts and mentions refer to.
-_Avoid_: Node (a drawing of an entity in the graph), character (when places, groups, objects or terms are included)
-
-**Identity link**:
-A knowledge fact stating that two knowledge entities are the same one, either because the story reveals it or because extraction recorded one entity twice.
-_Avoid_: Merge, dedupe (both suggest rewriting earlier views), identity assertion
-
 **Spoiler-free mode**:
-Book knowledge limited to information available through the user's chosen knowledge cutoff.
+The default Guide mode, showing only entries, aliases and milestone snapshots established at or before the user's chosen knowledge cutoff.
 _Avoid_: Progress mode, up-to-position mode
 
 **Complete mode**:
-Book knowledge with access to the whole work's selected text, regardless of the user's knowledge cutoff.
+Guide mode with access to the whole selected ebook edition, regardless of the user's knowledge cutoff.
 _Avoid_: Whole-book mode
 
 **Term highlight**:
-An optional mark on a relevant name or term in the reader that links to its entry in Book knowledge, subject to the selected mode and knowledge cutoff.
-_Avoid_: Narration highlight (which marks the narrated sentence)
+An optional subtle underline on a Guide entry's name or term in the reader's text band (`Off`, `Smart` or `All`) that opens its Lookup card on a tap, subject to the selected mode and knowledge cutoff.
+_Avoid_: Narration highlight (which marks the narrated sentence), link, blue link
 
 ## Background work
 

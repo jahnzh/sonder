@@ -1,0 +1,242 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { JevQuestion } from "../server/guide-provider.ts";
+import { join } from "node:path";
+import { tempDir } from "./temp-dir.ts";
+
+const temp = tempDir("sonder-guide-connections-");
+process.env.DATA_DIR = join(temp, "db");
+process.env.MEDIA_ROOT = join(temp, "media");
+process.env.REQUIRE_MEDIA_MOUNT = "false";
+process.env.NODE_ENV = "test";
+process.env.APP_PASSWORD = "admin-password";
+delete process.env.MEDIA_VOLUME_ID;
+
+const calls: { url: string; headers: Record<string, string | string[] | undefined>; body: any }[] = [];
+let stubStatus = 200;
+let stubInvalid = false;
+const stub = createServer(async (req, res) => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  const body = JSON.parse(Buffer.concat(chunks).toString());
+  calls.push({ url: req.url || "", headers: req.headers, body });
+  res.writeHead(stubStatus, { "content-type": "application/json" });
+  if (stubStatus !== 200) return res.end(JSON.stringify({ error: "sensitive upstream error guide-secret jev-secret" }));
+  if (stubInvalid) return res.end(JSON.stringify({ unexpected: true }));
+  if (req.url?.includes(":generateContent")) return res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }], usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 3 }, modelVersion: "gemini-result" }));
+  if (req.url?.endsWith("/chat/completions")) return res.end(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }], usage: { prompt_tokens: 4, completion_tokens: 5 }, model: "openai-result" }));
+  if (req.url?.endsWith("/messages")) return res.end(JSON.stringify({ content: [{ type: "text", text: '{"ok":true}' }], usage: { input_tokens: 6, output_tokens: 7 }, model: "anthropic-result" }));
+  return res.end(JSON.stringify({ answers: Object.fromEntries(Object.entries(body.questions).map(([name, question]: [string, any]) => [name, question.type === "noul" ? { type: "noul", noul: 0.9 } : question.type === "score" ? { type: "score", score: 1, confidence: 0.9 } : { type: "choice", choice: "yes", confidence: 0.9 }])), usage: { input_tokens: 8, output_tokens: 9 }, model: "jev-1.14.0" }));
+});
+await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
+const stubUrl = `http://127.0.0.1:${(stub.address() as AddressInfo).port}`;
+process.env.SONDER_GUIDE_LLM_URL = `${stubUrl}/llm`;
+process.env.SONDER_GUIDE_JEV_URL = `${stubUrl}/jev`;
+
+const { createApp } = await import("../server/app.ts");
+const { sqlite } = await import("../server/db.ts");
+const app = await createApp();
+after(async () => { await app.close(); sqlite.close(); await new Promise<void>((resolve, reject) => stub.close((error) => error ? reject(error) : resolve())); });
+
+const login = async (username: string | undefined, password: string) => {
+  const response = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username, password } });
+  assert.equal(response.statusCode, 200, response.body);
+  return response.cookies[0].value;
+};
+const admin = await login(undefined, "admin-password");
+const request = (cookie: string, method: "GET" | "PATCH" | "POST", url: string, payload?: object) =>
+  app.inject({ method, url, cookies: { sonder_session: cookie }, payload });
+
+test("admin saves, updates and clears encrypted Guide and Jev keys and settings", async () => {
+  let response = await request(admin, "GET", "/api/settings");
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json().guideProvider, "gemini");
+  assert.equal(response.json().guideModel, "gemini-4-hydrogen-low");
+  assert.equal(response.json().guideLiveAiEnabled, false);
+  assert.equal(response.json().guideMonthlySpendCap, null);
+  assert.equal(response.json().guideConfigured, false);
+  assert.equal(response.json().jevConfigured, false);
+
+  for (const [guideKey, jevKey] of [["guide-secret-one", "jev-secret-one"], ["guide-secret-two", "jev-secret-two"]]) {
+    response = await request(admin, "PATCH", "/api/settings", {
+      guideProvider: "anthropic", guideBaseUrl: "https://example.test/v1", guideModel: "custom-model",
+      guideMonthlySpendCap: 12.5, guideLiveAiEnabled: true, guideKey, jevKey,
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.doesNotMatch(response.body, /secret/);
+    response = await request(admin, "GET", "/api/settings");
+    assert.deepEqual(
+      (({ guideProvider, guideBaseUrl, guideModel, guideMonthlySpendCap, guideLiveAiEnabled, guideConfigured, jevConfigured }) =>
+        ({ guideProvider, guideBaseUrl, guideModel, guideMonthlySpendCap, guideLiveAiEnabled, guideConfigured, jevConfigured }))(response.json()),
+      { guideProvider: "anthropic", guideBaseUrl: "https://example.test/v1", guideModel: "custom-model", guideMonthlySpendCap: 12.5, guideLiveAiEnabled: true, guideConfigured: true, jevConfigured: true },
+    );
+    assert.doesNotMatch(response.body, /secret|guideKey|jevKey/);
+    for (const [key, secret] of [["guideKey", guideKey], ["jevKey", jevKey]]) {
+      const stored = sqlite.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string };
+      assert.ok(stored?.value);
+      assert.notEqual(stored.value, secret);
+      assert.ok(!stored.value.includes(secret));
+    }
+  }
+  response = await request(admin, "PATCH", "/api/settings", { guideKey: "", jevKey: "", guideMonthlySpendCap: null, guideLiveAiEnabled: false });
+  assert.equal(response.statusCode, 200, response.body);
+  response = await request(admin, "GET", "/api/settings");
+  assert.equal(response.json().guideConfigured, false);
+  assert.equal(response.json().jevConfigured, false);
+  assert.equal(response.json().guideMonthlySpendCap, null);
+  assert.equal(response.json().guideLiveAiEnabled, false);
+});
+
+test("regular users cannot see or modify Guide or Jev settings or run their tests", async () => {
+  const created = await request(admin, "POST", "/api/users", { username: "reader", password: "password1" });
+  assert.equal(created.statusCode, 200, created.body);
+  const reader = await login("reader", "password1");
+  const settings = await request(reader, "GET", "/api/settings");
+  assert.equal(settings.statusCode, 200);
+  assert.doesNotMatch(settings.body, /guide|jev/i);
+  for (const [field, value] of Object.entries({
+    guideProvider: "gemini", guideBaseUrl: "", guideModel: "x", guideMonthlySpendCap: 1,
+    guideLiveAiEnabled: true, guideKey: "secret", jevKey: "secret",
+  })) {
+    const response = await request(reader, "PATCH", "/api/settings", { [field]: value });
+    assert.equal(response.statusCode, 403, `${field}: ${response.body}`);
+  }
+  for (const url of ["/api/settings/guide/test", "/api/settings/jev/test"]) {
+    const response = await request(reader, "POST", url, {});
+    assert.equal(response.statusCode, 403, `${url}: ${response.body}`);
+  }
+});
+
+test("Guide connection test sends a minimal Gemini JSON request through the local HTTP boundary", async () => {
+  const saved = await request(admin, "PATCH", "/api/settings", { guideProvider: "gemini", guideModel: "test-model", guideKey: "guide-secret" });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const response = await request(admin, "POST", "/api/settings/guide/test");
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(response.json(), { ok: true });
+  assert.equal(calls.at(-1)?.url, "/llm/models/test-model:generateContent");
+  assert.equal(calls.at(-1)?.headers["x-goog-api-key"], "guide-secret");
+  assert.equal(calls.at(-1)?.body.generationConfig.responseMimeType, "application/json");
+  assert.equal(calls.at(-1)?.body.generationConfig.maxOutputTokens, 512);
+});
+
+test("Guide connection test supports OpenAI-compatible and Anthropic request formats", async () => {
+  for (const [provider, suffix, header] of [
+    ["openai-compatible", "/llm/chat/completions", "authorization"],
+    ["anthropic", "/llm/messages", "x-api-key"],
+  ] as const) {
+    const saved = await request(admin, "PATCH", "/api/settings", { guideProvider: provider, guideModel: "test-model", guideKey: "guide-secret" });
+    assert.equal(saved.statusCode, 200, saved.body);
+    const response = await request(admin, "POST", "/api/settings/guide/test", {});
+    assert.equal(response.statusCode, 200, response.body);
+    assert.deepEqual(response.json(), { ok: true });
+    const call = calls.at(-1)!;
+    assert.equal(call.url, suffix);
+    assert.equal(call.headers[header], provider === "anthropic" ? "guide-secret" : "Bearer guide-secret");
+    assert.equal(call.body.model, "test-model");
+    assert.equal(call.body.max_tokens, 512);
+    if (provider === "openai-compatible") assert.equal(call.body.response_format.type, "json_object");
+    else assert.equal(call.headers["anthropic-version"], "2023-06-01");
+  }
+});
+
+test("Jev connection test sends a noul health question with the saved key", async () => {
+  const saved = await request(admin, "PATCH", "/api/settings", { jevKey: "jev-secret" });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const response = await request(admin, "POST", "/api/settings/jev/test");
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(response.json(), { ok: true });
+  const call = calls.at(-1)!;
+  assert.equal(call.url, "/jev");
+  assert.equal(call.headers.authorization, "Bearer jev-secret");
+  assert.equal(call.body.model, "jev-1.14.0");
+  assert.equal(call.body.questions.health.type, "noul");
+});
+
+test("provider seam reports text and usage for each model and batches Jev question types", async () => {
+  const { createGuideProvider } = await import("../server/guide-provider.ts");
+  const provider = createGuideProvider({ llmUrl: `${stubUrl}/injected`, jevUrl: `${stubUrl}/injected-jev` });
+  for (const [kind, inputTokens, outputTokens, model] of [
+    ["gemini", 2, 3, "gemini-result"],
+    ["openai-compatible", 4, 5, "openai-result"],
+    ["anthropic", 6, 7, "anthropic-result"],
+  ] as const) {
+    const result = await provider.completeText({ provider: kind, model: "test-model", apiKey: "guide-secret", prompt: "Hello" });
+    assert.deepEqual(result, { text: '{"ok":true}', inputTokens, outputTokens, model });
+    assert.ok(calls.at(-1)?.url.startsWith("/injected/"));
+  }
+  const questions = {
+    changed: { type: "noul", instructions: "Has this changed?" },
+    salience: { type: "score", instructions: "Score salience", criteria: ["low", "high"] },
+    suggestion: { type: "choice", instructions: "Choose", criteria: { yes: "A match", none: "No match" } },
+  } satisfies Record<string, JevQuestion>;
+  const result = await provider.assessJev({ apiKey: "jev-secret", state: { text: "A short state" }, questions });
+  assert.equal(calls.at(-1)?.url, "/injected-jev");
+  assert.deepEqual(calls.at(-1)?.body.questions, questions);
+  assert.deepEqual(result, { answers: { changed: { type: "noul", noul: 0.9 }, salience: { type: "score", score: 1, confidence: 0.9 }, suggestion: { type: "choice", choice: "yes", confidence: 0.9 } }, inputTokens: 8, outputTokens: 9, model: "jev-1.14.0" });
+});
+
+test("a saved custom base URL is used when no test override is set", async () => {
+  const saved = await request(admin, "PATCH", "/api/settings", { guideProvider: "openai-compatible", guideBaseUrl: `${stubUrl}/custom/v1/`, guideModel: "custom", guideKey: "guide-secret" });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const override = process.env.SONDER_GUIDE_LLM_URL;
+  delete process.env.SONDER_GUIDE_LLM_URL;
+  try {
+    const response = await request(admin, "POST", "/api/settings/guide/test", {});
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(calls.at(-1)?.url, "/custom/v1/chat/completions");
+  } finally { process.env.SONDER_GUIDE_LLM_URL = override; }
+});
+
+test("createApp accepts an injected provider and forwards both connection tests to its HTTP URLs", async () => {
+  const { createGuideProvider } = await import("../server/guide-provider.ts");
+  const other = await createApp({ guideProvider: createGuideProvider({ llmUrl: `${stubUrl}/injected`, jevUrl: `${stubUrl}/injected-jev` }) });
+  try {
+    for (const [url, expected] of [["/api/settings/guide/test", "/injected/chat/completions"], ["/api/settings/jev/test", "/injected-jev"]]) {
+      const response = await other.inject({ method: "POST", url, cookies: { sonder_session: admin }, payload: {} });
+      assert.equal(response.statusCode, 200, response.body);
+      assert.equal(calls.at(-1)?.url, expected);
+    }
+  } finally { await other.close(); }
+});
+
+test("test routes handle provider errors and malformed replies without leaking secrets", async () => {
+  try {
+    for (const url of ["/api/settings/guide/test", "/api/settings/jev/test"]) {
+      for (const kind of ["http", "malformed"] as const) {
+        stubStatus = kind === "http" ? 403 : 200;
+        stubInvalid = kind === "malformed";
+        const response = await request(admin, "POST", url, {});
+        assert.equal(response.statusCode, 400, response.body);
+        assert.doesNotMatch(response.body, /guide-secret|jev-secret|sensitive upstream/);
+      }
+    }
+  } finally {
+    stubStatus = 200;
+    stubInvalid = false;
+  }
+});
+
+test("tests refuse missing keys without making an outbound request", async () => {
+  const cleared = await request(admin, "PATCH", "/api/settings", { guideKey: "", jevKey: "" });
+  assert.equal(cleared.statusCode, 200, cleared.body);
+  const before = calls.length;
+  for (const url of ["/api/settings/guide/test", "/api/settings/jev/test"]) {
+    const response = await request(admin, "POST", url, {});
+    assert.equal(response.statusCode, 400, response.body);
+  }
+  assert.equal(calls.length, before);
+});
+
+test("Guide settings reject invalid caps, provider names and credential-bearing URLs", async () => {
+  for (const payload of [
+    { guideMonthlySpendCap: 0 }, { guideMonthlySpendCap: -1 }, { guideMonthlySpendCap: "5" },
+    { guideProvider: "unknown" }, { guideBaseUrl: "ftp://example.test" },
+    { guideBaseUrl: "https://key:secret@example.test/v1" },
+  ]) {
+    const response = await request(admin, "PATCH", "/api/settings", payload);
+    assert.equal(response.statusCode, 400, response.body);
+    assert.doesNotMatch(response.body, /secret/);
+  }
+});

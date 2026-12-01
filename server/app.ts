@@ -100,8 +100,10 @@ import {
   listServerDownloads,
 } from "./downloads.ts";
 import { encrypt, passwordMatches, hashToken } from "./security.ts";
+import { createGuideProvider, type GuideModelProvider, type GuideProvider } from "./guide-provider.ts";
 import {
   getSetting,
+  getSecret,
   torbox,
   torboxUrl,
   abbSearch,
@@ -204,6 +206,8 @@ export async function createApp(options?: {
   background?: BackgroundOptions;
   /** Tests: the media drive's check and sizes for `GET /api/settings` (see `server/server-storage.ts`). */
   storage?: StorageProbe;
+  /** Tests and Guide features share this one outbound provider boundary. */
+  guideProvider?: GuideProvider;
 }) {
   checkPoolHostsSetting();
   ensureMediaStorage();
@@ -223,6 +227,7 @@ export async function createApp(options?: {
     disableRequestLogging: true,
     trustProxy: "loopback",
   });
+  const guideProvider = options?.guideProvider ?? createGuideProvider();
   const parseJson = app.getDefaultJsonParser("error", "error");
   app.removeContentTypeParser("application/json");
   app.addContentTypeParser(
@@ -571,6 +576,13 @@ export async function createApp(options?: {
     zlibSaved: { email: !!getSetting("zlibEmail"), password: !!getSetting("zlibPassword"), token: !!getSetting("zlibToken") },
     prowlarrUrl: getSetting("prowlarrUrl") || "",
     prowlarrConfigured: !!prowlarrConfig(),
+    guideProvider: getSetting("guideProvider") || "gemini",
+    guideBaseUrl: getSetting("guideBaseUrl") || "",
+    guideModel: getSetting("guideModel") || (getSetting("guideProvider") && getSetting("guideProvider") !== "gemini" ? "" : "gemini-4-hydrogen-low"),
+    guideMonthlySpendCap: getSetting("guideMonthlySpendCap") ? Number(getSetting("guideMonthlySpendCap")) : null,
+    guideLiveAiEnabled: getSetting("guideLiveAiEnabled") === "true",
+    guideConfigured: !!getSetting("guideKey"),
+    jevConfigured: !!getSetting("jevKey"),
     // MyAnonamouse (#911): whether its session is saved (never the value), and when MAM last refused it.
     mamConfigured: mamConfigured(),
     mamRefusedAt: mamRefusedAt(),
@@ -603,6 +615,13 @@ export async function createApp(options?: {
         zlibToken: z.string().max(1000).optional(),
         prowlarrUrl: z.union([z.url(), z.literal("")]).optional(),
         prowlarr: z.string().max(200).optional(),
+        guideProvider: z.enum(["gemini", "openai-compatible", "anthropic"]).optional(),
+        guideBaseUrl: z.union([z.url(), z.literal("")]).optional(),
+        guideModel: z.string().trim().max(300).optional(),
+        guideMonthlySpendCap: z.number().positive().finite().nullable().optional(),
+        guideLiveAiEnabled: z.boolean().optional(),
+        guideKey: z.string().trim().max(4000).optional(),
+        jevKey: z.string().trim().max(4000).optional(),
         // MyAnonamouse's session (#911): the `mam_id` a member makes in MAM's preferences, pasted alone or as `mam_id=…`.
         mam: z.string().max(4000).optional(),
       })
@@ -627,6 +646,12 @@ export async function createApp(options?: {
     if (input.zlibToken && !parseZlibToken(input.zlibToken))
       throw new Error("Paste the remember-me token as remix_userid=…; remix_userkey=… or as id:key.");
     if (input.prowlarrUrl) input.prowlarrUrl = normalizeBaseUrl(input.prowlarrUrl);
+    if (input.guideBaseUrl) {
+      const url = new URL(input.guideBaseUrl);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+        throw new Error("Use an HTTP or HTTPS Guide address without credentials, a query or a fragment.");
+      input.guideBaseUrl = url.toString().replace(/\/+$/, "");
+    }
     if (input.abbUrl) {
       const u = new URL(input.abbUrl);
       if (
@@ -653,19 +678,43 @@ export async function createApp(options?: {
     // Accepted from older clients and ignored: Hardcover is removed (#721 part d).
     delete input.hardcover;
     for (const [key, value] of Object.entries(input)) {
-      if (value === "") {
+      if (value === "" || value === null) {
         db.delete(s.settings).where(eq(s.settings.key, key)).run();
         continue;
       }
-      const v = ["torbox", "prowlarr", "audiobookdb", "annas", "zlibEmail", "zlibPassword", "zlibToken", "mam"].includes(key)
-        ? encrypt(value)
-        : value;
+      const v = ["torbox", "prowlarr", "audiobookdb", "annas", "zlibEmail", "zlibPassword", "zlibToken", "mam", "guideKey", "jevKey"].includes(key)
+        ? encrypt(String(value))
+        : String(value);
       db.insert(s.settings)
         .values({ key, value: v })
         .onConflictDoUpdate({ target: s.settings.key, set: { value: v } })
         .run();
     }
     return { ok: true };
+  });
+  app.post("/api/settings/guide/test", async (req) => {
+    requireAdmin(req);
+    const apiKey = getSecret("guideKey");
+    const provider = (getSetting("guideProvider") || "gemini") as GuideModelProvider;
+    const model = getSetting("guideModel") || (provider === "gemini" ? "gemini-4-hydrogen-low" : "");
+    if (!apiKey || !model) throw new Error("Enter the Guide API key and model first.");
+    try {
+      await guideProvider.completeJson({ provider, model, apiKey, baseUrl: getSetting("guideBaseUrl"), prompt: 'Reply with the JSON object {"ok":true}.', maxOutputTokens: 512 });
+      return { ok: true };
+    } catch {
+      throw new Error("The Guide connection could not be tested. Check the address, model and API key.");
+    }
+  });
+  app.post("/api/settings/jev/test", async (req) => {
+    requireAdmin(req);
+    const apiKey = getSecret("jevKey");
+    if (!apiKey) throw new Error("Enter the TypeSafe Jev key first.");
+    try {
+      await guideProvider.assessJev({ apiKey, model: "jev-1.14.0", state: { text: "The connection is working." }, questions: { health: { type: "noul", instructions: "Is the connection working?" } } });
+      return { ok: true };
+    } catch {
+      throw new Error("The TypeSafe Jev connection could not be tested. Check the API key.");
+    }
   });
   // Settings' checks of Anna’s Archive's key and Z-Library's account (#901): what each said, plainly.
   app.post("/api/annas/test", async () => {
