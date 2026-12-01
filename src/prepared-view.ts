@@ -47,6 +47,8 @@ export type TermTarget = { entryId: string; surface: string; sentence: string; c
 export type PreparedViewEvents = {
   /** The reader of the book moved the text (a scroll, a turn): the first sentence in view now. */
   onRelocated(sentence: string): void;
+  /** The reader of the book scrolled the column by hand (scroll mode), even within the same top sentence (#947). */
+  onScroll?(): void;
   /** The reader of the book touched the text: a scroll, a wheel, a press on a link. */
   onGesture(): void;
   /** A sideways swipe, or in pages mode a tap on the band's outer 15% on the left or the right (reader-taps.ts). */
@@ -753,6 +755,7 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       }
       // A scroll this module did not make is the reader's own.
       events.onGesture();
+      events.onScroll?.();
       if (first !== reported) {
         reported = first;
         events.onRelocated(first);

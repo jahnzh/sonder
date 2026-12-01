@@ -100,9 +100,13 @@ test("taps on the head and the foot, page turns and a double tap on the book pag
  await page.mouse.click(box.x+box.width*0.9,box.y+box.height/2);
  await expect(topbar).toBeHidden();
  await expect.poll(async()=>(await(await page.request.get(`/api/reader/${id}`)).json()).checkpoint?.revision||0).toBeGreaterThan(revision);
- // A double tap listens from that sentence; without a narration map it asks for one.
+ // A double tap listens from that sentence and keeps shown controls in place; without a narration map it asks for one.
+ await tapHead(page,room);
+ await expect(topbar).toBeVisible();
  await doubleTapSentence(page,room.locator(".reader-viewport"));
  await expectNoMapInFoot(room);
+ await page.waitForTimeout(450);
+ await expect(topbar).toBeVisible();
 });
 // A page busy as the finger lifts (a part laid out, a highlight redrawn) runs pointerup late: the tap is still a
 // tap, timed by its events, not dropped or taken for a long press (#589); on the right edge it turns the page (#932).

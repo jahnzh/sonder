@@ -168,9 +168,30 @@ for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as co
       await expect(room).toHaveAttribute("data-controls-visible", "false");
       expect(await frameState(room)).toEqual(before);
       await expectTextUncovered(room);
-      // Still nothing moved once the view had time to answer a resize it should not have got.
-      await page.waitForTimeout(400);
+      // Tapping the head within the double-tap window after a prose tap keeps the freshly opened controls shown.
+      await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+      await tapHead(page, room);
+      await expect(room).toHaveAttribute("data-controls-visible", "true");
+      await page.waitForTimeout(450);
+      await expect(room).toHaveAttribute("data-controls-visible", "true");
+      // Still nothing moved or resized across all the tap checks above.
       expect(await frameState(room)).toEqual(before);
+      // With Appearance docked, tapping the text leaves the controls shown.
+      await room.getByRole("button", { name: "Reader appearance", exact: true }).click();
+      await expect(room).toHaveAttribute("data-appearance", "docked");
+      await page.mouse.click(text.x + text.width / 2, text.y + 40);
+      await page.waitForTimeout(450);
+      await expect(room).toHaveAttribute("data-controls-visible", "true");
+      await room.getByRole("button", { name: "Done", exact: true }).click();
+      await expect(room).not.toHaveAttribute("data-appearance", "docked");
+      // In scroll mode, scrolling by hand hides shown controls even for a small nudge within the same sentence.
+      if (mode === "scroll") {
+        await room.locator(".reader-viewport .prepared-scroll").evaluate((container) => { container.scrollTop += 16; });
+        await expect(room).toHaveAttribute("data-controls-visible", "false");
+      } else {
+        await tapFoot(page, room);
+        await expect(room).toHaveAttribute("data-controls-visible", "false");
+      }
     });
   });
 

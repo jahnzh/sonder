@@ -451,6 +451,7 @@ export function ReaderView({
     const host = viewport.current;
     const view = createPreparedView(host, source, {
       onRelocated: (sentence) => { dismissControls.current(); preparedMoved.current(sentence); },
+      onScroll: () => dismissControls.current(),
       onGesture: () => following.gesture(),
       onAction: (action) => { dismissControls.current(); pageAction.current(action); },
       onDoubleTap: (sentence) => doubleTap.current(sentence),
@@ -831,6 +832,7 @@ export function ReaderView({
     void saveReader(patch).catch(() => {});
   };
   const turn = (direction: number) => {
+    dismissControls.current();
     // One band's height of the column; the scroll it makes is reported as the reader's own move.
     following.navigate();
     const ended = following.beginNavigation();
