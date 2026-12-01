@@ -276,8 +276,20 @@ test("a long press docks the Lookup card under the text with the word marked and
 
 test("a phrase dragged over puts Look up in the foot, and its card lists earlier mentions strictly up to the cutoff", { tag: "@smoke" }, async ({ page }) => {
   const book = await fixture(page, "Lookup phrase");
-  // The cutoff after the first paragraph: the old lantern of the second is after it, the first's before it.
+  // The reader has reached the fourth paragraph; the cutoff stays back after the first, so only the first old lantern
+  // lies at or before it and the second and later mentions stay hidden.
   const cutoff = find(book, "The old lantern swung");
+  const reached = find(book, "The old lantern went out");
+  const progress = await page.request.put(`/api/reader/${book.ebook}/progress`, {
+    data: {
+      locator: { paragraphId: reached.id, section: reached.section, progression: 0 },
+      baseRevision: 0,
+      eventId: `lookup-phrase-${randomUUID()}`,
+      deviceId: "lookup-e2e-device",
+      updatedAt: Date.now(),
+    },
+  });
+  expect(progress.ok()).toBe(true);
   expect((await page.request.put(`/api/ebooks/${book.ebook}/guide/state`, { data: { cutoffOrdinal: cutoff.ordinal } })).ok()).toBe(true);
   await gotoRead(page, book.ebook);
   const room = roomOf(page);

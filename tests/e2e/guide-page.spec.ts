@@ -110,7 +110,7 @@ test("non-admin Guide has no preparation actions", { tag: "@smoke" }, async ({ p
   await expect(page.getByRole("button", { name: /Pause|Cancel|Retry|Resume/ })).toHaveCount(0);
   guide.setPrepared(true);
   await page.reload();
-  await expect(page.getByRole("button", { name: /Alice/ })).toBeVisible();
+  await expect(page.locator(".guide-entries").getByRole("button", { name: /Alice/ }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Prepare again", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Prepare the guide", exact: true })).toHaveCount(0);
 });
