@@ -73,8 +73,11 @@ export function rangeHolds(range: Range, x: number, y: number, slack = 2) {
 /** The class of the neutral mark on the looked-up words (prepared-text.css): never the narration's accent. */
 export const LOOKUP_MARK = "sonder-lookup";
 
+/** The class of a Term highlight (#937, prepared-text.css): a dotted underline, a tap opens its Lookup card. */
+export const TERM_MARK = "sonder-term-mark";
+
 /** Marks the sentence's characters from `start` to `end`: each text node's share in an element of its own. */
-export function markRange(sentence: SentenceText, start: number, end: number): HTMLElement[] {
+export function markRange(sentence: SentenceText, start: number, end: number, className: string = LOOKUP_MARK): HTMLElement[] {
   const marks: HTMLElement[] = [];
   for (const { node, start: at } of sentence.nodes) {
     const from = Math.max(start, at) - at, to = Math.min(end, at + node.length) - at;
@@ -83,7 +86,7 @@ export function markRange(sentence: SentenceText, start: number, end: number): H
     if (from > 0) piece = piece.splitText(from);
     if (to - from < piece.length) piece.splitText(to - from);
     const mark = node.ownerDocument.createElement("span");
-    mark.className = LOOKUP_MARK;
+    mark.className = className;
     piece.replaceWith(mark);
     mark.append(piece);
     marks.push(mark);

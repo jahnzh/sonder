@@ -13,9 +13,10 @@ import { PreparedStaleError, positionInBook, type PreparedBook } from "./prepare
 import { SPREAD_GAP } from "./reader-spread";
 import { pagedWords, type PagedWord } from "./reader-page-turn";
 import { BLOCKS_IN_LINK } from "./reader-links";
-import { readTap, type Tap } from "./reader-taps";
+import { readRelease, type Tap } from "./reader-taps";
 import { readerBlockSelector } from "./reading-types";
-import { caretAt, markRange, offsetIn, rangeHolds, rangeOver, sentenceText, unmark, wordAround } from "./prepared-words";
+import { TERM_MARK, caretAt, markRange, offsetIn, rangeHolds, rangeOver, sentenceText, unmark, wordAround } from "./prepared-words";
+import { locateSurface, withoutOverlaps, type TermMarkSpan } from "./guide-marks";
 import type { RailSeam } from "./text-rail";
 
 /** At most this many parts are in the page at once: the one in view and its neighbours. */
@@ -29,7 +30,6 @@ const AHEAD = 2;
 const TOP_ROOM = 0;
 const HOLD_MS = 550;
 const MOVE_LIMIT = 12;
-const SWIPE = 50;
 /** Pages mode: a wheel over the text position rail turns at most one page in this long. */
 const WHEEL_TURN_MS = 350;
 
@@ -41,6 +41,8 @@ export type LookupWord = { sentence: string; word: string; charStart: number; ch
 export type TextSelection = { sentence: string; text: string; charStart: number; charEnd: number };
 /** The looked-up words the view marks (`setLookupHighlight`). */
 export type LookupTarget = { sentence: string; charStart: number; charEnd: number };
+/** A tapped Term highlight (#937): its Guide entry, its words and where they stand in the sentence's text (`textOf`). */
+export type TermTarget = { entryId: string; surface: string; sentence: string; charStart: number; charEnd: number };
 
 export type PreparedViewEvents = {
   /** The reader of the book moved the text (a scroll, a turn): the first sentence in view now. */
@@ -64,6 +66,11 @@ export type PreparedViewEvents = {
   onSelectionChange?(selection: TextSelection | null): void;
   /** A tap on a link to another place of the book. */
   onLink(target: PreparedTarget): void;
+  /**
+   * A tap on a Term highlight (#937, ADR 0019 amended 2026-12-01): told at once, before an edge's page turn and never
+   * as half of a double tap.
+   */
+  onTermTap?(target: TermTarget): void;
   /** The server keeps another prepared output of the book now: the reader opens it again. */
   onStale(): void;
   /**
@@ -117,6 +124,9 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   /** The looked-up words (`setLookupHighlight`) and their marks. */
   let lookupTarget: LookupTarget | null = null;
   let lookupMarks: HTMLElement[] = [];
+  /** The Term highlights by sentence (`setTermMarks`), and the elements that mark them in the loaded parts. */
+  let termMarks = new Map<string, TermMarkSpan[]>();
+  const termElements = new Map<string, HTMLElement[]>();
   let reported: string | null = null;
   /** The sentence the view holds on to when the text is laid out anew, and how far below the band's top it starts. */
   let anchor: { id: string; offset: number } | null = null;
@@ -526,6 +536,36 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     if (Math.abs(moved) > 0.5) setScroll(scroller.scrollTop + moved);
   };
 
+  /**
+   * Marks a sentence's Term highlights in its elements, in place of any marks it had: each at its words as the page
+   * holds them (`locateSurface`, near the stored offsets), none overlapping another. Text and layout stay as they were:
+   * a mark is an inline element with an underline only.
+   */
+  function markTerms(id: string, elements: readonly HTMLElement[]) {
+    const old = termElements.get(id);
+    if (old) unmark(old.filter((mark) => mark.isConnected));
+    termElements.delete(id);
+    const spans = termMarks.get(id);
+    if (!spans?.length || !elements.length) return;
+    const whole = sentenceText(elements).whole;
+    const placed = withoutOverlaps(spans.flatMap((span) => {
+      const at = locateSurface(whole, span.surface, span.charStart);
+      return at ? [{ ...span, charStart: at.start, charEnd: at.end }] : [];
+    }));
+    const made: HTMLElement[] = [];
+    for (const span of placed) {
+      // Every mark splits text nodes: the sentence's nodes are read again for the next.
+      for (const mark of markRange(sentenceText(elements), span.charStart, span.charEnd, TERM_MARK)) {
+        mark.setAttribute("data-entry-id", span.entryId);
+        mark.setAttribute("data-surface", whole.slice(span.charStart, span.charEnd));
+        mark.setAttribute("data-char-start", String(span.charStart));
+        mark.setAttribute("data-char-end", String(span.charEnd));
+        made.push(mark);
+      }
+    }
+    if (made.length) termElements.set(id, made);
+  }
+
   async function build(part: number): Promise<Loaded> {
     const html = await book.part(part);
     const began = performance.now();
@@ -542,6 +582,8 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       events.onRefused(part, built.refused);
     }
     if (highlighted) for (const span of built.sentences.get(highlighted) ?? []) span.classList.add("sonder-follow");
+    // The Term highlights of the part's sentences, marked in its new nodes.
+    for (const [id, elements] of built.sentences) if (termMarks.has(id)) markTerms(id, elements);
     // The looked-up words are marked again in a part loaded anew while their card is open.
     const looked = lookupTarget ? built.sentences.get(lookupTarget.sentence) : undefined;
     if (lookupTarget && looked) {
@@ -722,6 +764,18 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     if (!anchor || !text.contains(anchor) || anchor.querySelector(BLOCKS_IN_LINK)) return null;
     return anchor.hasAttribute("href") || anchor.hasAttribute("data-part") ? anchor : null;
   };
+  /** The Term highlight under `target` (#937), with what its tap tells; null for none. */
+  const termAt = (target: EventTarget | null): TermTarget | null => {
+    const mark = (target as Element | null)?.closest?.(`.${TERM_MARK}`);
+    if (!mark || !text.contains(mark)) return null;
+    const sentence = mark.closest("[data-s]")?.getAttribute("data-s");
+    const entryId = mark.getAttribute("data-entry-id");
+    if (!sentence || !entryId) return null;
+    return {
+      entryId, sentence, surface: mark.getAttribute("data-surface") ?? mark.textContent ?? "",
+      charStart: Number(mark.getAttribute("data-char-start")), charEnd: Number(mark.getAttribute("data-char-end")),
+    };
+  };
   /**
    * The sentence at a point of the band: the one drawn there, else the one before that place in its block. The text
    * position rail's grip reaches over the line ends beside it and draws nothing there (ADR 0019): a tap on it is the
@@ -837,6 +891,8 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   let movedFar = false;
   /** The tap in the middle of the band that waits for a second one (reader-taps.ts). */
   let lastTap: Tap | null = null;
+  /** The Term highlight the press began on: its tap is the highlight's. */
+  let pressedTerm: TermTarget | null = null;
   const release = () => {
     if (hold) clearTimeout(hold);
     hold = null;
@@ -850,6 +906,7 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       return;
     }
     start = { x: event.clientX, y: event.clientY, time: event.timeStamp };
+    pressedTerm = termAt(event.target);
     held = false;
     heldWord = null;
     dragged = false;
@@ -882,6 +939,7 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   };
   const cancel = () => {
     release();
+    pressedTerm = null;
     const word = held && !dragged && !movedFar ? heldWord : null;
     start = null;
     lastTap = null;
@@ -913,35 +971,31 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     }
     if (!from) return;
     const dx = event.clientX - from.x, dy = event.clientY - from.y;
-    const tap = !movedFar && Math.abs(dx) < MOVE_LIMIT && Math.abs(dy) < MOVE_LIMIT && event.timeStamp - from.time < HOLD_MS;
-    if (tap) {
-      // A tap: at once a page turn on an edge in pages mode, else perhaps the first of a double tap. Nothing waits.
-      // Check before selectedPhrase(): a mouse double-click selects the word on the second pointerdown before pointerup.
-      const bounds = host.getBoundingClientRect();
-      const fraction = (event.clientX - bounds.left) / Math.max(1, bounds.width);
-      const read = readTap(lastTap, { x: event.clientX, y: event.clientY, time: event.timeStamp, fraction }, pages ? "pages" : "scroll");
-      lastTap = read.pending;
-      if (read.action === "listen") {
-        const sentence = sentenceAt(event.clientX, event.clientY);
-        // A mouse's double click also selects the word: Listen from here is no selection.
-        doc.getSelection()?.removeAllRanges();
-        toldSelection = null;
-        if (sentence) events.onDoubleTap(sentence);
-      } else {
-        tellSelection();
-        if (read.action) events.onAction(read.action);
-      }
+    const term = events.onTermTap ? pressedTerm : null;
+    pressedTerm = null;
+    const isTap = !movedFar && Math.abs(dx) < MOVE_LIMIT && Math.abs(dy) < MOVE_LIMIT && event.timeStamp - from.time < HOLD_MS;
+    const bounds = host.getBoundingClientRect();
+    const fraction = (event.clientX - bounds.left) / Math.max(1, bounds.width);
+    // The order is readRelease's (reader-taps.ts): a Term highlight's tap, then a tap (an edge turn, Listen from here),
+    // and only then a selection, so a mouse's double click, which selects its word on the second press, still listens.
+    const { release: outcome, pending } = readRelease(
+      lastTap,
+      isTap ? { x: event.clientX, y: event.clientY, time: event.timeStamp, fraction } : null,
+      { onTerm: !!term, selected: () => !!selectedPhrase(), dx, dy },
+      pages ? "pages" : "scroll",
+    );
+    lastTap = pending;
+    if (outcome.kind === "term" || outcome.kind === "listen") {
+      // A Term highlight's card or Listen from here is no selection: a mouse's click may have selected the word.
+      doc.getSelection()?.removeAllRanges();
+      toldSelection = null;
+      if (outcome.kind === "term") return events.onTermTap!(term!);
+      const sentence = sentenceAt(event.clientX, event.clientY);
+      if (sentence) events.onDoubleTap(sentence);
       return;
     }
-    // A drag that selected text (a mouse over a phrase) is a selection, not a swipe.
-    const phrase = selectedPhrase();
-    if (phrase) {
-      lastTap = null;
-      return tellSelection();
-    }
     tellSelection();
-    lastTap = null;
-    if (Math.abs(dx) > SWIPE && Math.abs(dx) > Math.abs(dy)) events.onAction(dx > 0 ? "previous" : "next");
+    if (outcome.kind === "turn") events.onAction(outcome.action);
   };
   const click = (event: MouseEvent) => {
     const anchor = (event.target as Element | null)?.closest?.("a");
@@ -1253,6 +1307,21 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       const elements = elementsOf(target.sentence);
       if (!elements) return;
       lookupMarks = markRange(sentenceText(elements), target.charStart, target.charEnd);
+    },
+    /**
+     * The Term highlights (#937) by sentence: the loaded sentences are marked again at once, and a part loaded later is
+     * marked as it is made. An empty map takes every mark away.
+     */
+    setTermMarks(marksBySentence: Map<string, TermMarkSpan[]>) {
+      const before = termMarks;
+      termMarks = marksBySentence;
+      const ids = new Set([...termElements.keys(), ...marksBySentence.keys()]);
+      for (const id of ids) {
+        if (before.get(id) === marksBySentence.get(id) && termElements.has(id) === !!marksBySentence.get(id)?.length) continue;
+        const elements = elementsOf(id);
+        if (elements) markTerms(id, elements);
+        else termElements.delete(id);
+      }
     },
     /** Takes the band's selection away (a phrase that was looked up). */
     clearSelection() {

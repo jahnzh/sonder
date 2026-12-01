@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BAND_CONTROLS, bandTapToggles, DOUBLE_TAP_MS, DOUBLE_TAP_REACH, EDGE, readTap, type Tap } from "../src/reader-taps";
+import { BAND_CONTROLS, bandTapToggles, DOUBLE_TAP_MS, DOUBLE_TAP_REACH, EDGE, readRelease, readTap, type Tap } from "../src/reader-taps";
 
 // The reader's taps on the text band (#932, ADR 0019 amended 2026-12-01): in pages mode a tap on the outer 15% of the
 // band turns the page at once; a second tap close by and soon after the first, in the middle band (pages) or anywhere
@@ -128,4 +128,41 @@ test("a tap with no element under it toggles nothing, and BAND_CONTROLS is a lis
   assert.equal(bandTapToggles(null), false);
   assert.equal(bandTapToggles({} as EventTarget), false);
   for (const one of BAND_CONTROLS.split(",")) assert.ok(one.trim().length > 0);
+});
+
+// The order of a press that ended (#937 on top of #943, `readRelease`): a Term highlight's tap, then a tap, then a
+// selection, then a swipe.
+test("a tap on a Term highlight in a page's outer 15% opens its card instead of turning, and waits for no second tap", () => {
+  const asked: string[] = [];
+  const press = (onTerm: boolean) => ({ onTerm, selected: () => (asked.push("selected"), false), dx: 0, dy: 0 });
+  for (const fraction of [0.05, 0.95]) {
+    const tap = { x: 10, y: 100, time: 1000, fraction };
+    assert.deepEqual(readRelease(null, tap, press(true), "pages"), { release: { kind: "term" }, pending: null });
+    // The same tap off a highlight turns the page.
+    assert.deepEqual(readRelease(null, tap, press(false), "pages").release, { kind: "turn", action: fraction < 0.5 ? "previous" : "next" });
+  }
+  // In the middle, after a first tap: the highlight's card, not Listen from here, and nothing waits after it.
+  const first = { x: 200, y: 100, time: 1000, fraction: 0.5 };
+  assert.deepEqual(readRelease(first, { ...first, time: 1100 }, press(true), "pages"), { release: { kind: "term" }, pending: null });
+  assert.deepEqual(asked, [], "a tap never asks for the selection");
+});
+
+test("a mouse's double click still listens though its second press selected the word; a drag over a phrase is a selection", () => {
+  let asked = 0;
+  const selected = () => (asked++, true);
+  for (const mode of ["pages", "scroll"] as const) {
+    const first = { x: 200, y: 100, time: 1000, fraction: 0.5 };
+    const one = readRelease(null, first, { onTerm: false, selected, dx: 0, dy: 0 }, mode);
+    assert.deepEqual(one, { release: { kind: "none" }, pending: first });
+    // The second click of a double click, with the word it selected: Listen from here.
+    assert.deepEqual(readRelease(one.pending, { ...first, x: 202, time: 1200 }, { onTerm: false, selected, dx: 0, dy: 0 }, mode), { release: { kind: "listen" }, pending: null });
+  }
+  assert.equal(asked, 0, "the selection is not asked for a tap");
+  // A press that moved (no tap) and left a phrase selected is that selection, not a swipe.
+  assert.deepEqual(readRelease(null, null, { onTerm: false, selected, dx: 120, dy: 2 }, "pages"), { release: { kind: "selection" }, pending: null });
+  assert.equal(asked, 1);
+  // Without a selection it is a swipe; a Term highlight under a swipe is no tap of it.
+  const none = () => false;
+  assert.deepEqual(readRelease(null, null, { onTerm: true, selected: none, dx: -120, dy: 2 }, "pages").release, { kind: "turn", action: "next" });
+  assert.deepEqual(readRelease(null, null, { onTerm: false, selected: none, dx: 20, dy: 80 }, "scroll").release, { kind: "none" });
 });

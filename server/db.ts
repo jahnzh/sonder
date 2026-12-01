@@ -296,6 +296,9 @@ CREATE TABLE IF NOT EXISTS guide_mentions(id INTEGER PRIMARY KEY AUTOINCREMENT,e
 CREATE INDEX IF NOT EXISTS guide_mentions_build ON guide_mentions(build_id,entry_id,ordinal);
 CREATE TABLE IF NOT EXISTS guide_spend_log(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL CHECK(kind IN ('prepare','live_ai','jev')),ebook_edition_id TEXT REFERENCES ebook_editions(id) ON DELETE SET NULL,model_id TEXT,input_tokens INTEGER NOT NULL DEFAULT 0,output_tokens INTEGER NOT NULL DEFAULT 0,estimated_cost_usd REAL NOT NULL DEFAULT 0,created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS guide_spend_log_created ON guide_spend_log(created_at);
+CREATE TABLE IF NOT EXISTS guide_live_cache(id INTEGER PRIMARY KEY AUTOINCREMENT,ebook_edition_id TEXT NOT NULL REFERENCES ebook_editions(id) ON DELETE CASCADE,build_id TEXT REFERENCES guide_jobs(build_id) ON DELETE SET NULL,normalized_query TEXT NOT NULL,mode TEXT NOT NULL,cutoff_ordinal INTEGER NOT NULL,answer TEXT NOT NULL,model_id TEXT,mention_count INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS guide_live_cache_key ON guide_live_cache(ebook_edition_id,normalized_query,mode,cutoff_ordinal);
+CREATE TABLE IF NOT EXISTS guide_section_triage(build_id TEXT NOT NULL REFERENCES guide_jobs(build_id) ON DELETE CASCADE,section_index INTEGER NOT NULL,is_body INTEGER NOT NULL,PRIMARY KEY(build_id,section_index));
 `);
 // One-time copy of the single-account Hardcover key, state and queues to the admin (#15). The old rows stay for rollback.
 export function migrateHardcoverToUsers(): void {

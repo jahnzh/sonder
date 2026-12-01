@@ -16,6 +16,7 @@ import { KeepSaver, type KeepJob, type KeepTrigger, type LockManager, type Saver
 import { accountDatabase, api, authDB, deleteDownloads, downloadTrack, getDownloadedBlob, listDeviceSaveRecords, listOfflineEbookCopies, listOfflineEbookEditionIds, localDB, removeOfflineEbook, writeDeviceSaveRecord } from "./lib";
 import { deviceBook, type DeviceBook } from "./keep-device";
 import { keepText, keptTextSize, listKeptTexts, removeKeptText } from "./keep-text-store";
+import { removeKeptGuide, saveKeptGuide } from "./keep-guide";
 import { removeEbookFromDevice } from "./ebook-device-copy";
 import type { Download, DownloadPart, LibraryWork, Track } from "./types";
 import { EBOOK_DEVICE_EVENT } from "./reading";
@@ -171,7 +172,7 @@ export function startKeepSaver(account: number): KeepSaver {
     saveTrack: (track, signal, onProgress) => downloadTrack(track as Track, signal, onProgress),
     saveEbook: keepEbook,
     saveMap: keepMap,
-    saveText: keepText,
+    saveText: keepTextAndGuide,
     // A kept EPUB file its prepared text replaced (#805): the file goes, the text and the place stay.
     dropEpub: async (ebookId) => {
       await removeEbookFromDevice(ebookId);
@@ -327,6 +328,16 @@ export async function keepMap(ebookId: string, recordingId: string, signal: Abor
   signal.throwIfAborted();
   // warmMap answers null for any failure: a network failure here, tried again at the next run.
   if (!job) throw new TypeError("The reading sync could not be saved on this device.");
+}
+
+/**
+ * Keeps an EPUB's prepared text (#805) and then its Guide (#937): the active build's bundle, for Term highlights,
+ * the Guide page and Lookup cards without a connection. A book whose Guide is not prepared (or not reachable now)
+ * keeps its text all the same; the reader and the Guide page keep the bundle current whenever they open it online.
+ */
+async function keepTextAndGuide(ebookId: string, signal: AbortSignal): Promise<void> {
+  await keepText(ebookId, signal);
+  await saveKeptGuide(ebookId, signal).catch(() => {});
 }
 
 /** Fired by the library loader when a read of `GET /api/library` stored a new body. */
@@ -545,6 +556,7 @@ async function removePlan(plan: Pick<DeviceBook, "recordingIds" | "ebookIds" | "
     await removeEbookFromDevice(id);
     await removeOfflineEbook(id);
     await removeKeptText(id).catch(() => {});
+    await removeKeptGuide(id);
   }
   for (const key of plan.mapKeys) await localDB.preferences.delete(key).catch(() => {});
   window.dispatchEvent(new Event("sonder:downloads-changed"));

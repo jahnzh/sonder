@@ -38,6 +38,9 @@ export const appearanceSchema = z.object({
       // What the text position rail shows (#804): the whole book, or the chapter of the place in view. A client
       // from before it sends none, and the default is stored.
       positionScope: z.enum(["book", "chapter"]).default("book"),
+      // Term highlights (#937): which names of the Guide the text band marks. A client from before it sends none,
+      // and the default is stored.
+      termHighlights: z.enum(["off", "smart", "all"]).default("smart"),
       // The view choice, words per line and words per minute of the removed Lyrics and Word views
       // (ADR 0017). Accepted and kept because an older open client still sends them; the reader
       // ignores them and always shows the book's text.
@@ -54,6 +57,7 @@ export const appearanceSchema = z.object({
       width: 720,
       mode: "paginated",
       positionScope: "book",
+      termHighlights: "smart",
       display: "book",
       segmentWords: 30,
       wordWpm: 300,
@@ -75,6 +79,15 @@ export function keepPositionScope(input: Appearance, body: unknown, stored: Appe
   const sent = (body as { reader?: { positionScope?: unknown } } | null)?.reader?.positionScope;
   return sent === undefined && input.reader.positionScope !== stored.reader.positionScope
     ? { ...input, reader: { ...input.reader, positionScope: stored.reader.positionScope } }
+    : input;
+}
+/**
+ * Likewise a client from before Term highlights (#937) sends `reader` without `termHighlights`: the stored choice stays.
+ */
+export function keepTermHighlights(input: Appearance, body: unknown, stored: Appearance): Appearance {
+  const sent = (body as { reader?: { termHighlights?: unknown } } | null)?.reader?.termHighlights;
+  return sent === undefined && input.reader.termHighlights !== stored.reader.termHighlights
+    ? { ...input, reader: { ...input.reader, termHighlights: stored.reader.termHighlights } }
     : input;
 }
 /** What this client sends: an unset default speed goes out as null, so the server clears it too. */

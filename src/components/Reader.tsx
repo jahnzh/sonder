@@ -37,7 +37,8 @@ import { ReaderFootMessage, tappedControl, useReaderMessages, useReaderUpdate } 
 import { messagePlace, messageToShow, type ReaderError, type ReaderNotice } from "../reader-messages";
 import { dismissUpdate, reloadForUpdate } from "../app-update";
 import { usePlayer, type SeekTarget } from "../player";
-import { api, forgetPositionHistory, localDB } from "../lib";
+import { api, forgetPositionHistory, localDB, userStorageKey } from "../lib";
+import { offlineLookup } from "../lookup-offline";
 import {
   loadPreparedReader,
   loadReaderText,
@@ -61,6 +62,9 @@ import { createTextRail, type RailSeam, type TextRail } from "../text-rail";
 import { railSegments, readoutLine, readoutShare, type RailReadout } from "../text-rail-model";
 import { sentencePlaces, type SentencePlaces } from "../reader-places";
 import { GuideBrowsePanel } from "../pages/guide-page";
+import { GUIDE_STATE_EVENT, changeGuideState, guideBundle, guideLookup, readGuideState } from "../keep-guide";
+import { selectTermMarks, type TermMarkSpan } from "../guide-marks";
+import type { GuideBundle, GuideState as GuideStateFull } from "../guide-types";
 import {
   normalizeReaderText,
   type ReaderBook,
@@ -272,9 +276,19 @@ export function ReaderView({
   playerRef.current = p;
   const { appearance, saveReader } = useAppearance();
   const preferences = appearance.reader;
+  // Term highlights (#937): the edition's Guide (from the server, or kept on this device) and the reader's Guide
+  // state, and from them the marks the text band shows, by the reader's choice in Appearance.
+  const [guide, setGuide] = useState<{ id: string; bundle: GuideBundle | null; state: GuideStateFull | null } | null>(null);
+  const termPolicy = preferences.termHighlights ?? "smart";
+  const termMarks = useMemo(
+    () => (guide && guide.id === id ? selectTermMarks(guide.bundle, guide.state, termPolicy) : new Map<string, TermMarkSpan[]>()),
+    [guide, id, termPolicy],
+  );
+  const termMarksRef = useRef(termMarks);
+  termMarksRef.current = termMarks;
   // The removed views' fields (ADR 0017) do not change how the text is styled; an older client that
   // still saves them must not restyle it, which would lay the whole book out anew for nothing.
-  const themeKey = JSON.stringify({ ...appearance, reader: { ...appearance.reader, display: undefined, segmentWords: undefined, wordWpm: undefined } });
+  const themeKey = JSON.stringify({ ...appearance, reader: { ...appearance.reader, display: undefined, segmentWords: undefined, wordWpm: undefined, termHighlights: undefined } });
   // Two pages side by side on a desktop (#762): in Page mode, when the text area between the page arrows has room for
   // two pages of the text's measure, the host spans both (its width here) and the view lays out a spread; null for one
   // page. Opening or hiding the contents, resizing the window and a change of the text's settings decide it again.
@@ -443,6 +457,8 @@ export function ReaderView({
       onLongPress: (word) => openLookup.current({ surface: word.word, sentence: word.sentence, charStart: word.charStart, charEnd: word.charEnd }),
       onSelectionChange: (selection) => selectionChanged.current(selection),
       onLink: (target) => preparedLink.current(target),
+      // A tap on a Term highlight opens its Lookup card at once (#937).
+      onTermTap: (target) => openLookup.current({ surface: target.surface, sentence: target.sentence, charStart: target.charStart, charEnd: target.charEnd }),
       // The server prepared the book again: its manifest and parts are read anew, once or twice; a book that
       // keeps answering "stale" is an error to the reader, not a loop.
       onStale: () => {
@@ -457,6 +473,8 @@ export function ReaderView({
       onBandResized: () => bandResized.current(),
     }, { mode: preferences.mode === "scroll" ? "scroll" : "pages", spread: !!spreadWidth });
     engine.current = view;
+    // The Term highlights are marked in every part as it is made (#937).
+    view.setTermMarks(termMarksRef.current);
     // A place chosen on the rail (a drag, a click, a key) is the reader's own choice, as a page turn by hand is
     // (`turn`): it replaces a follow jump in flight, pages away from the narration and is saved, also in the moment
     // after a jump of ours, when a move the view reports by itself would count as that jump's.
@@ -828,27 +846,43 @@ export function ReaderView({
     const at = narrated ? places.ordinalOf(narrated.paragraphId) : -1;
     return at >= 0 ? at : null;
   };
+  // The reader's place as an ordinal, for the Guide on this device without a connection (keep-guide.ts).
+  const devicePlace = () => {
+    const at = places.ordinalOf(latest.current?.paragraphId ?? null);
+    return at >= 0 ? at : null;
+  };
+  // The server's answer, else the Guide kept on this device (#937), with earlier mentions from the open book.
   const askLookup = (request: LookupRequest, state?: Pick<GuideState, "mode" | "cutoffOrdinal">) =>
-    api<LookupAnswer>(`/ebooks/${encodeURIComponent(id)}/guide/lookup`, {
-      method: "POST",
-      body: JSON.stringify({
-        surface: request.surface,
-        sentenceId: request.sentence,
-        ordinal: places.ordinalOf(request.sentence) >= 0 ? places.ordinalOf(request.sentence) : null,
-        charStart: request.charStart,
-        charEnd: request.charEnd,
-        positionOrdinal: positionOrdinal(),
-        ...(state ? { mode: state.mode, cutoffOrdinal: state.cutoffOrdinal } : {}),
-      }),
-    });
+    guideLookup(id, {
+      surface: request.surface,
+      entryId: request.entryId,
+      sentenceId: request.sentence,
+      ordinal: places.ordinalOf(request.sentence) >= 0 ? places.ordinalOf(request.sentence) : null,
+      charStart: request.charStart,
+      charEnd: request.charEnd,
+      positionOrdinal: positionOrdinal(),
+      ...(state ? { mode: state.mode, cutoffOrdinal: state.cutoffOrdinal } : {}),
+    }, book, devicePlace());
   // Asks for the card's answer; a newer lookup or a closed card drops it.
   const answerLookup = (request: LookupRequest, state?: Pick<GuideState, "mode" | "cutoffOrdinal">) => {
     const run = ++lookupRun.current;
     setLookup((current) => (current ? { ...current, failed: false } : current));
-    void askLookup(request, state).then(
-      (answer) => { if (lookupRun.current === run) setLookup((current) => (current ? { ...current, answer, failed: false, changing: false } : current)); },
-      () => { if (lookupRun.current === run) setLookup((current) => (current ? { ...current, failed: !current.answer, changing: false } : current)); },
-    );
+    const cacheKey = userStorageKey(`guide-state:${id}:${book?.fingerprint ?? ""}`);
+    const localAnswer = async () => {
+      if (!book) return null;
+      const [savedRow, textRow] = await Promise.all([localDB.preferences.get(cacheKey), localDB.preferences.get(`reader-book:${id}`)]);
+      const saved = savedRow?.value as GuideState | undefined;
+      const local = textRow?.value as ReaderBook | undefined;
+      if (!saved || !local || local.fingerprint !== book.fingerprint) return null;
+      return offlineLookup(local.sections, request, saved, positionOrdinal(), state);
+    };
+    // guideLookup serves the kept Guide bundle locally when offline (#937); localAnswer is a last-resort fallback (#938).
+    const pending = askLookup(request, state);
+    void pending.catch(() => localAnswer()).then((answer) => {
+      if (lookupRun.current !== run) return;
+      if (answer && navigator.onLine) void localDB.preferences.put({ key: cacheKey, value: answer.state }).catch(() => {});
+      setLookup((current) => current ? { ...current, answer: answer ?? current.answer, failed: !answer && !current.answer, changing: false } : current);
+    }, () => { if (lookupRun.current === run) setLookup((current) => current ? { ...current, failed: !current.answer, changing: false } : current); });
   };
   openLookup.current = (request) => {
     const view = engine.current;
@@ -866,6 +900,13 @@ export function ReaderView({
     lookupRun.current++;
     engine.current?.setLookupHighlight(null);
     setLookup(null);
+  };
+  const chooseSuggestion = (suggestion: { entryId: string; canonicalName: string }) => {
+    const current = lookupRef.current;
+    if (!current?.answer) return;
+    const request = { ...current.request, surface: suggestion.canonicalName, entryId: suggestion.entryId };
+    setLookup({ ...current, request, answer: null, failed: false });
+    answerLookup(request, current.answer.state);
   };
   // The Guide's browser in the desktop's side slot, in a Lookup card's place.
   const showGuidePanel = () => {
@@ -885,12 +926,13 @@ export function ReaderView({
     const { state } = current.answer;
     const run = ++lookupRun.current;
     setLookup({ ...current, changing: true });
-    void api<GuideState>(`/ebooks/${encodeURIComponent(id)}/guide/state`, {
-      method: "PUT",
-      body: JSON.stringify({ mode: change.mode ?? state.mode, cutoffOrdinal: Math.max(0, state.cutoffOrdinal ?? 0), action: change.action, positionOrdinal: positionOrdinal() }),
-    }).then(
+    void changeGuideState(id, {
+      mode: change.mode ?? state.mode, cutoffOrdinal: Math.max(0, state.cutoffOrdinal ?? 0), action: change.action, positionOrdinal: positionOrdinal(),
+    }, devicePlace()).then(
       (saved) => {
         if (lookupRun.current !== run) return;
+        // Once the server saves a lower cutoff, an older answer must not reappear if the next lookup fails.
+        setLookup((open) => open ? { ...open, answer: null } : open);
         answerLookup(current.request, saved);
       },
       () => {
@@ -926,6 +968,36 @@ export function ReaderView({
   };
   // Another book, or the reader closed: no card stays open.
   useEffect(() => () => { lookupRun.current++; setLookup(null); setSelected(null); }, [id]);
+  // ---- Term highlights (#937) -------------------------------------------------------------------------------------
+  // The edition's Guide and the reader's state, read when the book opens (and again when the connection returns); a
+  // book without a prepared Guide reads no state. A change of the cutoff here, in the card or in the Guide's browser,
+  // marks the text again (`GUIDE_STATE_EVENT`).
+  const marking = termPolicy !== "off";
+  useEffect(() => {
+    if (!book || !marking) return;
+    let live = true;
+    const read = () =>
+      void (async () => {
+        const bundle = await guideBundle(id);
+        const state = bundle ? await readGuideState(id, positionOrdinal(), devicePlace()) : null;
+        if (live) setGuide({ id, bundle, state });
+      })().catch(() => {});
+    read();
+    const changed = (event: Event) => {
+      const detail = (event as CustomEvent<{ id: string; state: GuideStateFull }>).detail;
+      if (detail?.id === id) setGuide((current) => (current && current.id === id ? { ...current, state: detail.state } : current));
+    };
+    window.addEventListener(GUIDE_STATE_EVENT, changed);
+    window.addEventListener("online", read);
+    return () => {
+      live = false;
+      window.removeEventListener(GUIDE_STATE_EVENT, changed);
+      window.removeEventListener("online", read);
+    };
+  }, [id, !!book, marking]);
+  useEffect(() => {
+    engine.current?.setTermMarks(termMarks);
+  }, [termMarks, rendered]);
   pageAction.current = (action) => {
     if (action === "previous") turn(-1);
     else if (action === "next") turn(1);
@@ -1302,6 +1374,9 @@ export function ReaderView({
         {sideShown === "lookup" && lookup && (
           <ReaderLookupCard
             layout={"side"}
+            editionId={id}
+            ordinal={places.ordinalOf(lookup.request.sentence) >= 0 ? places.ordinalOf(lookup.request.sentence) : null}
+            positionOrdinal={positionOrdinal}
             request={lookup.request}
             answer={lookup.answer}
             failed={lookup.failed}
@@ -1311,6 +1386,7 @@ export function ReaderView({
             onPassage={showPassage}
             onCutoff={changeCutoff}
             onAllEntries={allEntries}
+            onSuggest={chooseSuggestion}
           />
         )}
         {sideShown === "guide" && book && <aside className="reader-desktop-guide" aria-label="Guide"><GuideBrowsePanel editionId={id} currentSectionIndex={locator?.section} onClose={() => setSidePanel(null)} onSearchBook={() => openPage("search")} onSentence={(paragraphId) => showPlace.current({ kind: "sentence", paragraphId, from: "guide" })} /></aside>}
@@ -1321,6 +1397,9 @@ export function ReaderView({
         {!desktop && lookup && (
           <ReaderLookupCard
             layout={"dock"}
+            editionId={id}
+            ordinal={places.ordinalOf(lookup.request.sentence) >= 0 ? places.ordinalOf(lookup.request.sentence) : null}
+            positionOrdinal={positionOrdinal}
             request={lookup.request}
             answer={lookup.answer}
             failed={lookup.failed}
@@ -1330,6 +1409,7 @@ export function ReaderView({
             onPassage={showPassage}
             onCutoff={changeCutoff}
             onAllEntries={allEntries}
+            onSuggest={chooseSuggestion}
           />
         )}
         {appearanceOpen && (

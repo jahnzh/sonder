@@ -100,6 +100,8 @@ export const TIPS = {
     "Pages turns page by page: swipe, or tap near the left or right edge. Scroll is one column that moves. Double-tap a sentence to listen from there. Tap above or below the text to show or hide the controls. Switching keeps your place and the highlighted sentence.",
   follow:
     "On: the reader keeps the sentence being read aloud in view and highlights it. Off: the page stays where you put it and nothing is highlighted.",
+  termHighlights:
+    "A dotted line under a name or term that has an entry in the guide; a tap opens it. Smart marks what is new or has not come up for a while. All marks the first mention in every section. Off: nothing is marked, and a long press on a word still looks it up.",
   speed:
     "Remembered for this recording on this device. Other recordings use the default from Settings.",
   earlier:

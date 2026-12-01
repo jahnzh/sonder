@@ -70,6 +70,7 @@ export const T = {
   // Reader
   readingMode: 'Pages turns page by page: swipe, or tap near the left or right edge. Scroll is one column that moves. Double-tap a sentence to listen from there. Tap above or below the text to show or hide the controls. Switching keeps your place and the highlighted sentence.',
   follow: 'On: the reader keeps the sentence being read aloud in view and highlights it. Off: the page stays where you put it and nothing is highlighted.',
+  termHighlights: 'A dotted line under a name or term that has an entry in the guide; a tap opens it. Smart marks what is new or has not come up for a while. All marks the first mention in every section. Off: nothing is marked, and a long press on a word still looks it up.',
 
   // Now playing
   speed: 'Remembered for this recording on this device. Other recordings use the default from Settings.',
@@ -103,7 +104,7 @@ export const tipGroups = [
   ['Activity, Server', [['Reading sync queue', T.syncQueue], ['Prepare for all books', T.prepareAll], ['Workers', T.workers], ['Download queue', T.downloadQueue], ['Torrent client', T.torrent], ['Copies to server', T.copies], ['Series search', T.seriesSearch], ['Ebook checks', T.ebookChecks], ['Database backups', T.backups], ['Guide preparation', T.guideQueue], ['Imports', T.imports]]],
   ['Worker', [['Code version', T.codeVersion], ['Use this worker', T.useWorker], ['Restart', T.restart]]],
   ['Now playing', [['Speed', T.speed], ['Earlier positions', T.earlier]]],
-  ['Reader', [['Reading mode', T.readingMode], ['Follow the narration', T.follow]]],
+  ['Reader', [['Reading mode', T.readingMode], ['Follow the narration', T.follow], ['Term highlights', T.termHighlights]]],
   ['Reader, Lookup card', [['Mode', T.guideMode], ['Up to', T.guideCutoff]]],
   ['Settings, Playback', [['Default speed', T.defaultSpeed], ['Progress bar shows', T.progressBar]]],
   ['Settings, Connections', [['TorBox', T.torbox], ['Prowlarr', T.prowlarr]]],

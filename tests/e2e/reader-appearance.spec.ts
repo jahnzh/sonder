@@ -192,7 +192,7 @@ for (const where of ["now playing"] as const)
     });
   });
 
-test("the panel as on ReaderAppearance.dc.html at 390 by 844: the rows, their names and the two tooltips", async ({ page }) => {
+test("the panel as on ReaderAppearance.dc.html at 390 by 844: the rows, their names and the three tooltips", async ({ page }) => {
   const { book, ebook, map } = await fixture(page, "Board");
   const first = map.intervals.filter((i: any) => i.section === 0).sort((a: any, b: any) => a.start - b.start)[0];
   for (const mode of ["paginated", "scroll"] as const)
@@ -205,8 +205,8 @@ test("the panel as on ReaderAppearance.dc.html at 390 by 844: the rows, their na
       expect((await close.boundingBox())!.height).toBeCloseTo(44, 0);
       const rows = panel.getByRole("listitem");
       // No Theme row: it went with the reader on its own (#613 part 2). The text position rail has the Reading
-      // position row (#804).
-      const names = ["Reading mode", "Follow the narration", "Reading position", "Font", "Size", "Line height", "Margins", "Line width"];
+      // position row (#804), and Term highlights follows Follow the narration (#937).
+      const names = ["Reading mode", "Follow the narration", "Term highlights", "Reading position", "Font", "Size", "Line height", "Margins", "Line width"];
       await expect(rows).toHaveCount(names.length);
       const labels = await rows.locator(".part-row-label").allTextContents();
       expect(labels).toEqual(names);
@@ -215,7 +215,7 @@ test("the panel as on ReaderAppearance.dc.html at 390 by 844: the rows, their na
       const docked = await expectDockedUncovered(room);
       expect(docked.panel.height).toBeLessThanOrEqual(844 / 2 + 0.5);
       const list = panel.getByRole("list", { name: "Reader appearance" });
-      // Seven rows since the Theme row went (#613 part 2): they may fit, and the list still scrolls when they do not.
+      // Nine rows (the Theme row went, #613 part 2; Term highlights came, #937): they may fit, and the list still scrolls when they do not.
       const scrolls = await list.evaluate((element) => getComputedStyle(element).overflowY === "auto");
       expect(scrolls).toBe(true);
       // The controls: Reading mode (Pages, Scroll), the Follow switch, the fonts and the steppers.
@@ -226,6 +226,11 @@ test("the panel as on ReaderAppearance.dc.html at 390 by 844: the rows, their na
       expect(mark.width).toBeCloseTo(168, 0);
       expect(mark.height).toBeCloseTo(44, 0);
       await expect(panel.getByRole("switch", { name: "Follow the narration", exact: true })).toHaveAttribute("aria-checked", "true");
+      // Term highlights (#937): Off, Smart and All, Smart by default, 184 wide as on ReaderMarksAppearance.dc.html.
+      const marks = panel.getByRole("radiogroup", { name: "Term highlights", exact: true });
+      await expect(marks.getByRole("radio")).toHaveText(["Off", "Smart", "All"]);
+      await expect(marks.getByRole("radio", { name: "Smart", exact: true })).toHaveAttribute("aria-checked", "true");
+      expect((await marks.boundingBox())!.width).toBeCloseTo(184, 0);
       // What the text position rail shows: the whole book, as saved.
       const position = panel.getByRole("radiogroup", { name: "Reading position shows", exact: true });
       await expect(position.getByRole("radio")).toHaveText(["Book", "Chapter"]);
@@ -238,8 +243,8 @@ test("the panel as on ReaderAppearance.dc.html at 390 by 844: the rows, their na
       expect((await font.boundingBox())!.width).toBeCloseTo(216, 0);
       for (const [name, value] of [["Size", "19"], ["Line height", "1.7"], ["Margins", "20"], ["Line width", "720"]] as const)
         await expect(panel.getByRole("spinbutton", { name, exact: true })).toHaveText(value);
-      // The two tooltips, word for word from the design's list.
-      for (const [name, text] of [["Reading mode", tip("readingMode")], ["Follow the narration", tip("follow")]] as const) {
+      // The three tooltips, word for word from the design's list.
+      for (const [name, text] of [["Reading mode", tip("readingMode")], ["Follow the narration", tip("follow")], ["Term highlights", tip("termHighlights")]] as const) {
         await panel.getByRole("button", { name: `About ${name}`, exact: true }).click();
         await expect(page.getByRole("tooltip")).toHaveText(text);
         await page.keyboard.press("Escape");

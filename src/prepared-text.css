@@ -159,6 +159,18 @@
   box-decoration-break: clone;
 }
 
+/* A Term highlight (#937, ReaderMarks.dc.html): a dotted line under a name of the Guide in the text's own colour, so
+   it reads the same in the narrated sentence's accent and in the looked-up word's wash. Nothing but the line: the
+   text is laid out as without it. A tap opens its Lookup card (prepared-view.ts). */
+.prepared-text .sonder-term-mark {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+
 /* The narrated sentence: its own elements' background, nothing drawn over the text (ADR 0019). */
 .prepared-text .sonder-follow {
   background: color-mix(in srgb, var(--accent) 20%, transparent);

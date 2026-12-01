@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, real, primaryKey, index } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, real, primaryKey, index, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { ACQUISITION_STATUSES, type AcquisitionStatus } from "./acquisition-vocabulary.ts";
 export const works = sqliteTable("works", {
   id: text("id").primaryKey(),
@@ -547,3 +547,20 @@ export const guideSpendLog = sqliteTable("guide_spend_log", {
   estimatedCostUsd: real("estimated_cost_usd").notNull().default(0),
   createdAt: integer("created_at").notNull(),
 }, (t) => [index("guide_spend_log_created").on(t.createdAt)]);
+export const guideLiveCache = sqliteTable("guide_live_cache", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ebookEditionId: text("ebook_edition_id").notNull().references(() => ebookEditions.id, { onDelete: "cascade" }),
+  buildId: text("build_id").references(() => guideJobs.buildId, { onDelete: "set null" }),
+  normalizedQuery: text("normalized_query").notNull(),
+  mode: text("mode").notNull(),
+  cutoffOrdinal: integer("cutoff_ordinal").notNull(),
+  answer: text("answer").notNull(),
+  modelId: text("model_id"),
+  mentionCount: integer("mention_count").notNull().default(0),
+  createdAt: integer("created_at").notNull(),
+}, (t) => [uniqueIndex("guide_live_cache_key").on(t.ebookEditionId, t.normalizedQuery, t.mode, t.cutoffOrdinal)]);
+export const guideSectionTriage = sqliteTable("guide_section_triage", {
+  buildId: text("build_id").notNull().references(() => guideJobs.buildId, { onDelete: "cascade" }),
+  sectionIndex: integer("section_index").notNull(),
+  isBody: integer("is_body", { mode: "boolean" }).notNull(),
+}, (t) => [primaryKey({ columns: [t.buildId, t.sectionIndex] })]);

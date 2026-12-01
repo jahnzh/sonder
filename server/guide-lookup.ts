@@ -9,7 +9,7 @@
  * introduced at or before it and have a milestone snapshot that ends at or before it; its aliases, passages and
  * milestones are those up to it; a Guide still being prepared is read only as far as its committed chunks. The fallback
  * reads the book's own sentences, also only up to the cutoff and before the place of the lookup. Complete mode reads
- * the whole Guide. Nothing here calls a model: the answer is instant and works from what is stored.
+ * the whole Guide. Optional Jev suggestions always require a reader's confirmation.
  */
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -18,11 +18,16 @@ import { currentUserId } from "./users.ts";
 import { norm } from "./guide-extract.ts";
 import type { GuideState } from "../src/guide-types.ts";
 import { getUserGuideState, guideBook, sectionAt, stateFor, type GuideBook } from "./guide-state.ts";
+import { getSetting } from "./services.ts";
+import { cachedLiveAnswer } from "./guide-live-cache.ts";
+import { choiceProbability, optionalJev, withinJevBudget } from "./guide-jev.ts";
+import type { GuideProvider } from "./guide-provider.ts";
 
 export const lookupBody = z.object({
   surface: z.string().trim().min(1).max(200),
   sentenceId: z.string().max(40).nullable().optional(),
   ordinal: z.number().int().min(0).nullable().optional(),
+  entryId: z.string().max(200).nullable().optional(),
   charStart: z.number().int().min(0).nullable().optional(),
   charEnd: z.number().int().min(0).nullable().optional(),
   mode: z.enum(["spoiler_free", "complete"]).optional(),
@@ -51,9 +56,12 @@ export type LookupEntry = {
 export type LookupAnswer =
   | { kind: "entry"; query: string; state: GuideState; entry: LookupEntry }
   | { kind: "fallback"; query: string; state: GuideState; guidePrepared: boolean; earlierMentions: LookupPassage[] };
+export type GuideSuggestion = { entryId: string; canonicalName: string; kind: string };
 
 /** How many earlier mentions the fallback lists. */
 export const EARLIER_MENTIONS = 5;
+/** The entry and earlier mentions should not wait on a slow Jev connection. */
+const LOOKUP_JEV_TIMEOUT_MS = 1_500;
 const QUOTE_CHARACTERS = 300;
 
 type BuildRow = { build_id: string; status: string; completed_end_ordinal: number };
@@ -106,9 +114,9 @@ function findEntry(buildId: string, input: LookupInput, place: number | null, kn
     const mentions = sqlite
       .prepare(
         `SELECT e.*,m.char_start AS charStart,m.char_end AS charEnd,m.surface AS mentionSurface FROM guide_mentions m JOIN guide_entries e ON e.id=m.entry_id
-         WHERE m.build_id=? AND m.sentence_id=? AND e.first_ordinal<=? ORDER BY m.char_start`,
+         WHERE m.build_id=? AND m.sentence_id=? AND e.first_ordinal<=? AND m.ordinal<=? ORDER BY m.char_start`,
       )
-      .all(buildId, input.sentenceId, limit) as (EntryRow & { charStart: number; charEnd: number; mentionSurface: string })[];
+      .all(buildId, input.sentenceId, limit, limit) as (EntryRow & { charStart: number; charEnd: number; mentionSurface: string })[];
     const { charStart, charEnd } = input;
     const overlapping = typeof charStart === "number" && typeof charEnd === "number" && charEnd > charStart
       ? mentions.filter((mention) => mention.charStart < charEnd && mention.charEnd > charStart && lookupKey(mention.mentionSurface).includes(key.split(" ")[0]!))
@@ -177,7 +185,15 @@ export function resolveLookup(book: GuideBook, editionId: string, saved: GuideSt
   // A Guide still being prepared knows only its committed chunks.
   const known = spoilerFree ? Math.min(cutoff, build && build.status !== "ready" ? build.completed_end_ordinal : cutoff) : Number.POSITIVE_INFINITY;
   const snapshotLimit = Number.isFinite(known) ? known : Number.MAX_SAFE_INTEGER;
-  const entry = prepared && known >= 0 ? findEntry(build!.build_id, input, place, known) : null;
+  const selected = input.entryId && prepared && known >= 0
+    ? sqlite.prepare("SELECT * FROM guide_entries WHERE id=? AND build_id=? AND first_ordinal<=?").get(input.entryId, build!.build_id, snapshotLimit) as EntryRow | undefined
+    : undefined;
+  // An explicit chip choice must still name this entry at the cutoff, so a caller cannot poison a shared AI cache
+  // by pairing unrelated words with a visible but unrelated entry.
+  const chosen = selected && (lookupKey(selected.canonical_name) === lookupKey(input.surface) ||
+    (sqlite.prepare("SELECT surface FROM guide_aliases WHERE build_id=? AND entry_id=? AND first_ordinal<=?").all(build!.build_id, selected.id, snapshotLimit) as { surface: string }[]).some((item) => lookupKey(item.surface) === lookupKey(input.surface)) ||
+    (sqlite.prepare("SELECT surface FROM guide_mentions WHERE build_id=? AND entry_id=? AND ordinal<=?").all(build!.build_id, selected.id, snapshotLimit) as { surface: string }[]).some((item) => lookupKey(item.surface) === lookupKey(input.surface))) ? selected : undefined;
+  const entry = input.entryId ? chosen ?? null : prepared && known >= 0 ? findEntry(build!.build_id, input, place, known) : null;
   const snapshots = entry
     ? (sqlite
         .prepare("SELECT * FROM guide_snapshots WHERE build_id=? AND entry_id=? AND end_ordinal<=? ORDER BY end_ordinal DESC,id DESC")
@@ -237,13 +253,66 @@ export function resolveLookup(book: GuideBook, editionId: string, saved: GuideSt
 }
 
 /** The edition a lookup names: an EPUB on the server. */
-function epubEdition(editionId: string) {
+export function epubEdition(editionId: string) {
   const row = sqlite.prepare("SELECT format FROM ebook_editions WHERE id=?").get(editionId) as { format: string } | undefined;
   if (!row) throw Object.assign(new Error("This ebook could not be found."), { statusCode: 404 });
   if (row.format !== "epub") throw Object.assign(new Error("A Guide needs an EPUB."), { statusCode: 400 });
 }
 
-export function registerGuideLookup(app: FastifyInstance) {
+/** Edit distance at most one; sufficient for conservative spelling/plural fallback without fuzzy guesses. */
+function near(a: string, b: string) {
+  if (a.length < 4 || b.length < 4 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++edits > 1) return false;
+    if (a.length >= b.length) i++;
+    if (b.length >= a.length) j++;
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1;
+}
+
+async function suggest(provider: GuideProvider, book: GuideBook, editionId: string, input: LookupInput, answer: Extract<LookupAnswer, { kind: "fallback" }>): Promise<GuideSuggestion | null> {
+  const build = activeBuild(editionId);
+  if (!build || build.completed_end_ordinal < 0) return null;
+  const limit = answer.state.mode === "complete" ? book.sentences.length - 1 : Math.min(answer.state.cutoffOrdinal, build.completed_end_ordinal);
+  const rows = sqlite.prepare(`SELECT e.*,
+    (SELECT s.core_identity FROM guide_snapshots s WHERE s.entry_id=e.id AND s.build_id=e.build_id AND s.end_ordinal<=? ORDER BY s.end_ordinal DESC,s.id DESC LIMIT 1) AS identity
+    FROM guide_entries e WHERE e.build_id=? AND e.first_ordinal<=?
+    AND EXISTS (SELECT 1 FROM guide_snapshots s WHERE s.entry_id=e.id AND s.build_id=e.build_id AND s.end_ordinal<=?)`).all(limit, build.build_id, limit, limit) as (EntryRow & { identity: string })[];
+  const query = lookupKey(input.surface);
+  const rank = (name: string) => {
+    const key = lookupKey(name);
+    if (near(query, key)) return 4;
+    if (query.length >= 3 && key.length >= 3 && (key.startsWith(query) || query.startsWith(key))) return 3;
+    const tokens = query.split(" ").filter((word) => word.length >= 3);
+    if (tokens.some((word) => key.split(" ").includes(word))) return 2;
+    if (query.length >= 2 && key.split(" ").map((word) => word[0]).join("") === query) return 1;
+    return 0;
+  };
+  const candidates = rows.map((row) => ({ row, rank: rank(row.canonical_name) })).filter((item) => item.rank > 0).sort((a, b) => b.rank - a.rank || a.row.canonical_name.localeCompare(b.row.canonical_name)).slice(0, 6);
+  if (!candidates.length) return null;
+  const criteria = Object.fromEntries(candidates.map(({ row }, i) => [`entry${i}`, `${row.canonical_name} (${row.kind}): ${row.identity}`]));
+  const place = input.sentenceId ? book.sentenceOrdinals.get(input.sentenceId) : input.ordinal;
+  const end = Math.min(limit, typeof place === "number" && place >= 0 ? place : limit);
+  const context = book.sentences.slice(Math.max(0, end - 5), end + 1).map((sentence) => sentence.text);
+  const answers = await withinJevBudget(optionalJev(provider, editionId, { selectedSpan: input.surface, surroundingSentences: context }, {
+    match: { type: "choice", instructions: "Which listed entry does the selected span refer to? Use only the supplied context; choose none if unclear or different.", criteria: { ...criteria, none: "None or unclear" } },
+  }), LOOKUP_JEV_TIMEOUT_MS);
+  const match = answers?.match as { choice?: string; confidence?: number; prob?: number; probabilities?: Record<string, number> } | undefined;
+  let row: EntryRow | undefined;
+  if (answers) {
+    if (match && typeof match.confidence === "number" && match.confidence >= 0.8 && match.confidence <= 1 && choiceProbability(match) >= 0.85 && /^entry[0-5]$/.test(match.choice ?? ""))
+      row = candidates[Number(match.choice!.slice(5))]?.row;
+  } else {
+    // Without Jev, only one very close literal spelling is safe enough to offer as a question.
+    const close = candidates.filter((item) => near(query, lookupKey(item.row.canonical_name)));
+    if (close.length === 1) row = close[0]!.row;
+  }
+  return row ? { entryId: row.id, canonicalName: row.canonical_name, kind: row.kind } : null;
+}
+
+export function registerGuideLookup(app: FastifyInstance, provider: GuideProvider) {
   app.post("/api/ebooks/:editionId/guide/lookup", async (req) => {
     const userId = currentUserId(req);
     const { editionId } = req.params as { editionId: string };
@@ -252,6 +321,12 @@ export function registerGuideLookup(app: FastifyInstance) {
     const book = await guideBook(editionId);
     const sentenceOrdinal = input.sentenceId ? (book.sentenceOrdinals.get(input.sentenceId) ?? -1) : -1;
     const visible = sentenceOrdinal >= 0 ? sentenceOrdinal : typeof input.ordinal === "number" && input.ordinal < book.sentences.length ? input.ordinal : null;
-    return resolveLookup(book, editionId, await getUserGuideState(userId, editionId, input.positionOrdinal, visible), input);
+    const answer = resolveLookup(book, editionId, await getUserGuideState(userId, editionId, input.positionOrdinal, visible), input);
+    const cutoff = answer.state.mode === "complete" ? book.sentences.length - 1 : answer.state.cutoffOrdinal;
+    const [cachedAi, suggestion] = await Promise.all([
+      cachedLiveAnswer({ book, editionId, surface: input.surface, entryId: answer.kind === "entry" ? answer.entry.id : null, mode: answer.state.mode, cutoff, provider, jevTimeoutMs: LOOKUP_JEV_TIMEOUT_MS }),
+      answer.kind === "fallback" ? suggest(provider, book, editionId, input, answer) : null,
+    ]);
+    return { ...answer, liveAiEnabled: getSetting("guideLiveAiEnabled") === "true", cachedAi, ...(suggestion ? { suggestion } : {}) };
   });
 }

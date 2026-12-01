@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, isAdmin } from "../lib";
+import { changeGuideState, guideEntry, guideListing } from "../keep-guide";
 import { InfoMark } from "../parts/Tooltip";
 import { Segmented } from "../parts/Segmented";
 import type { GuideDetail, GuideListing, GuideMode, GuidePassage } from "../guide-types";
@@ -35,13 +36,9 @@ export function GuideBrowsePanel({ editionId, onSentence, onSearchBook, currentS
     const read = async () => {
       if (updating.current) return;
       const request = ++generation.current;
-      const params = new URLSearchParams();
-      if (query) params.set("q", query);
-      if (kind !== "all") params.set("kind", kind);
-      if (inSection) params.set("inSection", "1");
-      if (currentSectionIndex != null) params.set("sectionIndex", String(currentSectionIndex));
       try {
-        const result = await api<GuideListing>(`${base}?${params}`);
+        // The server's list, or without a connection the Guide kept on this device (#937).
+        const result: GuideListing = await guideListing(editionId, { q: query, kind, inSection, sectionIndex: currentSectionIndex });
         if (live && request === generation.current) { setListing(result); setError(""); }
       } catch (cause) {
         if (live && request === generation.current) setError(cause instanceof Error ? cause.message : "The Guide could not be loaded.");
@@ -50,7 +47,7 @@ export function GuideBrowsePanel({ editionId, onSentence, onSearchBook, currentS
     void read();
     const timer = window.setInterval(() => void read(), 4000);
     return () => { live = false; window.clearInterval(timer); };
-  }, [base, query, kind, inSection, currentSectionIndex, revision]);
+  }, [editionId, query, kind, inSection, currentSectionIndex, revision]);
 
   useEffect(() => {
     setDetail(null);
@@ -58,18 +55,17 @@ export function GuideBrowsePanel({ editionId, onSentence, onSearchBook, currentS
     let live = true;
     const { mode, cutoffOrdinal } = listing.state;
     const key = `${mode}:${cutoffOrdinal}`;
-    const params = new URLSearchParams({ mode, cutoffOrdinal: String(cutoffOrdinal) });
-    void api<GuideDetail>(`${base}/entries/${encodeURIComponent(selected)}?${params}`).then(
-      (result) => { if (live) setDetail({ value: result, key }); },
+    void guideEntry(editionId, selected, { mode, cutoffOrdinal }).then(
+      (result: GuideDetail) => { if (live) setDetail({ value: result, key }); },
       (cause) => { if (live) setError(cause instanceof Error ? cause.message : "The entry could not be loaded."); },
     );
     return () => { live = false; };
-  }, [base, selected, revision, listing?.state.mode, listing?.state.cutoffOrdinal]);
+  }, [editionId, selected, revision, listing?.state.mode, listing?.state.cutoffOrdinal]);
 
   const changeState = async (patch: Patch) => {
     updating.current = true;
     setBusy(true); setError(""); setSelected(null); setDetail(null); generation.current++; setListing(null);
-    try { await api(`${base}/state`, { method: "PUT", body: JSON.stringify(patch) }); }
+    try { await changeGuideState(editionId, patch); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "The Guide setting could not be saved."); }
     finally { updating.current = false; setBusy(false); refresh(); }
   };
