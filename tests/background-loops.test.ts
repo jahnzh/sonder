@@ -24,7 +24,7 @@ const app = await createApp({ background: { manual: true } });
 const runner = backgroundRunner(app);
 after(() => rmSync(temp, { recursive: true, force: true }));
 
-test("the app runs its thirteen loops in one runner (Hardcover sync went, #721 part d), with the intervals and immediate runs they always had", { timeout: 10_000 }, () => {
+test("the app runs its fourteen loops in one runner (Guide added, #934), with the intervals and immediate runs they always had", { timeout: 10_000 }, () => {
   assert.deepEqual(
     runner.processes().map(({ id, intervalMs, runAtStart, pausedBy }) => ({ id, intervalMs, runAtStart: !!runAtStart, pausedBy })),
     [
@@ -47,6 +47,8 @@ test("the app runs its thirteen loops in one runner (Hardcover sync went, #721 p
       { id: "series-resave", intervalMs: 900_000, runAtStart: true, pausedBy: undefined },
       // Prepared text made ahead (#827): each minute the loop looks whether a sweep is due (after the start, then hourly).
       { id: "prepared-text", intervalMs: 60_000, runAtStart: false, pausedBy: undefined },
+      // Guide preparation (#934): ticks every 2 seconds and at start so an interrupted build resumes.
+      { id: "guide", intervalMs: 2_000, runAtStart: true, pausedBy: "guide" },
     ],
     "start order; the app stops them in reverse",
   );
