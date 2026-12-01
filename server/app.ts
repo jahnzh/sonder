@@ -701,8 +701,8 @@ export async function createApp(options?: {
     try {
       await guideProvider.completeJson({ provider, model, apiKey, baseUrl: getSetting("guideBaseUrl"), prompt: 'Reply with the JSON object {"ok":true}.', maxOutputTokens: 512 });
       return { ok: true };
-    } catch {
-      throw new Error("The Guide connection could not be tested. Check the address, model and API key.");
+    } catch (cause) {
+      throw new Error("The Guide connection could not be tested. Check the address, model and API key.", { cause });
     }
   });
   app.post("/api/settings/jev/test", async (req) => {
@@ -712,8 +712,8 @@ export async function createApp(options?: {
     try {
       await guideProvider.assessJev({ apiKey, model: "jev-1.14.0", state: { text: "The connection is working." }, questions: { health: { type: "noul", instructions: "Is the connection working?" } } });
       return { ok: true };
-    } catch {
-      throw new Error("The TypeSafe Jev connection could not be tested. Check the API key.");
+    } catch (cause) {
+      throw new Error("The TypeSafe Jev connection could not be tested. Check the API key.", { cause });
     }
   });
   // Settings' checks of Anna’s Archive's key and Z-Library's account (#901): what each said, plainly.

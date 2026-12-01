@@ -29,15 +29,15 @@ export function createGuideProvider(options: { llmUrl?: string; jevUrl?: string 
         method: "POST", headers: { "content-type": "application/json", ...headers },
         body: JSON.stringify(body), signal: AbortSignal.timeout(30_000), redirect: "error",
       });
-    } catch {
-      throw new Error("The provider could not be reached.");
+    } catch (cause) {
+      throw new Error("The provider could not be reached.", { cause });
     }
     if (!response.ok) throw new Error(`The provider returned HTTP ${response.status}.`);
     try {
       const result = await response.json();
-      if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error();
+      if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Non-object response.");
       return result;
-    } catch { throw new Error("The provider returned an invalid response."); }
+    } catch (cause) { throw new Error("The provider returned an invalid response.", { cause }); }
   };
 
   const complete = async (request: GuideRequest, json: boolean): Promise<GuideCompletion> => {
@@ -77,8 +77,8 @@ export function createGuideProvider(options: { llmUrl?: string; jevUrl?: string 
     if (json) {
       try {
         const parsed = JSON.parse(text);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
-      } catch { throw new Error("The provider returned invalid JSON."); }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Non-object JSON.");
+      } catch (cause) { throw new Error("The provider returned invalid JSON.", { cause }); }
     }
     return { text, inputTokens: tokens(input), outputTokens: tokens(output), model: answer.modelVersion || answer.model || model };
   };
