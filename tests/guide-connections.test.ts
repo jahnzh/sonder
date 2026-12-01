@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { JevQuestion } from "../server/guide-provider.ts";
+import { guideSpendCapInput } from "../src/settings-server.ts";
 import { join } from "node:path";
 import { tempDir } from "./temp-dir.ts";
 
@@ -48,6 +49,17 @@ const login = async (username: string | undefined, password: string) => {
 const admin = await login(undefined, "admin-password");
 const request = (cookie: string, method: "GET" | "PATCH" | "POST", url: string, payload?: object) =>
   app.inject({ method, url, cookies: { sonder_session: cookie }, payload });
+
+test("spend cap input clears only when empty and rejects invalid or nonpositive values", () => {
+  assert.deepEqual(guideSpendCapInput(""), { value: null });
+  assert.deepEqual(guideSpendCapInput("12.50"), { value: 12.5 });
+  assert.deepEqual(guideSpendCapInput("0.00001"), { value: 0.00001 });
+  for (const value of ["0", "-1", "abc", "NaN", "Infinity", "1e999", "0x10", " "]) {
+    assert.deepEqual(guideSpendCapInput(value), { error: "Enter an amount greater than zero, or leave it empty." }, value);
+  }
+  // A number input can expose an empty value while an unfinished number is still being edited.
+  assert.deepEqual(guideSpendCapInput("", true), { error: "Enter an amount greater than zero, or leave it empty." });
+});
 
 test("admin saves, updates and clears encrypted Guide and Jev keys and settings", async () => {
   let response = await request(admin, "GET", "/api/settings");

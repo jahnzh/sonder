@@ -235,6 +235,10 @@
 .settings-field-input input::placeholder {
   color: var(--muted);
 }
+.settings-field-error {
+  flex-basis: 100%;
+  color: var(--danger);
+}
 /* Buttons of a connection (Test, Disconnect), on the right edge. */
 .settings-actions-row {
   box-sizing: border-box;
