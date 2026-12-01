@@ -249,3 +249,121 @@ test("another account cannot read, edit or look up chapters (403), and reads the
   assert.deepEqual((await bookTracks(KIM, "w-one-file"))[0].chapters, [{ title: "Start", start: 0, end: 100 }, { title: "Second", start: 100, end: 36_010 }]);
   await ok(OWNER, url, "PUT", { chapters: null });
 });
+
+test("needsChapterTitles identifies missing or generic numbered/filename titles while preserving named chapters (#951)", () => {
+  assert.equal(chapters.needsChapterTitles([]), false);
+  // Single file with no embedded chapters always needs chapter titles.
+  assert.equal(chapters.needsChapterTitles([{ id: "1", index: 0, title: "Dungeon Crawler Carl.m4b", duration: 3600, chapters: [] }]), true);
+  // Embedded generic numbered chapters (e.g. M4B with 001, 002, Track 1).
+  assert.equal(
+    chapters.needsChapterTitles([
+      {
+        id: "1",
+        index: 0,
+        title: "Whole book",
+        duration: 3600,
+        chapters: [
+          { title: "001", start: 0, end: 1200 },
+          { title: "002", start: 1200, end: 2400 },
+          { title: "Track 03", start: 2400, end: 3600 },
+        ],
+      },
+    ]),
+    true,
+  );
+  // Real embedded titles are kept.
+  assert.equal(
+    chapters.needsChapterTitles([
+      {
+        id: "1",
+        index: 0,
+        title: "Whole book",
+        duration: 3600,
+        chapters: [
+          { title: "Opening", start: 0, end: 1200 },
+          { title: "002", start: 1200, end: 3600 },
+        ],
+      },
+    ]),
+    false,
+  );
+  assert.equal(
+    chapters.needsChapterTitles([
+      {
+        id: "1",
+        index: 0,
+        title: "Whole book",
+        duration: 3600,
+        chapters: [{ title: "Chapter 1", start: 0, end: 3600 }],
+      },
+    ]),
+    false,
+  );
+  // Multi-file recordings without embedded chapters: generic filenames vs real titles.
+  assert.equal(
+    chapters.needsChapterTitles([
+      { id: "1", index: 0, title: "01.mp3", duration: 1800, chapters: [] },
+      { id: "2", index: 1, title: "CD1 - 02.mp3", duration: 1800, chapters: [] },
+    ]),
+    true,
+  );
+  assert.equal(
+    chapters.needsChapterTitles([
+      { id: "1", index: 0, title: "Prologue", duration: 1800, chapters: [] },
+      { id: "2", index: 1, title: "Epilogue", duration: 1800, chapters: [] },
+    ]),
+    false,
+  );
+});
+
+test("applyReleaseChaptersIfNeeded applies matching chapters for generic/missing files, skips named/manual/mismatched, and respects Revert (#951)", async () => {
+  recording("w-generic-ch", "Numbered Book", [
+    [
+      "Numbered Book.m4b",
+      36_001,
+      [
+        { title: "001", start: 0, end: 18_000 },
+        { title: "002", start: 18_000, end: 36_001 },
+      ],
+    ],
+  ]);
+  const release = {
+    lengthMs: 36_000_000,
+    chapters: [
+      { title: "Opening Credits", startMs: 0, lengthMs: 60_000 },
+      { title: "Chapter 1: Into the Dungeon", startMs: 60_000, lengthMs: 35_940_000 },
+    ],
+  };
+  // Eligible recording with generic "001"/"002" chapters and 1 s length diff -> auto-applied as audiobookdb override.
+  assert.equal(chapters.applyReleaseChaptersIfNeeded("rec-w-generic-ch", release), true);
+  const afterApply = await ok<RecordingChapters>(OWNER, "/api/recordings/rec-w-generic-ch/chapters");
+  assert.equal(afterApply.edited, true);
+  assert.equal(afterApply.from, "audiobookdb");
+  assert.deepEqual(afterApply.chapters, [
+    { title: "Opening Credits", start: 0 },
+    { title: "Chapter 1: Into the Dungeon", start: 60 },
+  ]);
+  assert.deepEqual((await bookTracks(OWNER, "w-generic-ch"))[0].chapters, [
+    { title: "Opening Credits", start: 0, end: 60 },
+    { title: "Chapter 1: Into the Dungeon", start: 60, end: 36_001 },
+  ]);
+  // Revert restores the file's own chapters cleanly.
+  const reverted = await ok<RecordingChapters>(OWNER, "/api/recordings/rec-w-generic-ch/chapters", "PUT", { chapters: null });
+  assert.equal(reverted.edited, false);
+  assert.deepEqual(reverted.chapters, [
+    { title: "001", start: 0 },
+    { title: "002", start: 18_000 },
+  ]);
+  // Manual edit is never overwritten.
+  await ok(OWNER, "/api/recordings/rec-w-generic-ch/chapters", "PUT", {
+    chapters: [{ title: "My Custom Title", start: 0 }],
+  });
+  assert.equal(chapters.applyReleaseChaptersIfNeeded("rec-w-generic-ch", release), false);
+  assert.deepEqual((await ok<RecordingChapters>(OWNER, "/api/recordings/rec-w-generic-ch/chapters")).chapters, [
+    { title: "My Custom Title", start: 0 },
+  ]);
+  // Recording with real named embedded chapters (rec-w-two-files) is not overwritten.
+  assert.equal(chapters.applyReleaseChaptersIfNeeded("rec-w-two-files", release), false);
+  // Recording whose length is >5 s off (rec-w-one-file: 36 010 s vs 36 000 s) is not overwritten.
+  assert.equal(chapters.applyReleaseChaptersIfNeeded("rec-w-one-file", release), false);
+});

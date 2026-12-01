@@ -12,6 +12,7 @@ import { ownCover } from "../src/types.ts";
 import { claimWorkAudio } from "./work-library.ts";
 import { bareVolumeTitle } from "./series-audio.ts";
 import { packUnits, splitPack, type PackFile, type PackUnit, type PackVolume } from "./series-pack.ts";
+import { autoLinkWorkRecordings } from "./catalogue-links.ts";
 
 type Acquisition = typeof s.acquisitions.$inferSelect;
 type PackWork = typeof s.acquisitionWorks.$inferSelect;
@@ -185,6 +186,7 @@ export async function makePackBook(job: Acquisition, workId: string, files: Stor
       .where(and(eq(s.acquisitionWorks.acquisitionId, job.id), eq(s.acquisitionWorks.workId, workId)))
       .run();
   })();
+  void autoLinkWorkRecordings(workId);
   return id;
 }
 

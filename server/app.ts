@@ -39,7 +39,7 @@ import { registerMamRoutes } from "./mam-routes.ts";
 import { clearMamRefused, mamConfigured, mamIdOfEbookKey, mamLink, mamRefusedAt } from "./sources/myanonamouse.ts";
 import { savedCatalogueSeries, savedSeriesRefreshLoop } from "./series-catalogue.ts";
 import { discardResave, retryResave, seriesResaveLoop } from "./series-resave.ts";
-import { catalogueCoverLoop, catalogueRefreshLoop } from "./catalogue-links.ts";
+import { autoLinkRecording, catalogueCoverLoop, catalogueRefreshLoop } from "./catalogue-links.ts";
 import { audiobookDbKey } from "./audiobookdb.ts";
 import { claimWorkAudio, joinLibraryWithEbook, joinShelfEbooksOnce } from "./work-library.ts";
 import { registerEbookSetRoutes } from "./ebook-set-routes.ts";
@@ -522,11 +522,14 @@ export async function createApp(options?: {
       .onConflictDoUpdate({ target: [s.userProgress.userId, s.userProgress.recordingId], set: p })
       .run();
     // Track duration is shared, so only the admin's playback may set it (r1#3).
-    if (p.duration > 0 && currentUser(req).role === "admin")
+    if (p.duration > 0 && currentUser(req).role === "admin") {
+      const discoveredDuration = !(track.duration > 0);
       db.update(s.tracks)
         .set({ duration: p.duration })
         .where(eq(s.tracks.id, p.trackId))
         .run();
+      if (discoveredDuration) void autoLinkRecording(p.recordingId, { applyExisting: true });
+    }
     const rec = db
       .select()
       .from(s.recordings)

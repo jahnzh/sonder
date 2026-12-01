@@ -21,7 +21,7 @@ import { audiobookDbBook, audiobookDbReleases, type CatalogueRelease } from "./a
 import { openLibraryAuthor, openLibraryWork } from "./openlibrary.ts";
 import { googleBooksVolume } from "./googlebooks.ts";
 import { itunesAudiobook } from "./itunes.ts";
-import { englishRelease, matchWork, pickRelease, providerLinks, workLink, workRecordings } from "./catalogue-links.ts";
+import { englishRelease, linkWorkRecordings, matchWork, pickRelease, providerLinks, workLink, workRecordings } from "./catalogue-links.ts";
 import { fieldInputs, writeNarrators, writeWorkEdits } from "./work-metadata.ts";
 import type { MetadataReader } from "./work-metadata.ts";
 import { MATCH_FIELDS, type MatchField, type MatchRow, type MetadataApplied, type MetadataComparison, type SeriesEntry, type WorkFieldValues, type WorkMetadata } from "../src/types.ts";
@@ -281,6 +281,7 @@ export async function matchAutomatically(read: MetadataReader, userId: number, w
   if (!before) throw Object.assign(new Error("This book could not be found."), { statusCode: 404 });
   const target = await sureTarget(workId, priority);
   if ("outcome" in target) return { outcome: target.outcome, provider: null, fields: [], reason: target.reason, metadata: read(userId, workId) };
+  if (target.provider === "audiobookdb") await linkWorkRecordings(workId, priority);
   // The match may have filled the description or a narrator: compare with what the work holds now.
   const metadata = read(userId, workId) ?? before;
   const comparison = compare(metadata, target.provider, target.id, await providerFields(target.provider, target.id, workId, priority));

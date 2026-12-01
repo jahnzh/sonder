@@ -23,6 +23,7 @@ import { audioPattern } from "./preview-file.ts";
 import { getWorkMediaState, trackWorkMediaState } from "./work-media-state.ts";
 import { assignWaitingPackWorks, importPack, isPackAcquisition, leavePack, packOf, recordPack, settleJoinedBooks, type PackRequest } from "./acquisition-packs.ts";
 import { checkDownloadedLanguage } from "./series-language-check.ts";
+import { autoLinkWorkRecordings } from "./catalogue-links.ts";
 import {
   ACTIVE_ACQUISITION_STATUSES,
   isActiveAcquisitionStatus,
@@ -372,6 +373,7 @@ function createBook(
   })();
   // A series book whose files carry an ASIN of another language is marked once the download is done (#897).
   void checkDownloadedLanguage(job.id).catch((error) => console.warn(`series language check: ${(error as Error).message}`));
+  void autoLinkWorkRecordings(workId);
 }
 /** A pack is downloaded (ADR 0027): each of its books gets its own recording, and the acquisition is ready. */
 async function finishPack(job: Acquisition, files: Parameters<typeof importPack>[1]) {

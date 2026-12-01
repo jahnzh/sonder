@@ -39,6 +39,7 @@ import {
   type Priority,
 } from "./catalogue-provider.ts";
 import type { BackgroundProcess } from "./background-runner.ts";
+import { applyLinkedReleaseChapters, applyReleaseChaptersIfNeeded } from "./recording-chapters.ts";
 
 // ---- The matcher (pure) ----
 // One work may be several AudiobookDB entries (#754, owner 19 Nov): the same main title once a series prefix
@@ -403,9 +404,126 @@ export async function linkRecording(recordingId: string, releaseId: string, matc
       .run(recordingId, release.bookId ?? link.id, release.id, narrator, release.lengthMs, release.asin, release.language, JSON.stringify(release.chapters), matchedBy, Date.now());
     if (narrator && missingNarrator(recording.narrator)) sqlite.prepare("UPDATE audio_editions SET narrator=? WHERE id=?").run(narrator, recording.editionId);
   })();
+  applyReleaseChaptersIfNeeded(recordingId, { lengthMs: release.lengthMs, chapters: release.chapters });
 }
 export function unlinkRecording(recordingId: string) {
   sqlite.prepare("DELETE FROM recording_release_links WHERE recording_id=?").run(recordingId);
+}
+
+/** Whether every track of `recordingId` has a positive duration so total length is complete. */
+function recordingDurationComplete(recordingId: string): boolean {
+  return !sqlite.prepare("SELECT 1 FROM tracks WHERE recording_id=? AND duration<=0 LIMIT 1").get(recordingId);
+}
+
+/**
+ * Links every unlinked recording of an already-linked AudiobookDB work whose release can be identified surely
+ * (`pickRelease`), and applies matching release chapters via `linkRecording`. Idempotent: already-linked recordings
+ * are untouched, so a user's Revert is never overwritten.
+ */
+export async function linkWorkRecordings(workId: string, priority: Priority = "background"): Promise<number> {
+  if (workLink(workId)?.provider !== "audiobookdb") return 0;
+  const unlinked = workRecordings(workId).filter(
+    (recording) => !releaseLink(recording.recordingId) && (recording.asin || (recording.durationMs > 0 && recordingDurationComplete(recording.recordingId))),
+  );
+  if (!unlinked.length) return 0;
+  const releases = await workReleases(workId, priority);
+  let linked = 0;
+  for (const recording of unlinked) {
+    const picked = pickRelease(recording, releases);
+    if (!picked) continue;
+    await linkRecording(recording.recordingId, picked.release.id, picked.by, priority);
+    linked++;
+  }
+  return linked;
+}
+
+/** Best-effort wrapper around `linkWorkRecordings` for post-import / post-probe hooks. */
+export async function autoLinkWorkRecordings(workId: string, log: (message: string) => void = console.warn): Promise<number> {
+  if (workLink(workId)?.provider !== "audiobookdb") return 0;
+  try {
+    return await linkWorkRecordings(workId, "background");
+  } catch (error) {
+    if (error instanceof CatalogueError && ["missing_key", "rejected", "daily_limit", "rate_limited"].includes(error.kind)) return 0;
+    log(`auto-link work recordings (${workId}): ${(error as Error).message}`);
+    return 0;
+  }
+}
+
+/**
+ * Best-effort auto-link for a recording whose audio files or durations just became available. When `applyExisting` is
+ * true (the recording's duration just became known for the first time) and the recording already has a release link
+ * (e.g. linked earlier by ASIN before duration was probed), applies the stored release's chapters if still eligible.
+ */
+export async function autoLinkRecording(
+  recordingId: string,
+  options: { applyExisting?: boolean; log?: (message: string) => void } = {},
+): Promise<boolean> {
+  const row = sqlite
+    .prepare("SELECT e.work_id AS workId FROM recordings r JOIN audio_editions e ON e.id=r.edition_id WHERE r.id=?")
+    .get(recordingId) as { workId: string } | undefined;
+  if (!row || workLink(row.workId)?.provider !== "audiobookdb") return false;
+  if (releaseLink(recordingId)) return options.applyExisting ? applyLinkedReleaseChapters(recordingId) : false;
+  return (await autoLinkWorkRecordings(row.workId, options.log)) > 0;
+}
+
+/**
+ * Links unlinked recordings on already-linked AudiobookDB works (up to `limit` works with ready recordings per pass).
+ * Stops early if AudiobookDB is unavailable (missing/rejected key or daily/rate limit).
+ */
+export async function linkUnlinkedRecordings(priority: Priority = "background", limit = 20): Promise<{ linked: number; failed: number }> {
+  const workIds = sqlite
+    .prepare(
+      `SELECT DISTINCT w.work_id AS workId
+       FROM work_catalogue_links w
+       JOIN audio_editions e ON e.work_id=w.work_id
+       JOIN recordings r ON r.edition_id=e.id
+       LEFT JOIN recording_release_links l ON l.recording_id=r.id
+       WHERE w.provider='audiobookdb'
+         AND l.recording_id IS NULL
+         AND NOT ${placeholderEditionSql("e.id")}
+         AND EXISTS(SELECT 1 FROM tracks t WHERE t.recording_id=r.id)
+       ORDER BY w.work_id`,
+    )
+    .pluck()
+    .all() as string[];
+  let linked = 0;
+  let failed = 0;
+  let attempted = 0;
+  for (const workId of workIds) {
+    if (attempted >= limit) break;
+    const ready = workRecordings(workId).some(
+      (recording) => !releaseLink(recording.recordingId) && (recording.asin || (recording.durationMs > 0 && recordingDurationComplete(recording.recordingId))),
+    );
+    if (!ready) continue;
+    attempted++;
+    try {
+      linked += await linkWorkRecordings(workId, priority);
+    } catch (error) {
+      if (error instanceof CatalogueError && ["missing_key", "rejected", "daily_limit", "rate_limited"].includes(error.kind)) break;
+      failed++;
+    }
+  }
+  return { linked, failed };
+}
+
+const RELEASE_CHAPTERS_BACKFILL_KEY = "migration:release-chapters-applied";
+
+/**
+ * One-time startup backfill for recordings that were already linked to an AudiobookDB release before #951: applies
+ * stored release chapters where eligible and records a migration flag so future Reverts are never overwritten.
+ */
+export function backfillLinkedReleaseChapters(): number {
+  if (sqlite.prepare("SELECT 1 FROM settings WHERE key=?").get(RELEASE_CHAPTERS_BACKFILL_KEY)) return 0;
+  const recordingIds = sqlite
+    .prepare("SELECT recording_id FROM recording_release_links ORDER BY linked_at, recording_id")
+    .pluck()
+    .all() as string[];
+  let applied = 0;
+  for (const recordingId of recordingIds) {
+    if (applyLinkedReleaseChapters(recordingId)) applied++;
+  }
+  sqlite.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES(?,'1')").run(RELEASE_CHAPTERS_BACKFILL_KEY);
+  return applied;
 }
 
 /**
@@ -697,12 +815,13 @@ export function catalogueRefreshLoop(log: (message: string) => void): Background
     intervalMs: 60 * 60 * 1000,
     runAtStart: false,
     tick: () =>
-      refreshCatalogue().then(
-        (result) => {
+      refreshCatalogue()
+        .then(async (result) => {
           if (result.failed) log(`Catalogue refresh: ${result.failed} cached entries could not be fetched again; they are tried next hour.`);
-        },
-        (error: Error) => log(`Catalogue refresh failed: ${error.message}`),
-      ),
+          const auto = await linkUnlinkedRecordings("background");
+          if (auto.failed) log(`Catalogue release auto-link: ${auto.failed} works could not be checked; they are tried next hour.`);
+        })
+        .catch((error: Error) => log(`Catalogue refresh failed: ${error.message}`)),
   };
 }
 
@@ -715,7 +834,14 @@ export function catalogueCoverLoop(log: (message: string) => void): BackgroundPr
     id: "catalogue-covers",
     intervalMs: 24 * 60 * 60 * 1000,
     runAtStart: true,
-    tick: () => backfillPlaceholderCovers(log).then(() => undefined, (error: Error) => log(`Catalogue covers failed: ${error.message}`)),
+    tick: () =>
+      backfillPlaceholderCovers(log)
+        .then(async () => {
+          backfillLinkedReleaseChapters();
+          const auto = await linkUnlinkedRecordings("background");
+          if (auto.failed) log(`Catalogue release auto-link: ${auto.failed} works could not be checked.`);
+        })
+        .catch((error: Error) => log(`Catalogue covers failed: ${error.message}`)),
   };
 }
 
