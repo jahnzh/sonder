@@ -12,6 +12,7 @@ import { readerFixture } from "../reader-fixture";
 import { expectTextUncovered } from "./reader-bands";
 import { playFromContinue } from "./library-play";
 import {bookText} from "./reader-view";
+import { tapHead } from "./reader-controls";
 
 test.use({ viewport: { width: 390, height: 844 } });
 // The member's answers are routed: once a service worker controls the page, WebKit's requests no longer pass
@@ -80,8 +81,8 @@ const slider = (page: Page) => foot(page).getByRole("slider", { name: "Position 
 async function showControls(page: Page) {
   const topbar = page.locator(".now-playing-screen .reader-topbar");
   if (await topbar.isVisible()) return;
-  const text = (await page.locator(".now-playing-screen .reader-viewport").boundingBox())!;
-  await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+  // A tap on the head shows the controls (#932).
+  await tapHead(page, page.locator(".now-playing-screen .reader-room"));
   await expect(topbar).toBeVisible();
 }
 

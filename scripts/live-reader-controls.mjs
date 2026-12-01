@@ -6,15 +6,46 @@
 //   while `controlsVisible` is false; the head and the foot keep their boxes, so nothing moves when they show.
 //   At rest the head names the book and the chapter and the foot shows the progress line, the time left and a
 //   small Play or Pause narration. `controls = controlsVisible || desktop`; on a phone `controlsVisible` starts false.
-// - There is no hide timer. A tap in the middle 30-70% of the page TOGGLES `controlsVisible`: tapping while the
-//   controls show hides them again. The state also resets to false whenever the reader remounts (opening it,
-//   closing it) and Close reader sets it false.
-// - A page tap only registers once the prepared text is in the band and the reader listens to it; before that the
-//   tap is swallowed and the controls stay hidden.
+// - There is no hide timer. A tap on the head or the foot outside their controls TOGGLES `controlsVisible` (#932;
+//   a tap on the text no longer does): tapping while the controls show hides them again. The state also resets to
+//   false whenever the reader remounts (opening it, closing it) and Close reader sets it false. These helpers show
+//   the controls with a tap on the head (its middle names the book at rest) and hide them with a tap on the foot
+//   where none of its controls is (emptyFootPoint; with the controls shown the head's middle holds controls of its
+//   own, and the foot's top is the timeline's pointer surface).
+// - In pages mode a tap on the text's outer 15% turns the page; a double tap on a sentence is Listen from here.
+// - A tap only registers once the reader is mounted and listens; before that the tap is swallowed and the controls
+//   stay hidden.
 // So a click on a control must (1) tap only while the controls are hidden, (2) confirm that they appeared, retrying
 // a swallowed tap, and (3) wait for the control to have a stable box before clicking.
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * What a tap in the head or the foot must not be on to show or hide the controls: `BAND_CONTROLS` of
+ * src/reader-taps.ts, copied because the live checks run without TypeScript (tests/live-reader-controls.test.mjs keeps
+ * the two equal).
+ */
+export const BAND_CONTROLS = 'button, a[href], input, select, textarea, label, [role="slider"], [role="button"], [role="spinbutton"], [role="radiogroup"], [data-message-action], .reader-audio-timeline, .reader-foot-popup';
+
+/**
+ * A point of the foot (`foot` is the `.reader-player` locator) where a tap reaches the foot itself and none of its
+ * controls, so it shows or hides the controls (#932), or null: the topmost element there is inside the foot and
+ * outside BAND_CONTROLS. With the controls shown on a phone the top of the foot is the timeline's 44-high pointer
+ * surface (it reaches over the foot's top padding), so the search starts at the bottom row, where the gaps between
+ * the button groups and the safe-area padding are the foot's own, and works outwards from the middle.
+ */
+export function emptyFootPoint(foot) {
+  return foot.evaluate((element, controls) => {
+    const box = element.getBoundingClientRect();
+    for (let y = box.bottom - 3; y >= box.top + 1; y -= 4)
+      for (let step = 0; step <= box.width / 2; step += 4)
+        for (const x of [box.left + box.width / 2 - step, box.left + box.width / 2 + step]) {
+          const hit = element.ownerDocument.elementFromPoint(x, y);
+          if (hit && element.contains(hit) && !hit.closest(controls)) return { x: Math.round(x), y: Math.round(y) };
+        }
+    return null;
+  }, BAND_CONTROLS);
+}
 
 const sameBox = (a, b) =>
   Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5 && Math.abs(a.width - b.width) < 0.5 && Math.abs(a.height - b.height) < 0.5;
@@ -77,14 +108,23 @@ async function waitUntil(predicate, { timeout, interval = 50, wait = sleep, cloc
 export function createReaderControls({ page, room, timeout = 25000, settle = 1500, attempts = 3, wait = sleep, clock = Date.now }) {
   const topbar = room.locator(".reader-topbar");
   const timing = { wait, clock };
-  // Points inside the 30-70% band that toggles the controls; a retry presses elsewhere in case a link or image took the tap.
+  // Points along the head or the foot; a retry presses elsewhere in case a control took the tap.
   const fractions = [0.5, 0.42, 0.58];
   let taps = 0;
 
-  const tap = async () => {
-    const box = await waitForBox(room.locator(".reader-viewport"), { timeout, description: "reader viewport", ...timing });
-    const fraction = fractions[taps % fractions.length];
-    await page.mouse.click(box.x + box.width * fraction, box.y + box.height / 2);
+  // To show the controls a tap on the head's middle; to hide them one on the foot where nothing but the foot is
+  // (emptyFootPoint).
+  const tap = async (show) => {
+    if (show) {
+      const box = await waitForBox(room.locator(".reader-head"), { timeout, description: "reader head", ...timing });
+      await page.mouse.click(box.x + box.width * fractions[taps % fractions.length], box.y + box.height / 2);
+    } else {
+      const foot = room.locator(".reader-player");
+      await waitForBox(foot, { timeout, description: "reader foot", ...timing });
+      const point = await emptyFootPoint(foot);
+      if (!point) throw new Error("The reader's foot has no point outside its controls to tap");
+      await page.mouse.click(point.x, point.y);
+    }
     taps += 1;
   };
 
@@ -97,7 +137,7 @@ export function createReaderControls({ page, room, timeout = 25000, settle = 150
     for (;;) {
       if ((await topbar.isVisible()) === visible) return true;
       if (clock() >= deadline) throw new Error(`Reader controls did not ${visible ? "appear" : "hide"} after ${taps} tap(s)`);
-      await tap();
+      await tap(visible);
       await settleTo(visible);
     }
   };
@@ -109,10 +149,10 @@ export function createReaderControls({ page, room, timeout = 25000, settle = 150
     return present;
   };
 
-  /** Hide the top bar again (the long-press check needs the page clear of it). */
+  /** Hide the top bar again (the checks of the page want it clear of the controls). */
   const hide = () => setBar(false);
 
-  /** Turn the page with a tap on its right (next) or left (previous) edge, outside the band that toggles the controls. */
+  /** Turn the page with a tap on the text's right (next) or left (previous) edge, in its outer 15% (#932). */
   const turn = async (direction = "next") => {
     const box = await waitForBox(room.locator(".reader-viewport"), { timeout, description: "reader viewport", ...timing });
     await page.mouse.click(box.x + box.width * (direction === "next" ? 0.9 : 0.1), box.y + box.height / 2);
@@ -136,7 +176,16 @@ export function createReaderControls({ page, room, timeout = 25000, settle = 150
     throw new Error(`${description}: ${last?.message ?? last}`);
   };
 
-  return { show, hide, click, turn, topbar };
+  /**
+   * Listen from here on the sentence at `point`: a double tap there (#932), its two taps in one click of two, so they
+   * are milliseconds apart, well inside the reader's 350 ms. In pages mode the point must be in the text's middle 70%
+   * (narratedPressPoints gives only such points).
+   */
+  const listen = async (point) => {
+    await page.mouse.click(point.x, point.y, { clickCount: 2 });
+  };
+
+  return { show, hide, click, turn, listen, topbar };
 }
 
 /**
@@ -162,27 +211,32 @@ export function narratedOnPage(room) {
 }
 
 /**
- * Where a long press may land on the narrated sentence (#742), from the highlight's own rectangles (`rects`, each
- * {left, top, right, bottom} in the page's coordinates, one per line of the sentence) and the reader viewport
- * (`bounds`). Each line's part on the page the reader shows gives one point, its centre, the widest line first.
+ * Where a double tap for Listen from here may land on the narrated sentence (#742, #932), from the highlight's own
+ * rectangles (`rects`, each {left, top, right, bottom} in the page's coordinates, one per line of the sentence) and
+ * the reader viewport (`bounds`). Each line's part on the page the reader shows gives one point, its centre, the
+ * widest line first; a centre in the outer 15% on either side (`edge`, the reader's EDGE in src/reader-taps.ts) is
+ * left out, since a tap there turns the page in pages mode.
  *
  * Not the highlight's bounding box: a sentence that starts in the middle of a line and runs on to the next has a box
  * from the left edge of the text, so a point near its left edge is on the sentence before, which on a partly mapped
  * edition may be unmapped (then the press asks for a map instead of listening from here). A sentence that crosses a
  * page also has lines on the pages beside this one, outside the viewport.
  */
-export function narratedPressPoints(rects, bounds, { minWidth = 8, minHeight = 4 } = {}) {
+export function narratedPressPoints(rects, bounds, { minWidth = 8, minHeight = 4, edge = 0.15 } = {}) {
   const lines = [];
+  const width = bounds.right - bounds.left;
   for (const rect of rects) {
     const left = Math.max(bounds.left, rect.left), right = Math.min(bounds.right, rect.right);
     const top = Math.max(bounds.top, rect.top), bottom = Math.min(bounds.bottom, rect.bottom);
-    if (right - left >= minWidth && bottom - top >= minHeight) lines.push({ x: (left + right) / 2, y: (top + bottom) / 2, width: right - left });
+    const x = (left + right) / 2;
+    if (x < bounds.left + width * edge || x > bounds.right - width * edge) continue;
+    if (right - left >= minWidth && bottom - top >= minHeight) lines.push({ x, y: (top + bottom) / 2, width: right - left });
   }
   return lines.sort((a, b) => b.width - a.width).map(({ x, y }) => ({ x, y }));
 }
 
 /**
- * A point on the narrated sentence where a press reaches the book's text, or null (`room` is a `.reader-room`):
+ * A point on the narrated sentence where a double tap reaches the book's text, or null (`room` is a `.reader-room`):
  * narratedPressPoints over the highlight's rectangles, the first whose spot on the page is the prepared text itself,
  * not a control drawn over it.
  */

@@ -60,7 +60,7 @@ async function importWithEbook(page: Page, title: string) {
 const reader = (page: Page) => page.locator(".now-playing-screen .reader-room");
 async function closeReader(page: Page) {
   await expect(reader(page).locator(".reader-viewport .prepared-text")).toBeVisible();
-  // A tap in the middle of the page shows the reader's controls (no drag over the text).
+  // A tap on the head shows the reader's controls (#932).
   await showReadControls(page);
   await reader(page).locator(".reader-topbar").getByRole("button", { name: "Close reader", exact: true }).click();
 }

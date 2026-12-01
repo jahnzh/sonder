@@ -11,6 +11,7 @@ import { readerFixture } from "../reader-fixture";
 import { playFromContinue } from "./library-play";
 import { expectPlaysDeviceCopy } from "./device-copy";
 import {bookText,textFrame} from "./reader-view";
+import { tapHead } from "./reader-controls";
 
 test.use({ viewport: { width: 390, height: 844 } });
 
@@ -91,12 +92,11 @@ async function playAndPause(page: Page, title: string) {
 const screen = (page: Page) => page.getByRole("dialog", { name: "Now playing", exact: true });
 const faces = (page: Page) => screen(page).getByRole("radiogroup", { name: "Listen or read", exact: true });
 const listen = (page: Page) => page.locator(".now-playing-listen");
-/** The Read face's controls, shown by a tap in the middle of the text; at rest they are hidden. */
+/** The Read face's controls, shown by a tap on the head (#932); at rest they are hidden. */
 async function showReadControls(page: Page) {
   const topbar = page.locator(".now-playing-screen .reader-topbar");
   if (await topbar.isVisible()) return;
-  const text = (await page.locator(".now-playing-screen .reader-viewport").boundingBox())!;
-  await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+  await tapHead(page, page.locator(".now-playing-screen .reader-room"));
   await expect(topbar).toBeVisible();
 }
 /**
@@ -144,7 +144,7 @@ test("the first opening is Listen; Read is remembered; a face switch replaces th
   await expect.poll(() => hashOf(page)).toBe(`#read/${encodeURIComponent(workId)}`);
   expect(await historyLength(page)).toBe(before + 1);
   await expect(bookText(page,".now-playing-screen").getByText("Alice was beginning", { exact: false })).toBeVisible();
-  // The face control is in the reader's head, with the controls shown (a tap in the middle of the text).
+  // The face control is in the reader's head, with the controls shown (a tap on the head, #932).
   await showReadControls(page);
   await expect(page.locator(".now-playing-screen .reader-topbar").getByRole("radiogroup", { name: "Listen or read", exact: true })).toHaveCount(1);
   // Back closes Now playing, back to the Library it was opened over.

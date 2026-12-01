@@ -1,0 +1,131 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { BAND_CONTROLS, bandTapToggles, DOUBLE_TAP_MS, DOUBLE_TAP_REACH, EDGE, readTap, type Tap } from "../src/reader-taps";
+
+// The reader's taps on the text band (#932, ADR 0019 amended 2026-12-01): in pages mode a tap on the outer 15% of the
+// band turns the page at once; a second tap close by and soon after the first, in the middle band (pages) or anywhere
+// (scroll), is Listen from here. A single tap in the middle does nothing, so nothing waits to tell the two apart.
+const at = (fraction: number, time: number, x = fraction * 400, y = 300): Tap => ({ x, y, time, fraction });
+
+test("pages mode: a tap on the outer 15% turns the page at once, without waiting for a second tap", () => {
+  assert.equal(EDGE, 0.15);
+  assert.deepEqual(readTap(null, at(0.05, 0), "pages"), { action: "previous", pending: null });
+  assert.deepEqual(readTap(null, at(0.14, 0), "pages"), { action: "previous", pending: null });
+  assert.deepEqual(readTap(null, at(0.86, 0), "pages"), { action: "next", pending: null });
+  assert.deepEqual(readTap(null, at(0.99, 0), "pages"), { action: "next", pending: null });
+});
+
+test("pages mode: a single tap in the middle 70% does nothing (it no longer shows the controls)", () => {
+  for (const fraction of [0.15, 0.3, 0.5, 0.7, 0.85]) {
+    const tap = at(fraction, 1000);
+    assert.deepEqual(readTap(null, tap, "pages"), { action: null, pending: tap }, `fraction ${fraction}`);
+  }
+});
+
+test("pages mode: a double tap in the middle 70% is Listen from here", () => {
+  const first = readTap(null, at(0.5, 1000), "pages");
+  assert.deepEqual(readTap(first.pending, at(0.51, 1000 + DOUBLE_TAP_MS), "pages"), { action: "listen", pending: null });
+});
+
+test("pages mode: two quick taps on an edge turn two pages, never Listen from here", () => {
+  let pending: Tap | null = null;
+  const actions = [];
+  for (const time of [0, 120]) {
+    const read = readTap(pending, at(0.92, time), "pages");
+    actions.push(read.action);
+    pending = read.pending;
+  }
+  assert.deepEqual(actions, ["next", "next"]);
+  pending = null;
+  for (const time of [0, 120]) pending = readTap(pending, at(0.08, time), "pages").pending;
+  assert.equal(pending, null);
+});
+
+test("pages mode: a tap in the middle then one on an edge turns the page; an edge tap then a middle tap waits again", () => {
+  const middle = readTap(null, at(0.5, 0), "pages");
+  assert.deepEqual(readTap(middle.pending, at(0.9, 100), "pages"), { action: "next", pending: null });
+  const edge = readTap(null, at(0.9, 0), "pages");
+  const after = at(0.5, 100);
+  assert.deepEqual(readTap(edge.pending, after, "pages"), { action: null, pending: after });
+});
+
+test("scroll mode: a tap anywhere, edges included, waits for a second; the double tap is Listen from here", () => {
+  for (const fraction of [0.02, 0.5, 0.98]) {
+    const first = at(fraction, 0);
+    assert.deepEqual(readTap(null, first, "scroll"), { action: null, pending: first });
+    assert.deepEqual(readTap(first, at(fraction, 200), "scroll"), { action: "listen", pending: null }, `fraction ${fraction}`);
+  }
+});
+
+test("a second tap too late or too far away is a new first tap", () => {
+  const first = at(0.5, 0);
+  const late = at(0.5, DOUBLE_TAP_MS + 1);
+  assert.deepEqual(readTap(first, late, "scroll"), { action: null, pending: late });
+  const far = { ...at(0.5, 100), y: first.y + DOUBLE_TAP_REACH + 1 };
+  assert.deepEqual(readTap(first, far, "scroll"), { action: null, pending: far });
+  // A clock that went back (two pointers' events out of order) is not a double tap either.
+  const earlier = at(0.5, -10);
+  assert.deepEqual(readTap(first, earlier, "scroll"), { action: null, pending: earlier });
+});
+
+test("a third quick tap starts over: a double tap listens once", () => {
+  let pending: Tap | null = null;
+  const actions = [];
+  for (const time of [0, 100, 200]) {
+    const read = readTap(pending, at(0.5, time), "pages");
+    actions.push(read.action);
+    pending = read.pending;
+  }
+  assert.deepEqual(actions, [null, "listen", null]);
+});
+
+// The head's and the foot's own taps (#932): a tap shows or hides the controls unless it is on a control. No DOM in
+// the unit suite, so an element here is its tag, attributes and classes, with its parent, and `closest` matches the
+// simple selectors BAND_CONTROLS is made of (a tag, `[attr]`, `[attr="value"]`, `tag[attr]`, `.class`).
+type Node = { tag: string; attrs?: Record<string, string>; classes?: string[]; parent?: Node };
+const matches = (node: Node, selector: string) => {
+  const parsed = /^([a-z]*)(?:\[([a-z-]+)(?:="([^"]*)")?\])?(?:\.([a-z-]+))?$/.exec(selector.trim());
+  assert.ok(parsed, `a simple selector: ${selector}`);
+  const [, tag, attr, value, cls] = parsed;
+  return (!tag || node.tag === tag) && (!attr || (node.attrs?.[attr] !== undefined && (value === undefined || node.attrs[attr] === value))) && (!cls || !!node.classes?.includes(cls));
+};
+const element = (node: Node) => ({
+  closest(selectors: string) {
+    for (let at: Node | undefined = node; at; at = at.parent) if (selectors.split(",").some((one) => matches(at!, one))) return at;
+    return null;
+  },
+});
+const room: Node = { tag: "div", classes: ["reader-room"] };
+const head: Node = { tag: "header", classes: ["reader-head"], parent: room };
+const foot: Node = { tag: "section", attrs: { "aria-label": "Player" }, classes: ["reader-player"], parent: room };
+const timeline: Node = { tag: "div", classes: ["reader-audio-timeline"], parent: foot };
+const popup: Node = { tag: "div", attrs: { role: "group" }, classes: ["reader-foot-popup"], parent: foot };
+const message: Node = { tag: "div", classes: ["reader-message"], parent: foot };
+const faces: Node = { tag: "div", attrs: { role: "radiogroup" }, parent: head };
+
+for (const [what, node, toggles] of [
+  ["the head itself", head, true],
+  ["the head's line at rest", { tag: "span", classes: ["type-caption"], parent: { tag: "p", classes: ["reader-head-rest"], parent: head } }, true],
+  ["the foot itself (a gap between its button groups)", foot, true],
+  ["the foot's place at rest", { tag: "span", classes: ["reader-foot-place"], parent: { tag: "div", classes: ["reader-foot-rest"], parent: foot } }, true],
+  ["a notice's sentence", { tag: "span", classes: ["reader-message-text"], parent: message }, true],
+  ["Pause, a button", { tag: "button", attrs: { "aria-label": "Pause narration" }, parent: foot }, false],
+  ["an icon inside a button", { tag: "svg", parent: { tag: "button", parent: head } }, false],
+  ["the timeline's pointer surface", { tag: "div", classes: ["timeline-pointer-surface"], parent: timeline }, false],
+  ["the timeline's time beside the slider", { tag: "span", parent: timeline }, false],
+  ["the slider of a book without a recording", { tag: "input", attrs: { type: "range" }, parent: foot }, false],
+  ["a setting pop-up's label", { tag: "span", classes: ["reader-foot-setting-label"], parent: popup }, false],
+  ["a pop-up's stepper", { tag: "div", attrs: { role: "spinbutton" }, parent: popup }, false],
+  ["Undo, the message's action", { tag: "span", parent: { tag: "div", attrs: { "data-message-action": "" }, parent: message } }, false],
+  ["the gap inside Listen or read", faces, false],
+  ["a link", { tag: "a", attrs: { href: "#book" }, parent: head }, false],
+] as const)
+  test(`a tap on ${what} ${toggles ? "shows or hides" : "does not show or hide"} the controls`, () => {
+    assert.equal(bandTapToggles(element(node as Node) as unknown as EventTarget), toggles);
+  });
+
+test("a tap with no element under it toggles nothing, and BAND_CONTROLS is a list of simple selectors", () => {
+  assert.equal(bandTapToggles(null), false);
+  assert.equal(bandTapToggles({} as EventTarget), false);
+  for (const one of BAND_CONTROLS.split(",")) assert.ok(one.trim().length > 0);
+});

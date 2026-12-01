@@ -1,9 +1,10 @@
 // @projects firefox, webkit-iphone-now-playing
-// #742: on a partly mapped edition (Consider Phlebas), the live reader check's long-press got no "Listening from here".
+// #742: on a partly mapped edition (Consider Phlebas), the live reader check's press got no "Listening from here".
 // It pressed near the left edge of the narrated sentence's highlight box; a sentence that starts in the middle of a
 // line and runs on has a box from the text's left edge, so the press landed on the sentence before, which the map
 // does not cover. The check now presses inside one of the highlight's own lines (narratedPressPoint, the helper the
-// check uses). A long-press on a sentence the map does not cover says so in the foot.
+// check uses). Listen from here is a double tap since #932 (the file keeps its name); one on a sentence the map does
+// not cover says so in the foot.
 import {test,expect,type Page,type Locator} from "@playwright/test";
 import {readFileSync} from "node:fs";
 import {randomUUID} from "node:crypto";
@@ -13,6 +14,7 @@ import {openRead} from "./now-playing";
 import {playFromLibrary} from "./library-play";
 import {narratedPressPoint} from "../../scripts/live-reader-controls.mjs";
 import {textFrame} from "./reader-view";
+import {doubleTap} from "./reader-controls";
 import { installReaderFrames } from "./reader-frames";
 
 test.use({viewport:{width:390,height:844}});
@@ -71,16 +73,16 @@ async function seek(page:Page,to:number){
   return position(page);
  }).toBeCloseTo(to,1);
 }
-async function longPressAt(page:Page,point:{x:number;y:number}){
- await page.mouse.move(point.x,point.y);await page.mouse.down();await page.waitForTimeout(800);await page.mouse.up();
+async function listenAt(page:Page,point:{x:number;y:number}){
+ await doubleTap(page,point.x,point.y);
 }
 // A point on the first line of the sentence before the narrated one: where the live check's earlier point, near the
-// left edge of a highlight's bounding box, landed.
+// left edge of a highlight's bounding box, landed. (80 px in, so a double tap is in the band's middle 70%, #932.)
 async function openingPoint(room:Locator){
  return room.locator(".reader-viewport").evaluate(host=>{
   const span=[...host.querySelectorAll("[data-s]")].find(element=>element.textContent?.includes("The opening sentence"))!;
   const line=span.getClientRects()[0]!;
-  return {x:line.left+Math.min(line.width/2,40),y:line.top+line.height/2};
+  return {x:line.left+Math.min(line.width/2,80),y:line.top+line.height/2};
  });
 }
 // The sentence a press at `point` reaches, by the caret there: the text it starts in.
@@ -105,7 +107,7 @@ async function textAt(room:Locator,point:{x:number;y:number}){
  },point);
 }
 
-test("the live check's long-press lands on the narrated sentence of a partly mapped edition and listens from there; the unmapped sentence before it asks for a map",async({page})=>{
+test("the live check's double tap lands on the narrated sentence of a partly mapped edition and listens from there; the unmapped sentence before it asks for a map",async({page})=>{
  test.setTimeout(120_000);
  await instrument(page);
  const {title,narrated,NARRATED}=await fixture(page);
@@ -129,10 +131,10 @@ test("the live check's long-press lands on the narrated sentence of a partly map
  expect(await textAt(room,old),"the opening point is on the sentence before the narrated one").toBe("opening");
  expect(await textAt(room,point!),"the check's point is on the narrated sentence").toBe("narrated");
  // The press the check makes: Listening from here, and the narration moves to the narrated sentence's start.
- await longPressAt(page,point!);
+ await listenAt(page,point!);
  const message=room.locator(".reader-player > .reader-message");
  await expect(message.getByRole("status")).toHaveText("Listening from here");
- await page.screenshot({path:`artifacts/reader-long-press-listening-390-${test.info().project.name}.png`});
+ await page.screenshot({path:`artifacts/reader-double-tap-listening-390-${test.info().project.name}.png`});
  await expect.poll(()=>position(page)).toBeGreaterThanOrEqual(narrated.start-0.5);
  await message.getByRole("button",{name:"Undo",exact:true}).click();
  await expect(message).toHaveCount(0);
@@ -141,12 +143,12 @@ test("the live check's long-press lands on the narrated sentence of a partly map
  await expect(room).toHaveAttribute("data-current-passage",NARRATED);
  // A press on the sentence the map does not cover says so in the foot, and plays nothing.
  const before=await position(page);
- await longPressAt(page,await unmapped());
+ await listenAt(page,await unmapped());
  await expect(message.getByRole("alert")).toHaveText("Prepare a matching audiobook map for this passage first.");
  await expect(message.getByRole("status")).toHaveCount(0);
  expect(Math.abs((await position(page))-before)).toBeLessThan(1);
- await page.screenshot({path:`artifacts/reader-long-press-unmapped-390-${test.info().project.name}.png`});
+ await page.screenshot({path:`artifacts/reader-double-tap-unmapped-390-${test.info().project.name}.png`});
  await page.setViewportSize({width:1280,height:900});
  await expect(message.getByRole("alert")).toHaveText("Prepare a matching audiobook map for this passage first.");
- await page.screenshot({path:`artifacts/reader-long-press-unmapped-1280-${test.info().project.name}.png`});
+ await page.screenshot({path:`artifacts/reader-double-tap-unmapped-1280-${test.info().project.name}.png`});
 });

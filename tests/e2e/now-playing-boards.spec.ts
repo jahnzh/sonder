@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readerFixture } from "../reader-fixture";
 import { showControls } from "./reader-bands";
 import { openAppearance } from "./reader-appearance";
+import { doubleTap } from "./reader-controls";
 
 // Screenshots of every state of Now playing and the reader's page that #596 lists, at 390 by 844 and at the desktop
 // boards' 1280 by 800, for the pull request:
@@ -106,7 +107,8 @@ async function openChapters(page: Page, reader: Locator, workId: string) {
 }
 const message = (reader: Locator) => reader.locator(".reader-player > .reader-message");
 const text = (reader: Locator) => reader.locator(".reader-viewport .prepared-text");
-async function longPress(page: Page, reader: Locator) {
+/** A double tap on the first sentence wholly on the page: Listen from here (#932). */
+async function listenHere(page: Page, reader: Locator) {
   const paragraphs = text(reader).locator("p");
   await paragraphs.first().waitFor();
   const view = (await reader.locator(".reader-viewport").boundingBox())!;
@@ -116,13 +118,9 @@ async function longPress(page: Page, reader: Locator) {
     if (candidate && candidate.x >= view.x && candidate.x + 100 <= view.x + view.width && candidate.y >= view.y && candidate.y + 20 <= view.y + view.height) box = candidate;
   }
   expect(box).not.toBeNull();
-  // No move while the button is down (a move with a button held is a selection).
-  await page.mouse.move(box!.x + Math.min(box!.width / 2, 80), box!.y + Math.min(box!.height / 2, 10));
-  await page.mouse.down();
-  await page.waitForTimeout(650);
-  await page.mouse.up();
+  await doubleTap(page, box!.x + Math.min(box!.width / 2, 80), box!.y + Math.min(box!.height / 2, 10));
 }
-/** Pauses the narration a long-press started, so the picture is of a paused book as on the boards. */
+/** Pauses the narration a double tap started, so the picture is of a paused book as on the boards. */
 async function pause(page: Page) {
   await page.evaluate(() => document.querySelectorAll("audio").forEach((audio) => audio.pause()));
 }
@@ -209,7 +207,7 @@ const states: Record<string, (page: Page) => Promise<void | (() => Promise<unkno
     await place(page, book);
     const reader = await openRead(page, book.workId);
     await page.clock.install();
-    await longPress(page, reader);
+    await listenHere(page, reader);
     await expect(message(reader)).toHaveAttribute("data-kind", "notice");
     await pause(page);
   },

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createReaderControls, narratedOnPage, waitForBox } from "../scripts/live-reader-controls.mjs";
+import { BAND_CONTROLS, createReaderControls, emptyFootPoint, narratedOnPage, waitForBox } from "../scripts/live-reader-controls.mjs";
+import { BAND_CONTROLS as APP_BAND_CONTROLS } from "../src/reader-taps.ts";
 
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts");
 
@@ -108,7 +109,8 @@ test("a control that is hidden between two good reads is read again until it is 
   assert.equal(pause.reads(), 4);
 });
 
-// A reader room: the top bar toggles on a tap, as in Reader.tsx. `swallow` taps are lost, `delay` is how long a tap takes to show the bar.
+// A reader room: the top bar toggles on a tap on the head or the foot, as in Reader.tsx (#932). `swallow` taps are lost,
+// `delay` is how long a tap takes to show the bar.
 function reader({ visible = false, swallow = 0, delay = 0, hasRoom = true, time }) {
   const state = { visible, taps: [], pending: [] };
   const apply = () => {
@@ -121,12 +123,24 @@ function reader({ visible = false, swallow = 0, delay = 0, hasRoom = true, time 
   };
   state.swallowed = 0;
   const topbar = { isVisible: async () => { apply(); return state.visible; } };
-  const viewport = { boundingBox: async () => box(0, 0, 390, 700) };
+  const viewport = { boundingBox: async () => box(0, 44, 390, 700) };
+  const head = { boundingBox: async () => box(0, 0, 390, 44) };
+  // The foot's empty point, as emptyFootPoint finds it in the page: a gap of the bottom row.
+  const foot = { boundingBox: async () => box(0, 744, 390, 72), evaluate: async (fn, controls) => { state.footSelector = controls; return { x: 115, y: 813 }; } };
   const room = {
     count: async () => (hasRoom ? 1 : 0),
-    locator: (selector) => ({ ".reader-topbar": topbar, ".reader-viewport": viewport }[selector]),
+    locator: (selector) => ({ ".reader-topbar": topbar, ".reader-viewport": viewport, ".reader-head": head, ".reader-player": foot }[selector]),
   };
-  const page = { mouse: { click: async (x, y) => { state.lastTap = { x, y }; press(); } } };
+  const page = {
+    mouse: {
+      click: async (x, y, options) => {
+        state.lastTap = { x, y };
+        // A double click (Listen from here) is no tap on the head or the foot.
+        if (options?.clickCount === 2) state.doubleTaps = [...(state.doubleTaps ?? []), { x, y }];
+        else press();
+      },
+    },
+  };
   return { state, room, page };
 }
 
@@ -136,13 +150,21 @@ const controlsFor = (options) => {
   return { ...fake, time, controls: createReaderControls({ page: fake.page, room: fake.room, ...time }) };
 };
 
-test("turn taps the right edge for the next page and the left edge for the previous one, not the controls band", async () => {
+test("turn taps the text's outer 15% on the right for the next page and on the left for the previous one", async () => {
   const { controls, state } = controlsFor({});
   await controls.turn("next");
-  assert.deepEqual(state.lastTap, { x: 351, y: 350 });
+  assert.deepEqual(state.lastTap, { x: 351, y: 394 });
+  assert.ok(351 / 390 > 0.85);
   await controls.turn("previous");
-  assert.deepEqual(state.lastTap, { x: 39, y: 350 });
-  assert.equal(state.visible, false);
+  assert.deepEqual(state.lastTap, { x: 39, y: 394 });
+  assert.ok(39 / 390 < 0.15);
+});
+
+test("listen double-taps the point it is given, in one click of two (#932)", async () => {
+  const { controls, state } = controlsFor({});
+  await controls.listen({ x: 200, y: 300 });
+  assert.deepEqual(state.doubleTaps, [{ x: 200, y: 300 }]);
+  assert.equal(state.taps.length, 0);
 });
 
 // A reader viewport at x 0–390 whose marked sentence has line boxes at the given left edges, 100 px wide: in pages
@@ -193,11 +215,11 @@ test("show does not tap when the bar is already shown (a tap would hide it)", as
   assert.equal(state.taps.length, 0);
 });
 
-test("show taps the middle of the page once when the bar is hidden", async () => {
+test("show taps the middle of the head once when the bar is hidden (#932)", async () => {
   const { controls, state } = controlsFor({});
   await controls.show();
   assert.equal(state.taps.length, 1);
-  assert.deepEqual(state.lastTap, { x: 195, y: 350 });
+  assert.deepEqual(state.lastTap, { x: 195, y: 22 });
   assert.equal(state.visible, true);
 });
 
@@ -213,7 +235,8 @@ test("show repeats a swallowed tap, at a different point", async () => {
   await controls.show();
   assert.equal(state.taps.length, 3);
   assert.equal(state.visible, true);
-  assert.notDeepEqual(state.lastTap, { x: 195, y: 350 });
+  assert.notDeepEqual(state.lastTap, { x: 195, y: 22 });
+  assert.equal(state.lastTap.y, 22);
 });
 
 test("show fails when the bar never appears, saying how many taps it made", async () => {
@@ -235,11 +258,13 @@ test("show waits until the control has a stable box after the bar appears", asyn
   assert.equal(control.reads(), 4);
 });
 
-test("hide taps only while the bar is shown", async () => {
+test("hide taps only while the bar is shown, on the foot where none of its controls is", async () => {
   const shown = controlsFor({ visible: true });
   await shown.controls.hide();
   assert.equal(shown.state.visible, false);
   assert.equal(shown.state.taps.length, 1);
+  assert.deepEqual(shown.state.lastTap, { x: 115, y: 813 });
+  assert.equal(shown.state.footSelector, BAND_CONTROLS);
   const hidden = controlsFor({});
   await hidden.controls.hide();
   assert.equal(hidden.state.taps.length, 0);
@@ -339,7 +364,7 @@ test("the live scripts keep the browser-write guard", () => {
   }
 });
 
-// #742: the long press on Consider Phlebas (a partly mapped edition) got no "Listening from here": the press point was
+// #742: the press on Consider Phlebas (a partly mapped edition) got no "Listening from here": the press point was
 // near the left edge of the highlight's bounding box, which for a sentence starting mid-line is the sentence before.
 test("narratedPressPoints presses inside the highlight's own lines on the page, the widest first", async () => {
   const { narratedPressPoints } = await import("../scripts/live-reader-controls.mjs");
@@ -361,7 +386,8 @@ test("narratedPressPoints leaves out lines on the pages beside the shown one and
   const { narratedPressPoints } = await import("../scripts/live-reader-controls.mjs");
   const bounds = { left: 0, top: 60, right: 390, bottom: 760 };
   // A sentence crossing a page: its first lines on the previous page (left of the viewport), the rest on this one;
-  // and a line that overruns the right edge.
+  // and a line that overruns the right edge, whose part on the page is centred in the outer 15% (#932: a tap there
+  // turns the page), so it gives no point.
   const rects = [
     { left: -366, top: 700, right: -24, bottom: 724 },
     { left: -366, top: 724, right: -100, bottom: 748 },
@@ -369,15 +395,17 @@ test("narratedPressPoints leaves out lines on the pages beside the shown one and
     { left: 300, top: 94, right: 500, bottom: 118 },
     { left: 24, top: 118, right: 28, bottom: 142 },
   ];
-  assert.deepEqual(narratedPressPoints(rects, bounds), [{ x: 72, y: 82 }, { x: 345, y: 106 }]);
+  assert.deepEqual(narratedPressPoints(rects, bounds), [{ x: 72, y: 82 }]);
+  assert.deepEqual(narratedPressPoints(rects, bounds, { edge: 0 }), [{ x: 72, y: 82 }, { x: 345, y: 106 }]);
   assert.deepEqual(narratedPressPoints([], bounds), []);
 });
 
-test("the reader check long-presses a point narratedPressPoint gives, not the highlight's bounding box (#742)", () => {
+test("the reader check double-taps a point narratedPressPoint gives, not the highlight's bounding box (#742, #932)", () => {
   const source = fs.readFileSync(path.join(scripts, "verify-integrated-reader.mjs"), "utf8");
   assert.match(source, /narratedPressPoint\(room\)/);
-  assert.match(source, /page\.mouse\.move\(pressAt\.x,pressAt\.y\)/);
+  assert.match(source, /controls\.listen\(pressAt\)/);
   assert.doesNotMatch(source, /pressBox/);
+  assert.doesNotMatch(source, /mouse\.down/);
 });
 
 // #794: the slice pass clicks only shown matches; a hidden duplicate of a control is not one.
@@ -388,4 +416,33 @@ test("shown narrows a locator to its visible matches", async () => {
   const locator = { filter: (options) => { calls.push(options); return narrowed; } };
   assert.equal(shown(locator), narrowed);
   assert.deepEqual(calls, [{ visible: true }]);
+});
+
+// #932 review: with the controls shown on a phone the timeline's 44-high pointer surface reaches over the foot's top
+// padding, so a fixed point near the foot's top edge was the timeline, which shows or hides nothing.
+test("the live checks' BAND_CONTROLS is the app's", () => {
+  assert.equal(BAND_CONTROLS, APP_BAND_CONTROLS);
+});
+
+test("emptyFootPoint finds a point whose topmost element is the foot's own, outside the timeline and the buttons", async () => {
+  // A phone's foot at 0–390 by 744–816 with the controls shown: the timeline's surface over its top 36 px, then a
+  // row of button groups (Chapters and Back to narration, the transport, Sleep timer and Speed) with gaps between.
+  const groups = [[16, 104], [125, 265], [286, 374]];
+  const section = { closest: () => null };
+  const control = { closest: (selector) => (selector === BAND_CONTROLS ? control : null) };
+  const hit = (x, y) => {
+    if (y < 744 || y > 816 || x < 0 || x > 390) return null;
+    if (y < 780) return control;
+    return groups.some(([left, right]) => x >= left && x <= right) && y < 772 + 44 ? control : section;
+  };
+  const element = { getBoundingClientRect: () => ({ left: 0, top: 744, right: 390, bottom: 816, width: 390, height: 72 }), contains: (node) => node === section || node === control, ownerDocument: { elementFromPoint: hit } };
+  const point = await emptyFootPoint({ evaluate: async (fn, arg) => fn(element, arg) });
+  assert.ok(point);
+  assert.equal(hit(point.x, point.y), section);
+  // Nearest the middle of the bottom row: the gap left or right of the transport.
+  assert.ok(point.y >= 780, `y ${point.y}`);
+  assert.ok((point.x > 104 && point.x < 125) || (point.x > 265 && point.x < 286), `x ${point.x}`);
+  // A foot that is all controls has no such point.
+  const full = { ...element, ownerDocument: { elementFromPoint: () => control } };
+  assert.equal(await emptyFootPoint({ evaluate: async (fn, arg) => fn(full, arg) }), null);
 });

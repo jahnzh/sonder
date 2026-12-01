@@ -8,12 +8,12 @@ import { openAppearance, setStepper } from "./reader-appearance";
 import { playFromLibrary } from "./library-play";
 import { gotoRead } from "./read-face";
 import { bookText, bookTextIn, textFrame, bookBody } from "./reader-view";
-// Tapping the middle of the page shows the reader's top bar and slider.
+import { tapHead } from "./reader-controls";
+// Tapping the head shows the reader's controls and slider (#932).
 async function showControls(page: Page) {
   const room = page.locator(".reader-room");
   if (await room.locator(".reader-topbar").isVisible()) return;
-  const box = (await room.locator(".reader-viewport").boundingBox())!;
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await tapHead(page, room);
   await expect(room.locator(".reader-topbar")).toBeVisible();
 }
 

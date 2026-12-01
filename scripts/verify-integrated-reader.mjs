@@ -100,7 +100,7 @@ try {
  const textPaper=()=>room.locator('.reader-viewport .prepared-text').first().evaluate(text=>{for(let el=text;el;el=el.parentElement){const bg=getComputedStyle(el).backgroundColor;if(bg!=='rgba(0, 0, 0, 0)'&&bg!=='transparent')return bg;if(el.classList.contains('inline-reader'))break;}return null;});
  await expect.poll(textPaper,{message:'The book text has the reader surface behind it'}).toBe(surface);
  const readerBox=await waitForBox(room.locator('.reader-viewport'),{description:'reader viewport'});if(readerBox.height<844*.65)throw Error('Reader is too small on mobile');
- // The head has no More button (#592): what it held is the long-press, Back to narration, the Bookmarks page, the
+ // The head has no More button (#592): what it held is the double tap on a sentence, Back to narration, the Bookmarks page, the
  // Book page's Reading sync row and Appearance's Follow the narration.
  const head=room.locator('.reader-topbar');
  await controls.show(head.getByRole('button',{name:'Close reader',exact:true}),'Close reader');
@@ -156,27 +156,27 @@ try {
  // Return to the middle of a sentence already proven mapped above before pressing the narrated sentence.
  await seek(middle.middle);
  await expect(room).toHaveAttribute('data-current-passage',middle.paragraphId);
- // Long-press plays the narration from that sentence; Undo returns to where it was.
+ // A double tap plays the narration from that sentence (#932); Undo returns to where it was.
  const before=(await actual()).position;
  await controls.hide();
- // Press the sentence being narrated: it is mapped and on screen. A fixed point on the page can land on an image or an unmapped passage (#146).
+ // Double-tap the sentence being narrated: it is mapped and on screen. A fixed point on the page can land on an image or an unmapped passage (#146).
  const target=page.locator('.inline-reader .reader-viewport .sonder-follow').first();
  await expect(target,`no narrated-sentence highlight at ${(await actual()).position.toFixed(1)} s on the loaded file (mapped sample ${middle.paragraphId} at ${middle.middle.toFixed(1)} s)`).toBeVisible();
- // Inside one of the highlight's own lines on this page, not near the edge of its bounding box: a sentence that starts
+ // Inside one of the highlight's own lines on this page, in the text's middle 70%, not near the edge of its bounding box: a sentence that starts
  // mid-line has a box from the text's left edge, where the sentence before it is, unmapped on a partly mapped edition (#742).
  let pressAt=null,lastPoint=null;
  await expect.poll(async()=>{const point=await narratedPressPoint(room),stable=!!point&&!!lastPoint&&Math.abs(point.x-lastPoint.x)<0.5&&Math.abs(point.y-lastPoint.y)<0.5;lastPoint=point;if(stable)pressAt=point;return stable;},{message:`the narrated sentence ${middle.paragraphId} has no stable line on the page to press`}).toBe(true);
- await page.mouse.move(pressAt.x,pressAt.y);await page.mouse.down();await page.waitForTimeout(800);await page.mouse.up();
+ await controls.listen(pressAt);
  const toast=room.getByRole('status').filter({hasText:'Listening from here'});
  // A press that reached a sentence the map does not cover says so in the foot ("Prepare a matching audiobook map..."): name it.
- await expect(toast).toBeVisible().catch(async error=>{const said=await room.locator('.reader-message').first().textContent({timeout:1000}).catch(()=>null);throw Error(`no 'Listening from here' after the long press at ${pressAt.x.toFixed(0)},${pressAt.y.toFixed(0)} on ${middle.paragraphId}${said?`; the foot says: ${said.trim()}`:''}: ${error.message}`);});
+ await expect(toast).toBeVisible().catch(async error=>{const said=await room.locator('.reader-message').first().textContent({timeout:1000}).catch(()=>null);throw Error(`no 'Listening from here' after the double tap at ${pressAt.x.toFixed(0)},${pressAt.y.toFixed(0)} on ${middle.paragraphId}${said?`; the foot says: ${said.trim()}`:''}: ${error.message}`);});
  await expect.poll(async()=>!(await actual()).paused,{timeout:20000}).toBe(true);
  await page.screenshot({path:'artifacts/live-reader-listen-from-here-mobile.png'});
  // Undo is the foot's message action (#591).
  await room.locator('.reader-message').getByRole('button',{name:'Undo',exact:true}).click();
  await expect.poll(async()=>Math.abs((await actual()).position-before),{timeout:20000}).toBeLessThan(3);
  await controls.click(pause,'Pause narration');
- report.checks.push({name:'Long-press listens from that sentence and Undo returns'});
+ report.checks.push({name:'A double tap listens from that sentence and Undo returns'});
  // F returns to the narration from a page that does not show it (#501 review): page forward until the narrated
  // sentence is off the page, then F. The page turns save a reading place, which is intercepted like every write.
  // Undo may have played on a little before the pause; put the narration back on the proven-mapped sentence.

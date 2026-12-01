@@ -324,6 +324,14 @@ export type Settings = {
   storageLabel: string;
   prowlarrUrl?: string;
   prowlarrConfigured?: boolean;
+  /** Guide connections are visible to administrators only; the keys remain on the server. */
+  guideProvider?: "gemini" | "openai-compatible" | "anthropic";
+  guideBaseUrl?: string;
+  guideModel?: string;
+  guideMonthlySpendCap?: number | null;
+  guideLiveAiEnabled?: boolean;
+  guideConfigured?: boolean;
+  jevConfigured?: boolean;
   /** MyAnonamouse (#911): its session is saved, and when MAM last refused it (null: it has not). Absent from an older server. */
   mamConfigured?: boolean;
   mamRefusedAt?: number | null;

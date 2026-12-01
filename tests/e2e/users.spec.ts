@@ -6,6 +6,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { readerFixture } from "../reader-fixture";
 import { listenFace, nowPlaying, openRead, showReadControls } from "./now-playing";
 import { playFromLibrary } from "./library-play";
+import { tapHead } from "./reader-controls";
 
 // Ask the OS for a free port so this spec never collides with the shared run or another shard.
 async function freePort(): Promise<number> {
@@ -170,10 +171,8 @@ async function revealReaderControls(page: Page) {
   const room = page.locator(".inline-reader");
   await expect(room.locator(".reader-viewport .prepared-text")).toBeVisible();
   const topbar = room.locator(".reader-topbar");
-  if (await topbar.isHidden()) {
-    const box = (await room.locator(".reader-viewport").boundingBox())!;
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  }
+  // A tap on the head shows the controls (#932).
+  if (await topbar.isHidden()) await tapHead(page, room);
   await expect(topbar).toBeVisible();
 }
 
