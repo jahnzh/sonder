@@ -309,6 +309,38 @@ test("click gives up after its attempts and names the control", async () => {
   assert.equal(control.clicks, 3);
 });
 
+test("turn taps the outer 15% edge in pages mode and scrolls in scroll mode (#932)", async () => {
+  const clicks = [];
+  const moves = [];
+  const wheels = [];
+  const make = (mode) => createReaderControls({
+    ...clock(),
+    page: {
+      mouse: {
+        click: async (x, y) => clicks.push({ x, y }),
+        move: async (x, y) => moves.push({ x, y }),
+        wheel: async (dx, dy) => wheels.push({ dx, dy }),
+      },
+    },
+    room: {
+      locator: () => ({
+        ...boxes(box(0, 44, 390, 728), box(0, 44, 390, 728)),
+        getAttribute: async () => mode,
+      }),
+    },
+  });
+  await make("pages").turn("next");
+  assert.equal(clicks.length, 1);
+  assert.ok(clicks[0].x > 390 * 0.85 && clicks[0].x < 390 - 34, `pages next tap ${clicks[0].x} stays in outer 15% and clear of 34px rail grip`);
+  await make("scroll").turn("next");
+  assert.equal(clicks.length, 1);
+  assert.equal(moves.length, 1);
+  assert.equal(wheels.length, 1);
+  assert.ok(wheels[0].dy > 0);
+  await make("scroll").turn("previous");
+  assert.ok(wheels[1].dy < 0);
+});
+
 // The live scripts must keep using the helper: the failures of #413 were each a bare click or measurement.
 const read = (name) => fs.readFileSync(path.join(scripts, name), "utf8");
 for (const name of ["verify-integrated-reader.mjs", "verify-playback-workflow.mjs"]) {

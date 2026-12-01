@@ -152,9 +152,19 @@ export function createReaderControls({ page, room, timeout = 25000, settle = 150
   /** Hide the top bar again (the checks of the page want it clear of the controls). */
   const hide = () => setBar(false);
 
-  /** Turn the page with a tap on the text's right (next) or left (previous) edge, in its outer 15% (#932). */
+  /**
+   * Turn the page: in pages mode, a tap on the text's outer 15% edge (staying left of the 34 px right rail grip);
+   * in scroll mode, scroll one screen through the viewport (#932 disables edge taps in scroll mode).
+   */
   const turn = async (direction = "next") => {
-    const box = await waitForBox(room.locator(".reader-viewport"), { timeout, description: "reader viewport", ...timing });
+    const viewport = room.locator(".reader-viewport");
+    const box = await waitForBox(viewport, { timeout, description: "reader viewport", ...timing });
+    const mode = typeof viewport.getAttribute === "function" ? await viewport.getAttribute("data-mode") : null;
+    if (mode === "scroll") {
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(0, direction === "next" ? Math.round(box.height * 0.9) : -Math.round(box.height * 0.9));
+      return;
+    }
     await page.mouse.click(box.x + box.width * (direction === "next" ? 0.9 : 0.1), box.y + box.height / 2);
   };
 
