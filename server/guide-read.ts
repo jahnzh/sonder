@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { GuideDetail, GuideEntry, GuideMilestone, GuidePassage } from "../src/guide-types.ts";
 import { sqlite } from "./db.ts";
-import { guideBook, getUserGuideState } from "./guide-state.ts";
+import { guideBook, getUserGuideState, spoilerFreeGuideState } from "./guide-state.ts";
 import { guideSummary, type GuideJobRow } from "./guide-store.ts";
 import { currentUserId } from "./users.ts";
 
@@ -18,12 +18,14 @@ type Mention = { entryId: string; ordinal: number; sentenceId: string; sectionIn
 
 /** All queries, including detail, use the same bounded set of snapshots, aliases and mentions. */
 async function visibleGuide(userId: number, editionId: string, query: z.infer<typeof querySchema>) {
-  const state = await getUserGuideState(userId, editionId);
   const book = await guideBook(editionId);
+  const savedState = await getUserGuideState(userId, editionId);
   const build = guideSummary(editionId);
   const active = sqlite.prepare("SELECT * FROM guide_jobs WHERE ebook_edition_id=? AND is_active=1 ORDER BY id DESC LIMIT 1").get(editionId) as GuideJobRow | undefined;
-  const mode = query.mode ?? state.mode;
-  const requestedCutoff = query.cutoffOrdinal ?? state.cutoffOrdinal;
+  // A query may narrow a Complete Guide, but only PUT state can enable Complete mode or raise its cutoff.
+  const mode = savedState.mode === "complete" && query.mode !== "spoiler_free" ? "complete" : "spoiler_free";
+  const state = mode === "spoiler_free" ? spoilerFreeGuideState(book, savedState) : savedState;
+  const requestedCutoff = Math.min(query.cutoffOrdinal ?? state.cutoffOrdinal, state.cutoffOrdinal, state.currentOrdinal);
   const limit = mode === "complete" ? Number.MAX_SAFE_INTEGER : active && active.status !== "ready" ? Math.min(requestedCutoff, active.completed_end_ordinal) : requestedCutoff;
   const sectionIndex = query.sectionIndex ?? state.currentSectionIndex;
   const buildId = active?.build_id ?? "";
@@ -55,9 +57,20 @@ async function visibleGuide(userId: number, editionId: string, query: z.infer<ty
       recentContext: snapshot.recentContext, aliases: [...new Set((aliasesOf.get(entry.id) ?? []).map((alias) => alias.surface))],
       mentionCount: entryMentions.length, inCurrentSection: entryMentions.some((mention) => mention.sectionIndex === sectionIndex) }];
   });
-  const readyOrdinal = active?.completed_end_ordinal ?? -1;
+  const readyOrdinal = mode === "spoiler_free" ? Math.min(active?.completed_end_ordinal ?? -1, limit) : active?.completed_end_ordinal ?? -1;
   const readySection = book.sections.find((section) => readyOrdinal >= section.startOrdinal && readyOrdinal <= section.endOrdinal);
-  return { state, book, build, active, visible, snapshotsOf, mentionsOf, sectionTitle, readyUpToSectionTitle: readySection?.title ?? null };
+  const sections = mode === "spoiler_free" ? book.sections.filter((section) => section.startOrdinal <= limit) : book.sections;
+  return { state, book, build, active, visible, snapshotsOf, mentionsOf, sectionTitle, sections, readyUpToSectionTitle: readySection?.title ?? null };
+}
+
+function dontConfuseWith(json: string): string[] {
+  try {
+    const value: unknown = JSON.parse(json);
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+  } catch (error) {
+    if (error instanceof SyntaxError) return [];
+    throw error;
+  }
 }
 
 export function registerGuideRead(app: FastifyInstance) {
@@ -71,7 +84,7 @@ export function registerGuideRead(app: FastifyInstance) {
       (!(query.inSection === "1" || query.inSection === "true") || entry.inCurrentSection) &&
       (!search || [entry.canonicalName, ...entry.aliases, entry.coreIdentity, entry.recentContext].some((value) => value.toLocaleLowerCase().includes(search))),
     );
-    return { build: guide.build, state: guide.state, sections: guide.book.sections, kinds, entries, readyUpToSectionTitle: guide.readyUpToSectionTitle };
+    return { build: guide.build, state: guide.state, sections: guide.sections, kinds, entries, readyUpToSectionTitle: guide.readyUpToSectionTitle };
   });
   app.get("/api/ebooks/:editionId/guide/entries/:entryId", async (req, reply) => {
     const { editionId, entryId } = req.params as { editionId: string; entryId: string };
@@ -88,7 +101,7 @@ export function registerGuideRead(app: FastifyInstance) {
       sectionIndex: snapshot.sectionIndex, sectionTitle: guide.sectionTitle(snapshot.sectionIndex),
       coreIdentity: snapshot.coreIdentity, recentContext: snapshot.recentContext,
     }));
-    const detail: GuideDetail = { ...entry, dontConfuseWith: JSON.parse(snapshots[0].dontConfuseWithJson),
+    const detail: GuideDetail = { ...entry, dontConfuseWith: dontConfuseWith(snapshots[0].dontConfuseWithJson),
       firstIntroduced: passage(entry.firstSentenceId, entry.firstOrdinal, entry.firstSection),
       mostRecentBeforeHere: recent ? passage(recent.sentenceId, recent.ordinal, recent.sectionIndex) : null, milestones };
     return detail;

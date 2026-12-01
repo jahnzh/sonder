@@ -64,7 +64,10 @@ function write(userId: number, editionId: string, value: Stored, now: number) {
 }
 
 function stateFor(book: GuideBook, value: Stored, currentOrdinal: number): GuideState {
-  const cutoffOrdinal = clampOrdinal(book, value.cutoffOrdinal ?? currentOrdinal);
+  const savedCutoff = clampOrdinal(book, value.cutoffOrdinal ?? currentOrdinal);
+  // A rewound reader can temporarily be behind their saved choice. Keep the choice fixed in storage while never
+  // exposing a position or title beyond what the reader has reached in spoiler-free mode.
+  const cutoffOrdinal = value.mode === "spoiler_free" ? Math.min(savedCutoff, currentOrdinal) : savedCutoff;
   const cutoff = sectionAt(book, cutoffOrdinal);
   const current = sectionAt(book, currentOrdinal);
   return {
@@ -72,8 +75,14 @@ function stateFor(book: GuideBook, value: Stored, currentOrdinal: number): Guide
     cutoffSectionIndex: cutoff?.index ?? 0, cutoffSectionTitle: cutoff?.title ?? "",
     cutoffPercent: book.sentences.length > 1 ? Math.round(100 * cutoffOrdinal / (book.sentences.length - 1)) : 0,
     currentOrdinal, currentSectionIndex: current?.index ?? 0, currentSectionTitle: current?.title ?? "",
-    behindReading: value.mode === "spoiler_free" && currentOrdinal > cutoffOrdinal, sections: book.sections,
+    behindReading: value.mode === "spoiler_free" && currentOrdinal > cutoffOrdinal,
+    sections: value.mode === "spoiler_free" ? book.sections.filter((section) => section.startOrdinal <= currentOrdinal) : book.sections,
   };
+}
+
+/** Restrict a Complete-mode state when a read explicitly requests spoiler-free results. */
+export function spoilerFreeGuideState(book: GuideBook, state: GuideState): GuideState {
+  return stateFor(book, { mode: "spoiler_free", cutoffOrdinal: state.cutoffOrdinal, cutoffSentenceId: state.cutoffSentenceId }, state.currentOrdinal);
 }
 
 /** Initializes the cutoff once; subsequent reads never silently move it with the reader. */
@@ -89,8 +98,8 @@ export async function getUserGuideState(userId: number, editionId: string): Prom
 }
 
 export async function upsertUserGuideState(userId: number, editionId: string, patch: GuideStatePatch, now = Date.now()): Promise<GuideState> {
-  const initial = await getUserGuideState(userId, editionId);
   const book = await guideBook(editionId);
+  const initial = await getUserGuideState(userId, editionId);
   let ordinal = initial.cutoffOrdinal;
   if (patch.cutoffOrdinal !== undefined) ordinal = clampOrdinal(book, patch.cutoffOrdinal);
   else if (patch.cutoffSentenceId) {
@@ -110,7 +119,9 @@ export async function upsertUserGuideState(userId: number, editionId: string, pa
     }
   }
   ordinal = clampOrdinal(book, ordinal);
-  const value: Stored = { mode: patch.mode ?? initial.mode, cutoffOrdinal: ordinal, cutoffSentenceId: book.sentences[ordinal]?.id ?? null };
+  const mode = patch.mode ?? initial.mode;
+  if (mode === "spoiler_free") ordinal = Math.min(ordinal, initial.currentOrdinal);
+  const value: Stored = { mode, cutoffOrdinal: ordinal, cutoffSentenceId: book.sentences[ordinal]?.id ?? null };
   write(userId, editionId, value, now);
   return stateFor(book, value, initial.currentOrdinal);
 }

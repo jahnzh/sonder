@@ -398,7 +398,7 @@ test("Earlier positions opens Position history and restores an entry; Chapters f
   await expect(chapters.getByRole("button")).toHaveCount(2);
   await expect(chapters.getByRole("button").first()).toHaveAttribute("aria-current", "true");
   await expect(chapters.getByRole("button").nth(1)).toContainText(/\d+:\d\d$/);
-  await expect(page.getByRole("radiogroup", { name: "Chapters or bookmarks" })).toHaveCount(0);
+  await expect(page.getByRole("radiogroup", { name: "Chapters, bookmarks or guide" })).toHaveCount(0);
   // A row moves the narration there and returns to Listen.
   await chapters.getByRole("button").nth(1).click();
   await expect(face).toBeVisible();

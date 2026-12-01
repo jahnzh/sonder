@@ -129,6 +129,7 @@ test("Complete mode serves final snapshots, and section filters use only visible
 
 test("partial builds serve only completed snapshots even when the cutoff is further ahead", async () => {
   run("UPDATE guide_jobs SET status='preparing',completed_chunks=1,completed_end_ordinal=? WHERE build_id='build'", one.end);
+  checkpoint(three.end);
   await update({ mode: "spoiler_free", cutoffOrdinal: three.end });
   const list = await read(); assert.equal(list.build.active.status, "preparing");
   assert.deepEqual(list.entries.map((item: { id: string }) => item.id), ["early"]);
@@ -151,4 +152,69 @@ test("legacy chapter positions initialize safely and a sentence id can set the c
   assert.equal(state.cutoffSentenceId, sentences[one.end].id);
   assert.equal((await call("PUT", `${endpoint}/state`, { cutoffSentenceId: "missing" })).statusCode, 400);
   run("DELETE FROM user_ebook_progress WHERE user_id=1 AND edition_id='guide-edition'");
+});
+
+test("spoiler-free requests cannot raise the cutoff or enable Complete mode", async () => {
+  run("UPDATE guide_jobs SET status='ready',completed_chunks=3,completed_end_ordinal=? WHERE build_id='build'", three.end);
+  checkpoint(two.end);
+  await update({ mode: "spoiler_free", cutoffOrdinal: one.end });
+  for (const query of [`mode=complete`, `cutoffOrdinal=${three.end}`, `mode=complete&cutoffOrdinal=${three.end}`]) {
+    const list = await read(`${endpoint}?${query}`);
+    assert.equal(list.state.mode, "spoiler_free");
+    assert.deepEqual(list.entries.map((item: { id: string }) => item.id), ["early"]);
+    assert.equal(list.entries[0].coreIdentity, "known");
+    assert.deepEqual(list.entries[0].aliases, ["Old name"]);
+    const detail = await read(`${endpoint}/entries/early?${query}`);
+    assert.equal(detail.coreIdentity, "known");
+    assert.deepEqual(detail.aliases, ["Old name"]);
+    assert.deepEqual(detail.milestones.map((item: { endOrdinal: number }) => item.endOrdinal), [one.end]);
+    assert.equal((await call("GET", `${endpoint}/entries/future?${query}`)).statusCode, 404);
+  }
+  assert.deepEqual((await read(`${endpoint}?cutoffOrdinal=${one.end - 1}`)).entries, []);
+  let state = await update({ cutoffOrdinal: three.end });
+  assert.equal(state.cutoffOrdinal, two.end);
+  assert.equal(state.cutoffSentenceId, sentences[two.end].id);
+  state = await update({ cutoffSentenceId: sentences[three.end].id });
+  assert.equal(state.cutoffOrdinal, two.end);
+  assert.equal(state.cutoffSentenceId, sentences[two.end].id);
+  state = await update({ mode: "complete", cutoffOrdinal: three.end });
+  assert.equal(state.cutoffOrdinal, three.end);
+  assert.equal((await read()).entries.length, 3);
+  state = await update({ mode: "spoiler_free" });
+  assert.equal(state.cutoffOrdinal, two.end);
+});
+
+test("spoiler-free state and list metadata omit unread section titles, even after a rewind", async () => {
+  checkpoint(three.end);
+  await update({ mode: "spoiler_free", cutoffOrdinal: three.end });
+  checkpoint(one.end);
+  const state = await read(`${endpoint}/state`);
+  assert.equal(state.cutoffOrdinal, one.end);
+  assert.equal(state.cutoffSectionTitle, one.title);
+  assert.deepEqual(state.sections.map((section: { title: string }) => section.title), [one.title]);
+  const list = await read(`${endpoint}?mode=complete&cutoffOrdinal=${three.end}`);
+  assert.deepEqual(list.sections.map((section: { title: string }) => section.title), [one.title]);
+  assert.deepEqual(list.state.sections.map((section: { title: string }) => section.title), [one.title]);
+  assert.equal(list.readyUpToSectionTitle, one.title);
+  assert.equal(JSON.stringify(list).includes(three.title), false);
+  assert.equal((sqlite.prepare("SELECT cutoff_ordinal FROM user_guide_state WHERE user_id=1 AND ebook_edition_id='guide-edition'").get() as { cutoff_ordinal: number }).cutoff_ordinal, three.end);
+
+  // A Complete-mode request narrowed to spoiler-free must also hide the Complete state's future titles.
+  await update({ mode: "complete", cutoffOrdinal: three.end });
+  assert.equal((await read(`${endpoint}/state`)).sections.length, 3);
+  const narrowed = await read(`${endpoint}?mode=spoiler_free&cutoffOrdinal=${three.end}`);
+  assert.equal(narrowed.state.mode, "spoiler_free");
+  assert.deepEqual(narrowed.sections.map((section: { title: string }) => section.title), [one.title]);
+  assert.deepEqual(narrowed.state.sections.map((section: { title: string }) => section.title), [one.title]);
+  assert.equal(narrowed.state.cutoffSectionTitle, one.title);
+});
+
+test("malformed or non-array distinction JSON leaves the entry readable", async () => {
+  checkpoint(one.end);
+  await update({ mode: "spoiler_free", cutoffOrdinal: one.end });
+  for (const json of ["{", '{"unexpected":true}']) {
+    run("UPDATE guide_snapshots SET dont_confuse_with_json=? WHERE entry_id='early' AND chunk_index=0", json);
+    assert.deepEqual((await read(`${endpoint}/entries/early`)).dontConfuseWith, []);
+  }
+  run("UPDATE guide_snapshots SET dont_confuse_with_json=? WHERE entry_id='early' AND chunk_index=0", JSON.stringify(["known distinction"]));
 });
