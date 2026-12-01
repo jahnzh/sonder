@@ -196,8 +196,9 @@ export function bookModel(work: LibraryWork, facts: { admin: boolean; deviceChoi
   // The page is for the chosen pair: the chosen recording and an EPUB the reader opens.
   const sync = { line: syncLine ?? downloadLine({ status: null })!, muted: missing, opens: !!recording && !!epub };
 
-  const guide: BookModel["guide"] = epub
-    ? { line: guideLine(epub.guide), muted: false, editionId: epub.id, prepare: admin && !!epub.guide && guideCanPrepare(epub.guide) }
+  const guideEpub = epub ?? work.ebooks.find((entry) => entry.format === "epub");
+  const guide: BookModel["guide"] = guideEpub
+    ? { line: guideLine(guideEpub.guide), muted: false, editionId: guideEpub.id, prepare: admin && !!guideEpub.guide && guideCanPrepare(guideEpub.guide) }
     : { line: NEEDS_EPUB_LINE, muted: true, editionId: null, prepare: false };
 
   const main: BookModel["main"] = !work.inLibrary

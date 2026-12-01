@@ -85,8 +85,8 @@ export function previewLine(state: Pick<GuideState, "mode" | "cutoffOrdinal" | "
 /** Whether the editor's "+" can step on: never past the reader's current position. */
 export const canStepForward = (state: Pick<GuideState, "cutoffOrdinal" | "currentOrdinal">) =>
   state.currentOrdinal !== null && (state.cutoffOrdinal ?? -1) < state.currentOrdinal;
-/** Whether "−" can step back: anything after the book's start. */
-export const canStepBack = (state: Pick<GuideState, "cutoffOrdinal">) => (state.cutoffOrdinal ?? -1) >= 0;
+/** Whether "−" can step back: anything after the book's first sentence, where a step back stops (guide-state.ts). */
+export const canStepBack = (state: Pick<GuideState, "cutoffOrdinal">) => (state.cutoffOrdinal ?? 0) > 0;
 
 /** A passage link's name for a screen reader: "First introduced, Ch. 10: go to the passage". */
 export const passageLabel = (label: string, passage: LookupPassage) => `${label}, ${shortSection(passage.sectionTitle)}: go to the passage`;

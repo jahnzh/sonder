@@ -114,7 +114,8 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   /** Where this module last put the text: a scroll event that finds it there is not the reader of the book's. */
   let ownTop: number | null = null;
   let highlighted: string | null = null;
-  /** The marks on the looked-up words (`setLookupHighlight`). */
+  /** The looked-up words (`setLookupHighlight`) and their marks. */
+  let lookupTarget: LookupTarget | null = null;
   let lookupMarks: HTMLElement[] = [];
   let reported: string | null = null;
   /** The sentence the view holds on to when the text is laid out anew, and how far below the band's top it starts. */
@@ -541,6 +542,12 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       events.onRefused(part, built.refused);
     }
     if (highlighted) for (const span of built.sentences.get(highlighted) ?? []) span.classList.add("sonder-follow");
+    // The looked-up words are marked again in a part loaded anew while their card is open.
+    const looked = lookupTarget ? built.sentences.get(lookupTarget.sentence) : undefined;
+    if (lookupTarget && looked) {
+      unmark(lookupMarks.filter((mark) => mark.isConnected));
+      lookupMarks = markRange(sentenceText(looked), lookupTarget.charStart, lookupTarget.charEnd);
+    }
     return { element, sentences: built.sentences, ids: [...built.sentences.keys()], pages: 1 };
   }
   const failed = (error: unknown) => {
@@ -1231,11 +1238,12 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     },
     /**
      * Marks the looked-up words in the neutral wash (prepared-text.css), never the narration's accent; null takes the
-     * mark away. A part loaded again later is shown without it.
+     * mark away. A part that holds them and is loaded again while they are set is marked again.
      */
     setLookupHighlight(target: LookupTarget | null) {
       unmark(lookupMarks);
       lookupMarks = [];
+      lookupTarget = target;
       if (!target) return;
       const elements = elementsOf(target.sentence);
       if (!elements) return;

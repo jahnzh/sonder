@@ -158,6 +158,7 @@ CREATE TABLE IF NOT EXISTS user_hidden_library(user_id INTEGER NOT NULL REFERENC
 CREATE TABLE IF NOT EXISTS user_progress(user_id INTEGER NOT NULL REFERENCES users(id),recording_id TEXT NOT NULL REFERENCES recordings(id),track_id TEXT NOT NULL REFERENCES tracks(id),position REAL NOT NULL,duration REAL NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(user_id,recording_id));
 CREATE TABLE IF NOT EXISTS user_ebook_progress(user_id INTEGER NOT NULL REFERENCES users(id),edition_id TEXT NOT NULL REFERENCES ebook_editions(id),cfi TEXT NOT NULL,chapter INTEGER NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(user_id,edition_id));
 CREATE TABLE IF NOT EXISTS user_reader_checkpoints(user_id INTEGER NOT NULL REFERENCES users(id),edition_id TEXT NOT NULL REFERENCES ebook_editions(id),data TEXT NOT NULL,PRIMARY KEY(user_id,edition_id));
+CREATE TABLE IF NOT EXISTS user_guide_state(user_id INTEGER NOT NULL,ebook_edition_id TEXT NOT NULL REFERENCES ebook_editions(id) ON DELETE CASCADE,mode TEXT NOT NULL DEFAULT 'spoiler_free',cutoff_ordinal INTEGER,cutoff_sentence_id TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(user_id,ebook_edition_id));
 CREATE TABLE IF NOT EXISTS user_reader_bookmarks(user_id INTEGER NOT NULL REFERENCES users(id),id TEXT NOT NULL,edition_id TEXT NOT NULL REFERENCES ebook_editions(id),label TEXT NOT NULL,locator TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(user_id,id));
 CREATE TABLE IF NOT EXISTS user_reader_events(user_id INTEGER NOT NULL REFERENCES users(id),event_id TEXT NOT NULL,edition_id TEXT NOT NULL REFERENCES ebook_editions(id),PRIMARY KEY(user_id,event_id));
 CREATE TABLE IF NOT EXISTS series_catalogue(id TEXT PRIMARY KEY,name TEXT NOT NULL,author TEXT,book_count INTEGER);
@@ -295,11 +296,6 @@ CREATE TABLE IF NOT EXISTS guide_mentions(id INTEGER PRIMARY KEY AUTOINCREMENT,e
 CREATE INDEX IF NOT EXISTS guide_mentions_build ON guide_mentions(build_id,entry_id,ordinal);
 CREATE TABLE IF NOT EXISTS guide_spend_log(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL CHECK(kind IN ('prepare','live_ai','jev')),ebook_edition_id TEXT REFERENCES ebook_editions(id) ON DELETE SET NULL,model_id TEXT,input_tokens INTEGER NOT NULL DEFAULT 0,output_tokens INTEGER NOT NULL DEFAULT 0,estimated_cost_usd REAL NOT NULL DEFAULT 0,created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS guide_spend_log_created ON guide_spend_log(created_at);
-`);
-// A reader's Guide mode and knowledge cutoff for one edition (#935, #936, ADR 0007): the cutoff is the flat sentence
-// ordinal the Guide and Lookup cards may know up to in spoiler-free mode. It moves only when the reader changes it.
-sqlite.exec(`
-CREATE TABLE IF NOT EXISTS user_guide_state(user_id INTEGER NOT NULL,ebook_edition_id TEXT NOT NULL REFERENCES ebook_editions(id) ON DELETE CASCADE,mode TEXT NOT NULL DEFAULT 'spoiler_free',cutoff_ordinal INTEGER,cutoff_sentence_id TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(user_id,ebook_edition_id));
 `);
 // One-time copy of the single-account Hardcover key, state and queues to the admin (#15). The old rows stay for rollback.
 export function migrateHardcoverToUsers(): void {

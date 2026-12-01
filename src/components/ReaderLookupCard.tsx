@@ -34,6 +34,8 @@ export type ReaderLookupCardProps = {
   onCutoff: (change: CutoffChange) => void;
   /** The editor's change is on its way. */
   changing: boolean;
+  /** All entries: the Guide's browser (beside the text on a desktop, the Guide page on a phone). */
+  onAllEntries?: () => void;
 };
 
 function Passage({ label, passage, quote, onPassage }: { label: string; passage: LookupPassage; quote: boolean; onPassage: (id: string) => void }) {
@@ -58,7 +60,7 @@ function Passage({ label, passage, quote, onPassage }: { label: string; passage:
   );
 }
 
-export function ReaderLookupCard({ layout, request, answer, failed, onRetry, onClose, onPassage, onCutoff, changing }: ReaderLookupCardProps) {
+export function ReaderLookupCard({ layout, request, answer, failed, onRetry, onClose, onPassage, onCutoff, changing, onAllEntries }: ReaderLookupCardProps) {
   const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   // Another lookup starts on the card's first view.
@@ -217,6 +219,11 @@ export function ReaderLookupCard({ layout, request, answer, failed, onRetry, onC
             )}
             {/* The slot of Explain with AI (#938). */}
           </>
+        )}
+        {answer && onAllEntries && (
+          <div className="reader-lookup-actions" data-end="">
+            <button type="button" className="reader-lookup-action type-label" onClick={onAllEntries}>All entries<ChevronRight size={16} aria-hidden="true" /></button>
+          </div>
         )}
       </div>
     </Shell>

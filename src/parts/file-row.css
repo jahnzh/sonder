@@ -109,3 +109,7 @@ div.part-file-row[data-opens] .part-file-row-title > :not(.part-file-row-link) {
   position: relative;
   z-index: 1;
 }
+div.part-file-row[data-opens][data-action] .part-file-row-end {
+  position: relative;
+  z-index: 1;
+}

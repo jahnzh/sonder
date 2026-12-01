@@ -14,6 +14,7 @@ import {
   RotateCw,
   ChevronDown,
   PanelLeft,
+  PanelRight,
 } from "lucide-react";
 import { navigate as goTo } from "../navigation";
 import { openedFrom, onPlaceRequested, publishReader, takePlace, type LiveReader, type ReaderPage, type ReaderPlace } from "../reader-pages";
@@ -59,6 +60,7 @@ import { PREPARED_CHANGED_EVENT, reportRefused, type PreparedBook } from "../pre
 import { createTextRail, type RailSeam, type TextRail } from "../text-rail";
 import { railSegments, readoutLine, readoutShare, type RailReadout } from "../text-rail-model";
 import { sentencePlaces, type SentencePlaces } from "../reader-places";
+import { GuideBrowsePanel } from "../pages/guide-page";
 import {
   normalizeReaderText,
   type ReaderBook,
@@ -160,6 +162,9 @@ export function ReaderView({
   const lookupRun = useRef(0);
   // A phrase selected in the text: Look up in the foot (ReaderSelectAction.dc.html).
   const [selected, setSelected] = useState<TextSelection | null>(null);
+  // The desktop's one side-panel slot beside the text (ADR 0019 amended 2026-12-01): the Guide's browser (#935), or a
+  // Lookup card (#936), which takes the slot while it is open.
+  const [sidePanel, setSidePanel] = useState<"guide" | null>(null);
   // The messages in the foot (#591): one at a time, by `messageToShow`.
   const messages = useReaderMessages();
   // Where the narration was before the latest Listen from here, for its Undo.
@@ -170,6 +175,8 @@ export function ReaderView({
   const listenRecords = useRef<{ undone: boolean; entries: { recordingId: string; entry: PositionEntry }[] } | null>(null);
   // From 760 px the reader is the desktop's (#595): the contents beside the text, the page arrows, the footer.
   const desktop = useDesktop();
+  const sideShown: "lookup" | "guide" | null = !desktop ? null : lookup ? "lookup" : sidePanel;
+  const sideOpen = !!sideShown;
   const pageAction = useRef<(action: string) => void>(() => {});
   const viewport = useRef<HTMLDivElement>(null),
     latest = useRef<TextLocator | null>(null),
@@ -275,7 +282,7 @@ export function ReaderView({
   const [spreadWidth, setSpreadWidth] = useState<number | null>(null);
   useLayoutEffect(() => {
     const area = pageArea.current;
-    if (!desktop || !area) {
+    if (!desktop || !area || sideOpen) {
       setSpreadWidth(null);
       return;
     }
@@ -290,7 +297,7 @@ export function ReaderView({
     const observer = new ResizeObserver(decide);
     observer.observe(area);
     return () => observer.disconnect();
-  }, [desktop, preferences.mode, preferences.size, preferences.margin, preferences.width]);
+  }, [desktop, sideOpen, preferences.mode, preferences.size, preferences.margin, preferences.width]);
   // The narrated sentence, decided by the following module: it stays through a gap until the next one begins.
   const narrationBack = useRef<() => void>(() => {});
   const currentInterval = following.narratedSentence(map, placeOf(p.book, p.track?.id, p.position)) ?? undefined;
@@ -812,12 +819,13 @@ export function ReaderView({
   };
   doubleTap.current = (sentence) => listenAt(sentence, true);
   // ---- The Lookup card (#936) ------------------------------------------------------------------------------------
-  // Where the reader is, for the cutoff the Guide suggests (ADR 0007): the narrated sentence while following the
-  // narration, else the first sentence on the page.
+  // The narrated sentence while following the narration, sent with a lookup or a cutoff change: the server's reading
+  // place may lag behind it, and the server lets it only lower its own (guide-state.ts, readingOrdinal). A page
+  // paged to is not the reader's position, so nothing is sent then.
   const positionOrdinal = () => {
     const player = playerRef.current;
     const narrated = follow ? following.narratedSentence(mapRef.current, placeOf(player.book, player.track?.id, player.position)) : null;
-    const at = places.ordinalOf(narrated?.paragraphId ?? latest.current?.paragraphId);
+    const at = narrated ? places.ordinalOf(narrated.paragraphId) : -1;
     return at >= 0 ? at : null;
   };
   const askLookup = (request: LookupRequest, state?: Pick<GuideState, "mode" | "cutoffOrdinal">) =>
@@ -845,8 +853,9 @@ export function ReaderView({
   openLookup.current = (request) => {
     const view = engine.current;
     if (!view) return;
-    // One panel docks at a time: the card takes Appearance's place.
+    // One panel docks at a time: the card takes Appearance's place, and on a desktop the side slot from the Guide.
     setAppearanceOpen(false);
+    setSidePanel(null);
     setSelected(null);
     view.clearSelection();
     view.setLookupHighlight({ sentence: request.sentence, charStart: request.charStart, charEnd: request.charEnd });
@@ -858,6 +867,17 @@ export function ReaderView({
     engine.current?.setLookupHighlight(null);
     setLookup(null);
   };
+  // The Guide's browser in the desktop's side slot, in a Lookup card's place.
+  const showGuidePanel = () => {
+    closeLookup();
+    setSidePanel("guide");
+  };
+  // All entries in a Lookup card: the Guide's browser beside the text on a desktop, the Guide page on a phone.
+  const allEntries = () => {
+    if (desktop) return showGuidePanel();
+    closeLookup();
+    openPage("guide");
+  };
   // A change in the card's cutoff editor is the reader's own choice: saved, and the entry shown at the new cutoff.
   const changeCutoff = (change: CutoffChange) => {
     const current = lookupRef.current;
@@ -867,7 +887,7 @@ export function ReaderView({
     setLookup({ ...current, changing: true });
     void api<GuideState>(`/ebooks/${encodeURIComponent(id)}/guide/state`, {
       method: "PUT",
-      body: JSON.stringify({ mode: change.mode ?? state.mode, cutoffOrdinal: state.cutoffOrdinal, action: change.action, positionOrdinal: positionOrdinal() }),
+      body: JSON.stringify({ mode: change.mode ?? state.mode, cutoffOrdinal: Math.max(0, state.cutoffOrdinal ?? 0), action: change.action, positionOrdinal: positionOrdinal() }),
     }).then(
       (saved) => {
         if (lookupRun.current !== run) return;
@@ -1191,7 +1211,7 @@ export function ReaderView({
     setControlsVisible((value) => !value);
   };
   return (
-    <div className="reader-room inline-reader" data-controls-visible={controls} data-appearance={appearanceOpen ? "docked" : undefined} data-lookup={lookup ? (desktop ? "side" : "docked") : undefined} data-contents={showContents} data-ebook={id} data-current-passage={follow ? currentInterval?.paragraphId : undefined}>
+    <div className="reader-room inline-reader" data-controls-visible={controls} data-appearance={appearanceOpen ? "docked" : undefined} data-lookup={lookup && !desktop ? "docked" : undefined} data-contents={showContents} data-side-panel={sideShown ?? undefined} data-ebook={id} data-current-passage={follow ? currentInterval?.paragraphId : undefined}>
       {loading && (
         <p className="reader-loading" role="status">
           <Loader2 className="spin" /> Opening your book…
@@ -1242,6 +1262,7 @@ export function ReaderView({
           <Bookmark size={21} fill={pageBookmark ? "currentColor" : "none"} />
         </button>
         <button className="icon-button" aria-label="Search this book" disabled={!book} onClick={() => openPage("search")}><Search size={20} /></button>
+        {desktop && <button className="icon-button" aria-label={sideShown === "guide" ? "Hide the guide" : "Show the guide"} aria-pressed={sideShown === "guide"} disabled={!book} onClick={() => { if (sideShown === "guide") setSidePanel(null); else showGuidePanel(); }}><PanelRight size={20} /></button>}
         <button className="icon-button reader-appearance-button" aria-label="Reader appearance" aria-expanded={appearanceOpen} onClick={() => { if (!desktop) closeLookup(); setAppearanceOpen(true); }}>Aa</button>
       </div>
       </header>
@@ -1276,8 +1297,9 @@ export function ReaderView({
           {footSetting && <TextCatcher key={footSetting} viewport={viewport} onClose={() => setFootSetting(null)} />}
           {desktop && <button className="reader-edge reader-edge-next" aria-label="Next page" onClick={()=>turn(1)}><ArrowRight size={20}/></button>}
         </div>
-        {/* On a desktop the Lookup card is the side panel beside the text (#936, DesktopReaderLookup.dc.html). */}
-        {desktop && lookup && (
+        {/* On a desktop the one side slot beside the text: the Lookup card while it is open (#936,
+            DesktopReaderLookup.dc.html), else the Guide's browser (#935). Either narrows a spread to one page. */}
+        {sideShown === "lookup" && lookup && (
           <ReaderLookupCard
             layout={"side"}
             request={lookup.request}
@@ -1288,8 +1310,10 @@ export function ReaderView({
             onClose={closeLookup}
             onPassage={showPassage}
             onCutoff={changeCutoff}
+            onAllEntries={allEntries}
           />
         )}
+        {sideShown === "guide" && book && <aside className="reader-desktop-guide" aria-label="Guide"><GuideBrowsePanel editionId={id} currentSectionIndex={locator?.section} onClose={() => setSidePanel(null)} onSearchBook={() => openPage("search")} onSentence={(paragraphId) => showPlace.current({ kind: "sentence", paragraphId, from: "guide" })} /></aside>}
       </div>
       {/* The dock row (#587): Appearance docked in place of the foot (#588). */}
       <div className="reader-dock">
@@ -1305,6 +1329,7 @@ export function ReaderView({
             onClose={closeLookup}
             onPassage={showPassage}
             onCutoff={changeCutoff}
+            onAllEntries={allEntries}
           />
         )}
         {appearanceOpen && (

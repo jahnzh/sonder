@@ -22,7 +22,7 @@ const { createApp } = await import("../server/app.ts");
 const { sqlite, db } = await import("../server/db.ts");
 const s = await import("../server/schema.ts");
 const { preparedFixture } = await import("./prepared-text-fixture.ts");
-const { guideBookIndex, stepBack, stepForward } = await import("../server/guide-state.ts");
+const { guideBook } = await import("../server/guide-state.ts");
 const { lookupKey, phrasePattern } = await import("../server/guide-lookup.ts");
 const model = await import("../src/lookup-card-model.ts");
 const { wordAround } = await import("../src/prepared-words.ts");
@@ -61,11 +61,11 @@ const edition = await importBook("lookup-book", await preparedFixture({
     "three.xhtml": "<h1>Chapter 3</h1><p>Katia wore the face of Hekla now. Mordecai waited by the door. Donut slept.</p>",
   },
 }));
-const index = await guideBookIndex(edition);
+const index = await guideBook(edition);
 const ordinalOf = (start: string) => {
-  const sentence = index.sentences.find((item) => item.text.trim().startsWith(start));
-  assert.ok(sentence, start);
-  return sentence;
+  const ordinal = index.sentences.findIndex((item) => item.text.trim().startsWith(start));
+  assert.ok(ordinal >= 0, start);
+  return { ...index.sentences[ordinal]!, ordinal };
 };
 const section = (number: number) => index.sections.find((item) => item.title === `Chapter ${number}`)!;
 const endOf = (number: number) => section(number).endOrdinal;
@@ -121,6 +121,16 @@ function writeBuild(status: "ready" | "preparing", completedEnd: number) {
 }
 writeBuild("ready", endOf(3));
 
+/** The reader's saved place (the reader checkpoint), the ceiling of spoiler-free mode. */
+const readTo = (ordinal: number) => sqlite.prepare(
+  "INSERT INTO user_reader_checkpoints(user_id,edition_id,data) VALUES(1,?,?) ON CONFLICT(user_id,edition_id) DO UPDATE SET data=excluded.data",
+).run(edition, JSON.stringify({ locator: { paragraphId: index.sentences[ordinal]!.id, section: index.sentences[ordinal]!.sectionIndex, progression: 0 }, revision: 1 }));
+/** The reader has read to `current` and chose the cutoff `cutoff` (spoiler-free). */
+const chooseCutoff = async (cutoff: number, current = endOf(3)) => {
+  readTo(current);
+  const state = await putState({ mode: "spoiler_free", cutoffOrdinal: cutoff });
+  assert.equal(state.cutoffOrdinal, Math.min(cutoff, current));
+};
 const lookup = async (payload: object) => {
   const response = await app.inject({ method: "POST", url: `/api/ebooks/${edition}/guide/lookup`, cookies: { sonder_session: admin }, payload });
   assert.equal(response.statusCode, 200, response.body);
@@ -139,7 +149,8 @@ const assertNoChapterThree = (answer: { query?: string; state?: unknown }) => {
 };
 
 test("a long press on a mention's words answers its entry at the cutoff: the snapshot, aliases, passages and milestones up to it", async () => {
-  const answer = await lookup({ surface: "Katia's", sentenceId: S.arm.id, ...at(S.arm, "Katia"), cutoffOrdinal: endOf(2) });
+  await chooseCutoff(endOf(2));
+  const answer = await lookup({ surface: "Katia's", sentenceId: S.arm.id, ...at(S.arm, "Katia") });
   assert.equal(answer.kind, "entry");
   assert.equal(answer.query, "Katia's");
   assert.equal(answer.state.mode, "spoiler_free");
@@ -165,58 +176,70 @@ test("a long press on a mention's words answers its entry at the cutoff: the sna
 });
 
 test("a name or an alias matches without a mention at the place, and the most recent passage is never the first again", async () => {
-  const byAlias = await lookup({ surface: "kat", sentenceId: S.road.id, cutoffOrdinal: endOf(1) });
+  await chooseCutoff(endOf(1));
+  const byAlias = await lookup({ surface: "kat", sentenceId: S.road.id });
   assert.equal(byAlias.kind, "entry");
   assert.equal(byAlias.entry.canonicalName, "Katia");
   assert.equal(byAlias.entry.coreIdentity, "Katia is a companion of the narrator.");
   assert.deepEqual(byAlias.entry.milestones, []);
   // Kat in "Donut called her Kat" is the latest mention before the road; Katia's introduction stays the first.
   assert.equal(byAlias.entry.mostRecentBeforeHere.sentenceId, S.kat.id);
-  const atIntro = await lookup({ surface: "Katia", sentenceId: S.kat.id, cutoffOrdinal: endOf(1) });
+  const atIntro = await lookup({ surface: "Katia", sentenceId: S.kat.id });
   assert.equal(atIntro.entry.mostRecentBeforeHere, null, "the one mention before is the first introduction");
 });
 
 test("an entry introduced after the cutoff, or an alias revealed after it, answers the fallback and leaks nothing", async () => {
-  const mordecai = await lookup({ surface: "Mordecai", sentenceId: S.cried.id, ...at(S.cried, "Donut"), cutoffOrdinal: endOf(2) });
+  await chooseCutoff(endOf(2));
+  const mordecai = await lookup({ surface: "Mordecai", sentenceId: S.cried.id, ...at(S.cried, "Donut") });
   assert.equal(mordecai.kind, "fallback");
   assert.equal(mordecai.guidePrepared, true);
   assert.deepEqual(mordecai.earlierMentions, []);
   assertNoChapterThree(mordecai);
-  const hekla = await lookup({ surface: "Hekla", sentenceId: S.arm.id, cutoffOrdinal: endOf(2) });
+  const hekla = await lookup({ surface: "Hekla", sentenceId: S.arm.id });
   assert.equal(hekla.kind, "fallback");
   assertNoChapterThree(hekla);
-  // In complete mode the whole Guide is used: the alias is known and the latest snapshot is Three's.
-  const complete = await lookup({ surface: "Hekla", sentenceId: S.arm.id, cutoffOrdinal: endOf(2), mode: "complete" });
+  // A request cannot switch Complete mode on: it is the stored state's.
+  assertNoChapterThree(await lookup({ surface: "Hekla", sentenceId: S.arm.id, mode: "complete" }));
+  // In complete mode (switched on with PUT) the whole Guide is used: the alias is known and the latest snapshot is Three's.
+  await putState({ mode: "complete" });
+  const complete = await lookup({ surface: "Hekla", sentenceId: S.arm.id });
   assert.equal(complete.kind, "entry");
   assert.equal(complete.entry.coreIdentity, "Katia is a shapeshifter.");
   assert.ok(complete.entry.aliases.includes("Hekla"));
+  // A request may narrow Complete mode to spoiler-free.
+  assertNoChapterThree(await lookup({ surface: "Hekla", sentenceId: S.arm.id, mode: "spoiler_free" }));
+  await putState({ mode: "spoiler_free" });
 });
 
 test("the fallback lists earlier mentions strictly up to the cutoff and before the looked-up place, newest first", async () => {
-  const fromArm = await lookup({ surface: "Donut", sentenceId: S.arm.id, cutoffOrdinal: endOf(3) });
+  await chooseCutoff(endOf(3));
+  const fromArm = await lookup({ surface: "Donut", sentenceId: S.arm.id });
   assert.equal(fromArm.kind, "fallback");
   assert.deepEqual(fromArm.earlierMentions.map((mention: { sentenceId: string }) => mention.sentenceId), [S.cried.id, S.kat.id]);
   assert.equal(fromArm.earlierMentions[0].sectionTitle, "Chapter 2");
   assert.match(fromArm.earlierMentions[0].quote, /^Donut cried out loud/);
   // The place's own sentence is not an earlier mention.
-  const atCried = await lookup({ surface: "Donut", sentenceId: S.cried.id, cutoffOrdinal: endOf(3) });
+  const atCried = await lookup({ surface: "Donut", sentenceId: S.cried.id });
   assert.deepEqual(atCried.earlierMentions.map((mention: { sentenceId: string }) => mention.sentenceId), [S.kat.id]);
   // A place after the cutoff: only what is at or before the cutoff.
-  const ahead = await lookup({ surface: "Donut", sentenceId: S.slept.id, ordinal: S.slept.ordinal, cutoffOrdinal: endOf(1) });
+  await chooseCutoff(endOf(1));
+  const ahead = await lookup({ surface: "Donut", sentenceId: S.slept.id, ordinal: S.slept.ordinal });
   assert.deepEqual(ahead.earlierMentions.map((mention: { sentenceId: string }) => mention.sentenceId), [S.kat.id]);
   assertNoChapterThree(ahead);
   // Words the book never has before the place.
-  const none = await lookup({ surface: "smoke curtain", sentenceId: S.leaped.id, cutoffOrdinal: endOf(3) });
+  await chooseCutoff(endOf(3));
+  const none = await lookup({ surface: "smoke curtain", sentenceId: S.leaped.id });
   assert.equal(none.kind, "fallback");
   assert.deepEqual(none.earlierMentions, []);
   // A whole word only: "Do" is not in "Donut".
-  assert.deepEqual((await lookup({ surface: "Do", sentenceId: S.slept.id, cutoffOrdinal: endOf(3) })).earlierMentions, []);
+  assert.deepEqual((await lookup({ surface: "Do", sentenceId: S.slept.id })).earlierMentions, []);
 });
 
 test("a Guide still being prepared is read only as far as its committed chunks", async () => {
   writeBuild("preparing", endOf(1));
   try {
-    const answer = await lookup({ surface: "Katia", sentenceId: S.arm.id, ...at(S.arm, "Katia"), cutoffOrdinal: endOf(3) });
+    await chooseCutoff(endOf(3));
+    const answer = await lookup({ surface: "Katia", sentenceId: S.arm.id, ...at(S.arm, "Katia") });
     assert.equal(answer.kind, "entry");
     assert.equal(answer.entry.coreIdentity, "Katia is a companion of the narrator.");
     assert.deepEqual(answer.entry.aliases, ["Kat"]);
@@ -224,7 +247,8 @@ test("a Guide still being prepared is read only as far as its committed chunks",
     assertNoChapterThree(answer);
     // Without any Guide the fallback says the Guide is not prepared.
     sqlite.prepare("UPDATE guide_jobs SET is_active=0 WHERE ebook_edition_id=?").run(edition);
-    const unprepared = await lookup({ surface: "Katia", sentenceId: S.arm.id, cutoffOrdinal: endOf(2) });
+    await chooseCutoff(endOf(2));
+    const unprepared = await lookup({ surface: "Katia", sentenceId: S.arm.id });
     assert.equal(unprepared.kind, "fallback");
     assert.equal(unprepared.guidePrepared, false);
     assert.deepEqual(unprepared.earlierMentions.map((mention: { sentenceId: string }) => mention.sentenceId), [S.leaped.id, S.intro.id]);
@@ -234,9 +258,10 @@ test("a Guide still being prepared is read only as far as its committed chunks",
 });
 
 test("no answer, card or word of the lookup says \"Last seen\"", async () => {
+  await chooseCutoff(endOf(2));
   const answers = [
-    await lookup({ surface: "Katia", sentenceId: S.arm.id, cutoffOrdinal: endOf(2) }),
-    await lookup({ surface: "Donut", sentenceId: S.arm.id, cutoffOrdinal: endOf(2) }),
+    await lookup({ surface: "Katia", sentenceId: S.arm.id }),
+    await lookup({ surface: "Donut", sentenceId: S.arm.id }),
   ];
   for (const answer of answers) assert.doesNotMatch(JSON.stringify(answer), /last seen/i);
   const root = join(import.meta.dirname, "..");
@@ -246,61 +271,69 @@ test("no answer, card or word of the lookup says \"Last seen\"", async () => {
   assert.equal(model.PASSAGE_LABELS.first, "First introduced");
 });
 
-test("the knowledge cutoff is stored per reader, steps by chapter, never steps past the position and stays until changed", async () => {
-  const fresh = await (await app.inject({ method: "GET", url: `/api/ebooks/${edition}/guide/state?position=${S.cried.ordinal}`, cookies: { sonder_session: admin } })).json();
+test("the knowledge cutoff is set once, steps by chapter, never rises above the reader's place and stays until changed", async () => {
+  sqlite.prepare("DELETE FROM user_guide_state WHERE ebook_edition_id=?").run(edition);
+  sqlite.prepare("DELETE FROM user_reader_checkpoints WHERE edition_id=?").run(edition);
+  const getState = async (query = "") => (await app.inject({ method: "GET", url: `/api/ebooks/${edition}/guide/state${query}`, cookies: { sonder_session: admin } })).json();
+  // No place saved: a device's position stands in (here the end of One), and the cutoff is set there once.
+  const fresh = await getState(`?position=${endOf(1)}`);
   assert.equal(fresh.mode, "spoiler_free");
-  assert.equal(fresh.cutoffOrdinal, null);
-  assert.equal(fresh.currentOrdinal, S.cried.ordinal);
-  assert.equal(fresh.currentSectionTitle, "Chapter 2");
-  assert.equal(fresh.behindReading, true);
-  assert.deepEqual(fresh.sections.map((item: { title: string }) => item.title), ["Chapter 1", "Chapter 2", "Chapter 3"]);
+  assert.equal(fresh.cutoffOrdinal, endOf(1));
+  assert.equal(fresh.cutoffAtSectionEnd, true);
+  assert.equal(fresh.behindReading, false);
 
-  const updated = await putState({ action: "update_to_position", positionOrdinal: S.cried.ordinal });
-  assert.equal(updated.cutoffOrdinal, S.cried.ordinal);
-  assert.equal(updated.cutoffSentenceId, S.cried.id);
-  assert.equal(updated.cutoffAtSectionEnd, false);
-  assert.equal(updated.behindReading, false);
-
-  // Back: to the end of Chapter 1, then to the book's start; forward: Chapter 2's end is past the position, so it
-  // stops at the position.
-  assert.equal((await putState({ action: "step_back", positionOrdinal: S.cried.ordinal })).cutoffOrdinal, endOf(1));
-  assert.equal((await putState({ action: "step_back", positionOrdinal: S.cried.ordinal })).cutoffOrdinal, -1);
-  assert.equal((await putState({ action: "step_forward", positionOrdinal: S.cried.ordinal })).cutoffOrdinal, endOf(1));
-  const capped = await putState({ action: "step_forward", positionOrdinal: S.cried.ordinal });
-  assert.equal(capped.cutoffOrdinal, S.cried.ordinal);
-  assert.equal((await putState({ action: "step_forward", positionOrdinal: S.cried.ordinal })).cutoffOrdinal, S.cried.ordinal, "+ stops at the position");
-
-  // Reading on does not move it: the lookup uses the stored cutoff, not the new position.
-  const later = await (await app.inject({ method: "GET", url: `/api/ebooks/${edition}/guide/state?position=${S.slept.ordinal}`, cookies: { sonder_session: admin } })).json();
-  assert.equal(later.cutoffOrdinal, S.cried.ordinal);
+  readTo(S.cried.ordinal);
+  const later = await getState();
+  assert.equal(later.cutoffOrdinal, endOf(1), "reading on does not move it");
+  assert.equal(later.currentOrdinal, S.cried.ordinal);
+  assert.equal(later.currentSectionTitle, "Chapter 2");
   assert.equal(later.behindReading, true);
-  const answer = await lookup({ surface: "Katia", sentenceId: S.hekla.id, ...at(S.hekla, "Katia"), positionOrdinal: S.slept.ordinal });
-  assert.equal(answer.state.cutoffOrdinal, S.cried.ordinal);
-  assert.equal(answer.entry.coreIdentity, "Katia is a companion of the narrator.", "Chapter 2's snapshot ends after the cutoff");
-  assertNoChapterThree(answer);
+  assert.deepEqual(later.sections.map((item: { title: string }) => item.title), ["Chapter 1", "Chapter 2"], "no unread chapter is named");
+  // A device's position may lower the place, never raise it above the one saved.
+  assert.equal((await getState(`?position=${S.slept.ordinal}`)).currentOrdinal, S.cried.ordinal);
+  assert.equal((await getState(`?position=${S.kat.ordinal}`)).currentOrdinal, S.kat.ordinal);
+
+  const updated = await putState({ action: "update_to_position", positionOrdinal: S.slept.ordinal });
+  assert.equal(updated.cutoffOrdinal, S.cried.ordinal, "the device's position does not raise Update to my position");
+  assert.equal(updated.cutoffSentenceId, S.cried.id);
+  assert.equal(updated.behindReading, false);
+  assert.equal((await putState({ action: "step_back" })).cutoffOrdinal, endOf(1));
+  assert.equal((await putState({ action: "step_back" })).cutoffOrdinal, 0);
+  assert.equal((await putState({ action: "step_back" })).cutoffOrdinal, 0, "no further back than the first sentence");
+  assert.equal((await putState({ action: "step_forward" })).cutoffOrdinal, S.cried.ordinal, "+ stops at the place");
+  assert.equal((await putState({ action: "step_forward" })).cutoffOrdinal, S.cried.ordinal);
+
+  // A crafted cutoff above the place is lowered to it, by ordinal or by sentence.
+  assert.equal((await putState({ cutoffOrdinal: endOf(3) })).cutoffOrdinal, S.cried.ordinal);
+  assert.equal((await putState({ cutoffSentenceId: S.slept.id })).cutoffOrdinal, S.cried.ordinal);
+  // A crafted lookup cannot raise the cutoff, switch Complete on, or raise the place.
+  const crafted = await lookup({ surface: "Katia", sentenceId: S.hekla.id, ...at(S.hekla, "Katia"), mode: "complete", cutoffOrdinal: endOf(3), positionOrdinal: endOf(3) });
+  assert.equal(crafted.state.mode, "spoiler_free");
+  assert.equal(crafted.state.cutoffOrdinal, S.cried.ordinal);
+  assert.equal(crafted.entry.coreIdentity, "Katia is a companion of the narrator.", "Chapter 2's snapshot ends after the cutoff");
+  assertNoChapterThree(crafted);
+  assert.equal(JSON.stringify(crafted).includes("Chapter 3"), false, "no unread chapter title on the wire");
+  // A card's own (frozen) cutoff narrows the stored one.
+  const narrowed = await lookup({ surface: "Katia", sentenceId: S.arm.id, cutoffOrdinal: endOf(1) });
+  assert.equal(narrowed.state.cutoffOrdinal, endOf(1));
+  assert.equal(narrowed.entry.coreIdentity, "Katia is a companion of the narrator.");
 
   // Complete mode is kept with the cutoff; an older client's empty body changes nothing.
   assert.equal((await putState({ mode: "complete" })).mode, "complete");
   const empty = await app.inject({ method: "PUT", url: `/api/ebooks/${edition}/guide/state`, cookies: { sonder_session: admin } });
   assert.equal(empty.statusCode, 200, empty.body);
   assert.equal(empty.json().mode, "complete");
-  assert.equal(empty.json().cutoffOrdinal, S.cried.ordinal);
   await putState({ mode: "spoiler_free" });
 
   // Another reader has a state of their own.
   await app.inject({ method: "POST", url: "/api/users", cookies: { sonder_session: admin }, payload: { username: "second", password: "password1" } });
   const second = await login("203.0.113.71", { username: "second", password: "password1" });
   const theirs = await (await app.inject({ method: "GET", url: `/api/ebooks/${edition}/guide/state`, cookies: { sonder_session: second } })).json();
-  assert.equal(theirs.cutoffOrdinal, null);
+  assert.equal(theirs.cutoffOrdinal, endOf(1));
+  assert.equal(theirs.behindReading, false);
 });
 
-test("chapter steps by the pure rules, and the words the card shows", () => {
-  assert.equal(stepBack(index, endOf(2)), endOf(1));
-  assert.equal(stepBack(index, section(1).startOrdinal), -1);
-  assert.equal(stepForward(index, -1, endOf(3)), endOf(1));
-  assert.equal(stepForward(index, endOf(1), endOf(3)), endOf(2));
-  assert.equal(stepForward(index, endOf(1), null), endOf(1), "no position: no step forward");
-
+test("the words the card shows", () => {
   assert.equal(model.shortSection("Chapter 11"), "Ch. 11");
   assert.equal(model.shortSection("XXXIII"), "XXXIII");
   assert.equal(model.cutoffPill({ mode: "spoiler_free", cutoffOrdinal: 4, cutoffSectionTitle: "Chapter 11" }), "Up to Ch. 11");
@@ -310,6 +343,8 @@ test("chapter steps by the pure rules, and the words the card shows", () => {
   assert.equal(model.previewLine({ mode: "spoiler_free", cutoffOrdinal: 4, cutoffSectionTitle: "Chapter 10", cutoffAtSectionEnd: true }), "Up to the end of Ch. 10:");
   assert.equal(model.canStepForward({ cutoffOrdinal: 4, currentOrdinal: 4 }), false);
   assert.equal(model.canStepForward({ cutoffOrdinal: 3, currentOrdinal: 4 }), true);
+  assert.equal(model.canStepBack({ cutoffOrdinal: 0 }), false);
+  assert.equal(model.canStepBack({ cutoffOrdinal: 1 }), true);
   assert.equal(model.passageLabel("First introduced", { sentenceId: "1:0", ordinal: 0, sectionIndex: 1, sectionTitle: "Chapter 10", quote: "" }), "First introduced, Ch. 10: go to the passage");
   assert.equal(model.quoted("distributed  version\ncontrol"), "“distributed version control”");
 

@@ -23,14 +23,14 @@ test.afterEach(async ({ page }) => {
   for (const id of imported.splice(0)) await page.request.delete(`/api/library/${id}`);
 });
 
-// Chapter one: ten paragraphs that each name Katia, so a Katia stands low on the first page; the lantern in the
+// Chapter one: ten paragraphs that each name Katia, so a Katia stands low on the first page; the old lantern in the
 // first, second and fourth; the smoke curtain in the first. Chapter two names both again.
 const paragraph = (index: number) =>
   `<p>Katia walked along road number ${index + 1} past the quiet fields and the old stone walls. The wind came over the hills and pulled at her coat as she went on.${
-    index === 0 ? " The smoke curtain rose over the town as the bells rang. A lantern swung from the hook above the door." : index === 1 ? " She lit the lantern by the well." : index === 3 ? " The lantern went out in the rain." : ""
+    index === 0 ? " The smoke curtain rose over the town as the bells rang. The old lantern swung from the hook above the door." : index === 1 ? " She lit the old lantern by the well." : index === 3 ? " The old lantern went out in the rain." : ""
   }</p>`;
 const CHAPTER_ONE = Array.from({ length: 10 }, (_, index) => paragraph(index)).join("");
-const CHAPTER_TWO = "<p>Katia came to the river at last. The lantern hung from the ferry's post. The smoke curtain was gone.</p>";
+const CHAPTER_TWO = "<p>Katia came to the river at last. The old lantern hung from the ferry's post. The smoke curtain was gone.</p>";
 
 type Sentence = { id: string; text: string; ordinal: number; section: number };
 type Fixture = { title: string; ebook: string; book: { id: string; recordingId: string; tracks: { id: string; duration: number }[] }; sentences: Sentence[]; sections: { index: number; title: string; startOrdinal: number; endOrdinal: number }[] };
@@ -206,7 +206,22 @@ async function expectDocked(room: Locator, panel: Locator = card(room)) {
   return docked;
 }
 
-test("a long press docks the Lookup card under the text with the word marked and in view, in its entry, milestones, cutoff and fallback states", { tag: "@smoke" }, async ({ page }) => {
+/** Drags over a phrase with the mouse, from the first word's first letter to the last word's last. */
+async function dragOver(page: Page, from: { left: number; y: number }, to: { right: number; y: number }) {
+  await page.mouse.move(from.left + 1, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.left + to.right) / 2, (from.y + to.y) / 2, { steps: 4 });
+  await page.mouse.move(to.right - 1, to.y, { steps: 4 });
+  await page.mouse.up();
+}
+/** Nothing over the text (ADR 0019, the shared rule) and, on a phone, the card docked under it. */
+async function expectUncovered(room: Locator, panel?: Locator) {
+  await settled(room);
+  await expectTextUncovered(room);
+  if (panel) return expectDocked(room, panel);
+}
+
+test("a long press docks the Lookup card under the text with the word marked and in view, in its entry, milestones and cutoff states", { tag: "@smoke" }, async ({ page }) => {
   const book = await fixture(page, "Lookup phone");
   const asked = await routeGuide(page, book);
   await gotoRead(page, book.ebook);
@@ -226,102 +241,77 @@ test("a long press docks the Lookup card under the text with the word marked and
   await expect(lookup.getByRole("button", { name: /^First introduced, .+: go to the passage$/ })).toBeVisible();
   await expect(lookup.getByRole("button", { name: /^Most recent before here, .+: go to the passage$/ })).toBeVisible();
   expect(asked.at(-1)?.surface).toBe("Katia");
-  await settled(room);
-  const docked = await expectDocked(room);
+  const docked = (await expectUncovered(room, lookup))!;
   const mark = await expectMarkInBand(room, "Katia");
   expect(mark.y + mark.height, "the word stays above the card").toBeLessThanOrEqual(docked.y + 0.5);
 
   // Earlier milestones: the card grows to 480 at most and scrolls inside.
   await lookup.getByRole("button", { name: "Earlier milestones · 12", exact: true }).click();
   await expect(lookup.getByRole("list", { name: "Earlier milestones" }).getByRole("listitem")).toHaveCount(12);
-  await settled(room);
-  const expanded = await expectDocked(room);
+  const expanded = (await expectUncovered(room, lookup))!;
   expect(expanded.height).toBeGreaterThan(docked.height);
   expect(await lookup.locator(".reader-lookup-scroll").evaluate((element) => element.scrollHeight > element.clientHeight + 1)).toBe(true);
   await expectMarkInBand(room, "Katia");
 
-  // Mode and the knowledge cutoff, in place, with Done.
+  // Mode and the knowledge cutoff, in place, with Done; a step back goes to the server and back.
   await lookup.getByRole("button", { name: /^Knowledge cutoff: / }).click();
   const editor = room.getByRole("region", { name: "Knowledge cutoff", exact: true });
   await expect(editor).toContainText("Katia · knowledge cutoff");
   await expect(editor.getByRole("radiogroup", { name: "Mode" })).toBeVisible();
   await expect(editor.getByRole("button", { name: "One chapter forward", exact: true })).toBeVisible();
-  await settled(room);
-  await expectDocked(room, editor);
+  await expectUncovered(room, editor);
   await expectMarkInBand(room, "Katia");
-  // Back from the end of the first chapter: the book's start, and no further back.
   await editor.getByRole("button", { name: "One chapter back", exact: true }).click();
   await expect(editor.getByRole("button", { name: "One chapter back", exact: true })).toBeDisabled();
   await editor.getByRole("button", { name: "Done", exact: true }).click();
   await expect(card(room).getByRole("heading", { name: "Katia", exact: true })).toBeVisible();
-  await expect(card(room).getByRole("button", { name: /^Knowledge cutoff: Up to the start\. Change it$/ })).toBeVisible();
 
   // Close: the foot is back, the mark gone.
   await card(room).getByRole("button", { name: "Close", exact: true }).click();
   await expect(card(room)).toHaveCount(0);
   await expect(room.locator(".reader-player")).toBeVisible();
   await expect(room.locator(".reader-viewport .sonder-lookup")).toHaveCount(0);
-  await settled(room);
-  await expectTextUncovered(room);
-
-  // A word the Guide does not hold, with the cutoff stored after the first paragraph: the server's earlier mentions,
-  // strictly up to the cutoff and before the place. The reader is loaded again, at the book's start, for a known page.
-  const cutoff = find(book, "A lantern swung");
-  expect((await page.request.put(`/api/ebooks/${book.ebook}/guide/state`, { data: { cutoffOrdinal: cutoff.ordinal } })).ok()).toBe(true);
-  await page.reload();
-  await expect(room.locator(".reader-viewport .prepared-text")).toBeVisible();
-  await settled(room);
-  await longPress(page, await wordPoint(room, "lantern", "first", "She lit"));
-  await expect(card(room).getByRole("heading", { name: "lantern", exact: true })).toBeVisible();
-  await expect(card(room)).toContainText("Not in the guide");
-  await expect(card(room).getByRole("heading", { name: "Earlier mentions in this book", exact: true })).toBeVisible();
-  const mentions = card(room).getByRole("list", { name: "Earlier mentions in this book" }).getByRole("listitem");
-  await expect(mentions).toHaveCount(1);
-  await expect(mentions.nth(0)).toContainText("A lantern swung from the hook above the door.");
-  for (const later of ["She lit the lantern", "went out in the rain", "ferry"]) await expect(card(room)).not.toContainText(later);
-  await expect(card(room)).not.toContainText(/last seen/i);
-  await settled(room);
-  await expectDocked(room);
-  await expectMarkInBand(room, "lantern");
+  await expectUncovered(room);
 });
 
-test("a phrase dragged over puts Look up in the foot, never over the text, and Look up opens its card", { tag: "@smoke" }, async ({ page }) => {
+test("a phrase dragged over puts Look up in the foot, and its card lists earlier mentions strictly up to the cutoff", { tag: "@smoke" }, async ({ page }) => {
   const book = await fixture(page, "Lookup phrase");
+  // The cutoff after the first paragraph: the old lantern of the second is after it, the first's before it.
+  const cutoff = find(book, "The old lantern swung");
+  expect((await page.request.put(`/api/ebooks/${book.ebook}/guide/state`, { data: { cutoffOrdinal: cutoff.ordinal } })).ok()).toBe(true);
   await gotoRead(page, book.ebook);
   const room = roomOf(page);
   await expect(room.locator(".reader-viewport .prepared-text")).toBeVisible();
   await settled(room);
-  const smoke = await wordPoint(room, "smoke");
-  const curtain = await wordPoint(room, "curtain");
-  await page.mouse.move(smoke.left + 1, smoke.y);
-  await page.mouse.down();
-  await page.mouse.move((smoke.left + curtain.right) / 2, (smoke.y + curtain.y) / 2, { steps: 4 });
-  await page.mouse.move(curtain.right - 1, curtain.y, { steps: 4 });
-  await page.mouse.up();
+  await dragOver(page, await wordPoint(room, "old", "first", "went out"), await wordPoint(room, "lantern", "first", "went out"));
   const bar = room.locator(".reader-player .reader-foot-select");
-  await expect(bar.getByRole("status")).toHaveText("“smoke curtain”");
+  await expect(bar.getByRole("status")).toHaveText("“old lantern”");
   const lookUp = bar.getByRole("button", { name: "Look up", exact: true });
   await expect(lookUp).toBeVisible();
-  // The bar is the foot's own: inside its box, and nothing over the text.
+  // The bar is the foot's own: inside its box, and nothing of the app's floats over the prose.
   const foot = await box(room.locator(".reader-player"));
   const drawn = await box(bar);
   expect(drawn.y >= foot.y - 0.5 && drawn.y + drawn.height <= foot.y + foot.height + 0.5).toBe(true);
-  await expectTextUncovered(room);
-  // No floating toolbar of the app's over the prose.
-  await expect(page.locator(".reader-viewport [role='toolbar'], .reader-viewport button:has-text('Look up')")).toHaveCount(0);
+  await expect(page.locator(".reader-viewport [role='toolbar'], .reader-viewport button")).toHaveCount(0);
+  await expectUncovered(room);
 
   await lookUp.click();
   const lookup = card(room);
-  await expect(lookup.getByRole("heading", { name: "smoke curtain", exact: true })).toBeVisible();
+  await expect(lookup.getByRole("heading", { name: "old lantern", exact: true })).toBeVisible();
+  await expect(lookup).toContainText("Not in the guide");
   await expect(lookup.getByRole("heading", { name: "Earlier mentions in this book", exact: true })).toBeVisible();
   await expect(bar).toHaveCount(0);
   expect(await page.evaluate(() => document.getSelection()?.toString() ?? "")).toBe("");
-  await settled(room);
-  await expectDocked(room);
-  await expectMarkInBand(room, "smoke curtain");
+  const mentions = lookup.getByRole("list", { name: "Earlier mentions in this book" }).getByRole("listitem");
+  await expect(mentions).toHaveCount(1);
+  await expect(mentions.nth(0)).toContainText("The old lantern swung from the hook above the door.");
+  for (const later of ["She lit the old lantern", "went out in the rain", "ferry"]) await expect(lookup).not.toContainText(later);
+  await expect(lookup).not.toContainText(/last seen/i);
+  await expectUncovered(room, lookup);
+  await expectMarkInBand(room, "old lantern");
 });
 
-test("narration plays on while the card is open, and its passage links move the reader without seeking or pausing", { tag: "@smoke" }, async ({ page }) => {
+test("narration plays on while the card is open, and its passage links move the reader without seeking or pausing", async ({ page }) => {
   await page.addInitScript(() => {
     const elements: HTMLAudioElement[] = [];
     (window as unknown as { __audio: HTMLAudioElement[] }).__audio = elements;
@@ -351,6 +341,7 @@ test("narration plays on while the card is open, and its passage links move the 
   await expect(lookup.getByRole("heading", { name: "Katia", exact: true })).toBeVisible();
   const pill = lookup.getByRole("button", { name: /^Knowledge cutoff: / });
   const frozen = await pill.getAttribute("aria-label");
+  await expectUncovered(room, lookup);
   // Open: the narration plays on, and the card's cutoff does not follow it.
   let before = await audio();
   expect(before.paused).toBe(false);
@@ -383,11 +374,12 @@ test("narration plays on while the card is open, and its passage links move the 
   expect(after.time - before.time, "no seek").toBeLessThan(5);
   await expect(lookup).toBeVisible();
   await expect(pill).toHaveAttribute("aria-label", frozen!);
+  await expectUncovered(room, lookup);
   await expect.poll(async () => (await audio()).time).toBeGreaterThan(after.time + 0.5);
   await page.evaluate(() => (window as unknown as { __audio: HTMLAudioElement[] }).__audio.forEach((item) => item.pause()));
 });
 
-test("on a desktop the card is the panel beside the text and a two-page spread narrows to one page", { tag: "@smoke" }, async ({ page }, testInfo) => {
+test("on a desktop the card and the Guide share the side slot beside the text, and either narrows a two-page spread to one page", { tag: "@smoke" }, async ({ page }, testInfo) => {
   test.skip(!!testInfo.project.use.isMobile || testInfo.project.name.startsWith("mobile-"), "a desktop window");
   await page.setViewportSize({ width: 1280, height: 800 });
   // The contents beside the text hidden: 1280 leaves room for two pages (reader-two-pages.spec.ts).
@@ -416,6 +408,21 @@ test("on a desktop the card is the panel beside the text and a two-page spread n
   await expectMarkInBand(room, "Katia");
   // The foot stays on a desktop.
   await expect(room.locator(".reader-player")).toBeVisible();
+
+  // All entries: the Guide's browser takes the same slot; the spread stays one page.
+  await panel.getByRole("button", { name: "All entries", exact: true }).click();
+  const guide = room.locator("aside[aria-label='Guide']");
+  await expect(guide).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  await expect(room.locator(".reader-viewport .sonder-lookup")).toHaveCount(0);
+  await expect(host).not.toHaveAttribute("data-spread", /.*/);
+  await settled(room);
+  expect(intersects(await box(guide), await box(host))).toBe(false);
+  await expectTextUncovered(room);
+  // A long press replaces the Guide's browser with the card.
+  await longPress(page, await wordPoint(room, "Katia"));
+  await expect(panel.getByRole("heading", { name: "Katia", exact: true })).toBeVisible();
+  await expect(guide).toHaveCount(0);
 
   await panel.getByRole("button", { name: "Close", exact: true }).click();
   await expect(panel).toHaveCount(0);

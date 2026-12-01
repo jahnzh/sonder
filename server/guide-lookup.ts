@@ -2,7 +2,10 @@
  * The Lookup card's answer (#936, ADR 0007): a word or a phrase the reader looked up at a place of the book, resolved
  * against the edition's active Guide build to a Guide entry, or else to the earlier mentions of it in the book.
  *
- * The rule is spoiler safety. In spoiler-free mode nothing after the reader's knowledge cutoff is used: an entry must be
+ * The rule is spoiler safety. The mode and the cutoff are the reader's stored ones (guide-state.ts): a request may
+ * narrow them (a card keeps the cutoff it opened with, or asks for spoiler-free), never widen them, and Complete
+ * mode is only ever switched on with PUT …/guide/state. In spoiler-free mode the cutoff used is the lowest of the
+ * request's, the stored one and the reader's position, and nothing after it is used: an entry must be
  * introduced at or before it and have a milestone snapshot that ends at or before it; its aliases, passages and
  * milestones are those up to it; a Guide still being prepared is read only as far as its committed chunks. The fallback
  * reads the book's own sentences, also only up to the cutoff and before the place of the lookup. Complete mode reads
@@ -13,11 +16,8 @@ import { z } from "zod";
 import { sqlite } from "./db.ts";
 import { currentUserId } from "./users.ts";
 import { norm } from "./guide-extract.ts";
-import type { GuideMode } from "./schema.ts";
-import {
-  currentOrdinalOf, describeGuideState, guideBookIndex, guideEdition, sectionAt, storedGuideState,
-  type GuideBookIndex, type GuideStateRow, type GuideStateView,
-} from "./guide-state.ts";
+import type { GuideState } from "../src/guide-types.ts";
+import { getUserGuideState, guideBook, sectionAt, stateFor, type GuideBook } from "./guide-state.ts";
 
 export const lookupBody = z.object({
   surface: z.string().trim().min(1).max(200),
@@ -26,8 +26,9 @@ export const lookupBody = z.object({
   charStart: z.number().int().min(0).nullable().optional(),
   charEnd: z.number().int().min(0).nullable().optional(),
   mode: z.enum(["spoiler_free", "complete"]).optional(),
+  /** A cutoff to narrow the stored one to (the card's, frozen while it is open); never above it. */
   cutoffOrdinal: z.number().int().min(-1).nullable().optional(),
-  /** The device's position (the narrated sentence, or the page's first), for the state's "Now in" line. */
+  /** The device's position (the narrated sentence): it may only lower the server's (`readingOrdinal`). */
   positionOrdinal: z.number().int().min(0).nullable().optional(),
 });
 export type LookupInput = z.infer<typeof lookupBody>;
@@ -48,8 +49,8 @@ export type LookupEntry = {
   milestones: LookupMilestone[];
 };
 export type LookupAnswer =
-  | { kind: "entry"; query: string; state: GuideStateView; entry: LookupEntry }
-  | { kind: "fallback"; query: string; state: GuideStateView; guidePrepared: boolean; earlierMentions: LookupPassage[] };
+  | { kind: "entry"; query: string; state: GuideState; entry: LookupEntry }
+  | { kind: "fallback"; query: string; state: GuideState; guidePrepared: boolean; earlierMentions: LookupPassage[] };
 
 /** How many earlier mentions the fallback lists. */
 export const EARLIER_MENTIONS = 5;
@@ -67,11 +68,10 @@ const activeBuild = (editionId: string) =>
 /** The looked-up words as the Guide's names are compared: normalised, with a possessive ("Katia's") taken off. */
 export const lookupKey = (surface: string) => norm(surface.trim().replace(/['’]s$/iu, "").replace(/s['’]$/iu, "s"));
 
-const passageOf = (index: GuideBookIndex, ordinal: number): LookupPassage | null => {
-  const sentence = index.sentences[ordinal];
+const passageOf = (book: GuideBook, ordinal: number): LookupPassage | null => {
+  const sentence = book.sentences[ordinal];
   if (!sentence) return null;
-  const section = sectionAt(index.sections, ordinal);
-  return { sentenceId: sentence.id, ordinal, sectionIndex: sentence.sectionIndex, sectionTitle: section?.title ?? "", quote: sentence.text.trim().slice(0, QUOTE_CHARACTERS) };
+  return { sentenceId: sentence.id, ordinal, sectionIndex: sentence.sectionIndex, sectionTitle: sentence.sectionTitle, quote: sentence.text.trim().slice(0, QUOTE_CHARACTERS) };
 };
 
 /** A word or phrase in a sentence, as a whole word: not inside a longer word, any run of spaces between its words. */
@@ -83,12 +83,12 @@ export function phrasePattern(surface: string) {
 }
 
 /** The latest sentences at or before `limit` that hold the phrase, newest first. */
-export function earlierMentions(index: GuideBookIndex, surface: string, limit: number, count = EARLIER_MENTIONS) {
+export function earlierMentions(book: GuideBook, surface: string, limit: number, count = EARLIER_MENTIONS) {
   const pattern = phrasePattern(surface);
   const found: LookupPassage[] = [];
   if (!pattern) return found;
-  for (let ordinal = Math.min(limit, index.sentences.length - 1); ordinal >= 0 && found.length < count; ordinal--) {
-    if (pattern.test(index.sentences[ordinal]!.text)) found.push(passageOf(index, ordinal)!);
+  for (let ordinal = Math.min(limit, book.sentences.length - 1); ordinal >= 0 && found.length < count; ordinal--) {
+    if (pattern.test(book.sentences[ordinal]!.text)) found.push(passageOf(book, ordinal)!);
   }
   return found;
 }
@@ -153,16 +153,22 @@ const parseNames = (json: string) => {
 };
 
 /**
- * Resolves a lookup. `state` is the reader's stored state, overridden by the request's mode and cutoff; with no cutoff
- * at all the reader's current position stands in for it, and with no position nothing of the Guide is known.
+ * Resolves a lookup against the reader's saved state (`saved`, as `getUserGuideState` gives it: in spoiler-free mode
+ * its cutoff is already no higher than the position). The request may narrow the mode to spoiler-free and the cutoff
+ * below the saved one; it can never widen either.
  */
-export function resolveLookup(index: GuideBookIndex, editionId: string, stored: GuideStateRow | null, current: number | null, input: LookupInput): LookupAnswer {
-  const mode: GuideMode = input.mode ?? stored?.mode ?? "spoiler_free";
-  const sentence = input.sentenceId ? index.byId.get(input.sentenceId) : undefined;
-  const place = sentence ? sentence.ordinal : typeof input.ordinal === "number" && input.ordinal < index.sentences.length ? input.ordinal : null;
-  const chosen = input.cutoffOrdinal !== undefined && input.cutoffOrdinal !== null ? input.cutoffOrdinal : (stored?.cutoffOrdinal ?? null);
-  const cutoff = Math.min(index.sentences.length - 1, chosen ?? current ?? -1);
-  const shownState = describeGuideState(index, { mode, cutoffOrdinal: chosen ?? (current ?? null), cutoffSentenceId: null }, current);
+export function resolveLookup(book: GuideBook, editionId: string, saved: GuideState, input: LookupInput): LookupAnswer {
+  const mode = saved.mode === "complete" && input.mode !== "spoiler_free" ? "complete" : "spoiler_free";
+  const ordinalOf = (id: string) => book.sentenceOrdinals.get(id) ?? -1;
+  const sentenceOrdinal = input.sentenceId ? ordinalOf(input.sentenceId) : -1;
+  const place = sentenceOrdinal >= 0 ? sentenceOrdinal : typeof input.ordinal === "number" && input.ordinal < book.sentences.length ? input.ordinal : null;
+  const ceiling = Math.min(saved.cutoffOrdinal, saved.currentOrdinal);
+  const requested = typeof input.cutoffOrdinal === "number" ? input.cutoffOrdinal : ceiling;
+  const cutoff = mode === "spoiler_free" ? Math.max(-1, Math.min(requested, ceiling)) : saved.cutoffOrdinal;
+  // What the card shows of the state: the cutoff used, with no section after the position named (stateFor).
+  const shownState = mode === "spoiler_free"
+    ? { ...stateFor(book, { mode, cutoffOrdinal: Math.max(0, cutoff), cutoffSentenceId: null }, saved.currentOrdinal), cutoffOrdinal: cutoff, ...(cutoff < 0 ? { cutoffSentenceId: null } : {}) }
+    : saved;
   const spoilerFree = mode === "spoiler_free";
   const query = input.surface.trim();
 
@@ -189,7 +195,7 @@ export function resolveLookup(index: GuideBookIndex, editionId: string, stored: 
       names.add(key);
       aliases.push(alias.surface.trim());
     }
-    const firstIntroduced = passageOf(index, entry.first_ordinal) ?? {
+    const firstIntroduced = passageOf(book, entry.first_ordinal) ?? {
       sentenceId: entry.first_sentence_id, ordinal: entry.first_ordinal, sectionIndex: entry.first_section, sectionTitle: "", quote: "",
     };
     // The latest mention before the looked-up place (and, spoiler-free, at or before the cutoff): a refresher, so the
@@ -198,7 +204,7 @@ export function resolveLookup(index: GuideBookIndex, editionId: string, stored: 
     const recent = sqlite
       .prepare("SELECT MAX(ordinal) AS ordinal FROM guide_mentions WHERE build_id=? AND entry_id=? AND ordinal<=?")
       .get(build!.build_id, entry.id, recentLimit) as { ordinal: number | null };
-    const mostRecentBeforeHere = recent.ordinal !== null && recent.ordinal !== firstIntroduced.ordinal ? passageOf(index, recent.ordinal) : null;
+    const mostRecentBeforeHere = recent.ordinal !== null && recent.ordinal !== firstIntroduced.ordinal ? passageOf(book, recent.ordinal) : null;
     return {
       kind: "entry",
       query,
@@ -215,7 +221,7 @@ export function resolveLookup(index: GuideBookIndex, editionId: string, stored: 
         mostRecentBeforeHere,
         milestones: earlier.map((snapshot) => ({
           sectionIndex: snapshot.section_index,
-          sectionTitle: index.sections.find((section) => section.index === snapshot.section_index)?.title ?? "",
+          sectionTitle: book.sections.find((section) => section.index === snapshot.section_index)?.title ?? "",
           endOrdinal: snapshot.end_ordinal,
           endSentenceId: snapshot.end_sentence_id,
           coreIdentity: snapshot.core_identity,
@@ -226,8 +232,15 @@ export function resolveLookup(index: GuideBookIndex, editionId: string, stored: 
   }
   // Not in the Guide (or not yet, at this cutoff): the book's own earlier sentences, never one after the cutoff.
   const before = place === null ? Number.POSITIVE_INFINITY : place - 1;
-  const limit = spoilerFree ? Math.min(cutoff, before) : Math.min(index.sentences.length - 1, before);
-  return { kind: "fallback", query, state: shownState, guidePrepared: prepared, earlierMentions: limit >= 0 ? earlierMentions(index, query, limit) : [] };
+  const limit = spoilerFree ? Math.min(cutoff, before) : Math.min(book.sentences.length - 1, before);
+  return { kind: "fallback", query, state: shownState, guidePrepared: prepared, earlierMentions: limit >= 0 ? earlierMentions(book, query, limit) : [] };
+}
+
+/** The edition a lookup names: an EPUB on the server. */
+function epubEdition(editionId: string) {
+  const row = sqlite.prepare("SELECT format FROM ebook_editions WHERE id=?").get(editionId) as { format: string } | undefined;
+  if (!row) throw Object.assign(new Error("This ebook could not be found."), { statusCode: 404 });
+  if (row.format !== "epub") throw Object.assign(new Error("A Guide needs an EPUB."), { statusCode: 400 });
 }
 
 export function registerGuideLookup(app: FastifyInstance) {
@@ -235,8 +248,8 @@ export function registerGuideLookup(app: FastifyInstance) {
     const userId = currentUserId(req);
     const { editionId } = req.params as { editionId: string };
     const input = lookupBody.parse(req.body ?? {});
-    guideEdition(editionId);
-    const index = await guideBookIndex(editionId);
-    return resolveLookup(index, editionId, storedGuideState(userId, editionId), currentOrdinalOf(index, userId, editionId, input.positionOrdinal), input);
+    epubEdition(editionId);
+    const book = await guideBook(editionId);
+    return resolveLookup(book, editionId, await getUserGuideState(userId, editionId, input.positionOrdinal), input);
   });
 }

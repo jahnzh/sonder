@@ -33,16 +33,28 @@ export const POPUP_REACH = 120;
 
 /**
  * The rule (ADR 0019, spec #586 "The rule, asserted once"): the boxes of the head, the foot and a docked panel do
- * not intersect the box of the text. Returns the boxes it measured.
+ * not intersect the box of the text. Returns the boxes it measured. A panel docked in the foot's place on a phone
+ * (Appearance, a Lookup card) hides the foot, and the panel is measured in its place; the desktop's side slot beside
+ * the text (the Guide's browser, a Lookup card) is measured too.
  *
  * With a setting pop-up open (Speed or the sleep timer, the amendment of 2026-11-24) it allows that pop-up and nothing
  * else (`expectPopupAllowed`). With none open it is as strict as before.
  */
 export async function expectTextUncovered(room: Locator) {
-  const boxes = await bandBoxes(room);
+  // A panel docked in the foot's place on a phone (Appearance, a Lookup card) hides the foot: it is measured instead.
+  const footShown = await room.locator(".reader-player").isVisible();
+  const boxes: { head: Box; text: Box; dock: Box | null; foot: Box | null } = footShown
+    ? await bandBoxes(room)
+    : { head: await box(room.locator(".reader-head")), text: await box(room.locator(".reader-viewport")), dock: await room.locator(".reader-dock").boundingBox(), foot: null };
   const popups = room.page().locator(".reader-foot-popup");
   if (await popups.count()) await expectPopupAllowed(room, boxes.text);
-  const covering: Record<string, Box> = { head: boxes.head, foot: boxes.foot };
+  const covering: Record<string, Box> = { head: boxes.head };
+  if (boxes.foot) covering.foot = boxes.foot;
+  // The desktop's side slot beside the text (the Guide's browser, a Lookup card; ADR 0019 amended 2026-12-01).
+  for (const panel of await room.locator(".reader-body > aside").all()) {
+    const value = await panel.boundingBox();
+    if (value && value.height > 0) covering[`side ${await panel.getAttribute("aria-label")}`] = value;
+  }
   if (boxes.dock && boxes.dock.height > 0) covering.dock = boxes.dock;
   for (const panel of await room.locator(".reader-dock > *").all()) {
     const value = await panel.boundingBox();
@@ -51,7 +63,8 @@ export async function expectTextUncovered(room: Locator) {
   for (const [name, value] of Object.entries(covering))
     expect(intersects(value, boxes.text), `${name} ${JSON.stringify(value)} intersects the text ${JSON.stringify(boxes.text)}`).toBe(false);
   if (await room.locator(".text-rail").count()) await expectRailBesideText(room);
-  return boxes;
+  // `foot` is null only while a panel docked in its place hides it; the callers that read it measure the foot shown.
+  return boxes as Awaited<ReturnType<typeof bandBoxes>>;
 }
 
 /**
