@@ -53,7 +53,7 @@ async function fixture(page: Page) {
     for (const sentence of section.paragraphs) sentences.push({ id: sentence.id, text: sentence.text, ordinal: sentences.length, section: section.index, title: section.title });
     if (sentences.length > start) sections.push({ index: section.index, title: section.title, startOrdinal: start, endOrdinal: sentences.length - 1, body: true });
   }
-  const one = sections.find((section) => sentences[section.startOrdinal]!.text.includes("road number 1 "))!;
+  const one = sections.find((section) => sentences.slice(section.startOrdinal, section.endOrdinal + 1).some((sentence) => sentence.text.includes("road number 1 ")))!;
   expect(one, "chapter one").toBeTruthy();
   return { ebook, workId: reader.workId as string, sentences, sections, one };
 }
