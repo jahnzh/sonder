@@ -13,7 +13,7 @@ import { PreparedStaleError, positionInBook, type PreparedBook } from "./prepare
 import { SPREAD_GAP } from "./reader-spread";
 import { pagedWords, type PagedWord } from "./reader-page-turn";
 import { BLOCKS_IN_LINK } from "./reader-links";
-import { readRelease, type Tap } from "./reader-taps";
+import { DOUBLE_TAP_MS, readRelease, type Tap } from "./reader-taps";
 import { readerBlockSelector } from "./reading-types";
 import { TERM_MARK, caretAt, markRange, offsetIn, rangeHolds, rangeOver, sentenceText, unmark, wordAround } from "./prepared-words";
 import { locateSurface, withoutOverlaps, type TermMarkSpan } from "./guide-marks";
@@ -47,12 +47,19 @@ export type TermTarget = { entryId: string; surface: string; sentence: string; c
 export type PreparedViewEvents = {
   /** The reader of the book moved the text (a scroll, a turn): the first sentence in view now. */
   onRelocated(sentence: string): void;
+  /** The reader of the book scrolled the column by hand (scroll mode), even within the same top sentence (#947). */
+  onScroll?(): void;
   /** The reader of the book touched the text: a scroll, a wheel, a press on a link. */
   onGesture(): void;
   /** A sideways swipe, or in pages mode a tap on the band's outer 15% on the left or the right (reader-taps.ts). */
   onAction(action: "previous" | "next"): void;
   /** A double tap on a sentence: in the middle 70% of the band in pages mode, anywhere in scroll mode. */
   onDoubleTap(sentence: string): void;
+  /**
+   * A plain single tap in the text band (not an edge turn, Term highlight, link, or part of a double tap): told once
+   * no second tap arrives (#947), with the tap's `performance.now()` time, so shown phone controls can hide.
+   */
+  onTap?(at: number): void;
   /**
    * A long press on a word of a sentence, told when the press ends without moving (#936): the Guide's word lookup.
    * A press on a space or a margin tells nothing.
@@ -748,6 +755,7 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       }
       // A scroll this module did not make is the reader's own.
       events.onGesture();
+      events.onScroll?.();
       if (first !== reported) {
         reported = first;
         events.onRelocated(first);
@@ -891,14 +899,21 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   let movedFar = false;
   /** The tap in the middle of the band that waits for a second one (reader-taps.ts). */
   let lastTap: Tap | null = null;
+  /** Waits out the double-tap window before reporting a plain single tap (`onTap`, #947). */
+  let tapTimer: ReturnType<typeof setTimeout> | null = null;
   /** The Term highlight the press began on: its tap is the highlight's. */
   let pressedTerm: TermTarget | null = null;
   const release = () => {
     if (hold) clearTimeout(hold);
     hold = null;
   };
+  const clearTap = () => {
+    if (tapTimer) clearTimeout(tapTimer);
+    tapTimer = null;
+  };
   const down = (event: PointerEvent) => {
     if (event.button !== 0) return;
+    clearTap();
     gesture();
     if (linkAt(event.target)) {
       // A link's tap is the link's: it is no half of a double tap.
@@ -939,6 +954,7 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   };
   const cancel = () => {
     release();
+    clearTap();
     pressedTerm = null;
     const word = held && !dragged && !movedFar ? heldWord : null;
     start = null;
@@ -955,6 +971,7 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   };
   const up = (event: PointerEvent) => {
     release();
+    clearTap();
     const from = start;
     start = null;
     if (from && held) {
@@ -996,6 +1013,14 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     }
     tellSelection();
     if (outcome.kind === "turn") events.onAction(outcome.action);
+    else if (isTap && outcome.kind === "none" && events.onTap) {
+      const at = performance.now();
+      const fire = events.onTap;
+      tapTimer = setTimeout(() => {
+        tapTimer = null;
+        if (!disposed) fire(at);
+      }, DOUBLE_TAP_MS);
+    }
   };
   const click = (event: MouseEvent) => {
     const anchor = (event.target as Element | null)?.closest?.("a");
@@ -1486,6 +1511,7 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       doc.fonts?.removeEventListener?.("loadingdone", late);
       epoch++;
       release();
+      clearTap();
       if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
       host.removeAttribute("data-parts");

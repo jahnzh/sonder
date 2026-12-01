@@ -75,34 +75,38 @@ async function expectNoAlignment(page:Page,id:string){
  expect(response.ok()).toBe(true);
  expect((await response.json()).jobs).toEqual([]);
 }
-// #932: the head and the foot show and hide the controls, a tap in the middle of the text does not, an edge turns the
-// page and a double tap listens from the sentence.
+// #932, #947: the head and the foot show and hide the controls, a single tap in the middle of the text never opens
+// them and hides them when shown, an edge turns the page (also hiding controls), and a double tap listens from the sentence.
 test("taps on the head and the foot, page turns and a double tap on the book page reach the reader",async({page,browserName},testInfo)=>{
  const {id,room}=await openReader(page,`Frame gestures ${browserName} ${testInfo.repeatEachIndex}`,false);
  await expectNoAlignment(page,id);
  const topbar=room.locator(".reader-topbar"),box=(await room.locator(".reader-viewport").boundingBox())!;
  await expect(topbar).toBeHidden();
  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
- await page.waitForTimeout(400);
+ await page.waitForTimeout(450);
  await expect(topbar).toBeHidden();
  await tapHead(page,room);
  await expect(topbar).toBeVisible();
  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
- await page.waitForTimeout(400);
- await expect(topbar).toBeVisible();
- await tapFoot(page,room);
  await expect(topbar).toBeHidden();
  await tapFoot(page,room);
  await expect(topbar).toBeVisible();
  await tapFoot(page,room);
  await expect(topbar).toBeHidden();
- // A tap on the right edge turns the page, which saves a reading checkpoint.
+ // A tap on the right edge turns the page, hiding shown controls and saving a reading checkpoint.
+ await tapHead(page,room);
+ await expect(topbar).toBeVisible();
  const revision=(await(await page.request.get(`/api/reader/${id}`)).json()).checkpoint?.revision||0;
  await page.mouse.click(box.x+box.width*0.9,box.y+box.height/2);
+ await expect(topbar).toBeHidden();
  await expect.poll(async()=>(await(await page.request.get(`/api/reader/${id}`)).json()).checkpoint?.revision||0).toBeGreaterThan(revision);
- // A double tap listens from that sentence; without a narration map it asks for one.
+ // A double tap listens from that sentence and keeps shown controls in place; without a narration map it asks for one.
+ await tapHead(page,room);
+ await expect(topbar).toBeVisible();
  await doubleTapSentence(page,room.locator(".reader-viewport"));
  await expectNoMapInFoot(room);
+ await page.waitForTimeout(450);
+ await expect(topbar).toBeVisible();
 });
 // A page busy as the finger lifts (a part laid out, a highlight redrawn) runs pointerup late: the tap is still a
 // tap, timed by its events, not dropped or taken for a long press (#589); on the right edge it turns the page (#932).

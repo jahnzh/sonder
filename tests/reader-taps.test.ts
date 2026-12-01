@@ -2,9 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { BAND_CONTROLS, bandTapToggles, DOUBLE_TAP_MS, DOUBLE_TAP_REACH, EDGE, readRelease, readTap, type Tap } from "../src/reader-taps";
 
-// The reader's taps on the text band (#932, ADR 0019 amended 2026-12-01): in pages mode a tap on the outer 15% of the
-// band turns the page at once; a second tap close by and soon after the first, in the middle band (pages) or anywhere
-// (scroll), is Listen from here. A single tap in the middle does nothing, so nothing waits to tell the two apart.
+// The reader's taps on the text band (#932, #947, ADR 0019 amended 2026-12-01): in pages mode a tap on the outer 15%
+// of the band turns the page at once; a second tap close by and soon after the first, in the middle band (pages) or
+// anywhere (scroll), is Listen from here. A single tap in the middle never opens the controls; when controls are
+// already shown on a phone, the view hides them once no second tap arrives.
 const at = (fraction: number, time: number, x = fraction * 400, y = 300): Tap => ({ x, y, time, fraction });
 
 test("pages mode: a tap on the outer 15% turns the page at once, without waiting for a second tap", () => {
@@ -15,7 +16,7 @@ test("pages mode: a tap on the outer 15% turns the page at once, without waiting
   assert.deepEqual(readTap(null, at(0.99, 0), "pages"), { action: "next", pending: null });
 });
 
-test("pages mode: a single tap in the middle 70% does nothing (it no longer shows the controls)", () => {
+test("pages mode: a single tap in the middle 70% returns no readTap action (waits for a second tap)", () => {
   for (const fraction of [0.15, 0.3, 0.5, 0.7, 0.85]) {
     const tap = at(fraction, 1000);
     assert.deepEqual(readTap(null, tap, "pages"), { action: null, pending: tap }, `fraction ${fraction}`);

@@ -2,7 +2,8 @@
 // (outside its controls) shows or hides the reader's controls, and the book's text keeps its taps for reading:
 // - pages mode: a tap on the band's outer 15% on the left or the right turns the page at once; a swipe turns it too;
 // - a double tap on a sentence, in the middle 70% in pages mode or anywhere in scroll mode, is Listen from here;
-// - a single tap in the middle does nothing, so no tap waits to learn whether a second one follows;
+// - a single tap in the middle never opens the controls; when controls are already shown on a phone, it (and a page
+//   turn or scroll) hides them once no second tap arrives (#947);
 // - a long press on a word looks it up in the Guide (#936), and a selected phrase puts Look up in the foot;
 // - a tap on a Term highlight opens its Lookup card (#937), before an edge's turn (`readRelease`).
 // Taps are timed by their events' own timestamps, as every tap of the reader is (#589).

@@ -135,8 +135,9 @@ for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as co
     });
 
 for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as const)
-  // #932: a tap on the head or the foot shows or hides the controls; a tap in the middle of the text does not.
-  test(`six taps on the head and the foot toggle the controls, one on the text does not, and none changes a box, the scroll offset or the view's size in ${label} mode`, async ({ page, browserName }) => {
+  // #932, #947: a tap on the head or the foot shows or hides the controls; a single tap in the middle of the text never
+  // opens them, hides them when already shown, and moves nothing.
+  test(`six taps on the head and the foot toggle the controls, one on the text only hides them when shown, and none changes a box, the scroll offset or the view's size in ${label} mode`, async ({ page, browserName }) => {
     const { ebook } = await fixture(page, `Taps ${label}`);
     await applyInsets(page, browserName, INSET_PROFILES[2]!);
     await withReader(page, { mode }, async () => {
@@ -154,19 +155,43 @@ for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as co
         expect(await frameState(room)).toEqual(before);
         await expectTextUncovered(room);
       }
-      // A tap in the middle of the text, with the controls hidden and then shown: they stay as they were, and in
-      // pages mode no page turns (a single tap there waits for nothing and does nothing).
-      for (const shown of ["false", "true"]) {
-        await expect(room).toHaveAttribute("data-controls-visible", shown);
-        await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
-        await page.waitForTimeout(400);
-        await expect(room).toHaveAttribute("data-controls-visible", shown);
-        expect(await frameState(room)).toEqual(before);
-        if (shown === "false") await tapHead(page, room);
-      }
-      // Still nothing moved once the view had time to answer a resize it should not have got.
-      await page.waitForTimeout(400);
+      // A single tap in the middle of the text with controls hidden keeps them hidden (never opens them, no page turn).
+      await expect(room).toHaveAttribute("data-controls-visible", "false");
+      await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+      await page.waitForTimeout(450);
+      await expect(room).toHaveAttribute("data-controls-visible", "false");
       expect(await frameState(room)).toEqual(before);
+      // With controls shown, a single tap in the middle of the text hides them without moving anything (#947).
+      await tapHead(page, room);
+      await expect(room).toHaveAttribute("data-controls-visible", "true");
+      await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+      await expect(room).toHaveAttribute("data-controls-visible", "false");
+      expect(await frameState(room)).toEqual(before);
+      await expectTextUncovered(room);
+      // Tapping the head within the double-tap window after a prose tap keeps the freshly opened controls shown.
+      await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+      await tapHead(page, room);
+      await expect(room).toHaveAttribute("data-controls-visible", "true");
+      await page.waitForTimeout(450);
+      await expect(room).toHaveAttribute("data-controls-visible", "true");
+      // Still nothing moved or resized across all the tap checks above.
+      expect(await frameState(room)).toEqual(before);
+      // With Appearance docked, tapping the text leaves the controls shown.
+      await room.getByRole("button", { name: "Reader appearance", exact: true }).click();
+      await expect(room).toHaveAttribute("data-appearance", "docked");
+      await page.mouse.click(text.x + text.width / 2, text.y + 40);
+      await page.waitForTimeout(450);
+      await expect(room).toHaveAttribute("data-controls-visible", "true");
+      await room.getByRole("button", { name: "Done", exact: true }).click();
+      await expect(room).not.toHaveAttribute("data-appearance", "docked");
+      // In scroll mode, scrolling by hand hides shown controls even for a small nudge within the same sentence.
+      if (mode === "scroll") {
+        await room.locator(".reader-viewport .prepared-scroll").evaluate((container) => { container.scrollTop += 16; });
+        await expect(room).toHaveAttribute("data-controls-visible", "false");
+      } else {
+        await tapFoot(page, room);
+        await expect(room).toHaveAttribute("data-controls-visible", "false");
+      }
     });
   });
 
