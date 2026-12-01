@@ -912,16 +912,11 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       return;
     }
     if (!from) return;
-    // A drag that selected text (a mouse over a phrase) is a selection, not a swipe.
-    const phrase = selectedPhrase();
-    if (phrase) {
-      lastTap = null;
-      return tellSelection();
-    }
-    tellSelection();
     const dx = event.clientX - from.x, dy = event.clientY - from.y;
-    if (Math.abs(dx) < MOVE_LIMIT && Math.abs(dy) < MOVE_LIMIT && event.timeStamp - from.time < HOLD_MS) {
+    const tap = !movedFar && Math.abs(dx) < MOVE_LIMIT && Math.abs(dy) < MOVE_LIMIT && event.timeStamp - from.time < HOLD_MS;
+    if (tap) {
       // A tap: at once a page turn on an edge in pages mode, else perhaps the first of a double tap. Nothing waits.
+      // Check before selectedPhrase(): a mouse double-click selects the word on the second pointerdown before pointerup.
       const bounds = host.getBoundingClientRect();
       const fraction = (event.clientX - bounds.left) / Math.max(1, bounds.width);
       const read = readTap(lastTap, { x: event.clientX, y: event.clientY, time: event.timeStamp, fraction }, pages ? "pages" : "scroll");
@@ -932,9 +927,19 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
         doc.getSelection()?.removeAllRanges();
         toldSelection = null;
         if (sentence) events.onDoubleTap(sentence);
-      } else if (read.action) events.onAction(read.action);
+      } else {
+        tellSelection();
+        if (read.action) events.onAction(read.action);
+      }
       return;
     }
+    // A drag that selected text (a mouse over a phrase) is a selection, not a swipe.
+    const phrase = selectedPhrase();
+    if (phrase) {
+      lastTap = null;
+      return tellSelection();
+    }
+    tellSelection();
     lastTap = null;
     if (Math.abs(dx) > SWIPE && Math.abs(dx) > Math.abs(dy)) events.onAction(dx > 0 ? "previous" : "next");
   };
