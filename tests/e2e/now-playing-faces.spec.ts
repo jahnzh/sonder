@@ -144,7 +144,7 @@ test("the first opening is Listen; Read is remembered; a face switch replaces th
   await expect.poll(() => hashOf(page)).toBe(`#read/${encodeURIComponent(workId)}`);
   expect(await historyLength(page)).toBe(before + 1);
   await expect(bookText(page,".now-playing-screen").getByText("Alice was beginning", { exact: false })).toBeVisible();
-  // The face control is in the reader's head, with the controls shown (a tap in the middle of the text).
+  // The face control is in the reader's head, with the controls shown (a tap on the head, #932).
   await showReadControls(page);
   await expect(page.locator(".now-playing-screen .reader-topbar").getByRole("radiogroup", { name: "Listen or read", exact: true })).toHaveCount(1);
   // Back closes Now playing, back to the Library it was opened over.

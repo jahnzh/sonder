@@ -9,6 +9,8 @@ export function createReaderControls(options: { page: Page; room: Locator; timeo
   topbar: Locator;
 };
 export function narratedOnPage(room: Locator): Promise<boolean>;
+export const BAND_CONTROLS: string;
+export function emptyFootPoint(foot: Locator): Promise<{ x: number; y: number } | null>;
 type Point = { x: number; y: number };
 type Edges = { left: number; top: number; right: number; bottom: number };
 export function narratedPressPoints(rects: Edges[], bounds: Edges, options?: { minWidth?: number; minHeight?: number; edge?: number }): Point[];

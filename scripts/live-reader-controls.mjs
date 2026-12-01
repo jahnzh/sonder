@@ -9,8 +9,9 @@
 // - There is no hide timer. A tap on the head or the foot outside their controls TOGGLES `controlsVisible` (#932;
 //   a tap on the text no longer does): tapping while the controls show hides them again. The state also resets to
 //   false whenever the reader remounts (opening it, closing it) and Close reader sets it false. These helpers show
-//   the controls with a tap on the head (its middle names the book at rest) and hide them with a tap on the foot just
-//   under its top edge (with the controls shown the head's middle holds controls of its own).
+//   the controls with a tap on the head (its middle names the book at rest) and hide them with a tap on the foot
+//   where none of its controls is (emptyFootPoint; with the controls shown the head's middle holds controls of its
+//   own, and the foot's top is the timeline's pointer surface).
 // - In pages mode a tap on the text's outer 15% turns the page; a double tap on a sentence is Listen from here.
 // - A tap only registers once the reader is mounted and listens; before that the tap is swallowed and the controls
 //   stay hidden.
@@ -18,6 +19,33 @@
 // a swallowed tap, and (3) wait for the control to have a stable box before clicking.
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * What a tap in the head or the foot must not be on to show or hide the controls: `BAND_CONTROLS` of
+ * src/reader-taps.ts, copied because the live checks run without TypeScript (tests/live-reader-controls.test.mjs keeps
+ * the two equal).
+ */
+export const BAND_CONTROLS = 'button, a[href], input, select, textarea, label, [role="slider"], [role="button"], [role="spinbutton"], [role="radiogroup"], [data-message-action], .reader-audio-timeline, .reader-foot-popup';
+
+/**
+ * A point of the foot (`foot` is the `.reader-player` locator) where a tap reaches the foot itself and none of its
+ * controls, so it shows or hides the controls (#932), or null: the topmost element there is inside the foot and
+ * outside BAND_CONTROLS. With the controls shown on a phone the top of the foot is the timeline's 44-high pointer
+ * surface (it reaches over the foot's top padding), so the search starts at the bottom row, where the gaps between
+ * the button groups and the safe-area padding are the foot's own, and works outwards from the middle.
+ */
+export function emptyFootPoint(foot) {
+  return foot.evaluate((element, controls) => {
+    const box = element.getBoundingClientRect();
+    for (let y = box.bottom - 3; y >= box.top + 1; y -= 4)
+      for (let step = 0; step <= box.width / 2; step += 4)
+        for (const x of [box.left + box.width / 2 - step, box.left + box.width / 2 + step]) {
+          const hit = element.ownerDocument.elementFromPoint(x, y);
+          if (hit && element.contains(hit) && !hit.closest(controls)) return { x: Math.round(x), y: Math.round(y) };
+        }
+    return null;
+  }, BAND_CONTROLS);
+}
 
 const sameBox = (a, b) =>
   Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5 && Math.abs(a.width - b.width) < 0.5 && Math.abs(a.height - b.height) < 0.5;
@@ -84,12 +112,19 @@ export function createReaderControls({ page, room, timeout = 25000, settle = 150
   const fractions = [0.5, 0.42, 0.58];
   let taps = 0;
 
-  // To show the controls a tap on the head's middle; to hide them one on the foot, 2 px under its top edge.
+  // To show the controls a tap on the head's middle; to hide them one on the foot where nothing but the foot is
+  // (emptyFootPoint).
   const tap = async (show) => {
-    const band = show ? room.locator(".reader-head") : room.locator(".reader-player");
-    const box = await waitForBox(band, { timeout, description: show ? "reader head" : "reader foot", ...timing });
-    const fraction = fractions[taps % fractions.length];
-    await page.mouse.click(box.x + box.width * fraction, show ? box.y + box.height / 2 : box.y + 2);
+    if (show) {
+      const box = await waitForBox(room.locator(".reader-head"), { timeout, description: "reader head", ...timing });
+      await page.mouse.click(box.x + box.width * fractions[taps % fractions.length], box.y + box.height / 2);
+    } else {
+      const foot = room.locator(".reader-player");
+      await waitForBox(foot, { timeout, description: "reader foot", ...timing });
+      const point = await emptyFootPoint(foot);
+      if (!point) throw new Error("The reader's foot has no point outside its controls to tap");
+      await page.mouse.click(point.x, point.y);
+    }
     taps += 1;
   };
 

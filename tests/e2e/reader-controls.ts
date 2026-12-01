@@ -7,6 +7,7 @@
 // once a tap can no longer be on its way: the room's `data-controls-visible` is written in the same render as the
 // head's visibility.
 import { expect, type Locator, type Page } from "@playwright/test";
+import { emptyFootPoint } from "../../scripts/live-reader-controls.mjs";
 
 /** How long a tap may take to show the controls before it counts as lost: the render of the reader under load. */
 export const TAP_RENDER_MS = 10_000;
@@ -35,12 +36,16 @@ export async function tapHead(page: Page, room: Locator) {
 }
 
 /**
- * A tap on the foot beside its controls (#932): in the middle of its width, 2 px under its top edge, above the
- * progress line at rest (8 down) and the timeline with the controls shown (4 down), so the foot itself takes it.
+ * A tap on the foot beside its controls (#932): at a point where the topmost element is the foot's own and outside
+ * BAND_CONTROLS (emptyFootPoint, the live checks' helper), so the foot itself takes it. Not a fixed point: with the
+ * controls shown on a phone the timeline's 44-high pointer surface reaches over the foot's top padding.
  */
 export async function tapFoot(page: Page, room: Locator) {
-  const foot = (await room.locator(".reader-player").boundingBox())!;
-  await page.mouse.click(foot.x + foot.width / 2, foot.y + 2);
+  const foot = room.locator(".reader-player");
+  await expect(foot).toBeVisible();
+  const point = await emptyFootPoint(foot);
+  expect(point, "a point of the foot outside its controls").not.toBeNull();
+  await page.mouse.click(point!.x, point!.y);
 }
 
 /**

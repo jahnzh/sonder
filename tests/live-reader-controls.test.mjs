@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createReaderControls, narratedOnPage, waitForBox } from "../scripts/live-reader-controls.mjs";
+import { BAND_CONTROLS, createReaderControls, emptyFootPoint, narratedOnPage, waitForBox } from "../scripts/live-reader-controls.mjs";
+import { BAND_CONTROLS as APP_BAND_CONTROLS } from "../src/reader-taps.ts";
 
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts");
 
@@ -124,7 +125,8 @@ function reader({ visible = false, swallow = 0, delay = 0, hasRoom = true, time 
   const topbar = { isVisible: async () => { apply(); return state.visible; } };
   const viewport = { boundingBox: async () => box(0, 44, 390, 700) };
   const head = { boundingBox: async () => box(0, 0, 390, 44) };
-  const foot = { boundingBox: async () => box(0, 744, 390, 72) };
+  // The foot's empty point, as emptyFootPoint finds it in the page: a gap of the bottom row.
+  const foot = { boundingBox: async () => box(0, 744, 390, 72), evaluate: async (fn, controls) => { state.footSelector = controls; return { x: 115, y: 813 }; } };
   const room = {
     count: async () => (hasRoom ? 1 : 0),
     locator: (selector) => ({ ".reader-topbar": topbar, ".reader-viewport": viewport, ".reader-head": head, ".reader-player": foot }[selector]),
@@ -256,12 +258,13 @@ test("show waits until the control has a stable box after the bar appears", asyn
   assert.equal(control.reads(), 4);
 });
 
-test("hide taps only while the bar is shown, on the foot just under its top edge", async () => {
+test("hide taps only while the bar is shown, on the foot where none of its controls is", async () => {
   const shown = controlsFor({ visible: true });
   await shown.controls.hide();
   assert.equal(shown.state.visible, false);
   assert.equal(shown.state.taps.length, 1);
-  assert.deepEqual(shown.state.lastTap, { x: 195, y: 746 });
+  assert.deepEqual(shown.state.lastTap, { x: 115, y: 813 });
+  assert.equal(shown.state.footSelector, BAND_CONTROLS);
   const hidden = controlsFor({});
   await hidden.controls.hide();
   assert.equal(hidden.state.taps.length, 0);
@@ -413,4 +416,33 @@ test("shown narrows a locator to its visible matches", async () => {
   const locator = { filter: (options) => { calls.push(options); return narrowed; } };
   assert.equal(shown(locator), narrowed);
   assert.deepEqual(calls, [{ visible: true }]);
+});
+
+// #932 review: with the controls shown on a phone the timeline's 44-high pointer surface reaches over the foot's top
+// padding, so a fixed point near the foot's top edge was the timeline, which shows or hides nothing.
+test("the live checks' BAND_CONTROLS is the app's", () => {
+  assert.equal(BAND_CONTROLS, APP_BAND_CONTROLS);
+});
+
+test("emptyFootPoint finds a point whose topmost element is the foot's own, outside the timeline and the buttons", async () => {
+  // A phone's foot at 0–390 by 744–816 with the controls shown: the timeline's surface over its top 36 px, then a
+  // row of button groups (Chapters and Back to narration, the transport, Sleep timer and Speed) with gaps between.
+  const groups = [[16, 104], [125, 265], [286, 374]];
+  const section = { closest: () => null };
+  const control = { closest: (selector) => (selector === BAND_CONTROLS ? control : null) };
+  const hit = (x, y) => {
+    if (y < 744 || y > 816 || x < 0 || x > 390) return null;
+    if (y < 780) return control;
+    return groups.some(([left, right]) => x >= left && x <= right) && y < 772 + 44 ? control : section;
+  };
+  const element = { getBoundingClientRect: () => ({ left: 0, top: 744, right: 390, bottom: 816, width: 390, height: 72 }), contains: (node) => node === section || node === control, ownerDocument: { elementFromPoint: hit } };
+  const point = await emptyFootPoint({ evaluate: async (fn, arg) => fn(element, arg) });
+  assert.ok(point);
+  assert.equal(hit(point.x, point.y), section);
+  // Nearest the middle of the bottom row: the gap left or right of the transport.
+  assert.ok(point.y >= 780, `y ${point.y}`);
+  assert.ok((point.x > 104 && point.x < 125) || (point.x > 265 && point.x < 286), `x ${point.x}`);
+  // A foot that is all controls has no such point.
+  const full = { ...element, ownerDocument: { elementFromPoint: () => control } };
+  assert.equal(await emptyFootPoint({ evaluate: async (fn, arg) => fn(full, arg) }), null);
 });
