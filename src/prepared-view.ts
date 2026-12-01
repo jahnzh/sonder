@@ -13,7 +13,7 @@ import { PreparedStaleError, positionInBook, type PreparedBook } from "./prepare
 import { SPREAD_GAP } from "./reader-spread";
 import { pagedWords, type PagedWord } from "./reader-page-turn";
 import { BLOCKS_IN_LINK } from "./reader-links";
-import { readTap, type Tap } from "./reader-taps";
+import { readRelease, type Tap } from "./reader-taps";
 import { readerBlockSelector } from "./reading-types";
 import { TERM_MARK, caretAt, markRange, offsetIn, rangeHolds, rangeOver, sentenceText, unmark, wordAround } from "./prepared-words";
 import { locateSurface, withoutOverlaps, type TermMarkSpan } from "./guide-marks";
@@ -30,7 +30,6 @@ const AHEAD = 2;
 const TOP_ROOM = 0;
 const HOLD_MS = 550;
 const MOVE_LIMIT = 12;
-const SWIPE = 50;
 /** Pages mode: a wheel over the text position rail turns at most one page in this long. */
 const WHEEL_TURN_MS = 350;
 
@@ -971,40 +970,32 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       return;
     }
     if (!from) return;
-    // A drag that selected text (a mouse over a phrase) is a selection, not a swipe.
-    const phrase = selectedPhrase();
-    if (phrase) {
-      lastTap = null;
-      return tellSelection();
+    const dx = event.clientX - from.x, dy = event.clientY - from.y;
+    const term = events.onTermTap ? pressedTerm : null;
+    pressedTerm = null;
+    const isTap = !movedFar && Math.abs(dx) < MOVE_LIMIT && Math.abs(dy) < MOVE_LIMIT && event.timeStamp - from.time < HOLD_MS;
+    const bounds = host.getBoundingClientRect();
+    const fraction = (event.clientX - bounds.left) / Math.max(1, bounds.width);
+    // The order is readRelease's (reader-taps.ts): a Term highlight's tap, then a tap (an edge turn, Listen from here),
+    // and only then a selection, so a mouse's double click, which selects its word on the second press, still listens.
+    const { release: outcome, pending } = readRelease(
+      lastTap,
+      isTap ? { x: event.clientX, y: event.clientY, time: event.timeStamp, fraction } : null,
+      { onTerm: !!term, selected: () => !!selectedPhrase(), dx, dy },
+      pages ? "pages" : "scroll",
+    );
+    lastTap = pending;
+    if (outcome.kind === "term" || outcome.kind === "listen") {
+      // A Term highlight's card or Listen from here is no selection: a mouse's click may have selected the word.
+      doc.getSelection()?.removeAllRanges();
+      toldSelection = null;
+      if (outcome.kind === "term") return events.onTermTap!(term!);
+      const sentence = sentenceAt(event.clientX, event.clientY);
+      if (sentence) events.onDoubleTap(sentence);
+      return;
     }
     tellSelection();
-    const dx = event.clientX - from.x, dy = event.clientY - from.y;
-    const term = pressedTerm;
-    pressedTerm = null;
-    if (term && Math.abs(dx) < MOVE_LIMIT && Math.abs(dy) < MOVE_LIMIT && event.timeStamp - from.time < HOLD_MS && events.onTermTap) {
-      // A tap on a Term highlight opens its Lookup card at once (ADR 0019 amended 2026-12-01): before an edge's page
-      // turn, and no half of a double tap.
-      lastTap = null;
-      events.onTermTap(term);
-      return;
-    }
-    if (Math.abs(dx) < MOVE_LIMIT && Math.abs(dy) < MOVE_LIMIT && event.timeStamp - from.time < HOLD_MS) {
-      // A tap: at once a page turn on an edge in pages mode, else perhaps the first of a double tap. Nothing waits.
-      const bounds = host.getBoundingClientRect();
-      const fraction = (event.clientX - bounds.left) / Math.max(1, bounds.width);
-      const read = readTap(lastTap, { x: event.clientX, y: event.clientY, time: event.timeStamp, fraction }, pages ? "pages" : "scroll");
-      lastTap = read.pending;
-      if (read.action === "listen") {
-        const sentence = sentenceAt(event.clientX, event.clientY);
-        // A mouse's double click also selects the word: Listen from here is no selection.
-        doc.getSelection()?.removeAllRanges();
-        toldSelection = null;
-        if (sentence) events.onDoubleTap(sentence);
-      } else if (read.action) events.onAction(read.action);
-      return;
-    }
-    lastTap = null;
-    if (Math.abs(dx) > SWIPE && Math.abs(dx) > Math.abs(dy)) events.onAction(dx > 0 ? "previous" : "next");
+    if (outcome.kind === "turn") events.onAction(outcome.action);
   };
   const click = (event: MouseEvent) => {
     const anchor = (event.target as Element | null)?.closest?.("a");

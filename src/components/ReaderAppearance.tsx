@@ -20,7 +20,7 @@ import "./reader-appearance.css";
 type ReaderPreferences = Appearance["reader"];
 
 /** The rows' names, in the board's order. */
-export const APPEARANCE_ROWS = ["Reading mode", "Follow the narration", "Term highlights", "Font", "Size", "Line height", "Margins", "Line width"] as const;
+export const APPEARANCE_ROWS = ["Reading mode", "Follow the narration", "Term highlights", "Reading position", "Font", "Size", "Line height", "Margins", "Line width"] as const;
 
 // The ranges the stored appearance allows (appearance.ts), in the steps the old sliders used.
 const STEPPERS = [

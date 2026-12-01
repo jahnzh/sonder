@@ -125,8 +125,11 @@ async function wordPoint(room: Locator, word: string, inside: string) {
   return point!;
 }
 
-test("Term highlights: Off, Smart and All are saved; a tap on one in a page's edge opens its card instead of turning the page; it stays drawn in the narrated sentence", { tag: "@smoke" }, async ({ page }) => {
+test("Term highlights: Off, Smart and All are saved; a tap on one in a page's outer 15% opens its card instead of a page turn; it stays drawn in the narrated sentence", { tag: "@smoke" }, async ({ page }) => {
   appearance = await (await page.request.get("/api/appearance")).json();
+  // Start with the same reader settings regardless of what an earlier spec saved.
+  const reader = (appearance as { reader: Record<string, unknown> }).reader;
+  expect((await page.request.put("/api/appearance", { data: { ...(appearance as object), reader: { ...reader, mode: "paginated", font: "serif", size: 19, lineHeight: 1.7, margin: 20, width: 720, termHighlights: "smart" } } })).ok()).toBe(true);
   const book = await fixture(page);
   await routeGuide(page, book);
   await gotoRead(page, book.ebook);
@@ -153,26 +156,35 @@ test("Term highlights: Off, Smart and All are saved; a tap on one in a page's ed
   await expect.poll(() => drawnMarks(room)).toBeGreaterThan(1);
   await closeAppearance(room);
 
-  // The page after: a tap on the right edge turns to it, away from the first page.
-  const host = (await room.locator(".reader-viewport").boundingBox())!;
-  const firstMark = await marks(room).first().getAttribute("data-char-start");
-  expect(firstMark).not.toBeNull();
-  const before = await room.locator(".reader-viewport").evaluate((element) => element.querySelector(".sonder-term-mark")!.getBoundingClientRect().left);
-  await page.mouse.click(host.x + host.width * 0.88, host.y + host.height * 0.5);
-  await expect.poll(() => room.locator(".reader-viewport").evaluate((element) => element.querySelector(".sonder-term-mark")!.getBoundingClientRect().left)).not.toBe(before);
-  // A Katia at the start of a line on this page: its left part lies in the band's outer 15% on the left, where a tap
-  // turns back a page. A tap there opens Katia's card, and the page stays.
-  const target = await room.locator(".reader-viewport").evaluate((element) => {
-    const band = element.getBoundingClientRect();
-    const edge = band.left + band.width * 0.15;
-    for (const mark of element.querySelectorAll(".sonder-term-mark")) {
-      const rect = mark.getBoundingClientRect();
-      if (rect.width > 0 && rect.left >= band.left && rect.left + 3 < edge && rect.top >= band.top && rect.bottom <= band.bottom)
-        return { x: rect.left + 3, y: rect.top + rect.height / 2, sentence: mark.closest("[data-s]")!.getAttribute("data-s") };
-    }
-    return null;
+  // Put a visible, real Term mark in the right edge's 15%. Its original position depends on font metrics and column
+  // wrapping; relative positioning preserves its sentence and hit testing without relying on those coincidences.
+  const viewport = room.locator(".reader-viewport");
+  await expect(viewport).toHaveAttribute("data-mode", "pages");
+  const target = await viewport.evaluate((host) => {
+    const band = host.getBoundingClientRect();
+    const mark = [...host.querySelectorAll<HTMLElement>(".sonder-term-mark")].find((candidate) => {
+      const rect = candidate.getBoundingClientRect();
+      return rect.width > 0 && rect.left >= band.left && rect.right <= band.right && rect.top >= band.top && rect.bottom <= band.bottom;
+    });
+    if (!mark) return null;
+    const rect = mark.getBoundingClientRect();
+    mark.style.position = "relative";
+    mark.style.left = `${band.left + band.width * 0.875 - (rect.left + rect.width / 2)}px`;
+    mark.style.zIndex = "1";
+    const moved = mark.getBoundingClientRect();
+    const x = moved.left + moved.width / 2, y = moved.top + moved.height / 2;
+    return {
+      x, y, fraction: (x - band.left) / band.width, text: mark.textContent,
+      hit: host.ownerDocument.elementFromPoint(x, y)?.closest(".sonder-term-mark") === mark,
+      sentence: mark.closest("[data-s]")!.getAttribute("data-s"),
+    };
   });
-  expect(target, "a Term highlight in the left edge's 15%").not.toBeNull();
+  expect(target, "a visible Term mark").not.toBeNull();
+  expect(target!.text).toBe("Katia");
+  expect(target!.hit, "the point hits the Term mark").toBe(true);
+  expect(target!.fraction, "the tap lies in the right edge's 15%").toBeGreaterThan(0.85);
+  expect(target!.fraction).toBeLessThan(1);
+  const before = await viewport.locator(".prepared-scroll").evaluate((element) => element.scrollLeft);
   await page.mouse.click(target!.x, target!.y);
   const lookup = card(room);
   await expect(lookup.getByRole("heading", { name: "Katia", exact: true })).toBeVisible();
@@ -182,6 +194,8 @@ test("Term highlights: Off, Smart and All are saved; a tap on one in a page's ed
   expect(await looked.first().evaluate((mark) => mark.closest("[data-s]")!.getAttribute("data-s"))).toBe(target!.sentence);
   await lookup.getByRole("button", { name: "Close", exact: true }).click();
   await expect(lookup).toHaveCount(0);
+  // The right-edge tap opened the card without advancing the page.
+  await expect.poll(() => viewport.locator(".prepared-scroll").evaluate((element) => element.scrollLeft)).toBe(before);
 
   // In the narrated sentence (its accent background) the highlight is still the dotted line, in the text's colour.
   const narrated = await marks(room).first().evaluate((mark) => {
