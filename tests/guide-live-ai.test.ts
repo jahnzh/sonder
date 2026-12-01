@@ -18,6 +18,7 @@ delete process.env.SONDER_GUIDE_JEV_URL;
 
 const calls: { path: string; body: any }[] = [];
 let confidence = 0.9, probability = 0.9, freshness = 0.6, jevStatus = 200, sectionChoice = "body";
+let heldJev: Promise<void> | null = null;
 const stub = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -26,6 +27,8 @@ const stub = createServer(async (req, res) => {
   calls.push({ path, body });
   res.setHeader("content-type", "application/json");
   if (path === "/jev") {
+    const held = heldJev;
+    if (held) await held;
     if (jevStatus !== 200) { res.statusCode = jevStatus; return res.end('{}'); }
     const answers = Object.fromEntries(Object.entries(body.questions).map(([name, question]: [string, any]) => {
       if (question.type === "noul") return [name, { type: "noul", noul: freshness }];
@@ -198,6 +201,52 @@ test("Jev choice only offers a confirmed chip, and unset or failed Jev uses cons
   jevStatus = 200;
   await settings({ jevKey: "" });
   assert.equal((await lookup({ surface: "Katix" })).json().suggestion.entryId, "katia-live");
+});
+
+test("slow Jev cannot hold lookup freshness or suggestions, while Ask waits for the full assessment", async () => {
+  await state(admin, two);
+  await settings({ jevKey: "jev-secret" });
+  freshness = 0.1;
+  const hold = () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    heldJev = gate;
+    return () => { if (heldJev === gate) heldJev = null; release(); };
+  };
+  const within = async <T>(work: Promise<T>, milliseconds: number): Promise<T | null> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { return await Promise.race([work, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), milliseconds); })]); }
+    finally { if (timer) clearTimeout(timer); }
+  };
+  let release = hold();
+  try {
+    const before = calls.length;
+    const answers = await within(Promise.all([lookup({ surface: "lantern" }), lookup({ surface: "Katix" })]), 2_700);
+    assert.ok(answers, "both lookups return before the held Jev replies");
+    const [cached, fuzzy] = answers;
+    assert.equal(cached.statusCode, 200, cached.body);
+    assert.equal(cached.json().cachedAi.stale, true, "timed-out freshness falls back to intervening mentions");
+    assert.ok(cached.json().cachedAi.newerMentions > 0);
+    assert.equal(fuzzy.statusCode, 200, fuzzy.body);
+    assert.equal(fuzzy.json().kind, "fallback");
+    assert.equal(fuzzy.json().suggestion.entryId, "katia-live", "timed-out selection falls back to lexical matching");
+    const queries = calls.slice(before).filter((call) => call.path === "/jev");
+    assert.ok(queries.some((call) => call.body.questions.stale));
+    assert.ok(queries.some((call) => call.body.questions.match));
+    release();
+
+    release = hold();
+    const requested = ask(admin, { surface: "lantern" });
+    assert.equal(await within(requested, 1_700), null, "Ask does not use the lookup's shorter budget");
+    release();
+    const result = await requested;
+    assert.equal(result.statusCode, 200, result.body);
+    assert.equal(result.json().cached, true);
+    assert.equal(result.json().stale, false, "Ask uses the completed Jev assessment");
+  } finally {
+    release();
+    heldJev = null;
+  }
 });
 
 test("freshness uses bounded mentions, optional Jev and refresh", async () => {

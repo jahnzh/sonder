@@ -20,7 +20,7 @@ import type { GuideState } from "../src/guide-types.ts";
 import { getUserGuideState, guideBook, sectionAt, stateFor, type GuideBook } from "./guide-state.ts";
 import { getSetting } from "./services.ts";
 import { cachedLiveAnswer } from "./guide-live-cache.ts";
-import { choiceProbability, optionalJev } from "./guide-jev.ts";
+import { choiceProbability, optionalJev, withinJevBudget } from "./guide-jev.ts";
 import type { GuideProvider } from "./guide-provider.ts";
 
 export const lookupBody = z.object({
@@ -60,6 +60,8 @@ export type GuideSuggestion = { entryId: string; canonicalName: string; kind: st
 
 /** How many earlier mentions the fallback lists. */
 export const EARLIER_MENTIONS = 5;
+/** The entry and earlier mentions should not wait on a slow Jev connection. */
+const LOOKUP_JEV_TIMEOUT_MS = 1_500;
 const QUOTE_CHARACTERS = 300;
 
 type BuildRow = { build_id: string; status: string; completed_end_ordinal: number };
@@ -294,9 +296,9 @@ async function suggest(provider: GuideProvider, book: GuideBook, editionId: stri
   const place = input.sentenceId ? book.sentenceOrdinals.get(input.sentenceId) : input.ordinal;
   const end = Math.min(limit, typeof place === "number" && place >= 0 ? place : limit);
   const context = book.sentences.slice(Math.max(0, end - 5), end + 1).map((sentence) => sentence.text);
-  const answers = await optionalJev(provider, editionId, { selectedSpan: input.surface, surroundingSentences: context }, {
+  const answers = await withinJevBudget(optionalJev(provider, editionId, { selectedSpan: input.surface, surroundingSentences: context }, {
     match: { type: "choice", instructions: "Which listed entry does the selected span refer to? Use only the supplied context; choose none if unclear or different.", criteria: { ...criteria, none: "None or unclear" } },
-  });
+  }), LOOKUP_JEV_TIMEOUT_MS);
   const match = answers?.match as { choice?: string; confidence?: number; prob?: number; probabilities?: Record<string, number> } | undefined;
   let row: EntryRow | undefined;
   if (answers) {
@@ -322,7 +324,7 @@ export function registerGuideLookup(app: FastifyInstance, provider: GuideProvide
     const answer = resolveLookup(book, editionId, await getUserGuideState(userId, editionId, input.positionOrdinal, visible), input);
     const cutoff = answer.state.mode === "complete" ? book.sentences.length - 1 : answer.state.cutoffOrdinal;
     const [cachedAi, suggestion] = await Promise.all([
-      cachedLiveAnswer({ book, editionId, surface: input.surface, entryId: answer.kind === "entry" ? answer.entry.id : null, mode: answer.state.mode, cutoff, provider }),
+      cachedLiveAnswer({ book, editionId, surface: input.surface, entryId: answer.kind === "entry" ? answer.entry.id : null, mode: answer.state.mode, cutoff, provider, jevTimeoutMs: LOOKUP_JEV_TIMEOUT_MS }),
       answer.kind === "fallback" ? suggest(provider, book, editionId, input, answer) : null,
     ]);
     return { ...answer, liveAiEnabled: getSetting("guideLiveAiEnabled") === "true", cachedAi, ...(suggestion ? { suggestion } : {}) };

@@ -8,7 +8,7 @@ import { expectTextUncovered } from "./reader-bands";
 
 test.use({ serviceWorkers: "block" });
 
-test("a suggested entry, AI loading, freshness, refusal and offline mentions remain in the card", async ({ page, context }) => {
+test("a suggested entry, AI loading, freshness, refusal and offline mentions remain in the card", { tag: "@smoke" }, async ({ page, context }) => {
   const title = `Live lookup ${randomUUID().slice(0, 8)}`;
   const imported = await page.request.post("/api/import", { multipart: { title, author: "Live QA", file: { name: "audio.mp3", mimeType: "audio/mpeg", buffer: readFileSync("server/demo/alice-01.mp3") } } });
   expect(imported.ok()).toBe(true);

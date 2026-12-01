@@ -22,6 +22,16 @@ export async function optionalJev(provider: GuideProvider, editionId: string, st
   return result.answers;
 }
 
+/** A lookup need not wait for Jev: a late successful call still records its spend in optionalJev. */
+export async function withinJevBudget<T>(work: Promise<T>, milliseconds: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), milliseconds); })]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** Probability of the selected choice: TypeSafe returns a probabilities map. */
 export function choiceProbability(answer: { choice?: unknown; prob?: unknown; probabilities?: unknown }): number {
   const probabilities = answer.probabilities;
