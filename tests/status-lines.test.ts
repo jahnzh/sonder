@@ -177,7 +177,7 @@ test("the server imports nothing from the status lines, and only files the produ
   // (`COPY … src/types.ts src/appearance.ts … ./src/`; the client stage copies `src` whole, by no file's name).
   const copyLines = readFileSync(join(root, "Dockerfile"), "utf8").split("\n").filter((line) => line.startsWith("COPY "));
   const copied = new Set(copyLines.flatMap((line) => [...line.matchAll(/(?<![\w/.])src\/([\w.-]+\.ts)\b/g)].map((match) => match[1])));
-  assert.deepEqual([...copied].sort(), ["appearance.ts", "prepared-text-rules.ts", "reading-types.ts", "series-selection.ts", "types.ts"]);
+  assert.deepEqual([...copied].sort(), ["appearance.ts", "guide-types.ts", "prepared-text-rules.ts", "reading-types.ts", "series-selection.ts", "types.ts"]);
   const imported = new Set<string>();
   for (const name of readdirSync(join(root, "server"))) {
     if (!name.endsWith(".ts")) continue;

@@ -76,6 +76,13 @@ function work(parts: Partial<LibraryWork> = {}): LibraryWork {
 const sync = (recordingId: string, ebookId: string, status: string, extra: Partial<ReadingSyncSummary> = {}) =>
   ({ id: "job", ebookId, recordingId, status, progress: 1, engine: "book", error: null, warning: null, fingerprint: "", audioFingerprint: "", updatedAt: 1, createdAt: 1, coverage: 1, intervalCount: 10, ...extra }) as unknown as ReadingSyncSummary;
 
+test("the Guide row opens for an EPUB even when its file is temporarily unavailable", () => {
+  const model = bookModel(work({ ebooks: [{ ...ebook("e1"), available: false }] }), { admin: false });
+  assert.equal(model.guide.editionId, "e1");
+  assert.equal(model.guide.muted, false);
+  assert.equal(model.readEbookId, null);
+});
+
 test("the place line in each case", () => {
   assert.equal(placeLine(work({ inLibrary: false }), null), "Not in your library");
   assert.equal(placeLine(work({ finished: true, recordings: [recording("r1", place("r1", 2, 100))] }), null), "Finished");

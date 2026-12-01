@@ -327,7 +327,7 @@ test("measured against Chapters.dc.html, ReaderBookmarks.dc.html and ReaderSearc
   await expect(page.locator("h1:visible")).toHaveCount(1);
   expect((await boxOf(back(page))).width).toBeCloseTo(44, 0);
   expect((await boxOf(back(page))).height).toBeCloseTo(44, 0);
-  const segmented = page.getByRole("radiogroup", { name: "Chapters or bookmarks" });
+  const segmented = page.getByRole("radiogroup", { name: "Chapters, bookmarks or guide" });
   const chapters = page.getByRole("list", { name: "Chapters", exact: true });
   const [h, t, s, c] = await column([header, title, segmented, chapters]);
   expect(h.height).toBeCloseTo(44, 0);
@@ -335,7 +335,7 @@ test("measured against Chapters.dc.html, ReaderBookmarks.dc.html and ReaderSearc
   expect(s.y - (t.y + t.height)).toBeCloseTo(16, 0);
   expect(s.height).toBeCloseTo(44, 0);
   expect(c.y - (s.y + s.height)).toBeCloseTo(16, 0);
-  await expect(segmented.getByRole("radio")).toHaveText(["Chapters", "Bookmarks"]);
+  await expect(segmented.getByRole("radio")).toHaveText(["Chapters", "Bookmarks", "Guide"]);
   await expect(segmented.getByRole("radio", { name: "Chapters" })).toHaveAttribute("aria-checked", "true");
   for (const row of await chapters.getByRole("button").all()) expect((await boxOf(row)).height).toBeCloseTo(52, 0);
   await page.getByRole("radio", { name: "Bookmarks", exact: true }).click();

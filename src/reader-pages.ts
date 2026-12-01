@@ -5,14 +5,14 @@
 import { useSyncExternalStore } from "react";
 import type { ReaderBook, ReaderSection } from "./reading-types";
 
-export type ReaderPage = "chapters" | "bookmarks" | "search";
-export const READER_PAGES: readonly ReaderPage[] = ["chapters", "bookmarks", "search"];
+export type ReaderPage = "chapters" | "bookmarks" | "guide" | "search";
+export const READER_PAGES: readonly ReaderPage[] = ["chapters", "bookmarks", "guide", "search"];
 export const isReaderPage = (page: string): page is ReaderPage => (READER_PAGES as readonly string[]).includes(page);
 
 /** Where a page sends the reader: a section's start (a Chapters row) or a sentence (a result, a bookmark). */
 export type ReaderPlace =
   | { kind: "section"; section: number; href: string }
-  | { kind: "sentence"; paragraphId: string; from: "search" | "bookmark" };
+  | { kind: "sentence"; paragraphId: string; from: "search" | "bookmark" | "guide" };
 
 export type Bookmark = ReaderBook["bookmarks"][number];
 

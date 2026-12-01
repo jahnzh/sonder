@@ -3,7 +3,7 @@
 
 /** One of the top-level areas. Activity took the Downloads slot (#516); `#downloads` is an old name for it (`OLD_NAMES`). */
 export type Place = "library" | "discover" | "activity" | "settings";
-export type BookPage = "audiobook" | "ebook" | "sync" | "chapters" | "bookmarks" | "search" | "match" | "edit";
+export type BookPage = "audiobook" | "ebook" | "sync" | "chapters" | "bookmarks" | "guide" | "search" | "match" | "edit";
 export type ActivityPart = "now" | "device" | "server";
 /**
  * The pages of Settings (spec #572, "Settings"): `#settings/<page>`. Keyboard shortcuts (#614) is not a row of the
@@ -48,7 +48,7 @@ export type Route =
   /** An address that names nothing; it shows the first page of the place it points into. */
   | { name: "unknown"; place: Place };
 
-const BOOK_PAGES: readonly BookPage[] = ["audiobook", "ebook", "sync", "chapters", "bookmarks", "search", "match", "edit"];
+const BOOK_PAGES: readonly BookPage[] = ["audiobook", "ebook", "sync", "chapters", "bookmarks", "guide", "search", "match", "edit"];
 
 function decode(part: string): string | null {
   try {
@@ -327,7 +327,7 @@ export function step(from: Route, to: Route): "push" | "replace" | "none" {
   // Chapters and Bookmarks are one page with a segmented control: the segment replaces the entry (#590).
   if (
     from.name === "book-page" && to.name === "book-page" && from.workId === to.workId &&
-    (from.page === "chapters" || from.page === "bookmarks") && (to.page === "chapters" || to.page === "bookmarks")
+    (from.page === "chapters" || from.page === "bookmarks" || from.page === "guide") && (to.page === "chapters" || to.page === "bookmarks" || to.page === "guide")
   )
     return "replace";
   return "push";
@@ -342,7 +342,7 @@ function built(route: Route): boolean {
   // A book's Edit page (#719 part a), the administrator's.
   if (route.name === "book-page" && route.page === "edit") return true;
   // The reader's pages: Chapters, Bookmarks and Search (#590).
-  if (route.name === "book-page" && (route.page === "chapters" || route.page === "bookmarks" || route.page === "search")) return true;
+  if (route.name === "book-page" && (route.page === "chapters" || route.page === "bookmarks" || route.page === "guide" || route.page === "search")) return true;
   // The Reading sync page and its Details (#540).
   if ((route.name === "book-page" && route.page === "sync") || route.name === "sync-details") return true;
   switch (route.name) {

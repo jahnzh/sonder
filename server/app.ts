@@ -102,6 +102,9 @@ import {
 import { encrypt, passwordMatches, hashToken } from "./security.ts";
 import { createGuideProvider, type GuideModelProvider, type GuideProvider } from "./guide-provider.ts";
 import { guideLoop, registerGuide } from "./guide-jobs.ts";
+import { registerGuideState } from "./guide-state.ts";
+import { registerGuideLookup } from "./guide-lookup.ts";
+import { registerGuideRead } from "./guide-read.ts";
 import { cancelGuideBuild, resumeGuideBuild } from "./guide-store.ts";
 import {
   getSetting,
@@ -1133,6 +1136,10 @@ export async function createApp(options?: {
   background.add(preparedTextLoop(app.log));
   // A book's Guide is prepared only when the administrator asks (#934): one 500-word chunk a round.
   registerGuide(app);
+  // A reader's Guide mode and knowledge cutoff, the Guide page's reads (#935) and the Lookup card's answer (#936).
+  registerGuideState(app);
+  registerGuideRead(app);
+  registerGuideLookup(app);
   background.add(guideLoop(guideProvider));
   app.post("/api/import", async (req) => {
     ensureMediaStorage();

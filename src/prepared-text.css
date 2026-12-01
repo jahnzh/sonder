@@ -142,6 +142,23 @@
 /* Text the book hides is hidden here too. It is still a sentence: following and the highlight pass over it. */
 .prepared-text .t-hide { display: none; }
 
+/* The Guide's lookup (#936): the text can be selected, a phrase for Look up in the foot; a press held on a word is the
+   reader's lookup, so the phone's own callout does not open over the prose. */
+.prepared-text {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: none;
+}
+/* The looked-up word or phrase: a neutral wash of the text's own colour, never the accent, which marks the narrated
+   sentence. Its own element's background, nothing drawn over the text (ADR 0019). */
+.prepared-text .sonder-lookup {
+  background: color-mix(in srgb, currentColor 24%, transparent);
+  border-radius: 4px; /* tokens: ReaderLookupCard.dc.html, the looked-up word's wash, a corner inside a line of text */
+  padding: 1px 0; /* tokens: ReaderLookupCard.dc.html, the wash 1 above and below the word, inside its line */
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
 /* The narrated sentence: its own elements' background, nothing drawn over the text (ADR 0019). */
 .prepared-text .sonder-follow {
   background: color-mix(in srgb, var(--accent) 20%, transparent);

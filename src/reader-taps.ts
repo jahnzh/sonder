@@ -3,7 +3,7 @@
 // - pages mode: a tap on the band's outer 15% on the left or the right turns the page at once; a swipe turns it too;
 // - a double tap on a sentence, in the middle 70% in pages mode or anywhere in scroll mode, is Listen from here;
 // - a single tap in the middle does nothing, so no tap waits to learn whether a second one follows;
-// - a long press is left free (for the Guide's word lookup, #936).
+// - a long press on a word looks it up in the Guide (#936), and a selected phrase puts Look up in the foot.
 // Taps are timed by their events' own timestamps, as every tap of the reader is (#589).
 
 /** Pages mode: a tap nearer the band's left or right edge than this share of its width turns the page. */
@@ -35,7 +35,7 @@ export function readTap(pending: Tap | null, tap: Tap, mode: "pages" | "scroll")
  * What a tap in the head or the foot must not be on to show or hide the controls: a control (a button, the slider,
  * a link, a field), the timeline it belongs to, a message's own action (Undo) or a setting's pop-up.
  */
-export const BAND_CONTROLS = 'button, a[href], input, select, textarea, label, [role="slider"], [role="button"], [role="spinbutton"], [role="radiogroup"], [data-message-action], .reader-audio-timeline, .reader-foot-popup';
+export const BAND_CONTROLS = 'button, a[href], input, select, textarea, label, [role="slider"], [role="button"], [role="spinbutton"], [role="radiogroup"], [data-message-action], .reader-audio-timeline, .reader-foot-popup, .reader-foot-select';
 
 /** Whether a tap on `target`, inside the head or the foot, shows or hides the reader's controls. */
 export function bandTapToggles(target: EventTarget | null) {

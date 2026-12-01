@@ -25,19 +25,12 @@ type Common = {
   /** The row is muted: what it names cannot be used yet (a Reading sync that needs a file). */
   muted?: boolean;
 };
-export type FileRowProps = Common &
-  (
-    | {
-        /** The row opens the file's page: it is one button with a chevron. */
-        onClick: () => void;
-        action?: never;
-      }
-    | {
-        /** One button on the right edge (a Button, such as Get), named by itself. */
-        action?: ReactNode;
-        onClick?: never;
-      }
-  );
+export type FileRowProps = Common & {
+  /** The row opens the file's page. */
+  onClick?: () => void;
+  /** An independent action, when the row also opens a page. */
+  action?: ReactNode;
+};
 
 function Body({ id, kind, name, status, progress, info }: Common & { id: string }) {
   return (
@@ -70,10 +63,10 @@ function Body({ id, kind, name, status, progress, info }: Common & { id: string 
 export function FileRow(props: FileRowProps) {
   const id = useId();
   const moving = props.progress != null ? "" : undefined;
-  if (props.onClick && props.info) {
+  if (props.onClick && (props.info || props.action)) {
     return (
       <li className="part-file-row-item">
-        <div className="part-file-row" data-kind={props.kind} data-moving={moving} data-opens="">
+        <div className="part-file-row" data-kind={props.kind} data-moving={moving} data-opens="" data-action={props.action ? "" : undefined}>
           <span className="part-file-row-icon">
             <FileIcon kind={props.kind} />
           </span>
@@ -90,7 +83,7 @@ export function FileRow(props: FileRowProps) {
             {props.progress != null && <ProgressBar progress={props.progress} />}
           </span>
           <span className="part-file-row-end">
-            <Chevron />
+            {props.action ?? <Chevron />}
           </span>
         </div>
       </li>

@@ -402,6 +402,7 @@ export function BookPage(props: Props) {
           status={model.guide.line}
           info={guideInfo}
           muted={model.guide.muted}
+          onClick={model.guide.editionId ? () => address.navigate({ name: "book-page", workId, page: "guide" }) : undefined}
           action={
             model.guide.prepare ? (
               <Button kind="secondary" aria-label="Prepare the Guide" disabled={busy || !online} onClick={() => void prepareGuide()}>

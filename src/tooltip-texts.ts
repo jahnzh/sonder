@@ -10,6 +10,10 @@ export const TIPS = {
     "The ebook follows the narration: the sentence being read aloud is highlighted, and any sentence can start the audio from its place. It needs an audiobook and an EPUB of the same book.",
   guide:
     "The people, places and terms of this book, each with a short reminder that stops at your place. In the reader, a long press on a word looks it up. It needs an EPUB.",
+  guideMode:
+    "Spoiler-free shows only what the book has told you up to the knowledge cutoff. Complete uses the whole book and may give away what comes later.",
+  guideCutoff:
+    "The knowledge cutoff: entries know the book up to this place and nothing after it. It stays where you put it, also while the narration plays on, until you change it.",
   keep:
     "On: this device keeps the audiobook, the ebook and the reading sync, and saves what arrives later, so the book works without a connection. Off removes them from this device only, after asking. Your place is kept.",
   recordings:

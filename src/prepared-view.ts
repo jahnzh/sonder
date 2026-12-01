@@ -15,6 +15,7 @@ import { pagedWords, type PagedWord } from "./reader-page-turn";
 import { BLOCKS_IN_LINK } from "./reader-links";
 import { readTap, type Tap } from "./reader-taps";
 import { readerBlockSelector } from "./reading-types";
+import { caretAt, markRange, offsetIn, rangeHolds, rangeOver, sentenceText, unmark, wordAround } from "./prepared-words";
 import type { RailSeam } from "./text-rail";
 
 /** At most this many parts are in the page at once: the one in view and its neighbours. */
@@ -34,6 +35,12 @@ const WHEEL_TURN_MS = 350;
 
 /** Where a link of the book goes: the part, and the sentence or the element (by its `data-id`) to show there. */
 export type PreparedTarget = { part: number; sentence: string | null; anchor: string | null };
+/** The word under a long press: its sentence, its text and where it stands in the sentence's text (`textOf`). */
+export type LookupWord = { sentence: string; word: string; charStart: number; charEnd: number };
+/** A selected phrase: the sentence it starts in, its text and its characters there. */
+export type TextSelection = { sentence: string; text: string; charStart: number; charEnd: number };
+/** The looked-up words the view marks (`setLookupHighlight`). */
+export type LookupTarget = { sentence: string; charStart: number; charEnd: number };
 
 export type PreparedViewEvents = {
   /** The reader of the book moved the text (a scroll, a turn): the first sentence in view now. */
@@ -44,8 +51,17 @@ export type PreparedViewEvents = {
   onAction(action: "previous" | "next"): void;
   /** A double tap on a sentence: in the middle 70% of the band in pages mode, anywhere in scroll mode. */
   onDoubleTap(sentence: string): void;
-  /** A long press on a sentence. Nothing of the reader's own: kept for the Guide's word lookup (#936). */
-  onLongPress(sentence: string): void;
+  /**
+   * A long press on a word of a sentence, told when the press ends without moving (#936): the Guide's word lookup.
+   * A press on a space or a margin tells nothing.
+   */
+  onLongPress(target: LookupWord): void;
+  /**
+   * The text selected in the band changed (#936): a phrase dragged over with a mouse, the browser's own selection
+   * handles, or a held press dragged on to another word. Null when nothing is selected any more. Told when the
+   * press ends, not while it moves.
+   */
+  onSelectionChange?(selection: TextSelection | null): void;
   /** A tap on a link to another place of the book. */
   onLink(target: PreparedTarget): void;
   /** The server keeps another prepared output of the book now: the reader opens it again. */
@@ -98,6 +114,9 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   /** Where this module last put the text: a scroll event that finds it there is not the reader of the book's. */
   let ownTop: number | null = null;
   let highlighted: string | null = null;
+  /** The looked-up words (`setLookupHighlight`) and their marks. */
+  let lookupTarget: LookupTarget | null = null;
+  let lookupMarks: HTMLElement[] = [];
   let reported: string | null = null;
   /** The sentence the view holds on to when the text is laid out anew, and how far below the band's top it starts. */
   let anchor: { id: string; offset: number } | null = null;
@@ -523,6 +542,12 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       events.onRefused(part, built.refused);
     }
     if (highlighted) for (const span of built.sentences.get(highlighted) ?? []) span.classList.add("sonder-follow");
+    // The looked-up words are marked again in a part loaded anew while their card is open.
+    const looked = lookupTarget ? built.sentences.get(lookupTarget.sentence) : undefined;
+    if (lookupTarget && looked) {
+      unmark(lookupMarks.filter((mark) => mark.isConnected));
+      lookupMarks = markRange(sentenceText(looked), lookupTarget.charStart, lookupTarget.charEnd);
+    }
     return { element, sentences: built.sentences, ids: [...built.sentences.keys()], pages: 1 };
   }
   const failed = (error: unknown) => {
@@ -721,10 +746,95 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     return (before ?? spans[0]!).getAttribute("data-s");
   };
 
+  /** The sentence element a node of the text stands in, and its id. */
+  const sentenceOfNode = (node: Node | null) => {
+    const element = (node?.nodeType === 1 ? (node as Element) : node?.parentElement)?.closest("[data-s]");
+    return element && text.contains(element) ? element.getAttribute("data-s") : null;
+  };
+  /** The word drawn at a point of the band (a caret on a word's own line box), with its place in its sentence. */
+  const wordAt = (x: number, y: number): LookupWord | null => {
+    const caret = caretAt(doc, x, y);
+    if (!caret || caret.node.nodeType !== 3 || !text.contains(caret.node)) return null;
+    const sentence = sentenceOfNode(caret.node);
+    const elements = sentence ? elementsOf(sentence) : undefined;
+    if (!sentence || !elements) return null;
+    const whole = sentenceText(elements);
+    const at = offsetIn(whole, caret.node, caret.offset);
+    const word = at === null ? null : wordAround(whole.whole, at);
+    if (!word) return null;
+    const range = rangeOver(whole, word.start, word.end);
+    // A caret the browser put beside the nearest word from a margin or a blank line is not a word pressed.
+    if (!range || !rangeHolds(range, x, y)) return null;
+    return { sentence, word: whole.whole.slice(word.start, word.end), charStart: word.start, charEnd: word.end };
+  };
+  /** The selection in the band as a phrase: the sentence it starts in and its characters there; null for none. */
+  const selectedPhrase = (): TextSelection | null => {
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
+    const range = selection.getRangeAt(0);
+    if (!text.contains(range.startContainer) || !text.contains(range.endContainer)) return null;
+    const phrase = selection.toString().replace(/\s+/gu, " ").trim();
+    if (!phrase || phrase.length > 200 || !/[\p{L}\p{N}]/u.test(phrase)) return null;
+    // A selection that starts between sentences (a space, a block's edge) starts at the first sentence after it.
+    let node: Node | null = range.startContainer, offset = range.startOffset;
+    let sentence = sentenceOfNode(node);
+    if (!sentence) {
+      const walker = doc.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+      for (let next = walker.nextNode(); next; next = walker.nextNode()) {
+        if (!range.intersectsNode(next) || !sentenceOfNode(next)) continue;
+        node = next;
+        offset = 0;
+        sentence = sentenceOfNode(next);
+        break;
+      }
+    }
+    const elements = sentence ? elementsOf(sentence) : undefined;
+    if (!sentence || !elements || !node) return null;
+    const whole = sentenceText(elements);
+    const at = offsetIn(whole, node, offset) ?? 0;
+    // From the first character of the phrase, not the spaces the selection began with.
+    const lead = whole.whole.slice(at).search(/\S/u);
+    const charStart = at + Math.max(0, lead);
+    return { sentence, text: phrase, charStart, charEnd: Math.min(whole.whole.length, charStart + phrase.length) };
+  };
+  /** The phrase last told, so a selection that did not change is not told again. */
+  let toldSelection: string | null = null;
+  const tellSelection = () => {
+    const phrase = selectedPhrase();
+    const key = phrase ? JSON.stringify(phrase) : null;
+    if (key === toldSelection) return;
+    toldSelection = key;
+    events.onSelectionChange?.(phrase);
+  };
+  /** The selection changed without a press in the band (keys, the browser's handles): told now; a press tells at its end. */
+  const selectionChanged = () => {
+    if (!start && !disposed) tellSelection();
+  };
+  doc.addEventListener("selectionchange", selectionChanged);
+  /** A held press dragged on: the phrase from the word held to the word under the finger, selected by the view. */
+  const dragSelect = (from: LookupWord, x: number, y: number) => {
+    const to = wordAt(x, y);
+    const selection = doc.getSelection();
+    if (!to || !selection) return false;
+    const first = elementsOf(from.sentence), last = elementsOf(to.sentence);
+    if (!first || !last) return false;
+    const a = rangeOver(sentenceText(first), from.charStart, from.charEnd), b = rangeOver(sentenceText(last), to.charStart, to.charEnd);
+    if (!a || !b) return false;
+    const forward = a.compareBoundaryPoints(Range.START_TO_START, b) <= 0;
+    const [head, tail] = forward ? [a, b] : [b, a];
+    selection.setBaseAndExtent(head.startContainer, head.startOffset, tail.endContainer, tail.endOffset);
+    return true;
+  };
+
   // A tap is timed by its events' own timestamps, as in today's reader (#589).
   let start: { x: number; y: number; time: number } | null = null;
   let hold: ReturnType<typeof setTimeout> | null = null;
   let held = false;
+  /** The word the held press is on, and whether it was dragged on to select a phrase. */
+  let heldWord: LookupWord | null = null;
+  let dragged = false;
+  /** The press moved past the tap's reach: a scroll or a swipe, not a press held still. */
+  let movedFar = false;
   /** The tap in the middle of the band that waits for a second one (reader-taps.ts). */
   let lastTap: Tap | null = null;
   const release = () => {
@@ -741,6 +851,9 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     }
     start = { x: event.clientX, y: event.clientY, time: event.timeStamp };
     held = false;
+    heldWord = null;
+    dragged = false;
+    movedFar = false;
     release();
     const pressed = event.timeStamp;
     const longPress = () => {
@@ -748,8 +861,8 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       if (!start) return;
       held = true;
       lastTap = null;
-      const sentence = sentenceAt(start.x, start.y);
-      if (sentence) events.onLongPress(sentence);
+      // The word is read when the press is held; the lookup is told when it ends without being dragged on.
+      heldWord = wordAt(start.x, start.y);
     };
     // A busy page can run this timer late, while the pointerup that ended a short tap waits behind it: a late timer
     // gives that pointerup a moment to arrive before the tap counts as a long press (#589).
@@ -759,18 +872,53 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     }, HOLD_MS);
   };
   const move = (event: PointerEvent) => {
-    if (start && (Math.abs(event.clientX - start.x) > MOVE_LIMIT || Math.abs(event.clientY - start.y) > MOVE_LIMIT)) release();
+    if (!start) return;
+    if (Math.abs(event.clientX - start.x) > MOVE_LIMIT || Math.abs(event.clientY - start.y) > MOVE_LIMIT) movedFar = true;
+    if (held && heldWord) {
+      if (Math.abs(event.clientX - start.x) > MOVE_LIMIT || Math.abs(event.clientY - start.y) > MOVE_LIMIT || dragged) dragged = dragSelect(heldWord, event.clientX, event.clientY) || dragged;
+      return;
+    }
+    if (Math.abs(event.clientX - start.x) > MOVE_LIMIT || Math.abs(event.clientY - start.y) > MOVE_LIMIT) release();
   };
   const cancel = () => {
     release();
+    const word = held && !dragged && !movedFar ? heldWord : null;
     start = null;
     lastTap = null;
+    heldWord = null;
+    // A phone's browser may take a press held still for its own (its selection) and cancel it: still the lookup.
+    if (word) {
+      doc.getSelection()?.removeAllRanges();
+      toldSelection = null;
+      events.onLongPress(word);
+      return;
+    }
+    tellSelection();
   };
   const up = (event: PointerEvent) => {
     release();
     const from = start;
     start = null;
-    if (!from || held) return;
+    if (from && held) {
+      const word = heldWord;
+      heldWord = null;
+      if (dragged) return tellSelection();
+      // A press held on a word: its lookup. The browser's own selection of the word, if it made one, goes.
+      if (word) {
+        doc.getSelection()?.removeAllRanges();
+        toldSelection = null;
+        events.onLongPress(word);
+      }
+      return;
+    }
+    if (!from) return;
+    // A drag that selected text (a mouse over a phrase) is a selection, not a swipe.
+    const phrase = selectedPhrase();
+    if (phrase) {
+      lastTap = null;
+      return tellSelection();
+    }
+    tellSelection();
     const dx = event.clientX - from.x, dy = event.clientY - from.y;
     if (Math.abs(dx) < MOVE_LIMIT && Math.abs(dy) < MOVE_LIMIT && event.timeStamp - from.time < HOLD_MS) {
       // A tap: at once a page turn on an edge in pages mode, else perhaps the first of a double tap. Nothing waits.
@@ -780,6 +928,9 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       lastTap = read.pending;
       if (read.action === "listen") {
         const sentence = sentenceAt(event.clientX, event.clientY);
+        // A mouse's double click also selects the word: Listen from here is no selection.
+        doc.getSelection()?.removeAllRanges();
+        toldSelection = null;
         if (sentence) events.onDoubleTap(sentence);
       } else if (read.action) events.onAction(read.action);
       return;
@@ -796,6 +947,21 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     if (!link?.hasAttribute("data-part")) return;
     events.onLink({ part: Number(link.getAttribute("data-part")), sentence: link.getAttribute("data-sentence"), anchor: link.getAttribute("data-anchor") });
   };
+  // A press held on a word is the Guide's lookup: the browser's menu does not open over the prose. A menu asked for
+  // with a mouse's other button is the browser's, as anywhere.
+  const menu = (event: MouseEvent) => {
+    if (!start || !text.contains(event.target as Node)) return;
+    if (!wordAt(start.x, start.y)) return;
+    event.preventDefault();
+    if (hold) {
+      // The browser's hold came before the view's own: the press is held now.
+      release();
+      held = true;
+      lastTap = null;
+      heldWord = wordAt(start.x, start.y);
+    }
+  };
+  scroller.addEventListener("contextmenu", menu);
   scroller.addEventListener("pointerdown", down);
   scroller.addEventListener("pointermove", move);
   scroller.addEventListener("pointercancel", cancel);
@@ -1070,6 +1236,43 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       highlighted = id;
       if (id) for (const element of elementsOf(id) ?? []) element.classList.add("sonder-follow");
     },
+    /**
+     * Marks the looked-up words in the neutral wash (prepared-text.css), never the narration's accent; null takes the
+     * mark away. A part that holds them and is loaded again while they are set is marked again.
+     */
+    setLookupHighlight(target: LookupTarget | null) {
+      unmark(lookupMarks);
+      lookupMarks = [];
+      lookupTarget = target;
+      if (!target) return;
+      const elements = elementsOf(target.sentence);
+      if (!elements) return;
+      lookupMarks = markRange(sentenceText(elements), target.charStart, target.charEnd);
+    },
+    /** Takes the band's selection away (a phrase that was looked up). */
+    clearSelection() {
+      const selection = doc.getSelection();
+      if (selection && !selection.isCollapsed && selection.rangeCount && text.contains(selection.getRangeAt(0).startContainer)) selection.removeAllRanges();
+      toldSelection = null;
+    },
+    /**
+     * Keeps the looked-up words in the band (above a docked Lookup card, or beside it on a desktop): left where they
+     * are when they are drawn in it, else their page shown (pages mode) or brought a third down the band (scroll
+     * mode). Without a mark, the sentence is kept as the narration's is. Not the reader's move: nothing is told.
+     */
+    async keepLookupVisible(sentence: string): Promise<boolean> {
+      const marks = lookupMarks.filter((mark) => mark.isConnected);
+      const rect = firstRect(marks);
+      if (!rect) return this.show(sentence, "follow");
+      const band = scroller.getBoundingClientRect();
+      if (rect.left >= band.left - 0.5 && rect.right <= band.right + 0.5 && rect.top >= band.top - 0.5 && rect.bottom <= band.bottom + 0.5) return true;
+      const at = ++epoch;
+      if (pages) {
+        toColumnOf(rect.left, false);
+        markAt(marks);
+      } else setScroll(scroller.scrollTop + rect.top - band.top - band.height * 0.3);
+      return settle(at);
+    },
     /** A loaded sentence's text as the page holds it; null for one that is not loaded. */
     textOf(id: string): string | null {
       const elements = elementsOf(id);
@@ -1205,6 +1408,7 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     },
     destroy() {
       disposed = true;
+      doc.removeEventListener("selectionchange", selectionChanged);
       doc.fonts?.removeEventListener?.("loadingdone", late);
       epoch++;
       release();
