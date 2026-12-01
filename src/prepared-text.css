@@ -149,6 +149,14 @@
   user-select: text;
   -webkit-touch-callout: none;
 }
+/* On touchscreens (#949), native text selection fights double-tap Listen and opens browser callouts over prose
+   (ADR 0019); touch phrase lookup uses our own hold-and-drag wash, while desktop mice keep native drag-selection. */
+@media (pointer: coarse) {
+  .prepared-text {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
 /* The looked-up word or phrase: a neutral wash of the text's own colour, never the accent, which marks the narrated
    sentence. Its own element's background, nothing drawn over the text (ADR 0019). */
 .prepared-text .sonder-lookup {

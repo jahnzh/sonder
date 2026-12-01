@@ -870,20 +870,21 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   };
   /** Marks the words from `from` to `to` in the neutral wash (no native browser selection menu over prose, #949). */
   const markDragPhrase = (from: LookupWord, to: LookupWord): TextSelection | null => {
-    clearDragMarks();
-    if (lookupMarks.length) {
-      unmark(lookupMarks.filter((mark) => mark.isConnected));
-      lookupMarks = [];
-    }
     const first = elementsOf(from.sentence), last = elementsOf(to.sentence);
     if (!first || !last) return null;
     if (from.sentence === to.sentence) {
-      const whole = sentenceText(first);
+      // Read and validate before clearing existing marks so dragging past 200 chars keeps the last valid highlight.
+      const before = sentenceText(first);
       const start = Math.min(from.charStart, to.charStart);
       const end = Math.max(from.charEnd, to.charEnd);
-      const phrase = whole.whole.slice(start, end).replace(/\s+/gu, " ").trim();
+      const phrase = before.whole.slice(start, end).replace(/\s+/gu, " ").trim();
       if (!phrase || phrase.length > 200 || !/[\p{L}\p{N}]/u.test(phrase)) return null;
-      dragMarks = markRange(whole, start, end);
+      clearDragMarks();
+      if (lookupMarks.length) {
+        unmark(lookupMarks.filter((mark) => mark.isConnected));
+        lookupMarks = [];
+      }
+      dragMarks = markRange(sentenceText(first), start, end);
       return { sentence: from.sentence, text: phrase, charStart: start, charEnd: end };
     }
     const firstWhole = sentenceText(first), lastWhole = sentenceText(last);
@@ -897,10 +898,36 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     span.setEnd(tailRange.endContainer, tailRange.endOffset);
     const phrase = span.toString().replace(/\s+/gu, " ").trim();
     if (!phrase || phrase.length > 200 || !/[\p{L}\p{N}]/u.test(phrase)) return null;
+    // Collect every sentence intersected by `span` in reading order before mutating text nodes.
+    const seen = new Set<string>();
+    const middleIds: string[] = [];
+    for (let part = low; part >= 0 && part <= high; part++) {
+      const entry = loaded.get(part);
+      if (!entry) continue;
+      for (const id of entry.ids) {
+        if (id === headWord.sentence || id === tailWord.sentence || seen.has(id)) continue;
+        const els = entry.sentences.get(id);
+        if (els?.some((el) => span.intersectsNode(el))) {
+          seen.add(id);
+          middleIds.push(id);
+        }
+      }
+    }
+    clearDragMarks();
+    if (lookupMarks.length) {
+      unmark(lookupMarks.filter((mark) => mark.isConnected));
+      lookupMarks = [];
+    }
     const headWhole = sentenceText(elementsOf(headWord.sentence)!);
     const tailWhole = sentenceText(elementsOf(tailWord.sentence)!);
     dragMarks = [
       ...markRange(headWhole, headWord.charStart, headWhole.whole.length),
+      ...middleIds.flatMap((id) => {
+        const els = elementsOf(id);
+        if (!els) return [];
+        const w = sentenceText(els);
+        return markRange(w, 0, w.whole.length);
+      }),
       ...markRange(tailWhole, 0, tailWord.charEnd),
     ];
     return {
@@ -950,7 +977,10 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     if (suppressMs > 0) suppressSelectionUntil = Math.max(suppressSelectionUntil, performance.now() + suppressMs);
     const selection = doc.getSelection();
     if (selection && !selection.isCollapsed && selection.rangeCount && text.contains(selection.getRangeAt(0).startContainer)) selection.removeAllRanges();
-    toldSelection = null;
+    if (toldSelection !== null && !heldPhrase) {
+      toldSelection = null;
+      events.onSelectionChange?.(null);
+    }
     if (suppressMs > 0) {
       if (clearSelTimer) clearTimeout(clearSelTimer);
       clearSelTimer = setTimeout(() => {
@@ -960,6 +990,17 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
         if (current && !current.isCollapsed && current.rangeCount && text.contains(current.getRangeAt(0).startContainer)) current.removeAllRanges();
       }, 0);
     }
+  };
+  const clearHeldPhrase = () => {
+    if (!heldPhrase && !dragMarks.length) return false;
+    clearDragMarks();
+    heldPhrase = null;
+    restoreLookupMark();
+    if (toldSelection !== null) {
+      toldSelection = null;
+      events.onSelectionChange?.(null);
+    }
+    return true;
   };
   const tellSelection = () => {
     const phrase = heldPhrase ?? selectedPhrase();
@@ -982,12 +1023,15 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   doc.addEventListener("selectionchange", selectionChanged);
 
   // A tap is timed by its events' own timestamps, as in today's reader (#589).
-  let start: { x: number; y: number; time: number; pointerId?: number; pointerType: string } | null = null;
+  let start: { x: number; y: number; time: number; pointerId?: number; pointerType: string; ownTarget: boolean } | null = null;
   let hold: ReturnType<typeof setTimeout> | null = null;
   let held = false;
-  /** The word the held press is on, and whether it was dragged on to select a phrase. */
+  /** The word the held press is on, the latest drag target word, and whether it was dragged on to select a phrase. */
   let heldWord: LookupWord | null = null;
+  let dragEnd: LookupWord | null = null;
   let dragged = false;
+  /** Whether the current press started by dismissing a previously touch-dragged phrase (consumes a plain tap). */
+  let dismissedPhrase = false;
   /** The press moved past the tap's reach: a scroll or a swipe, not a press held still. */
   let movedFar = false;
   /** The tap in the middle of the band that waits for a second one (reader-taps.ts). */
@@ -996,17 +1040,13 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   let tapTimer: ReturnType<typeof setTimeout> | null = null;
   /** The Term highlight the press began on: its tap is the highlight's. */
   let pressedTerm: TermTarget | null = null;
-  /** Blocks browser touch scrolling only while a hold-drag is active so scrolling stays passive otherwise (#949). */
-  let touchDragLocked = false;
+  /** Registered up front so Chromium/WebKit keep touchmove cancelable in scroll mode while a hold-drag is active (#949). */
   const blockTouchScroll = (event: TouchEvent) => {
-    if (held && heldWord) event.preventDefault();
+    if (held && heldWord && event.cancelable) event.preventDefault();
   };
-  const unlockTouchDrag = (pointerId?: number) => {
-    if (touchDragLocked) {
-      scroller.removeEventListener("touchmove", blockTouchScroll);
-      touchDragLocked = false;
-    }
-    if (pointerId !== undefined && typeof scroller.releasePointerCapture === "function") {
+  scroller.addEventListener("touchmove", blockTouchScroll, { passive: false });
+  const unlockTouchDrag = (pointerId?: number, ownTarget = false) => {
+    if (ownTarget && pointerId !== undefined && typeof scroller.releasePointerCapture === "function") {
       try { if (scroller.hasPointerCapture?.(pointerId)) scroller.releasePointerCapture(pointerId); } catch {}
     }
   };
@@ -1025,32 +1065,22 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     lastTap = null;
     // The word is read when the press is held; immediately highlight it so the reader sees hold engaged and can drag.
     heldWord = wordAt(start.x, start.y);
+    dragEnd = heldWord;
     if (!heldWord) return;
     clearBrowserSelection(600);
     heldPhrase = markDragPhrase(heldWord, heldWord);
-    if (!touchDragLocked) {
-      scroller.addEventListener("touchmove", blockTouchScroll, { passive: false });
-      touchDragLocked = true;
-    }
-    if (start.pointerId !== undefined && typeof scroller.setPointerCapture === "function") {
+    // Only capture when the press began inside `scroller`, never when forwarded from the text-position rail's grip.
+    if (start.ownTarget && start.pointerId !== undefined && typeof scroller.setPointerCapture === "function") {
       try { scroller.setPointerCapture(start.pointerId); } catch {}
     }
   };
   const down = (event: PointerEvent) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || event.isPrimary === false || start) return;
     lastPointerType = event.pointerType;
     clearTap();
     gesture();
     // Tapping back into the text dismisses a previously touch-dragged phrase highlight.
-    if (heldPhrase || dragMarks.length) {
-      clearDragMarks();
-      heldPhrase = null;
-      restoreLookupMark();
-      if (toldSelection !== null) {
-        toldSelection = null;
-        events.onSelectionChange?.(null);
-      }
-    }
+    dismissedPhrase = clearHeldPhrase();
     if (linkAt(event.target)) {
       // A link's tap is the link's: it is no half of a double tap.
       lastTap = null;
@@ -1062,10 +1092,14 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     if (isSecondTap(lastTap, { x: event.clientX, y: event.clientY, time: event.timeStamp, fraction }, pages ? "pages" : "scroll")) {
       clearBrowserSelection(600);
     }
-    start = { x: event.clientX, y: event.clientY, time: event.timeStamp, pointerId: event.pointerId, pointerType: event.pointerType };
+    start = {
+      x: event.clientX, y: event.clientY, time: event.timeStamp, pointerId: event.pointerId,
+      pointerType: event.pointerType, ownTarget: scroller.contains(event.target as Node),
+    };
     pressedTerm = termAt(event.target);
     held = false;
     heldWord = null;
+    dragEnd = null;
     dragged = false;
     movedFar = false;
     release();
@@ -1079,27 +1113,30 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   };
   const move = (event: PointerEvent) => {
     if (!start) return;
+    if (start.pointerId !== undefined && event.pointerId !== undefined && event.pointerId !== start.pointerId) return;
     if (Math.abs(event.clientX - start.x) > MOVE_LIMIT || Math.abs(event.clientY - start.y) > MOVE_LIMIT) movedFar = true;
     if (held && heldWord) {
       if (movedFar || dragged) {
         const target = wordNear(event.clientX, event.clientY);
-        if (target && (target.sentence !== heldWord.sentence || target.charStart !== heldWord.charStart || target.charEnd !== heldWord.charEnd || dragged)) {
-          const phrase = markDragPhrase(heldWord, target);
-          if (phrase) {
-            dragged = true;
-            heldPhrase = phrase;
-          }
+        if (!target) return;
+        if (dragEnd && target.sentence === dragEnd.sentence && target.charStart === dragEnd.charStart && target.charEnd === dragEnd.charEnd) return;
+        const phrase = markDragPhrase(heldWord, target);
+        if (phrase) {
+          dragged = true;
+          dragEnd = target;
+          heldPhrase = phrase;
         }
       }
       return;
     }
     if (movedFar) release();
   };
-  const cancel = () => {
-    const pointerId = start?.pointerId;
+  const cancel = (event?: PointerEvent) => {
+    if (event && start?.pointerId !== undefined && event.pointerId !== undefined && event.pointerId !== start.pointerId) return;
+    const from = start;
     release();
     clearTap();
-    unlockTouchDrag(pointerId);
+    unlockTouchDrag(from?.pointerId, from?.ownTarget);
     pressedTerm = null;
     const word = held && !dragged && !movedFar ? heldWord : null;
     const phrase = held && dragged ? heldPhrase : null;
@@ -1107,7 +1144,9 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     lastTap = null;
     held = false;
     heldWord = null;
+    dragEnd = null;
     dragged = false;
+    dismissedPhrase = false;
     if (phrase) {
       tellSelection();
       return;
@@ -1124,10 +1163,13 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     tellSelection();
   };
   const up = (event: PointerEvent) => {
+    if (start?.pointerId !== undefined && event.pointerId !== undefined && event.pointerId !== start.pointerId) return;
     const from = start;
+    const consumedDismiss = dismissedPhrase;
+    dismissedPhrase = false;
     release();
     clearTap();
-    unlockTouchDrag(from?.pointerId);
+    unlockTouchDrag(from?.pointerId, from?.ownTarget);
     start = null;
     if (from && held) {
       const word = heldWord;
@@ -1135,6 +1177,7 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       const phrase = heldPhrase;
       held = false;
       heldWord = null;
+      dragEnd = null;
       dragged = false;
       if (wasDragged && phrase) {
         tellSelection();
@@ -1155,6 +1198,11 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     const term = events.onTermTap ? pressedTerm : null;
     pressedTerm = null;
     const isTap = !movedFar && Math.abs(dx) < MOVE_LIMIT && Math.abs(dy) < MOVE_LIMIT && event.timeStamp - from.time < HOLD_MS;
+    // A plain tap that dismissed a touch-selected phrase stops here instead of also turning a page or hiding controls.
+    if (consumedDismiss && isTap) {
+      lastTap = null;
+      return;
+    }
     const bounds = host.getBoundingClientRect();
     const fraction = (event.clientX - bounds.left) / Math.max(1, bounds.width);
     // The order is readRelease's (reader-taps.ts): a Term highlight's tap, then a tap (an edge turn, Listen from here),
@@ -1174,9 +1222,13 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       if (sentence) events.onDoubleTap(sentence);
       return;
     }
+    if (outcome.kind === "turn") {
+      clearBrowserSelection(300);
+      events.onAction(outcome.action);
+      return;
+    }
     tellSelection();
-    if (outcome.kind === "turn") events.onAction(outcome.action);
-    else if (isTap && outcome.kind === "none" && events.onTap) {
+    if (isTap && outcome.kind === "none" && events.onTap) {
       const at = performance.now();
       const fire = events.onTap;
       tapTimer = setTimeout(() => {
@@ -1339,6 +1391,7 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
 
   /** One band's height on (1) or back (-1), as a tap in the band's right or left third asks; in pages mode a page. */
   const turnPage = (direction: -1 | 1) => {
+    clearHeldPhrase();
     if (!pages) return void scroller.scrollBy(0, direction * scroller.clientHeight * 0.9);
     const { perView } = geometry();
     // A page in a part that is not in the page yet is shown when the part is there, also when the part was already
@@ -1396,6 +1449,7 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     },
     /** Shows the start of a chapter file. Answers its first sentence (null when it has none), or false as `show`. */
     async showSection(section: number): Promise<string | null | false> {
+      clearHeldPhrase();
       const at = ++epoch;
       const entry = manifest.sections.find((item) => item.index === section);
       if (!entry || !(await present(entry.part, at))) return false;
@@ -1406,6 +1460,7 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     },
     /** Shows where a link of the book goes. Answers the first sentence in view there, or false as `show`. */
     async showTarget(target: PreparedTarget): Promise<string | null | false> {
+      clearHeldPhrase();
       const at = ++epoch;
       if (!(await present(target.part, at))) return false;
       const element = target.anchor ? Array.from(text.querySelectorAll("[data-id]")).find((item) => item.getAttribute("data-id") === target.anchor) : null;
@@ -1682,9 +1737,10 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       disposed = true;
       doc.removeEventListener("selectionchange", selectionChanged);
       doc.fonts?.removeEventListener?.("loadingdone", late);
+      scroller.removeEventListener("touchmove", blockTouchScroll);
       scroller.removeEventListener("selectstart", selectStart);
       scroller.removeEventListener("dblclick", doubleClick);
-      unlockTouchDrag(start?.pointerId);
+      unlockTouchDrag(start?.pointerId, start?.ownTarget);
       if (clearSelTimer) { clearTimeout(clearSelTimer); clearSelTimer = null; }
       epoch++;
       release();
