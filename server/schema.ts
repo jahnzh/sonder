@@ -312,6 +312,14 @@ export const userHiddenLibrary = sqliteTable("user_hidden_library", { userId: in
 export const userProgress = sqliteTable("user_progress", { userId: integer("user_id").notNull(), recordingId: text("recording_id").notNull(), trackId: text("track_id").notNull(), position: real("position").notNull(), duration: real("duration").notNull(), updatedAt: integer("updated_at").notNull() }, t => [primaryKey({ columns: [t.userId, t.recordingId] })]);
 export const userEbookProgress = sqliteTable("user_ebook_progress", { userId: integer("user_id").notNull(), editionId: text("edition_id").notNull(), cfi: text("cfi").notNull(), chapter: integer("chapter").notNull(), updatedAt: integer("updated_at").notNull() }, t => [primaryKey({ columns: [t.userId, t.editionId] })]);
 export const userReaderCheckpoints = sqliteTable("user_reader_checkpoints", { userId: integer("user_id").notNull(), editionId: text("edition_id").notNull(), data: text("data").notNull() }, t => [primaryKey({ columns: [t.userId, t.editionId] })]);
+export const userGuideState = sqliteTable("user_guide_state", {
+  userId: integer("user_id").notNull(),
+  ebookEditionId: text("ebook_edition_id").notNull().references(() => ebookEditions.id, { onDelete: "cascade" }),
+  mode: text("mode").notNull().default("spoiler_free"),
+  cutoffOrdinal: integer("cutoff_ordinal"),
+  cutoffSentenceId: text("cutoff_sentence_id"),
+  updatedAt: integer("updated_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.userId, t.ebookEditionId] })]);
 export const userReaderBookmarks = sqliteTable("user_reader_bookmarks", { userId: integer("user_id").notNull(), id: text("id").notNull(), editionId: text("edition_id").notNull(), label: text("label").notNull(), locator: text("locator").notNull(), createdAt: integer("created_at").notNull() }, t => [primaryKey({ columns: [t.userId, t.id] })]);
 export const userReaderEvents = sqliteTable("user_reader_events", { userId: integer("user_id").notNull(), eventId: text("event_id").notNull(), editionId: text("edition_id").notNull() }, t => [primaryKey({ columns: [t.userId, t.eventId] })]);
 // The series on AudiobookDB's text ids (#721 part b; the Hardcover tables they replace are `hardcover_<name>`, unused).

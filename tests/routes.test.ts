@@ -30,7 +30,7 @@ const table: { address: string; route: Route; place: string; parent: Route | nul
   { address: "#settings", route: { name: "settings" }, place: "settings", parent: null },
   { address: "#settings/appearance", route: { name: "settings-page", page: "appearance" }, place: "settings", parent: { name: "settings" } },
   { address: "#book/w1", route: { name: "book", workId: "w1" }, place: "library", parent: { name: "library" } },
-  ...(["audiobook", "ebook", "sync", "chapters", "bookmarks", "search", "match"] as const).map((page) => ({
+  ...(["audiobook", "ebook", "sync", "chapters", "bookmarks", "guide", "search", "match"] as const).map((page) => ({
     address: `#book/w1/${page}`,
     route: { name: "book-page", workId: "w1", page } as Route,
     place: "library",
@@ -375,9 +375,9 @@ test("#book/<workId>/ebook shows the Ebook page for everyone, its parent the boo
   assert.equal(placeOf(readAddress("#book/w1/ebook")), "library");
 });
 
-test("the reader's pages: Chapters, Bookmarks and Search are built for everyone, their parent the book (#590)", () => {
+test("the reader's pages: Chapters, Bookmarks, Guide and Search are built for everyone", () => {
   for (const admin of [true, false])
-    for (const page of ["chapters", "bookmarks", "search"] as const) {
+    for (const page of ["chapters", "bookmarks", "guide", "search"] as const) {
       assert.deepEqual(resolve(readAddress(`#book/w1/${page}`), { admin }), { name: "book-page", workId: "w1", page });
       assert.equal(writeAddress(resolve(readAddress(`#book/w%2F1/${page}`), { admin })), `#book/w%2F1/${page}`);
       assert.deepEqual(parentOf(readAddress(`#book/w1/${page}`)), { name: "book", workId: "w1" });
@@ -386,6 +386,9 @@ test("the reader's pages: Chapters, Bookmarks and Search are built for everyone,
   // The segmented control between Chapters and Bookmarks replaces the entry; Search and other works add one.
   assert.equal(step(r("#book/w/chapters"), r("#book/w/bookmarks")), "replace");
   assert.equal(step(r("#book/w/bookmarks"), r("#book/w/chapters")), "replace");
+  assert.equal(step(r("#book/w/chapters"), r("#book/w/guide")), "replace");
+  assert.equal(step(r("#book/w/guide"), r("#book/w/bookmarks")), "replace");
+  assert.equal(step(r("#book/w/guide"), r("#book/v/guide")), "push");
   assert.equal(step(r("#book/w/chapters"), r("#book/w/search")), "push");
   assert.equal(step(r("#book/w/chapters"), r("#book/v/bookmarks")), "push");
   assert.equal(step(r("#read/w"), r("#book/w/chapters")), "push");

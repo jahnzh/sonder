@@ -362,6 +362,21 @@
    drawn over the text: the arrows stand beside it, not on it. Listen (src/pages/now-playing.css) draws the same
    head and footer, so switching faces moves neither. */
 @media (min-width: 760px) {
+  .reader-room[data-side-panel] {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 360px);
+    grid-template-areas: "head head head" "contents text side" "contents dock side" "foot foot foot";
+  }
+  .reader-desktop-guide {
+    grid-area: side;
+    width: 360px;
+    max-width: 100%;
+    min-height: 0;
+    box-sizing: border-box;
+    overflow-y: auto;
+    padding: var(--space-16);
+    border-left: 1px solid var(--border);
+    user-select: text;
+  }
   .reader-room {
     --reader-bar: 0px;
     --reader-desktop-margin: calc(var(--space-24) + var(--height-control) + var(--space-16));

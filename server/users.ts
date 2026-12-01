@@ -15,6 +15,7 @@ export const USER_DATA_TABLES = [
   "user_progress",
   "user_ebook_progress",
   "user_reader_checkpoints",
+  "user_guide_state",
   "user_reader_bookmarks",
   "user_reader_events",
   "work_media_states",

@@ -14,6 +14,7 @@ import {
   RotateCw,
   ChevronDown,
   PanelLeft,
+  PanelRight,
 } from "lucide-react";
 import { navigate as goTo } from "../navigation";
 import { openedFrom, onPlaceRequested, publishReader, takePlace, type LiveReader, type ReaderPage, type ReaderPlace } from "../reader-pages";
@@ -57,6 +58,7 @@ import { PREPARED_CHANGED_EVENT, reportRefused, type PreparedBook } from "../pre
 import { createTextRail, type RailSeam, type TextRail } from "../text-rail";
 import { railSegments, readoutLine, readoutShare, type RailReadout } from "../text-rail-model";
 import { sentencePlaces, type SentencePlaces } from "../reader-places";
+import { GuideBrowsePanel } from "../pages/guide-page";
 import {
   normalizeReaderText,
   type ReaderBook,
@@ -150,6 +152,8 @@ export function ReaderView({
   const [railHeld, setRailHeld] = useState<RailReadout | null>(null);
   // Appearance docked under the text in place of the foot (#588); not in the address.
   const [appearanceOpen, setAppearanceOpen] = useState(false);
+  // The desktop's single side-panel slot can also host a Lookup card.
+  const [sidePanel, setSidePanel] = useState<"guide" | null>(null);
   // The messages in the foot (#591): one at a time, by `messageToShow`.
   const messages = useReaderMessages();
   // Where the narration was before the latest Listen from here, for its Undo.
@@ -265,7 +269,7 @@ export function ReaderView({
   const [spreadWidth, setSpreadWidth] = useState<number | null>(null);
   useLayoutEffect(() => {
     const area = pageArea.current;
-    if (!desktop || !area) {
+    if (!desktop || !area || sidePanel) {
       setSpreadWidth(null);
       return;
     }
@@ -280,7 +284,7 @@ export function ReaderView({
     const observer = new ResizeObserver(decide);
     observer.observe(area);
     return () => observer.disconnect();
-  }, [desktop, preferences.mode, preferences.size, preferences.margin, preferences.width]);
+  }, [desktop, sidePanel, preferences.mode, preferences.size, preferences.margin, preferences.width]);
   // The narrated sentence, decided by the following module: it stays through a gap until the next one begins.
   const narrationBack = useRef<() => void>(() => {});
   const currentInterval = following.narratedSentence(map, placeOf(p.book, p.track?.id, p.position)) ?? undefined;
@@ -1081,7 +1085,7 @@ export function ReaderView({
     setControlsVisible((value) => !value);
   };
   return (
-    <div className="reader-room inline-reader" data-controls-visible={controls} data-appearance={appearanceOpen ? "docked" : undefined} data-contents={showContents} data-ebook={id} data-current-passage={follow ? currentInterval?.paragraphId : undefined}>
+    <div className="reader-room inline-reader" data-controls-visible={controls} data-appearance={appearanceOpen ? "docked" : undefined} data-contents={showContents} data-side-panel={desktop && sidePanel ? sidePanel : undefined} data-ebook={id} data-current-passage={follow ? currentInterval?.paragraphId : undefined}>
       {loading && (
         <p className="reader-loading" role="status">
           <Loader2 className="spin" /> Opening your book…
@@ -1132,6 +1136,7 @@ export function ReaderView({
           <Bookmark size={21} fill={pageBookmark ? "currentColor" : "none"} />
         </button>
         <button className="icon-button" aria-label="Search this book" disabled={!book} onClick={() => openPage("search")}><Search size={20} /></button>
+        {desktop && <button className="icon-button" aria-label={sidePanel === "guide" ? "Hide the guide" : "Show the guide"} aria-pressed={sidePanel === "guide"} disabled={!book} onClick={() => setSidePanel(sidePanel === "guide" ? null : "guide")}><PanelRight size={20} /></button>}
         <button className="icon-button reader-appearance-button" aria-label="Reader appearance" aria-expanded={appearanceOpen} onClick={() => { setAppearanceOpen(true); }}>Aa</button>
       </div>
       </header>
@@ -1166,6 +1171,7 @@ export function ReaderView({
           {footSetting && <TextCatcher key={footSetting} viewport={viewport} onClose={() => setFootSetting(null)} />}
           {desktop && <button className="reader-edge reader-edge-next" aria-label="Next page" onClick={()=>turn(1)}><ArrowRight size={20}/></button>}
         </div>
+        {desktop && sidePanel === "guide" && book && <aside className="reader-desktop-guide" aria-label="Guide"><GuideBrowsePanel editionId={id} currentSectionIndex={locator?.section} onClose={() => setSidePanel(null)} onSearchBook={() => openPage("search")} onSentence={(paragraphId) => showPlace.current({ kind: "sentence", paragraphId, from: "guide" })} /></aside>}
       </div>
       {/* The dock row (#587): Appearance docked in place of the foot (#588). */}
       <div className="reader-dock">
