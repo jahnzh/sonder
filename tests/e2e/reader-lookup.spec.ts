@@ -347,7 +347,8 @@ test("touch double-tap never opens text selection, and touch hold-and-drag looks
   });
   expect(selectPrevented).toBe(true);
   await dispatchTouch("pointerup", road.x, road.y, 10);
-  await expect(room.locator(".reader-player .reader-message").getByRole("alert")).toHaveText("Prepare a matching audiobook map for this passage first.");
+  // Either auto-alignment finished ("Listening from here") or has not yet ("Prepare a matching audiobook map...").
+  await expect(room.locator(".reader-player .reader-message")).toContainText(/Listening from here|Prepare a matching audiobook map/);
   await expect(room.locator(".reader-player .reader-foot-select")).toHaveCount(0);
   expect(await page.evaluate(() => document.getSelection()?.toString() ?? "")).toBe("");
 
