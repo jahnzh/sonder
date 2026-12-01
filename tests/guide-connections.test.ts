@@ -252,3 +252,57 @@ test("Guide settings reject invalid caps, provider names and credential-bearing 
     assert.doesNotMatch(response.body, /secret/);
   }
 });
+
+test("OpenRouter sends low reasoning effort, unwraps fenced JSON, reports body timeouts and HTTP-200 errors safely, and prices Hydrogen accurately", async () => {
+  const { createGuideProvider } = await import("../server/guide-provider.ts");
+  const { estimateCostUsd } = await import("../server/guide-jobs.ts");
+  assert.ok(Math.abs(estimateCostUsd("google/gemini-4-hydrogen", 1_000_000, 1_000_000) - 9) < 1e-9);
+  assert.ok(Math.abs(estimateCostUsd("google/gemini-2.5-flash-lite", 1_000_000, 1_000_000) - 0.5) < 1e-9);
+
+  let mode: "fenced" | "stall-body" | "http200-error" = "fenced";
+  const seen: any[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    seen.push(JSON.parse(Buffer.concat(chunks).toString()));
+    res.writeHead(200, { "content-type": "application/json" });
+    if (mode === "stall-body") {
+      res.write(" \n");
+      setTimeout(() => { if (!res.writableEnded) res.end("{}"); }, 400);
+      return;
+    }
+    if (mode === "http200-error") {
+      return res.end(JSON.stringify({ error: { code: 502, message: "upstream secret-leak" } }));
+    }
+    res.end(JSON.stringify({ choices: [{ message: { content: '```json\n{"ok":true}\n```' } }], usage: { prompt_tokens: 10, completion_tokens: 20 }, model: "google/gemini-4-hydrogen" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const provider = createGuideProvider({ llmUrl: url });
+    const openRouterResult = await provider.completeJson({
+      provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-4-hydrogen", apiKey: "key", prompt: "hi",
+    });
+    assert.equal(openRouterResult.text, '{"ok":true}');
+    assert.deepEqual(seen.at(-1)?.reasoning, { effort: "low" });
+
+    await provider.completeJson({
+      provider: "openai-compatible", baseUrl: "https://api.example.test/v1", model: "other-model", apiKey: "key", prompt: "hi",
+    });
+    assert.equal(seen.at(-1)?.reasoning, undefined);
+
+    mode = "stall-body";
+    await assert.rejects(
+      () => provider.completeJson({ provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-4-hydrogen", apiKey: "key", prompt: "hi", timeoutMs: 60 }),
+      /The provider timed out\./,
+    );
+
+    mode = "http200-error";
+    await assert.rejects(
+      () => provider.completeJson({ provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-4-hydrogen", apiKey: "key", prompt: "hi" }),
+      (error: unknown) => error instanceof Error && error.message === "The provider returned HTTP 502." && !error.message.includes("secret-leak"),
+    );
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
