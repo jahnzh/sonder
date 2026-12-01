@@ -314,6 +314,14 @@ test("needsChapterTitles identifies missing or generic numbered/filename titles 
     ]),
     false,
   );
+  // Mixed embedded generic chapters on track 0 + real track title without embedded chapters on track 1.
+  assert.equal(
+    chapters.needsChapterTitles([
+      { id: "1", index: 0, title: "01.mp3", duration: 1800, chapters: [{ title: "001", start: 0, end: 1800 }] },
+      { id: "2", index: 1, title: "Epilogue", duration: 1800, chapters: [] },
+    ]),
+    false,
+  );
 });
 
 test("applyReleaseChaptersIfNeeded applies matching chapters for generic/missing files, skips named/manual/mismatched, and respects Revert (#951)", async () => {
@@ -354,14 +362,40 @@ test("applyReleaseChaptersIfNeeded applies matching chapters for generic/missing
     { title: "001", start: 0 },
     { title: "002", start: 18_000 },
   ]);
-  // Manual edit is never overwritten.
+  // Manual re-link (`replaceAudiobookDb: true`) replaces a previous audiobookdb override, but never a manual edit.
+  const replacementRelease = {
+    lengthMs: 36_000_000,
+    chapters: [
+      { title: "Prologue", startMs: 0, lengthMs: 30_000 },
+      { title: "Part One", startMs: 30_000, lengthMs: 35_970_000 },
+    ],
+  };
+  assert.equal(chapters.applyReleaseChaptersIfNeeded("rec-w-generic-ch", release), true);
+  assert.equal(chapters.applyReleaseChaptersIfNeeded("rec-w-generic-ch", replacementRelease), false);
+  assert.equal(chapters.applyReleaseChaptersIfNeeded("rec-w-generic-ch", replacementRelease, { replaceAudiobookDb: true }), true);
+  assert.deepEqual((await ok<RecordingChapters>(OWNER, "/api/recordings/rec-w-generic-ch/chapters")).chapters, [
+    { title: "Prologue", start: 0 },
+    { title: "Part One", start: 30 },
+  ]);
   await ok(OWNER, "/api/recordings/rec-w-generic-ch/chapters", "PUT", {
     chapters: [{ title: "My Custom Title", start: 0 }],
   });
-  assert.equal(chapters.applyReleaseChaptersIfNeeded("rec-w-generic-ch", release), false);
+  assert.equal(chapters.applyReleaseChaptersIfNeeded("rec-w-generic-ch", release, { replaceAudiobookDb: true }), false);
   assert.deepEqual((await ok<RecordingChapters>(OWNER, "/api/recordings/rec-w-generic-ch/chapters")).chapters, [
     { title: "My Custom Title", start: 0 },
   ]);
+  // Sub-millisecond float duration with a trailing chapter at rounded duration returns false without throwing.
+  recording("w-float-dur", "Float Duration", [["Whole.m4b", 3600.0004, []]]);
+  assert.equal(
+    chapters.applyReleaseChaptersIfNeeded("rec-w-float-dur", {
+      lengthMs: 3_600_000,
+      chapters: [
+        { title: "Chapter 1", startMs: 0, lengthMs: 3_600_000 },
+        { title: "End Credits", startMs: 3_600_000, lengthMs: 0 },
+      ],
+    }),
+    false,
+  );
   // Recording with real named embedded chapters (rec-w-two-files) is not overwritten.
   assert.equal(chapters.applyReleaseChaptersIfNeeded("rec-w-two-files", release), false);
   // Recording whose length is >5 s off (rec-w-one-file: 36 010 s vs 36 000 s) is not overwritten.

@@ -154,36 +154,36 @@ export function isGenericChapterTitle(title: string): boolean {
 export function needsChapterTitles(tracks: TrackLike[]): boolean {
   if (!tracks.length) return false;
   const files = ordered(tracks);
-  const embedded = files.flatMap((track) => track.chapters ?? []);
-  if (embedded.length) return embedded.every((chapter) => isGenericChapterTitle(chapter.title));
   // A single audio file with no embedded chapters always has only one placeholder entry for the whole book.
-  if (files.length === 1) return true;
-  return files.every((track) => isGenericChapterTitle(track.title));
+  if (files.length === 1 && !(files[0].chapters?.length)) return true;
+  return fileChapters(files).every((chapter) => isGenericChapterTitle(chapter.title));
 }
 
 /**
  * Automatically writes a linked AudiobookDB release's chapters as a recording override (`source = 'audiobookdb'`) when
- * no chapter override exists yet, the recording's own chapters are missing or generic numbered/filename titles, and the
+ * no manual chapter edit exists, the recording's own chapters are missing or generic numbered/filename titles, and the
  * release length agrees within `CHAPTER_LENGTH_TOLERANCE_S`. Returns true when chapters were written.
  */
 export function applyReleaseChaptersIfNeeded(
   recordingId: string,
   release: { lengthMs: number | null; chapters: CatalogueChapter[] },
+  options: { replaceAudiobookDb?: boolean } = {},
 ): boolean {
   if (!recordingRow(recordingId)) return false;
   const existing = sqlite
-    .prepare("SELECT 1 FROM recording_metadata_overrides WHERE recording_id=? AND field='chapters'")
-    .get(recordingId);
-  if (existing) return false;
+    .prepare("SELECT source FROM recording_metadata_overrides WHERE recording_id=? AND field='chapters'")
+    .get(recordingId) as { source: string | null } | undefined;
+  if (existing && (!options.replaceAudiobookDb || existing.source !== "audiobookdb")) return false;
   const tracks = storedTracks(recordingId);
   if (!needsChapterTitles(tracks)) return false;
-  const duration = recordingLength(tracks);
+  const duration = ms(recordingLength(tracks));
   const known = lengthKnown(tracks);
   if (releaseAgreement(release, duration, known) !== null) return false;
   const list = releaseChapters(release.chapters);
   if (!list.length || list.length > CHAPTER_LIMIT) return false;
   if (list.length > 1 && !known) return false;
   for (const [index, chapter] of list.entries()) {
+    if (chapter.start < 0) return false;
     if (index > 0 && chapter.start <= list[index - 1].start) return false;
     if (duration > 0 && chapter.start >= duration) return false;
   }

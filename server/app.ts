@@ -39,7 +39,7 @@ import { registerMamRoutes } from "./mam-routes.ts";
 import { clearMamRefused, mamConfigured, mamIdOfEbookKey, mamLink, mamRefusedAt } from "./sources/myanonamouse.ts";
 import { savedCatalogueSeries, savedSeriesRefreshLoop } from "./series-catalogue.ts";
 import { discardResave, retryResave, seriesResaveLoop } from "./series-resave.ts";
-import { autoLinkRecording, catalogueCoverLoop, catalogueRefreshLoop } from "./catalogue-links.ts";
+import { autoLinkRecording, autoLinkWorkRecordings, catalogueCoverLoop, catalogueRefreshLoop } from "./catalogue-links.ts";
 import { audiobookDbKey } from "./audiobookdb.ts";
 import { claimWorkAudio, joinLibraryWithEbook, joinShelfEbooksOnce } from "./work-library.ts";
 import { registerEbookSetRoutes } from "./ebook-set-routes.ts";
@@ -1282,6 +1282,7 @@ export async function createApp(options?: {
       })();
       await autoQueueAlignmentsForWork(workId, { recordingId: `recording-${id}` }, req.log);
       await reevaluateEbookSetForWork(workId);
+      void autoLinkWorkRecordings(workId, (message) => req.log.warn(message));
       return { id };
     } catch (error) {
       stored.forEach((f) => {

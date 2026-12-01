@@ -404,7 +404,7 @@ export async function linkRecording(recordingId: string, releaseId: string, matc
       .run(recordingId, release.bookId ?? link.id, release.id, narrator, release.lengthMs, release.asin, release.language, JSON.stringify(release.chapters), matchedBy, Date.now());
     if (narrator && missingNarrator(recording.narrator)) sqlite.prepare("UPDATE audio_editions SET narrator=? WHERE id=?").run(narrator, recording.editionId);
   })();
-  applyReleaseChaptersIfNeeded(recordingId, { lengthMs: release.lengthMs, chapters: release.chapters });
+  applyReleaseChaptersIfNeeded(recordingId, { lengthMs: release.lengthMs, chapters: release.chapters }, { replaceAudiobookDb: matchedBy === "manual" });
 }
 export function unlinkRecording(recordingId: string) {
   sqlite.prepare("DELETE FROM recording_release_links WHERE recording_id=?").run(recordingId);
@@ -429,7 +429,10 @@ export async function linkWorkRecordings(workId: string, priority: Priority = "b
   const releases = await workReleases(workId, priority);
   let linked = 0;
   for (const recording of unlinked) {
-    const picked = pickRelease(recording, releases);
+    // Re-check after awaiting AudiobookDB so a manual release pick made in the meantime is never overwritten.
+    if (releaseLink(recording.recordingId)) continue;
+    const complete = recordingDurationComplete(recording.recordingId);
+    const picked = pickRelease({ durationMs: complete ? recording.durationMs : 0, asin: recording.asin }, releases);
     if (!picked) continue;
     await linkRecording(recording.recordingId, picked.release.id, picked.by, priority);
     linked++;
@@ -437,10 +440,10 @@ export async function linkWorkRecordings(workId: string, priority: Priority = "b
   return linked;
 }
 
-/** Best-effort wrapper around `linkWorkRecordings` for post-import / post-probe hooks. */
+/** Best-effort wrapper around `linkWorkRecordings` for post-import / post-probe hooks. Never rejects. */
 export async function autoLinkWorkRecordings(workId: string, log: (message: string) => void = console.warn): Promise<number> {
-  if (workLink(workId)?.provider !== "audiobookdb") return 0;
   try {
+    if (workLink(workId)?.provider !== "audiobookdb") return 0;
     return await linkWorkRecordings(workId, "background");
   } catch (error) {
     if (error instanceof CatalogueError && ["missing_key", "rejected", "daily_limit", "rate_limited"].includes(error.kind)) return 0;
@@ -453,57 +456,125 @@ export async function autoLinkWorkRecordings(workId: string, log: (message: stri
  * Best-effort auto-link for a recording whose audio files or durations just became available. When `applyExisting` is
  * true (the recording's duration just became known for the first time) and the recording already has a release link
  * (e.g. linked earlier by ASIN before duration was probed), applies the stored release's chapters if still eligible.
+ * Never rejects.
  */
 export async function autoLinkRecording(
   recordingId: string,
   options: { applyExisting?: boolean; log?: (message: string) => void } = {},
 ): Promise<boolean> {
-  const row = sqlite
-    .prepare("SELECT e.work_id AS workId FROM recordings r JOIN audio_editions e ON e.id=r.edition_id WHERE r.id=?")
-    .get(recordingId) as { workId: string } | undefined;
-  if (!row || workLink(row.workId)?.provider !== "audiobookdb") return false;
-  if (releaseLink(recordingId)) return options.applyExisting ? applyLinkedReleaseChapters(recordingId) : false;
-  return (await autoLinkWorkRecordings(row.workId, options.log)) > 0;
+  try {
+    const row = sqlite
+      .prepare("SELECT e.work_id AS workId FROM recordings r JOIN audio_editions e ON e.id=r.edition_id WHERE r.id=?")
+      .get(recordingId) as { workId: string } | undefined;
+    if (!row || workLink(row.workId)?.provider !== "audiobookdb") return false;
+    if (releaseLink(recordingId)) return options.applyExisting ? applyLinkedReleaseChapters(recordingId) : false;
+    return (await autoLinkWorkRecordings(row.workId, options.log)) > 0;
+  } catch (error) {
+    (options.log ?? console.warn)(`auto-link recording (${recordingId}): ${(error as Error).message}`);
+    return false;
+  }
 }
+
+const AUTO_LINK_CHECKED_KEY = "catalogue:auto-link-checked";
+/** Cooldown before re-checking an unmatchable work in background passes (avoids starving later works and expiry bursts). */
+export const AUTO_LINK_RETRY_MS = 7 * 24 * 60 * 60 * 1000;
+
+function readAutoLinkChecked(): Record<string, number> {
+  const raw = sqlite.prepare("SELECT value FROM settings WHERE key=?").pluck().get(AUTO_LINK_CHECKED_KEY) as string | undefined;
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [key, value] of Object.entries(parsed)) if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+    return out;
+  } catch (error) {
+    void (error as Error).message;
+    return {};
+  }
+}
+
+function writeAutoLinkChecked(checked: Record<string, number>) {
+  sqlite
+    .prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    .run(AUTO_LINK_CHECKED_KEY, JSON.stringify(checked));
+}
+
+let unlinkedRun: Promise<{ linked: number; failed: number }> | null = null;
 
 /**
  * Links unlinked recordings on already-linked AudiobookDB works (up to `limit` works with ready recordings per pass).
- * Stops early if AudiobookDB is unavailable (missing/rejected key or daily/rate limit).
+ * Works whose recordings cannot be matched surely enter a cooldown so later works are never starved and expired cache
+ * entries are not refetched in bursts. Single-flight across overlapping background loops.
  */
-export async function linkUnlinkedRecordings(priority: Priority = "background", limit = 20): Promise<{ linked: number; failed: number }> {
-  const workIds = sqlite
-    .prepare(
-      `SELECT DISTINCT w.work_id AS workId
-       FROM work_catalogue_links w
-       JOIN audio_editions e ON e.work_id=w.work_id
-       JOIN recordings r ON r.edition_id=e.id
-       LEFT JOIN recording_release_links l ON l.recording_id=r.id
-       WHERE w.provider='audiobookdb'
-         AND l.recording_id IS NULL
-         AND NOT ${placeholderEditionSql("e.id")}
-         AND EXISTS(SELECT 1 FROM tracks t WHERE t.recording_id=r.id)
-       ORDER BY w.work_id`,
-    )
-    .pluck()
-    .all() as string[];
-  let linked = 0;
-  let failed = 0;
-  let attempted = 0;
-  for (const workId of workIds) {
-    if (attempted >= limit) break;
-    const ready = workRecordings(workId).some(
-      (recording) => !releaseLink(recording.recordingId) && (recording.asin || (recording.durationMs > 0 && recordingDurationComplete(recording.recordingId))),
-    );
-    if (!ready) continue;
-    attempted++;
-    try {
-      linked += await linkWorkRecordings(workId, priority);
-    } catch (error) {
-      if (error instanceof CatalogueError && ["missing_key", "rejected", "daily_limit", "rate_limited"].includes(error.kind)) break;
-      failed++;
+export function linkUnlinkedRecordings(
+  priority: Priority = "background",
+  limit = 20,
+  now = Date.now(),
+): Promise<{ linked: number; failed: number }> {
+  if (unlinkedRun) return unlinkedRun;
+  const run = (async () => {
+    const workIds = sqlite
+      .prepare(
+        `SELECT DISTINCT w.work_id AS workId
+         FROM work_catalogue_links w
+         JOIN audio_editions e ON e.work_id=w.work_id
+         JOIN recordings r ON r.edition_id=e.id
+         LEFT JOIN recording_release_links l ON l.recording_id=r.id
+         WHERE w.provider='audiobookdb'
+           AND l.recording_id IS NULL
+           AND NOT ${placeholderEditionSql("e.id")}
+           AND EXISTS(SELECT 1 FROM tracks t WHERE t.recording_id=r.id)
+         ORDER BY w.work_id`,
+      )
+      .pluck()
+      .all() as string[];
+    const unlinkedSet = new Set(workIds);
+    const checked = readAutoLinkChecked();
+    let checkedDirty = false;
+    for (const key of Object.keys(checked)) {
+      if (!unlinkedSet.has(key)) {
+        delete checked[key];
+        checkedDirty = true;
+      }
     }
-  }
-  return { linked, failed };
+    const candidates = workIds
+      .filter((workId) => !(checked[workId] && now - checked[workId] < AUTO_LINK_RETRY_MS))
+      .sort((a, b) => (checked[a] ?? 0) - (checked[b] ?? 0) || a.localeCompare(b));
+    let linked = 0;
+    let failed = 0;
+    let attempted = 0;
+    for (const workId of candidates) {
+      if (attempted >= limit) break;
+      const ready = workRecordings(workId).some(
+        (recording) => !releaseLink(recording.recordingId) && (recording.asin || (recording.durationMs > 0 && recordingDurationComplete(recording.recordingId))),
+      );
+      if (!ready) continue;
+      attempted++;
+      try {
+        linked += await linkWorkRecordings(workId, priority);
+        const stillReady = workRecordings(workId).some(
+          (recording) => !releaseLink(recording.recordingId) && (recording.asin || (recording.durationMs > 0 && recordingDurationComplete(recording.recordingId))),
+        );
+        if (stillReady) {
+          checked[workId] = now;
+          checkedDirty = true;
+        } else if (workId in checked) {
+          delete checked[workId];
+          checkedDirty = true;
+        }
+      } catch (error) {
+        if (error instanceof CatalogueError && ["missing_key", "rejected", "daily_limit", "rate_limited"].includes(error.kind)) break;
+        failed++;
+      }
+    }
+    if (checkedDirty) writeAutoLinkChecked(checked);
+    return { linked, failed };
+  })();
+  unlinkedRun = run;
+  return run.finally(() => {
+    if (unlinkedRun === run) unlinkedRun = null;
+  });
 }
 
 const RELEASE_CHAPTERS_BACKFILL_KEY = "migration:release-chapters-applied";

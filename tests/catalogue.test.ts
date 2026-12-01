@@ -643,4 +643,52 @@ test("linkRecording auto-applies matching release chapters and linkWorkRecording
     sqlite.prepare("SELECT COUNT(*) FROM recording_metadata_overrides WHERE recording_id='rec-w-asin-late' AND field='chapters'").pluck().get(),
     0,
   );
+
+  // 4. Multi-file recording with partial duration and an unmatched ASIN does not match by partial length.
+  sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-partial','A Long Way Home 3','Ida Vale','','Fiction',2020)").run();
+  await links.linkWork("w-partial", { provider: "audiobookdb", id: "bk-asin" }, "manual");
+  sqlite
+    .prepare("INSERT INTO audio_editions(id,work_id,cover,narrator,rating,source_label) VALUES('ed-w-partial','w-partial','/covers/own.jpg','Unknown narrator',0,'TorBox · Cached')")
+    .run();
+  sqlite.prepare("INSERT INTO recordings(id,edition_id) VALUES('rec-w-partial','ed-w-partial')").run();
+  sqlite
+    .prepare("INSERT INTO tracks(id,recording_id,title,track_index,duration,source,source_type,chapters) VALUES('tr-w-partial-0','rec-w-partial','Part 1 [B0NOMATCH1].mp3',0,36000,'/media/B0NOMATCH1-1.mp3','local','[]')")
+    .run();
+  sqlite
+    .prepare("INSERT INTO tracks(id,recording_id,title,track_index,duration,source,source_type,chapters) VALUES('tr-w-partial-1','rec-w-partial','Part 2 [B0NOMATCH1].mp3',1,0,'/media/B0NOMATCH1-2.mp3','local','[]')")
+    .run();
+  assert.equal(await links.linkWorkRecordings("w-partial"), 0);
+  assert.equal(links.releaseLink("rec-w-partial"), null);
+
+  // 5. Unmatchable works enter cooldown in linkUnlinkedRecordings so later works are never starved.
+  sqlite.prepare("DELETE FROM settings WHERE key='catalogue:auto-link-checked'").run();
+  sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-00-unmatchable','Unmatchable','Ida Vale','','Fiction',2020)").run();
+  await links.linkWork("w-00-unmatchable", { provider: "audiobookdb", id: "bk-asin" }, "manual");
+  sqlite
+    .prepare("INSERT INTO audio_editions(id,work_id,cover,narrator,rating,source_label) VALUES('ed-w-00-unmatchable','w-00-unmatchable','/covers/own.jpg','Unknown narrator',0,'Test')")
+    .run();
+  sqlite.prepare("INSERT INTO recordings(id,edition_id) VALUES('rec-w-00-unmatchable','ed-w-00-unmatchable')").run();
+  sqlite
+    .prepare("INSERT INTO tracks(id,recording_id,title,track_index,duration,source,source_type,chapters) VALUES('tr-w-00-unmatchable','rec-w-00-unmatchable','Wrong Length.m4b',0,1200,'/media/wrong.m4b','local','[]')")
+    .run();
+  sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-zz-matchable','Matchable','Ida Vale','','Fiction',2020)").run();
+  await links.linkWork("w-zz-matchable", { provider: "audiobookdb", id: "bk-asin" }, "manual");
+  sqlite
+    .prepare("INSERT INTO audio_editions(id,work_id,cover,narrator,rating,source_label) VALUES('ed-w-zz-matchable','w-zz-matchable','/covers/own.jpg','Unknown narrator',0,'Test')")
+    .run();
+  sqlite.prepare("INSERT INTO recordings(id,edition_id) VALUES('rec-w-zz-matchable','ed-w-zz-matchable')").run();
+  sqlite
+    .prepare("INSERT INTO tracks(id,recording_id,title,track_index,duration,source,source_type,chapters) VALUES('tr-w-zz-matchable','rec-w-zz-matchable','Right Length.m4b',0,36000,'/media/right.m4b','local','[]')")
+    .run();
+  // First pass with limit=1 attempts w-00-unmatchable (sorts first), records cooldown; second pass reaches w-zz-matchable.
+  assert.deepEqual(await links.linkUnlinkedRecordings("background", 1, now), { linked: 0, failed: 0 });
+  assert.equal(links.releaseLink("rec-w-zz-matchable"), null);
+  // Remove w-partial's unlinked recording or let the third pass reach w-zz-matchable after w-partial cools down.
+  assert.deepEqual(await links.linkUnlinkedRecordings("background", 1, now + 1000), { linked: 0, failed: 0 });
+  assert.deepEqual(await links.linkUnlinkedRecordings("background", 1, now + 2000), { linked: 1, failed: 0 });
+  assert.equal(links.releaseLink("rec-w-zz-matchable")?.releaseId, "rl-asin");
+
+  // 6. Non-AudiobookDB work (Open Library) is ignored cleanly.
+  await links.linkWork("w-quiet", { provider: "openlibrary", id: "OL27448W", author: "Nora Reader" }, "manual");
+  assert.equal(await links.linkWorkRecordings("w-quiet"), 0);
 });
