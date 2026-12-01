@@ -49,6 +49,7 @@ For isolated checks of a committed revision, database backups, and live-verifica
 - `downloads.ts` — "Save to server" copies to `MEDIA_ROOT/saved`.
 - `ebooks.ts` + `sources/` — Anna's Archive / LibGen parsers and EPUB/PDF import.
 - `prepared-text.ts` + `prepared-text-cache.ts` — an EPUB as sanitised HTML in parts with every sentence of `extractBook` tagged by its id, a manifest, and the disk cache and routes under `/api/reader/:id/prepared` (README "Prepared text", ADR 0025). It never cuts sentences itself; the client does not use it yet. Preparing runs on a worker thread per book (`prepared-text-worker.ts`, which must not import the database), and `prepared-text-ahead.ts` prepares books ahead: at import, by an hourly sweep, and through `scripts/prepare-library.sh` (#827). A change to its output raises `PREPARED_TEXT_VERSION`.
+- `guide-extract.ts` + `guide-jobs.ts` + `guide-store.ts` + `guide-activity.ts` — a book's Guide (#934, README "Guide preparation", ADR 0008/0009): 500-word prefix chunks of an EPUB edition sent through the one outbound seam `guide-provider.ts`, the three deterministic guards, per-chunk commits, the monthly spend cap, Prepare again's build swap, and its Activity source. Started only by the administrator.
 - `storage.ts` — `MEDIA_ROOT` paths and the HDD volume-marker check. With `REQUIRE_MEDIA_MOUNT`, media writes are refused if the 4 TB mount is missing.
 - `range.ts` / `media-response.ts` — byte-range serving and proxying of upstream media. The proxy only accepts stored source records, never arbitrary URLs.
 

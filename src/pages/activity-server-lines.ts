@@ -19,13 +19,14 @@ export const TORRENT_RUNNING_LINE = "Running";
 export const NOT_TRACKED_LINE = "Not tracked yet";
 
 /** The queues, with the words their lines count in: what runs, what waits, what is paused, what failed. */
-export type QueueId = "alignment" | "acquisitions" | "server-copies" | "series-acquisition" | "ebook-set" | "backups";
+export type QueueId = "alignment" | "acquisitions" | "server-copies" | "series-acquisition" | "ebook-set" | "backups" | "guide";
 const QUEUE_WORDS: Record<Exclude<QueueId, "backups">, { running: string; queued: string }> = {
   alignment: { running: "preparing", queued: "waiting" },
   acquisitions: { running: "downloading", queued: "waiting" },
   "server-copies": { running: "copying", queued: "waiting" },
   "series-acquisition": { running: "searching", queued: "waiting" },
   "ebook-set": { running: "checking", queued: "waiting" },
+  guide: { running: "preparing", queued: "waiting" },
 };
 
 const open = (items: ActivityItem[], processId: string) => items.filter((item) => item.processId === processId && item.state !== "done");

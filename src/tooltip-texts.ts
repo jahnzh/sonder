@@ -8,6 +8,8 @@
 export const TIPS = {
   readingSync:
     "The ebook follows the narration: the sentence being read aloud is highlighted, and any sentence can start the audio from its place. It needs an audiobook and an EPUB of the same book.",
+  guide:
+    "The people, places and terms of this book, each with a short reminder that stops at your place. In the reader, a long press on a word looks it up. It needs an EPUB.",
   keep:
     "On: this device keeps the audiobook, the ebook and the reading sync, and saves what arrives later, so the book works without a connection. Off removes them from this device only, after asking. Your place is kept.",
   recordings:
@@ -80,6 +82,8 @@ export const TIPS = {
     "Off: no new check of an ebook against the narration starts. One that is running finishes. Turning the reading sync queue off holds these checks too.",
   backups:
     "Off: no new daily backup starts. One that is running finishes. A deploy still makes its own backup.",
+  guideQueue:
+    "Off: no new part of a Guide is prepared. The part that is running finishes, and preparing goes on from there when it is on again.",
   imports:
     "Imports run, but their progress is not shown here yet.",
   codeVersion:

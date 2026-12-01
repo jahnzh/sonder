@@ -452,3 +452,90 @@ export const workCatalogueDuplicates = sqliteTable("work_catalogue_duplicates", 
 // #889: a preview of a release cached on TorBox (server/torbox-preview.ts). `added`: the best-known fact whether this
 // preview put the release on the account; not reliable yet, and nothing acts on it (removal is a later ticket).
 export const torboxPreviews = sqliteTable("torbox_previews", { id: text("id").primaryKey(), userId: integer("user_id").notNull(), hash: text("hash").notNull(), torrentId: integer("torrent_id").notNull(), fileId: integer("file_id"), fileName: text("file_name"), added: integer("added", { mode: "boolean" }).notNull(), createdAt: integer("created_at").notNull(), endedAt: integer("ended_at") }, (t) => [index("torbox_previews_hash").on(t.hash)]);
+// The Guide (#934, ADR 0008 and 0009): preparations of an EPUB edition and what each found, and the spend ledger.
+export const GUIDE_JOB_STATUSES = ["queued", "preparing", "ready", "stopped", "failed", "cancelled"] as const;
+export type GuideJobStatus = (typeof GUIDE_JOB_STATUSES)[number];
+export const guideJobs = sqliteTable("guide_jobs", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  /** One preparation of the edition; Prepare again makes a new one. */
+  buildId: text("build_id").notNull().unique(),
+  ebookEditionId: text("ebook_edition_id").notNull(),
+  /** The build readers see: the first one from its start, a later one only once it is ready. */
+  isActive: integer("is_active", { mode: "boolean" }).notNull().default(false),
+  status: text("status", { enum: GUIDE_JOB_STATUSES }).notNull(),
+  totalChunks: integer("total_chunks").notNull().default(0),
+  completedChunks: integer("completed_chunks").notNull().default(0),
+  /** The end ordinal of the latest committed chunk; -1 before the first. */
+  completedEndOrdinal: integer("completed_end_ordinal").notNull().default(-1),
+  modelId: text("model_id"),
+  promptVersion: text("prompt_version").notNull(),
+  /** The EPUB's fingerprint when the build started: a changed file is not resumed. */
+  fingerprint: text("fingerprint"),
+  inputTokens: integer("input_tokens").notNull().default(0),
+  outputTokens: integer("output_tokens").notNull().default(0),
+  estimatedCostUsd: real("estimated_cost_usd").notNull().default(0),
+  error: text("error"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+}, (t) => [index("guide_jobs_edition").on(t.ebookEditionId, t.isActive)]);
+export const GUIDE_ENTRY_KINDS = ["person", "place", "group", "concept", "term", "event", "object", "other"] as const;
+export const guideEntries = sqliteTable("guide_entries", {
+  id: text("id").primaryKey(),
+  buildId: text("build_id").notNull(),
+  ebookEditionId: text("ebook_edition_id").notNull(),
+  canonicalName: text("canonical_name").notNull(),
+  kind: text("kind").notNull(),
+  firstOrdinal: integer("first_ordinal").notNull(),
+  firstSentenceId: text("first_sentence_id").notNull(),
+  firstSection: integer("first_section").notNull(),
+}, (t) => [index("guide_entries_build").on(t.buildId, t.firstOrdinal)]);
+export const guideAliases = sqliteTable("guide_aliases", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  entryId: text("entry_id").notNull(),
+  buildId: text("build_id").notNull(),
+  surface: text("surface").notNull(),
+  normalizedSurface: text("normalized_surface").notNull(),
+  firstOrdinal: integer("first_ordinal").notNull(),
+  /** False for a generic single word or a singular of a plural name: a local mention, never a match string. */
+  isGlobalMatch: integer("is_global_match", { mode: "boolean" }).notNull().default(true),
+  source: text("source", { enum: ["model", "acronym_linker"] }).notNull(),
+}, (t) => [index("guide_aliases_build").on(t.buildId, t.entryId)]);
+export const guideSnapshots = sqliteTable("guide_snapshots", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  entryId: text("entry_id").notNull(),
+  buildId: text("build_id").notNull(),
+  chunkIndex: integer("chunk_index").notNull(),
+  startOrdinal: integer("start_ordinal").notNull(),
+  endOrdinal: integer("end_ordinal").notNull(),
+  endSentenceId: text("end_sentence_id").notNull(),
+  sectionIndex: integer("section_index").notNull(),
+  coreIdentity: text("core_identity").notNull(),
+  recentContext: text("recent_context").notNull(),
+  dontConfuseWithJson: text("dont_confuse_with_json").notNull().default("[]"),
+  salienceScore: real("salience_score").notNull().default(1),
+}, (t) => [index("guide_snapshots_build").on(t.buildId, t.entryId, t.endOrdinal)]);
+export const guideMentions = sqliteTable("guide_mentions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  entryId: text("entry_id").notNull(),
+  buildId: text("build_id").notNull(),
+  sentenceId: text("sentence_id").notNull(),
+  ordinal: integer("ordinal").notNull(),
+  sectionIndex: integer("section_index").notNull(),
+  charStart: integer("char_start").notNull(),
+  charEnd: integer("char_end").notNull(),
+  surface: text("surface").notNull(),
+  isFirstInSection: integer("is_first_in_section", { mode: "boolean" }).notNull(),
+  /** Body sections since the entry's mention before this one; null for its first. */
+  sectionsSincePrior: integer("sections_since_prior"),
+  salienceScore: real("salience_score").notNull().default(1),
+}, (t) => [index("guide_mentions_build").on(t.buildId, t.entryId, t.ordinal)]);
+export const guideSpendLog = sqliteTable("guide_spend_log", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  kind: text("kind", { enum: ["prepare", "live_ai", "jev"] }).notNull(),
+  ebookEditionId: text("ebook_edition_id"),
+  modelId: text("model_id"),
+  inputTokens: integer("input_tokens").notNull().default(0),
+  outputTokens: integer("output_tokens").notNull().default(0),
+  estimatedCostUsd: real("estimated_cost_usd").notNull().default(0),
+  createdAt: integer("created_at").notNull(),
+}, (t) => [index("guide_spend_log_created").on(t.createdAt)]);

@@ -26,6 +26,8 @@ import { EBOOK_SET_IDLE_HOLDS, ebookSetSource, type EbookSetCheckStatus } from "
 import type { EbookSetHoldReason, EbookSetMemberStatus } from "../server/ebook-set.ts";
 import { backupSource, type BackupRunRow } from "../server/backups-activity.ts";
 import { PAUSABLE_PROCESSES } from "../server/activity-pause-model.ts";
+import { guideSource, type GuideActivityRow } from "../server/guide-activity.ts";
+import { GUIDE_JOB_STATUSES, type GuideJobStatus } from "../server/schema.ts";
 
 const MIN = 60_000;
 const NOW = Date.UTC(2026, 10, 14, 12, 0, 0);
@@ -239,6 +241,50 @@ test("daily backups: every status the backup runs store maps to its Activity sta
   assert.equal(unknown.error, `${UNKNOWN_STATUS} "exploded"`);
 });
 
+const guideRow = (status: string, over: Partial<GuideActivityRow> = {}) => ({
+  build_id: `gb-${status}`, ebook_edition_id: "eb", work_id: "work-1", title: "Book", status, is_active: 1, rebuild: 0, total_chunks: 8,
+  completed_chunks: 2, entries: 12, error: null, created_at: NOW - 60 * MIN, updated_at: NOW - MIN, work: null, ...over,
+});
+
+test("Guide preparation: every status of a build maps to its Activity state and actions (#934)", () => {
+  const expected = {
+    queued: "queued", preparing: "running", stopped: "paused", failed: "failed", ready: "done", cancelled: "done",
+  } satisfies Record<GuideJobStatus, ActivityState>;
+  // Cancel while it waits or runs; Resume after the spend cap or the connection stopped it; Retry after a failure.
+  const actions = {
+    queued: ["cancel"], preparing: ["cancel"], stopped: ["resume", "cancel"], failed: ["retry", "cancel"], ready: [], cancelled: [],
+  } satisfies Record<GuideJobStatus, ActivityItemAction[]>;
+  assert.deepEqual(Object.keys(expected).sort(), [...GUIDE_JOB_STATUSES].sort(), "the walk covers the whole vocabulary");
+  for (const status of GUIDE_JOB_STATUSES) {
+    const item = itemFor(guideSource, guideRow(status));
+    assert.equal(item.id, `guide:gb-${status}`, status);
+    assert.equal(item.processId, "guide", status);
+    assert.equal(item.state, expected[status], status);
+    assert.deepEqual(item.facts, { kind: "guide", status, entries: 12, rebuild: false }, `${status}: the status word of the build`);
+    assert.deepEqual(item.actions, actions[status], `${status}: the actions it offers`);
+    assert.equal(item.progress, expected[status] === "running" || expected[status] === "paused" ? 0.25 : null, status);
+  }
+  const unknown = itemFor(guideSource, guideRow("exploded"));
+  assert.equal(unknown.state, "failed");
+  assert.equal(unknown.error, `${UNKNOWN_STATUS} "exploded"`);
+  assert.deepEqual(unknown.actions, [], "a status outside the vocabulary offers nothing");
+  assert.equal(itemFor(guideSource, guideRow("failed", { error: "The Guide model failed: The provider returned HTTP 500." })).error, "The Guide model failed: The provider returned HTTP 500.");
+});
+
+test("Guide preparation: a build that does not move is stuck after 15 minutes, but not while its loop is switched off (#934)", () => {
+  const quiet = guideRow("preparing", { updated_at: NOW - 20 * MIN });
+  const stuck = itemFor(guideSource, quiet);
+  assert.equal(stuck.stuck?.reason, "No change for 20 min");
+  assert.equal(stuck.attention, true);
+  assert.equal(itemFor(guideSource, guideRow("preparing", { updated_at: NOW - 10 * MIN })).stuck, null);
+  const held = buildActivity({
+    now: NOW, multiplier: 1, tracker: new ChangeTracker(), pause: { guide: { paused: true, locked: false } },
+    snapshots: [{ source: guideSource, rows: [quiet], probe: none }],
+  });
+  assert.equal(held.items[0].stuck, null, "switched off, it waits by design");
+  assert.equal(held.processes.find((process) => process.id === "guide")?.paused, true);
+});
+
 test("daily backups: the process row shows the last run, its result and size, and the next run (#361)", () => {
   const process = (activity: ReturnType<typeof backupActivity>) => activity.processes.find((entry) => entry.id === "backups")!;
   const done = backupRow("done");
@@ -292,7 +338,7 @@ test("a stored status outside a source's vocabulary is failed with Unknown statu
 
 test("every loop has exactly one source and every kind is reported", () => {
   const kinds: Record<ActivityKind, true> = {
-    acquisition: true, "server-copy": true, "series-acquisition": true, alignment: true, "ebook-set": true, backup: true,
+    acquisition: true, "server-copy": true, "series-acquisition": true, alignment: true, "ebook-set": true, backup: true, guide: true,
   };
   assert.deepEqual(ACTIVITY_SOURCES.map((source) => source.kind).sort(), Object.keys(kinds).sort());
   assert.deepEqual(ACTIVITY_SOURCES.map((source) => source.process.id).sort(), [...PAUSABLE_PROCESSES].sort());

@@ -13,6 +13,7 @@
  * The server must not import this file: the production image copies only four files of `src/`.
  */
 import { bytes } from "./size-format";
+import type { GuideBuild, GuideSummary } from "./types";
 
 const DOT = " · ";
 
@@ -731,4 +732,54 @@ export function seriesRunLine({ searching, otherSearching, waiting, retrying, st
   }
   if (stopped > 0) return join(SEARCH_STOPPED_LINE, `${stopped} not searched`);
   return null;
+}
+
+/** A Guide build (#934): "Waiting", "Preparing · 40%", "Ready · 138 entries", "Stopped"; null outside the vocabulary. */
+export function guideBuildLine({ status, entries, progress }: { status: string; entries: number; progress?: number | null }): string | null {
+  switch (status) {
+    case "queued":
+      return "Waiting";
+    case "preparing":
+      return `Preparing${DOT}${percentOf(progress)}`;
+    case "ready":
+      return `Ready${DOT}${entries} ${entries === 1 ? "entry" : "entries"}`;
+    case "stopped":
+    case "failed":
+      return "Stopped";
+    case "cancelled":
+      // A cancelled first build keeps the chapters it prepared.
+      return entries > 0 ? "Stopped" : "Not prepared";
+    default:
+      return null;
+  }
+}
+
+const buildProgress = (build: GuideBuild) => (build.totalChunks > 0 ? build.completedChunks / build.totalChunks : 0);
+
+/**
+ * The Book page's Guide row (#934, board BookReadingNotes.dc.html): the Guide readers see. A ready Guide says so while
+ * a Prepare again runs; otherwise the build that is being prepared.
+ */
+export function guideLine(summary: GuideSummary | null | undefined): string {
+  const active = summary?.active ?? null;
+  if (active?.status === "ready") return guideBuildLine(active)!;
+  const build = active && active.status !== "cancelled" ? active : summary?.rebuild ?? active;
+  if (!build) return "Not prepared";
+  return guideBuildLine({ status: build.status, entries: build.entries, progress: buildProgress(build) }) ?? "Not prepared";
+}
+
+/** Prepare is offered (to the administrator) when nothing runs or waits and no ready Guide is there. */
+export function guideCanPrepare(summary: GuideSummary | null | undefined): boolean {
+  const builds = [summary?.active, summary?.rebuild].filter((build): build is GuideBuild => !!build);
+  if (builds.some((build) => build.status === "queued" || build.status === "preparing")) return false;
+  return summary?.active?.status !== "ready";
+}
+
+/** A Guide preparation on Activity's Now (#934): "Guide · Preparing · 40%", "Guide · Stopped · <why>", "Guide ready · 138 entries". */
+export function guideActivityLine({ status, entries, progress, reason }: { status: string; entries: number; progress?: number | null; reason?: string | null }): string | null {
+  if (status === "ready") return `Guide ready${DOT}${entries} ${entries === 1 ? "entry" : "entries"}`;
+  if (status === "cancelled") return "Guide cancelled";
+  const line = guideBuildLine({ status, entries, progress });
+  if (!line) return null;
+  return status === "stopped" || status === "failed" ? withReason(`Guide${DOT}${line}`, reason) : `Guide${DOT}${line}`;
 }
