@@ -61,6 +61,11 @@
   display: block;
   width: 168px;
 }
+/* Term highlights' three choices, 184 wide as on ReaderMarksAppearance.dc.html. */
+.reader-appearance-marks {
+  display: block;
+  width: 184px;
+}
 .reader-appearance-font {
   display: block;
   width: 216px;

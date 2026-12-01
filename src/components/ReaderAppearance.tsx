@@ -5,7 +5,8 @@
 // narration, Font, Size, Line height, then Margins and Line width (not drawn on the board; kept because the
 // plan removes only the view and its two settings). The board's Theme row went with the reader on its own, the
 // only reader that had it (#613 part 2): the text takes the app's look. Each change is saved as before (`saveReader`, appearance.ts).
-// Reading position, after Follow the narration, says what the text position rail (#804) shows: the whole book or the chapter.
+// Term highlights (#937, ReaderMarksAppearance.dc.html) follows Follow the narration: which Guide names the text marks.
+// Reading position, after them, says what the text position rail (#804) shows: the whole book or the chapter.
 // The panel is not in the address: Back with it open leaves the reader.
 import type { Appearance } from "../appearance";
 import { Row } from "../parts/Row";
@@ -19,7 +20,7 @@ import "./reader-appearance.css";
 type ReaderPreferences = Appearance["reader"];
 
 /** The rows' names, in the board's order. */
-export const APPEARANCE_ROWS = ["Reading mode", "Follow the narration", "Font", "Size", "Line height", "Margins", "Line width"] as const;
+export const APPEARANCE_ROWS = ["Reading mode", "Follow the narration", "Term highlights", "Font", "Size", "Line height", "Margins", "Line width"] as const;
 
 // The ranges the stored appearance allows (appearance.ts), in the steps the old sliders used.
 const STEPPERS = [
@@ -78,6 +79,24 @@ export function ReaderAppearance({ preferences, onChange, follow, onFollow, onCl
           label="Follow the narration"
           info={<InfoMark name="Follow the narration" text={tip("follow")} />}
           control={<Switch label="Follow the narration" on={follow} onChange={onFollow} />}
+        />
+        <Row
+          label="Term highlights"
+          info={<InfoMark name="Term highlights" text={tip("termHighlights")} />}
+          control={
+            <span className="reader-appearance-marks">
+              <Segmented
+                label="Term highlights"
+                options={[
+                  { value: "off", label: "Off" },
+                  { value: "smart", label: "Smart" },
+                  { value: "all", label: "All" },
+                ]}
+                value={preferences.termHighlights}
+                onChange={(termHighlights) => onChange({ termHighlights })}
+              />
+            </span>
+          }
         />
         <Row
           label="Reading position"

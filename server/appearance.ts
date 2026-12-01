@@ -4,6 +4,7 @@ import {
   defaultAppearance,
   keepPlaybackSpeed,
   keepPositionScope,
+  keepTermHighlights,
 } from "../src/appearance.ts";
 import { currentUserId, getUserSetting, setUserSetting } from "./users.ts";
 function storedAppearance(userId: number) {
@@ -24,8 +25,8 @@ export function registerAppearance(app: FastifyInstance) {
     // (#501 review). Since ADR 0017 the words per minute do nothing in any build: only a tab still running
     // the removed Word view could read the default back, and that view is gone once the tab reloads.
     // An older open client saves without the fields it does not know: the stored default speed and the stored
-    // Reading position choice stay.
-    const input = keepPositionScope(keepPlaybackSpeed(appearanceSchema.parse(req.body), stored), req.body, stored);
+    // Reading position and Term highlights choices stay.
+    const input = keepTermHighlights(keepPositionScope(keepPlaybackSpeed(appearanceSchema.parse(req.body), stored), req.body, stored), req.body, stored);
     setUserSetting(userId, "appearance", JSON.stringify(input));
     return input;
   });

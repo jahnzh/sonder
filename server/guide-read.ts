@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { GuideDetail, GuideEntry, GuideMilestone, GuidePassage } from "../src/guide-types.ts";
+import { guideBundleTag, type GuideBundle, type GuideBuildStatus, type GuideDetail, type GuideEntry, type GuideMilestone, type GuidePassage } from "../src/guide-types.ts";
 import { sqlite } from "./db.ts";
 import { guideBook, getUserGuideState, spoilerFreeGuideState } from "./guide-state.ts";
 import { guideSummary, type GuideJobRow } from "./guide-store.ts";
@@ -73,7 +73,57 @@ function dontConfuseWith(json: string): string[] {
   }
 }
 
+const activeJob = (editionId: string) =>
+  sqlite.prepare("SELECT * FROM guide_jobs WHERE ebook_edition_id=? AND is_active=1 ORDER BY id DESC LIMIT 1").get(editionId) as GuideJobRow | undefined;
+
+/**
+ * The edition's active build whole, for a device to keep (#937): null when it has no active build with a committed
+ * chunk. Nothing is filtered here; the device applies the cutoff (src/guide-local.ts), as the reads above do.
+ */
+export async function guideBundle(editionId: string): Promise<GuideBundle | null> {
+  const active = activeJob(editionId);
+  if (!active || active.completed_end_ordinal < 0) return null;
+  const book = await guideBook(editionId);
+  const body = new Set(book.bodySections.map((section) => section.index));
+  const buildId = active.build_id;
+  const entries = sqlite.prepare(`SELECT id,canonical_name AS canonicalName,kind,first_ordinal AS firstOrdinal,first_sentence_id AS firstSentenceId,
+    first_section AS firstSection FROM guide_entries WHERE build_id=? ORDER BY first_ordinal,id`).all(buildId) as GuideBundle["entries"];
+  const aliases = (sqlite.prepare(`SELECT entry_id AS entryId,surface,normalized_surface AS normalizedSurface,first_ordinal AS firstOrdinal,
+    is_global_match AS isGlobalMatch FROM guide_aliases WHERE build_id=? ORDER BY first_ordinal,id`).all(buildId) as (Omit<GuideBundle["aliases"][number], "isGlobalMatch"> & { isGlobalMatch: number })[])
+    .map((alias) => ({ ...alias, isGlobalMatch: !!alias.isGlobalMatch }));
+  const snapshots = (sqlite.prepare(`SELECT entry_id AS entryId,chunk_index AS chunkIndex,start_ordinal AS startOrdinal,end_ordinal AS endOrdinal,
+    end_sentence_id AS endSentenceId,section_index AS sectionIndex,core_identity AS coreIdentity,recent_context AS recentContext,
+    dont_confuse_with_json AS dontConfuseWithJson,salience_score AS salienceScore FROM guide_snapshots WHERE build_id=? ORDER BY end_ordinal,id`).all(buildId) as (Snapshot & { startOrdinal: number; salienceScore: number })[])
+    .map(({ dontConfuseWithJson, ...snapshot }) => ({ ...snapshot, dontConfuseWith: dontConfuseWith(dontConfuseWithJson) }));
+  const mentions = (sqlite.prepare(`SELECT entry_id AS entryId,sentence_id AS sentenceId,ordinal,section_index AS sectionIndex,char_start AS charStart,
+    char_end AS charEnd,surface,is_first_in_section AS isFirstInSection,sections_since_prior AS sectionsSincePrior,salience_score AS salienceScore
+    FROM guide_mentions WHERE build_id=? ORDER BY ordinal,char_start,id`).all(buildId) as (Omit<GuideBundle["mentions"][number], "isFirstInSection"> & { isFirstInSection: number })[])
+    .map((mention) => ({ ...mention, isFirstInSection: !!mention.isFirstInSection }));
+  return {
+    editionId, buildId, status: active.status as GuideBuildStatus, completedEndOrdinal: active.completed_end_ordinal,
+    completedChunks: active.completed_chunks, totalChunks: active.total_chunks, modelId: active.model_id, updatedAt: active.updated_at,
+    sentenceCount: book.sentences.length,
+    sections: book.sections.map((section) => ({ ...section, body: !body.size || body.has(section.index) })),
+    entries, aliases, snapshots, mentions,
+  };
+}
+
 export function registerGuideRead(app: FastifyInstance) {
+  // The whole active build for Keep on this device (#937). Its ETag names the build, its committed end and its last
+  // write, so a kept device asks again cheaply (304) and learns of Prepare again or of a new chapter at once.
+  app.get("/api/ebooks/:editionId/guide/bundle", async (req, reply) => {
+    currentUserId(req);
+    const { editionId } = req.params as { editionId: string };
+    const active = activeJob(editionId);
+    if (!active || active.completed_end_ordinal < 0) return reply.code(404).send({ error: "The Guide has not been prepared for this book.", code: "guide_not_prepared" });
+    const tag = guideBundleTag({ buildId: active.build_id, completedEndOrdinal: active.completed_end_ordinal, updatedAt: active.updated_at });
+    reply.header("ETag", tag).header("Cache-Control", "private, no-cache");
+    const asked = req.headers["if-none-match"];
+    if (typeof asked === "string" && asked.split(",").map((value) => value.trim()).includes(tag)) return reply.code(304).send();
+    const bundle = await guideBundle(editionId);
+    if (!bundle) return reply.code(404).send({ error: "The Guide has not been prepared for this book.", code: "guide_not_prepared" });
+    return bundle;
+  });
   app.get("/api/ebooks/:editionId/guide", async (req) => {
     const query = querySchema.parse(req.query);
     const guide = await visibleGuide(currentUserId(req), (req.params as { editionId: string }).editionId, query);
