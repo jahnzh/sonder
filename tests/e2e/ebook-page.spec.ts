@@ -14,6 +14,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { readerFixture } from "../reader-fixture";
 import { NO_BLOB_STORE } from "./mobile";
+import { tapHead } from "./reader-controls";
 
 const unique = (label: string) => `${label} ${test.info().repeatEachIndex} ${randomBytes(3).toString("hex")}`;
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -83,10 +84,8 @@ async function openFromLibrary(page: Page, title: string) {
 async function closeReader(page: Page) {
   const room = page.locator(".reader-room");
   await expect(room.locator(".reader-viewport .prepared-text")).toBeVisible();
-  if (!(await room.locator(".reader-topbar").isVisible())) {
-    const box = (await room.locator(".reader-viewport").boundingBox())!;
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  }
+  // A tap on the head shows the controls (#932).
+  if (!(await room.locator(".reader-topbar").isVisible())) await tapHead(page, room);
   await room.locator(".reader-topbar").getByRole("button", { name: "Close reader", exact: true }).click();
 }
 

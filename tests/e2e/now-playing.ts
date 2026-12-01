@@ -1,7 +1,8 @@
 // Now playing as one screen with Listen and Read (#593): how the specs reach its faces. The mini player opens it on
 // its face rule (Listen the first time, then the face last shown for the work on this device); the head's Listen or
-// Read control switches faces. Read's head shows its controls only after a tap in the middle of the text.
+// Read control switches faces. Read's head shows its controls only after a tap on the head or the foot (#932).
 import { expect, type Page } from "@playwright/test";
+import { tapHead } from "./reader-controls";
 
 export const nowPlaying = (page: Page) => page.getByRole("dialog", { name: "Now playing", exact: true });
 /** The Listen face. */
@@ -9,12 +10,11 @@ export const listenFace = (page: Page) => page.locator(".now-playing-listen");
 /** The Read face's reader. */
 export const readFace = (page: Page) => page.locator(".now-playing-screen .reader-room");
 
-/** Shows the Read face's controls (a tap in the middle of the text); at rest they are hidden. */
+/** Shows the Read face's controls (a tap on the head); at rest they are hidden. */
 export async function showReadControls(page: Page) {
   const topbar = page.locator(".now-playing-screen .reader-topbar");
   if (await topbar.isVisible()) return;
-  const text = (await page.locator(".now-playing-screen .reader-viewport").boundingBox())!;
-  await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+  await tapHead(page, readFace(page));
   await expect(topbar).toBeVisible();
 }
 

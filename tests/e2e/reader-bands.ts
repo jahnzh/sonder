@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { tapHead } from "./reader-controls";
 // The reader's page (#587, ADR 0019): a head, the text band and a foot, and the rule that nothing is drawn over the
 // text. Later tickets (the docked Appearance, the messages in the foot, the desktop) reuse `expectTextUncovered`.
 
@@ -226,14 +227,13 @@ export async function applyInsets(page: Page, browserName: string, insets: Inset
 }
 
 /**
- * Shows the reader's controls with a tap in the middle of the text, as a reader does (#587): on a phone the head's
- * controls and the foot's timeline and transport row are hidden at rest. Does nothing when they already show.
+ * Shows the reader's controls with a tap on the head, as a reader does (#587, #932): on a phone the head's controls
+ * and the foot's timeline and transport row are hidden at rest. Does nothing when they already show.
  */
 export async function showControls(page: Page, room: Locator) {
   const topbar = room.locator(".reader-topbar");
   if (await topbar.isVisible()) return;
   await expect(room.locator(".reader-viewport .prepared-text").first()).toBeVisible();
-  const text = await box(room.locator(".reader-viewport"));
-  await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+  await tapHead(page, room);
   await expect(topbar).toBeVisible();
 }

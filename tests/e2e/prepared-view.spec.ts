@@ -8,6 +8,7 @@ import { preparedFixture, tinyPng } from "../prepared-text-fixture";
 import { installReaderWaitBudget, READER_WAIT_MS } from "./timing";
 import { highlightShown, textShown } from "./reader-view";
 import { gotoRead } from "./read-face";
+import { doubleTap, tapHead } from "./reader-controls";
 // The reading view in scroll mode (#802, step 3 of the reader plan #799; ADR 0025; the only view since #806): the
 // server's prepared text in the application's own page. What is its own is checked here: what an open asks the
 // server for, the guard on a part's HTML, the text's length against the manifest, and that places and bookmarks,
@@ -289,7 +290,7 @@ test("each part's text in the page is as long as the manifest says", async ({ pa
   }
 });
 
-test("the narrated sentence is marked and followed, a long press listens from there, and a scroll by hand pages away and saves the place", async ({ page }) => {
+test("the narrated sentence is marked and followed, a double tap listens from there, and a scroll by hand pages away and saves the place", async ({ page }) => {
   test.setTimeout(150000);
   const { book, ebook, sentences, map } = await longBook(page, `Followed ${randomUUID()}`);
   const first = map.intervals.filter((interval: any) => interval.section === sentences.sections[0].index).sort((a: any, b: any) => a.start - b.start);
@@ -304,13 +305,10 @@ test("the narrated sentence is marked and followed, a long press listens from th
   expect((await marked.allTextContents()).join("").trim()).toBe(textOf(first[20].paragraphId));
   // Nothing is drawn over the text (ADR 0019): the mark is the sentence's own elements.
   expect(await marked.first().evaluate((span) => span.localName === "span" && getComputedStyle(span).position === "static")).toBe(true);
-  // Listen from here: a long press on a later mapped sentence moves the narration to it.
+  // Listen from here: a double tap on a later mapped sentence moves the narration to it (#932).
   const target = band(page).locator(`[data-s="${first[24].paragraphId}"]`).first();
   const box = (await target.boundingBox())!;
-  await page.mouse.move(box.x + Math.min(40, box.width / 2), box.y + box.height / 2);
-  await page.mouse.down();
-  await page.waitForTimeout(750);
-  await page.mouse.up();
+  await doubleTap(page, box.x + Math.min(40, box.width / 2), box.y + box.height / 2);
   await expect(room).toHaveAttribute("data-current-passage", first[24].paragraphId, { timeout: READER_WAIT_MS.followHighlight });
   await expect(room.locator(".reader-player")).toContainText("Undo");
   // Paged away by hand: the place is saved as the sentence at the top of the band.
@@ -346,8 +344,8 @@ test("a place and a bookmark saved here open again, and so does a bookmark the e
   };
   const showControls = async () => {
     if (await room.locator(".reader-topbar").isVisible()) return;
-    const area = (await band(page).boundingBox())!;
-    await page.mouse.click(area.x + area.width / 2, area.y + area.height / 2);
+    // A tap on the head shows the controls (#932).
+    await tapHead(page, room);
     await expect(room.locator(".reader-topbar")).toBeVisible();
   };
   const openBookmark = async (text: string) => {
@@ -592,8 +590,7 @@ test("reading far: a part is asked for once however often it comes back, and nev
   expect(Math.min(...(await loaded()))).toBeGreaterThan(0);
   // Back to the book's start by its Chapters page, and down again: parts come back without being asked for again.
   const room = page.locator(".reader-room");
-  const area = (await band(page).boundingBox())!;
-  if (!(await room.locator(".reader-topbar").isVisible())) await page.mouse.click(area.x + area.width / 2, area.y + area.height / 2);
+  if (!(await room.locator(".reader-topbar").isVisible())) await tapHead(page, room);
   await room.locator(".reader-player").getByRole("button", { name: "Chapters", exact: true }).click();
   await page.locator(".reader-pages-chapter").first().click();
   await expect.poll(() => textShown(room, sentences.sections[0].paragraphs[0].text)).toBe(true);

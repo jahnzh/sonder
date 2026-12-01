@@ -9,6 +9,7 @@ import {highlightShown,textShown,bookText} from "./reader-view";
 import {setTextSize} from "./reader-appearance";
 import {openRead} from "./now-playing";
 import { gotoRead } from "./read-face";
+import { tapHead } from "./reader-controls";
 // What the deleted Lyrics long-book test guarded that also holds for the book's text (#501 review): a search
 // result and a bookmark far away in a long book show their sentence on the page, and the text size setting
 // changes the size of the book's text that is drawn.
@@ -58,8 +59,8 @@ async function openFollowing(page:Page,book:any,interval:any){
 async function showTopbar(page:Page,room:ReturnType<Page["locator"]>){
  const topbar=room.locator(".reader-topbar");
  if(await topbar.isVisible())return topbar;
- const box=(await room.locator(".reader-viewport").boundingBox())!;
- await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+ // A tap on the head shows the controls (#932).
+ await tapHead(page,room);
  await expect(topbar).toBeVisible();
  return topbar;
 }

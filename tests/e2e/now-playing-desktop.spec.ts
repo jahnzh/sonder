@@ -3,7 +3,7 @@
 // against the suite's own server at 1280 by 800 and at 760, where the desktop's layout starts: Read and Listen
 // measured against their boards, the head and the footer in the same place on both faces, no control in two places
 // on Listen, nothing over the text (the contents, the footer, the arrows and a docked Appearance; ticket 01's helper),
-// and behaviour 12 of the spec's list (taps, page turns and long-press reach the reader, also after a resize and
+// and behaviour 12 of the spec's list (taps, page turns and a double tap reach the reader, also after a resize and
 // with Appearance docked) at a desktop's width. Behaviours 2 and 3 are in now-playing-layout.spec.ts.
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
@@ -12,6 +12,7 @@ import { readerFixture } from "../reader-fixture";
 import { skipOnMobile } from "./mobile";
 import { expectTextUncovered, intersects, type Box } from "./reader-bands";
 import { bookText } from "./reader-view";
+import { doubleTap, tapFoot } from "./reader-controls";
 
 const SIZES = [
   { width: 1280, height: 800 },
@@ -135,6 +136,8 @@ async function sentencePoint(viewport: Locator) {
             const top = Math.max(bounds.top, r.top), bottom = Math.min(bounds.bottom, r.bottom);
             if (right - left < 4 || bottom - top < 4) continue;
             const x = (left + right) / 2, y = (top + bottom) / 2;
+            // In the band's middle: a tap on its outer 15% in pages mode turns the page (#932).
+            if (x < bounds.left + bounds.width * 0.2 || x > bounds.right - bounds.width * 0.2) continue;
             const element = document.elementFromPoint(x, y);
             if (element && paragraph.contains(element)) return { x, y };
           }
@@ -149,13 +152,10 @@ async function sentencePoint(viewport: Locator) {
     .toBe(true);
   return found!;
 }
-/** A long-press without moving while the button is down: Listen from here, which says something in the footer. */
-async function longPress(page: Page) {
+/** A double tap on a sentence: Listen from here (#932), which says something in the footer. */
+async function listenHere(page: Page) {
   const point = await sentencePoint(room(page).locator(".reader-viewport"));
-  await page.mouse.move(point.x, point.y);
-  await page.mouse.down();
-  await page.waitForTimeout(650);
-  await page.mouse.up();
+  await doubleTap(page, point.x, point.y);
   const message = room(page).locator(".reader-player > .reader-message");
   await expect(message).toBeVisible();
   return message;
@@ -391,7 +391,7 @@ for (const size of SIZES) {
     await expect(setting).toHaveCount(0);
     await expect(speed).toBeFocused();
     // A message takes the footer's row, with Play or Pause at its end; the footer keeps its box.
-    const message = await longPress(page);
+    const message = await listenHere(page);
     const shown = await rect(message);
     near(centreY(shown), centreY(foot), 1.5);
     expect(shown.x).toBeGreaterThanOrEqual(foot.x + 23);
@@ -407,33 +407,34 @@ for (const size of SIZES) {
   });
 }
 
-// Behaviour 12 of the spec's list at a desktop's width: taps, page turns and long-press on the book's page reach
+// Behaviour 12 of the spec's list at a desktop's width: taps, page turns and a double tap on the book's page reach
 // the reader, also after the reader is resized and with Appearance docked.
-test("taps, page turns and long-press reach the reader on a desktop, after a resize and with Appearance docked", async ({ page }) => {
+test("taps, page turns and a double tap reach the reader on a desktop, after a resize and with Appearance docked", async ({ page }) => {
   await page.setViewportSize(SIZES[0]);
   const { workId, ebook } = await book(page, "Desktop gestures");
   await openRead(page, workId);
   const reader = room(page);
   const topbar = reader.locator(".reader-topbar");
   let text = await rect(reader.locator(".reader-viewport"));
-  // A tap in the middle reaches the reader and hides nothing: a desktop always shows its controls.
+  // A tap in the middle of the text or on the footer hides nothing: a desktop always shows its controls.
   await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+  await tapFoot(page, reader);
   await expect(topbar).toBeVisible();
   await expect(reader.locator(".reader-player").getByRole("button", { name: "Back 30 seconds", exact: true })).toBeVisible();
-  // A tap on the right third turns the page, which saves a reading checkpoint; so does the Next page arrow.
+  // A tap on the right edge turns the page, which saves a reading checkpoint; so does the Next page arrow.
   let revision = await checkpointRevision(page, ebook);
   await page.mouse.click(text.x + text.width * 0.9, text.y + text.height / 2);
   await expect.poll(() => checkpointRevision(page, ebook)).toBeGreaterThan(revision);
   revision = await checkpointRevision(page, ebook);
   await reader.getByRole("button", { name: "Next page", exact: true }).click();
   await expect.poll(() => checkpointRevision(page, ebook)).toBeGreaterThan(revision);
-  // The long-press listens from the sentence: its message is in the footer.
-  await longPress(page);
+  // The double tap listens from the sentence: its message is in the footer.
+  await listenHere(page);
   await reader.locator(".reader-player > .reader-message").getByRole("button", { name: "Dismiss", exact: true }).or(
     reader.locator(".reader-player > .reader-message").getByRole("button", { name: "Undo", exact: true }),
   ).first().click();
   await expect(reader.locator(".reader-player > .reader-message")).toHaveCount(0);
-  // Resized to the desktop's narrowest: the band changed, and a tap on the right third and a long-press still reach.
+  // Resized to the desktop's narrowest: the band changed, and a tap on the right edge and a double tap still reach.
   await page.setViewportSize(SIZES[1]);
   await expect.poll(async () => (await rect(reader.locator(".reader-viewport"))).width).toBeLessThan(text.width - 50);
   await settled(reader);
@@ -441,11 +442,11 @@ test("taps, page turns and long-press reach the reader on a desktop, after a res
   revision = await checkpointRevision(page, ebook);
   await page.mouse.click(text.x + text.width * 0.9, text.y + text.height / 2);
   await expect.poll(() => checkpointRevision(page, ebook)).toBeGreaterThan(revision);
-  await longPress(page);
+  await listenHere(page);
   await reader.locator(".reader-player > .reader-message").getByRole("button", { name: "Dismiss", exact: true }).or(
     reader.locator(".reader-player > .reader-message").getByRole("button", { name: "Undo", exact: true }),
   ).first().click();
-  // With Appearance docked the band is shorter; the page turn and the long-press still reach the reader.
+  // With Appearance docked the band is shorter; the page turn and the double tap still reach the reader.
   await reader.getByRole("button", { name: "Reader appearance", exact: true }).click();
   await expect(reader.locator(".reader-dock > .reader-appearance-dock")).toBeVisible();
   await expect.poll(async () => (await rect(reader.locator(".reader-viewport"))).height).toBeLessThan(text.height - 50);
@@ -454,6 +455,6 @@ test("taps, page turns and long-press reach the reader on a desktop, after a res
   revision = await checkpointRevision(page, ebook);
   await page.mouse.click(text.x + text.width * 0.9, text.y + text.height / 2);
   await expect.poll(() => checkpointRevision(page, ebook)).toBeGreaterThan(revision);
-  await longPress(page);
+  await listenHere(page);
   await expectNothingOverText(page);
 });

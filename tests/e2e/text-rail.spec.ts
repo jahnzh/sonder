@@ -8,6 +8,7 @@ import { gotoRead } from "./read-face";
 import { expectRailBesideText, expectTextUncovered } from "./reader-bands";
 import { appearancePanel, closeAppearance, openAppearance } from "./reader-appearance";
 import { REST_MS } from "../../src/text-rail-model";
+import { tapHead } from "./reader-controls";
 // The text position rail of the reader (#804; boards RailB, RailBDrag, RailBZoom, RailTry): the thumb follows the
 // place in view, a drag moves the text as a move by hand does and never the audio, a touch takes the rail only once it
 // moves up or down, the zoom on the rail that eases out as the finger is pulled away, parts asked for only at rests,
@@ -220,10 +221,8 @@ test("a click on the rail moves the page there; away shows the narration mark; B
   await expect(rail(page)).toHaveAttribute("aria-valuetext", /^.+, \d+%\. The narration is in .+\.$/);
   await expectRailBesideText(room(page));
   // Back to narration, as from the foot.
-  if (!(await page.getByRole("button", { name: "Back to narration" }).isVisible())) {
-    const text = (await band(page).boundingBox())!;
-    await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
-  }
+  // The controls show on a tap on the head (#932).
+  if (!(await page.getByRole("button", { name: "Back to narration" }).isVisible())) await tapHead(page, room(page));
   await page.getByRole("button", { name: "Back to narration" }).click();
   await expect(rail(page).locator(".text-rail-thumb")).toHaveAttribute("data-tone", "accent");
   await expect(mark).toBeHidden();
@@ -483,7 +482,7 @@ test("with Appearance's Margin at 8 the text's right margin is still the rail's 
   await expectRailBesideText(room(page));
 });
 
-test("a touch tap on the rail is the text's tap; a touch that moves up or down takes the rail", async ({ page, browserName }) => {
+test("a touch tap on the rail is the text's tap, which turns nothing in scroll mode; a touch that moves up or down takes the rail", async ({ page, browserName }) => {
   test.setTimeout(150000);
   test.skip(!test.info().project.use.hasTouch, "a project without touch");
   await openFollowing(page, `Rail touch ${randomUUID()}`);
@@ -491,20 +490,19 @@ test("a touch tap on the rail is the text's tap; a touch that moves up or down t
   const top = () => scroller.evaluate((element) => element.scrollTop);
   const { x, column } = await thumbAt(page);
   const text = (await band(page).boundingBox())!;
-  // A tap on the text in the band's right third turns a band on.
+  // In scroll mode a tap on the text turns nothing, on its right side either (#932: the edges turn pages in pages
+  // mode only, and a single tap waits for nothing).
   await page.waitForTimeout(800);
-  let before = await top();
-  await page.touchscreen.tap(text.x + text.width * 0.8, text.y + text.height * 0.85);
-  await expect.poll(top).toBeGreaterThan(before + 50);
+  const before = await top();
+  await page.touchscreen.tap(text.x + text.width * 0.9, text.y + text.height * 0.85);
   await page.waitForTimeout(800);
-  const turned = (await top()) - before;
-  // A tap on the rail far below the thumb does the same, and the place does not go to the finger.
-  before = await top();
+  expect(await top()).toBe(before);
+  // A tap on the rail far below the thumb does the same, the text's tap: nothing moves and the place does not go to
+  // the finger.
   const place = await railPlace(page);
   await page.touchscreen.tap(x, column.y + column.height * 0.85);
-  await expect.poll(top).toBeGreaterThan(before + 50);
   await page.waitForTimeout(800);
-  expect(Math.abs((await top()) - before - turned)).toBeLessThan(4);
+  expect(await top()).toBe(before);
   expect(await railPlace(page)).toBeLessThan(place + 0.05);
   // A touch moved down the rail takes it, finely while it is on the rail; pulled away the place goes with the finger.
   const at = await thumbAt(page);
@@ -586,7 +584,8 @@ test("in pages mode the thumb follows a page turned by hand; a drag shows the pa
   // A page turned by hand: following pauses and the thumb goes to the new page's first sentence.
   const opened = await firstOnPage(page);
   const text = (await band(page).boundingBox())!;
-  await page.mouse.click(text.x + text.width * 0.85, text.y + text.height / 2);
+  // A tap on the band's outer 15% on the right (#932), left of the rail's grip.
+  await page.mouse.click(text.x + text.width * 0.88, text.y + text.height / 2);
   await expect.poll(() => firstOnPage(page)).not.toBe(opened);
   await expect(rail(page).locator(".text-rail-thumb")).toHaveAttribute("data-tone", "text");
   await expectThumbOnPage(page, manifest);

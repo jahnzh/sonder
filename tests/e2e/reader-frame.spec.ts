@@ -4,6 +4,7 @@ import {readFileSync} from "node:fs";
 import {readerFixture} from "../reader-fixture";
 import { gotoRead } from "./read-face";
 import {bookText} from "./reader-view";
+import { doubleTap, tapFoot, tapHead } from "./reader-controls";
 // The book page's gestures reach the reader in every engine, and the app's own policy refuses inline script. The EPUB's
 // frame, its sandbox and its per-section Content-Security-Policy went with epub.js (#806); the reader shows the server's
 // prepared text, whose hostile-markup checks are in prepared-view.spec.ts and prepared-text.spec.ts.
@@ -42,6 +43,8 @@ async function visibleSentencePoint(viewport:Locator){
     const bottom=Math.min(bounds.bottom,rect.bottom,window.innerHeight);
     if(right-left<4 || bottom-top<4)continue;
     const x=(left+right)/2,y=(top+bottom)/2;
+    // In the band's middle: a tap on its outer 15% in pages mode turns the page (#932).
+    if(x<bounds.left+bounds.width*0.2 || x>bounds.right-bounds.width*0.2)continue;
     // The point is on the book's text itself, not on a control drawn over it.
     const hit=document.elementFromPoint(x,y);
     if(hit && paragraph.contains(hit))return {x,y};
@@ -50,9 +53,10 @@ async function visibleSentencePoint(viewport:Locator){
   return null;
  });
 }
-async function longPressSentence(page:Page,viewport:Locator){
+// A double tap on a sentence: Listen from here (#932).
+async function doubleTapSentence(page:Page,viewport:Locator){
  const state:{previous:{x:number,y:number}|null;point:{x:number,y:number}|null}={previous:null,point:null};
- // Wait until the current text line is stable, then press exactly once.
+ // Wait until the current text line is stable, then tap it twice, once.
  await expect.poll(async()=>{
   const point=await visibleSentencePoint(viewport),previous=state.previous;
   state.previous=point;
@@ -60,10 +64,9 @@ async function longPressSentence(page:Page,viewport:Locator){
   return false;
  }).toBe(true);
  if(!state.point)throw new Error("No stable visible sentence in the reader");
- await page.mouse.move(state.point.x,state.point.y);
- await page.mouse.down(); await page.waitForTimeout(650); await page.mouse.up();
+ await doubleTap(page,state.point.x,state.point.y);
 }
-// Without a matching map the long-press says so in the foot's row, as an error (#591, spec #586 "Messages in the foot").
+// Without a matching map the double tap says so in the foot's row, as an error (#591, spec #586 "Messages in the foot").
 async function expectNoMapInFoot(room:Locator){
  await expect(room.locator(".reader-player .reader-message").getByRole("alert")).toHaveText("Prepare a matching audiobook map for this passage first.");
 }
@@ -72,33 +75,45 @@ async function expectNoAlignment(page:Page,id:string){
  expect(response.ok()).toBe(true);
  expect((await response.json()).jobs).toEqual([]);
 }
-test("taps, page turns and long-press on the book page reach the reader",async({page,browserName},testInfo)=>{
+// #932: the head and the foot show and hide the controls, a tap in the middle of the text does not, an edge turns the
+// page and a double tap listens from the sentence.
+test("taps on the head and the foot, page turns and a double tap on the book page reach the reader",async({page,browserName},testInfo)=>{
  const {id,room}=await openReader(page,`Frame gestures ${browserName} ${testInfo.repeatEachIndex}`,false);
  await expectNoAlignment(page,id);
  const topbar=room.locator(".reader-topbar"),box=(await room.locator(".reader-viewport").boundingBox())!;
  await expect(topbar).toBeHidden();
  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+ await page.waitForTimeout(400);
+ await expect(topbar).toBeHidden();
+ await tapHead(page,room);
  await expect(topbar).toBeVisible();
  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+ await page.waitForTimeout(400);
+ await expect(topbar).toBeVisible();
+ await tapFoot(page,room);
+ await expect(topbar).toBeHidden();
+ await tapFoot(page,room);
+ await expect(topbar).toBeVisible();
+ await tapFoot(page,room);
  await expect(topbar).toBeHidden();
  // A tap on the right edge turns the page, which saves a reading checkpoint.
  const revision=(await(await page.request.get(`/api/reader/${id}`)).json()).checkpoint?.revision||0;
  await page.mouse.click(box.x+box.width*0.9,box.y+box.height/2);
  await expect.poll(async()=>(await(await page.request.get(`/api/reader/${id}`)).json()).checkpoint?.revision||0).toBeGreaterThan(revision);
- // Long-press listens from that sentence; without a narration map it asks for one.
- await longPressSentence(page,room.locator(".reader-viewport"));
+ // A double tap listens from that sentence; without a narration map it asks for one.
+ await doubleTapSentence(page,room.locator(".reader-viewport"));
  await expectNoMapInFoot(room);
 });
 // A page busy as the finger lifts (a part laid out, a highlight redrawn) runs pointerup late: the tap is still a
-// tap, timed by its events, not dropped or taken for a long press that listens from the sentence (#589).
-test("a short tap shows the controls while the page is busy as the finger lifts",async({page,browserName},testInfo)=>{
+// tap, timed by its events, not dropped or taken for a long press (#589); on the right edge it turns the page (#932).
+test("a short tap on the edge turns the page while the page is busy as the finger lifts",async({page,browserName},testInfo)=>{
  // Firefox's driver sends the button's release only once the page has handled the press, so the release is stamped
  // after the 700 ms too: there the tap below is a real 700 ms hold and cannot stand for a short one.
  test.skip(browserName==="firefox","the driver stamps the release after the busy press, a 700 ms hold");
  const {id,room}=await openReader(page,`Frame busy tap ${browserName} ${testInfo.repeatEachIndex}`,false);
  await expectNoAlignment(page,id);
- const topbar=room.locator(".reader-topbar"),box=(await room.locator(".reader-viewport").boundingBox())!;
- await expect(topbar).toBeHidden();
+ const box=(await room.locator(".reader-viewport").boundingBox())!;
+ const revision=(await(await page.request.get(`/api/reader/${id}`)).json()).checkpoint?.revision||0;
  // After the reader's own pointerdown listener (on the band's scroller, src/prepared-view.ts), the page is held for
  // 700 ms, past the 550 of a long press.
  const blocked=await room.locator(".reader-viewport").evaluate(host=>{
@@ -108,14 +123,12 @@ test("a short tap shows the controls while the page is busy as the finger lifts"
  });
  expect(blocked).toBe(true);
  const started=Date.now();
- await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
- await expect(topbar).toBeVisible();
+ await page.mouse.click(box.x+box.width*0.9,box.y+box.height/2);
+ // A tap: the page turned, which saves a reading checkpoint (a long press turns nothing).
+ await expect.poll(async()=>(await(await page.request.get(`/api/reader/${id}`)).json()).checkpoint?.revision||0).toBeGreaterThan(revision);
  expect(Date.now()-started).toBeGreaterThanOrEqual(700);
- // Not a long press: it would have asked for a narration map for this book without one.
- await page.waitForTimeout(300);
- await expect(page.getByText("Prepare a matching audiobook map for this passage first.")).toHaveCount(0);
 });
-test("long-press reaches a sentence after the reader is resized",async({page,browserName},testInfo)=>{
+test("a double tap reaches a sentence after the reader is resized",async({page,browserName},testInfo)=>{
  const {id,room}=await openReader(page,`Frame resize ${browserName} ${testInfo.repeatEachIndex}`,false);
  await expectNoAlignment(page,id);
  const viewport=room.locator(".reader-viewport"),box=(await viewport.boundingBox())!;
@@ -124,12 +137,12 @@ test("long-press reaches a sentence after the reader is resized",async({page,bro
  await page.setViewportSize({width:390,height:300});
  await expect.poll(async()=>(await viewport.boundingBox())?.height||0).toBeLessThan(box.height-100);
  const resized=(await viewport.boundingBox())!;
- // The old long-press point is now below the book page, over the player.
+ // The old press point is now below the book page, over the player.
  expect(box.y+box.height/3).toBeGreaterThan(resized.y+resized.height);
- await longPressSentence(page,viewport);
+ await doubleTapSentence(page,viewport);
  await expectNoMapInFoot(room);
 });
-test("a no-map long-press stays isolated from an already prepared ebook",async({page,browserName},testInfo)=>{
+test("a no-map double tap stays isolated from an already prepared ebook",async({page,browserName},testInfo)=>{
  const suffix=`${browserName} ${testInfo.repeatEachIndex}`;
  const seedTitle=`Frame prepared ${suffix}`,fixture=await readerFixture({title:seedTitle});
  const seeded=await importBook(page,seedTitle,true,fixture);
@@ -145,7 +158,7 @@ test("a no-map long-press stays isolated from an already prepared ebook",async({
  const {id,room}=await openReader(page,`Frame isolated ${suffix}`,false);
  expect(id).not.toBe(seeded);
  await expectNoAlignment(page,id);
- await longPressSentence(page,room.locator(".reader-viewport"));
+ await doubleTapSentence(page,room.locator(".reader-viewport"));
  await expectNoMapInFoot(room);
 });
 // The server's app-level Content-Security-Policy (#76): a srcdoc frame inherits the embedding document's policy and a

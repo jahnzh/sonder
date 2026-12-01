@@ -2,7 +2,7 @@
 
 The reader's bars, sheets and notes used to lie over the text and come and go, so a tap for the controls hid the lines being read. The reader's page is now three bands that keep their height whether the controls show or not: a head (44), the text, and a foot (72), plus the safe areas of a phone. Everything the reader shows besides the book goes into the head or the foot, or is a page of its own. The owner asked for exactly this rule on 2026-11-16; the cost, accepted, is 116 px of a phone's height that the text never gets.
 
-- **Controls** appear in the head and the foot on a tap on the text and stay until the next tap. No timer hides them, because they cover nothing. At rest the foot keeps the progress line, the time left and Pause.
+- **Controls** appear in the head and the foot on a tap on the text and stay until the next tap. No timer hides them, because they cover nothing. At rest the foot keeps the progress line, the time left and Pause. *Amended on 2026-12-01 (below): the tap is on the head or the foot, no longer on the text.*
 - **Something used while reading and that changes the layout** (Appearance, with the reading mode as its first row) docks under the text, and the text is laid out again in what is left, keeping the narrated sentence in view.
 - **Something used for a moment** (speed, the sleep timer) takes the place of the foot's transport row, with Done to go back. The text is neither covered nor laid out again. *Superseded on 2026-11-24 by the amendment "a setting's pop-up" (#890), below.*
 - **Something that leads elsewhere** (Chapters, Bookmarks, Search) is a page.

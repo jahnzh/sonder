@@ -7,6 +7,7 @@ import { expectTextUncovered, intersects } from "./reader-bands";
 import { openRead } from "./now-playing";
 import { playFromLibrary } from "./library-play";
 import {textFrame,bookTextIn} from "./reader-view";
+import { doubleTap, tapFoot } from "./reader-controls";
 // Every message while reading appears in the foot (#591, #890, ADR 0019, spec #586 "Messages in the foot"; boards
 // ReaderUndo, ReaderError, ReaderConflict, ReaderUpdate, ReaderConfirm): the foot's lower row holds the message and
 // keeps Play or Pause at its end, at rest and with the controls shown, except a notice with Undo with the controls
@@ -92,11 +93,10 @@ async function openNowPlaying(page: Page, title: string) {
   return room;
 }
 const frame = (room: Locator) => bookTextIn(room);
-// A tap in the middle of the text toggles the controls; it is not a tap on a control.
+// A tap on the foot beside its controls toggles the controls (#932); it is not a tap on a control.
 async function toggleControls(page: Page, room: Locator) {
   const shown = (await room.getAttribute("data-controls-visible")) === "true";
-  const text = (await room.locator(".reader-viewport").boundingBox())!;
-  await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+  await tapFoot(page, room);
   await expect(room).toHaveAttribute("data-controls-visible", String(!shown));
 }
 // Which sentence the page marks as narrated, or null while none is marked: the sentence's id.
@@ -114,8 +114,8 @@ async function narrateAt(page: Page, room: Locator, position: number) {
   await expect(room).toHaveAttribute("data-current-passage", /.+/);
   await expect.poll(async () => { const now = await followMark(room); return !!now && now !== before; }).toBe(true);
 }
-// A long-press on the first sentence wholly on the page: Listen from here.
-async function longPress(page: Page, room: Locator) {
+// A double tap on the first sentence wholly on the page: Listen from here (#932).
+async function listenHere(page: Page, room: Locator) {
   const paragraphs = frame(room).locator("p");
   await paragraphs.first().waitFor();
   const view = (await room.locator(".reader-viewport").boundingBox())!;
@@ -125,10 +125,7 @@ async function longPress(page: Page, room: Locator) {
     if (candidate && candidate.x >= view.x && candidate.x + 100 <= view.x + view.width && candidate.y >= view.y && candidate.y + 20 <= view.y + view.height) box = candidate;
   }
   expect(box).not.toBeNull();
-  await page.mouse.move(box!.x + Math.min(box!.width / 2, 80), box!.y + Math.min(box!.height / 2, 10));
-  await page.mouse.down();
-  await page.waitForTimeout(650);
-  await page.mouse.up();
+  await doubleTap(page, box!.x + Math.min(box!.width / 2, 80), box!.y + Math.min(box!.height / 2, 10));
 }
 // Closes Now playing with the reader's Close, in the head with the controls shown.
 async function closeNowPlaying(page: Page, room: Locator) {
@@ -241,7 +238,7 @@ test("Listening from here: Undo in the foot takes back what it recorded and is n
   await page.clock.install();
   const room = await openNowPlaying(page, title);
   await narrateAt(page, room, 170.25);
-  await longPress(page, room);
+  await listenHere(page, room);
   await expectInFootBothWays(page, room, "notice", "Listening from here", ["Undo"]);
   await expect.poll(async () => (await history(page, book.recordingId)).map((entry) => entry.position)).toEqual([170.25]);
   // The narration plays from the sentence: the row's end is Pause.
@@ -263,9 +260,9 @@ test("a notice leaves after 8 seconds or at the next tap on a control; Undo is n
   await page.clock.install();
   const room = await openNowPlaying(page, title);
   await narrateAt(page, room, 170.25);
-  await longPress(page, room);
+  await listenHere(page, room);
   await expect(message(room)).toBeVisible();
-  // A tap on the text is not a tap on a control: the notice stays.
+  // A tap on the foot beside its controls is not a tap on a control: the notice stays.
   await toggleControls(page, room);
   await page.clock.fastForward(5000);
   await expect(message(room)).toBeVisible();
@@ -273,7 +270,7 @@ test("a notice leaves after 8 seconds or at the next tap on a control; Undo is n
   await expect(message(room)).toHaveCount(0);
   // Again, with the controls shown, and the next tap on a control (Pause, in the transport row it left in place) ends
   // it at once.
-  await longPress(page, room);
+  await listenHere(page, room);
   await expect(message(room)).toBeVisible();
   await expect(room.locator(".reader-player")).toHaveAttribute("data-message-place", "timeline");
   if (plays) await expect.poll(() => page.evaluate(() => ((window as any).__messageAudio as HTMLAudioElement[]).some((item) => !!item.src && !item.paused))).toBe(true);
@@ -294,7 +291,7 @@ test("with the controls shown the notice with Undo leaves the transport row, Sle
   await narrateAt(page, room, 170.25);
   await toggleControls(page, room);
   // Undo, tapped with the controls shown, takes the listen back.
-  await longPress(page, room);
+  await listenHere(page, room);
   await expectInFoot(room, "notice", "Listening from here", ["Undo"]);
   await message(room).getByRole("button", { name: "Undo", exact: true }).click();
   await expect(message(room)).toHaveCount(0);
@@ -304,7 +301,7 @@ test("with the controls shown the notice with Undo leaves the transport row, Sle
   expect(await audioPosition(page)).toBeLessThan(175);
   // Speed and the sleep timer open their pop-up, and the notice ends.
   for (const [button, group] of [[/^Speed [\d.]+ times$/, "Speed"], [/^Sleep timer: /, "Sleep timer"]] as const) {
-    await longPress(page, room);
+    await listenHere(page, room);
     await expect(foot).toHaveAttribute("data-message-place", "timeline");
     await foot.getByRole("button", { name: button }).click();
     await expect(page.getByRole("group", { name: group, exact: true })).toBeVisible();
@@ -313,8 +310,8 @@ test("with the controls shown the notice with Undo leaves the transport row, Sle
     await expect(page.getByRole("group", { name: group, exact: true })).toHaveCount(0);
   }
   // Back 30 seconds while it shows: the narration moves back and the notice ends at once. (Back first: the map's
-  // section ends at 195 s, and a page past it holds no sentence for the next long press.)
-  await longPress(page, room);
+  // section ends at 195 s, and a page past it holds no sentence for the next double tap.)
+  await listenHere(page, room);
   await expectInFoot(room, "notice", "Listening from here", ["Undo"]);
   const back = await audioPosition(page);
   await foot.getByRole("button", { name: "Back 30 seconds", exact: true }).click();
@@ -322,7 +319,7 @@ test("with the controls shown the notice with Undo leaves the transport row, Sle
   await expect(timelineOf(room)).toBeVisible();
   await expect.poll(() => audioPosition(page)).toBeLessThan(back - 25);
   // Forward 30 seconds the same way.
-  await longPress(page, room);
+  await listenHere(page, room);
   await expect(foot).toHaveAttribute("data-message-place", "timeline");
   const before = await audioPosition(page);
   await foot.getByRole("button", { name: "Forward 30 seconds", exact: true }).click();

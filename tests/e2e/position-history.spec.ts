@@ -10,6 +10,7 @@ import { installCpuThrottle } from "./cpu-throttle";
 import { revealControls } from "./reader-controls";
 import {bookText,textFrame} from "./reader-view";
 import { withFirstAnswers } from "./first-answers";
+import { doubleTap } from "./reader-controls";
 // SONDER_E2E_CPU_THROTTLE=4 runs it on a processor slowed four times (Chromium).
 installCpuThrottle(test);
 
@@ -529,7 +530,7 @@ test("source reloads only record a jump when the new source moves the position",
   await expect.poll(async () => (await audioState(page)).position).toBe(150.25);
 });
 
-// Listen from here is the long-press on a sentence (#592). Long-press a sentence that is on the page. The reader may
+// Listen from here is a double tap on a sentence (#592, #932). Double-tap a sentence that is on the page. The reader may
 // still be moving to the new position's passage, so look again until one is on the page.
 async function listenFromHere(page: Page, room: Locator) {
   const paragraphs = bookText(page,".inline-reader").locator("p");
@@ -543,10 +544,7 @@ async function listenFromHere(page: Page, room: Locator) {
     }
     return box !== null;
   }, { timeout: 15000 }).toBe(true);
-  await page.mouse.move(box!.x + Math.min(box!.width / 2, 80), box!.y + Math.min(box!.height / 2, 10));
-  await page.mouse.down();
-  await page.waitForTimeout(650);
-  await page.mouse.up();
+  await doubleTap(page, box!.x + Math.min(box!.width / 2, 80), box!.y + Math.min(box!.height / 2, 10));
 }
 
 test("Listen from here records the position left and Earlier positions restores it", async ({ page }) => {

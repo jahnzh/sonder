@@ -9,6 +9,7 @@ import {highlightShown,textShown,textFrame} from "./reader-view";
 import {appearancePanel,openAppearance} from "./reader-appearance";
 import {openRead} from "./now-playing";
 import { gotoRead } from "./read-face";
+import { tapHead } from "./reader-controls";
 // `F` returns to the narration only when the reader has the keyboard (#501 review): not behind a sheet or a dialog
 // above the reader, not while typing in a field, not with a modifier and not
 // without the book's narration in the player. A focused button does not take it.
@@ -116,11 +117,9 @@ test("F typed into the reader's search goes into the field",async({page})=>{
  await expect(playing).toHaveCount(0);
  // The Search page's field takes F as a letter too (#590).
  await page.evaluate(()=>(document.activeElement as HTMLElement|null)?.blur());
- // The controls shown for Chapters stay until the next tap (#587); a tap shows them only if they are hidden.
- if(!await room.locator(".reader-topbar").isVisible()){
-  const box=(await room.locator(".reader-viewport").boundingBox())!;
-  await page.mouse.click(box.x+box.width/2,box.y+box.height*0.75);
- }
+ // The controls shown for Chapters stay until the next tap (#587); a tap on the head shows them only if they are
+ // hidden (#932).
+ if(!await room.locator(".reader-topbar").isVisible())await tapHead(page,room);
  await room.locator(".reader-topbar").getByRole("button",{name:"Search this book",exact:true}).click();
  const search=page.getByRole("searchbox",{name:"Search this book"});
  await search.focus();
@@ -167,8 +166,6 @@ test("F does nothing in the reader without the book's narration in the player",a
  await page.keyboard.press("f");
  await page.waitForTimeout(600);
  // F would switch following on and arm a return for a narration that is not there.
- const box=(await room.locator(".reader-viewport").boundingBox())!;
- await page.mouse.click(box.x+box.width/2,box.y+box.height*0.75);
  // Follow the narration is a switch in Appearance docked under the text (#588).
  await openAppearance(page,room);
  await expect(appearancePanel(room).getByRole("switch",{name:"Follow the narration"})).toHaveAttribute("aria-checked","false");

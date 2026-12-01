@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { readerFixture } from "../reader-fixture";
 import { expectTextUncovered } from "./reader-bands";
-import { revealControls as showControls } from "./reader-controls";
+import { doubleTap, revealControls as showControls } from "./reader-controls";
 import { openRead } from "./now-playing";
 import { installCpuThrottle } from "./cpu-throttle";
 import {bookText} from "./reader-view";
@@ -215,7 +215,7 @@ test("for someone who is not the administrator Back to narration still follows t
   const followed = (await room.getAttribute("data-current-passage"))!;
   await showControls(page, room);
   await expect(backButton(page)).toBeDisabled();
-  // Paged away with a page turn (the right third of the text), then back.
+  // Paged away with a page turn (the right edge of the text), then back.
   const text = (await room.locator(".reader-viewport").boundingBox())!;
   await page.mouse.click(text.x + text.width * 0.9, text.y + text.height / 2);
   await expect(room).not.toHaveAttribute("data-current-passage", /.+/);
@@ -226,7 +226,7 @@ test("for someone who is not the administrator Back to narration still follows t
   await expect(backButton(page)).toBeDisabled();
 });
 
-// Listen from here is the long-press now (#592). A tap on a control ends the notice it leaves, but only that one: the
+// Listen from here is a double tap now (#592, #932). A tap on a control ends the notice it leaves, but only that one: the
 // head's bookmark button pressed while "Listening from here" shows removes a bookmark, and its own notice stays.
 test("a control tapped while Listening from here shows ends that notice, not the one its own click posts", async ({ page }) => {
   const { book, ebook, manifest } = await fixture(page, "Notice then bookmark", { map: true });
@@ -247,11 +247,8 @@ test("a control tapped while Listening from here shows ends that notice, not the
     }
     return target !== null;
   }, { timeout: 15000 }).toBe(true);
-  // The long-press: the pointer stays where it went down.
-  await page.mouse.move(target!.x + Math.min(target!.width / 2, 80), target!.y + Math.min(target!.height / 2, 10));
-  await page.mouse.down();
-  await page.waitForTimeout(650);
-  await page.mouse.up();
+  // The double tap on the sentence.
+  await doubleTap(page, target!.x + Math.min(target!.width / 2, 80), target!.y + Math.min(target!.height / 2, 10));
   await expect(footMessage(page).getByRole("status")).toHaveText("Listening from here");
   await showControls(page, room);
   await expect(footMessage(page).getByRole("status")).toHaveText("Listening from here");

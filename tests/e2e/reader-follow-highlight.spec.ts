@@ -6,6 +6,7 @@ import {readerFixture} from "../reader-fixture";
 import {installReaderWaitBudget,READER_WAIT_MS,timedWait} from "./timing";
 import {openRead} from "./now-playing";
 import {bookText} from "./reader-view";
+import {doubleTap} from "./reader-controls";
 // The service worker stays out of these timed checks, as it did when a route here served a script.
 test.use({serviceWorkers:"block"});
 // Per-step expect ceilings are up to 45 s; leave room for many highlight waits.
@@ -151,7 +152,7 @@ test(`the follow highlight stays through a gap and moves when the next sentence 
   expect((await highlighted(page)).normalize("NFKC").trim()).toBe(text(last));
  });
 });
-test("long-press on a sentence's first letter listens from that sentence, not the one before",async({page})=>{
+test("a double tap on a sentence's first letter listens from that sentence, not the one before",async({page})=>{
  await page.addInitScript(()=>{
   const time=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"currentTime")!;
   Object.defineProperty(HTMLMediaElement.prototype,"currentTime",{configurable:true,get(){return time.get!.call(this);},set(value){((window as any).__seeks||=[]).push(value);time.set!.call(this,value);}});
@@ -175,8 +176,7 @@ test("long-press on a sentence's first letter listens from that sentence, not th
    throw new Error("sentence not rendered");
   });
   await page.evaluate(()=>{(window as any).__seeks=[];});
-  await page.mouse.move(point.x,point.y);
-  await page.mouse.down(); await page.waitForTimeout(650); await page.mouse.up();
+  await doubleTap(page,point.x,point.y);
   await expect(page.locator(".inline-reader").getByRole("status").filter({hasText:"Listening from here"})).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>(window as any).__seeks.at(-1))).toBe(second.start);
  });

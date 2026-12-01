@@ -5,8 +5,9 @@ import { randomUUID } from "node:crypto";
 import { CALIBRE_CONTENTS, CALIBRE_FIRST, CALIBRE_WRAPPED, CALIBRE_LINK_COLOUR, CALIBRE_SECOND, calibreLinkFixture } from "../calibre-link-fixture";
 import { gotoRead } from "./read-face";
 import { bookText } from "./reader-view";
-// A calibre EPUB whose text sits inside anchors without a target (#727): the text keeps its colour, a tap in the
-// middle of it shows and hides the reader's controls, and the book's real links (a note, a contents entry) still work.
+import { doubleTap } from "./reader-controls";
+// A calibre EPUB whose text sits inside anchors without a target (#727): the text keeps its colour, a double tap on it
+// reaches its sentence (Listen from here, #932), and the book's real links (a note, a contents entry) still work.
 // #727 itself came from epub.js parsing the file as HTML; the server reads it as the book wrote it, so in prepared
 // text (#802, the only view since #806) those anchors are empty and what must hold is checked on its sentences.
 
@@ -68,7 +69,7 @@ async function tapText(page: Page, room: Locator, frame: Locator, fraction: numb
   return offset !== null;
 }
 
-test("a calibre page keeps the text colour, its real links look like links, and a centre tap shows and hides the controls", async ({ page, browserName }) => {
+test("a calibre page keeps the text colour, its real links look like links, and a double tap on its text reaches the sentence", async ({ page, browserName }) => {
   const { room, frame } = await openBook(page);
   // The text keeps the page's text colour, not the link colour (the book's or the reader's).
   const colours = await frame.evaluate((body, select) => {
@@ -95,32 +96,35 @@ test("a calibre page keeps the text colour, its real links look like links, and 
   expect(colours.contents).toBe(colours.note);
   mkdirSync("artifacts/727", { recursive: true });
   await page.screenshot({ path: `artifacts/727/calibre-page-phone-${browserName}.png` });
-  // The live check's taps: at 50%, 42% and 58% of the width, mid-height, each one on a sentence's text.
+  // The live check's taps: at 50%, 42% and 58% of the width, mid-height, each one on a sentence's text. A single tap
+  // there does nothing (#932): the controls stay hidden, no message, the page stays.
   const topbar = room.locator(".reader-topbar");
+  const message = room.locator(".reader-player > .reader-message");
   await expect(topbar).toBeHidden();
   for (const fraction of [0.5, 0.42, 0.58]) {
     expect(await tapText(page, room, frame, fraction), `a sentence near ${fraction}`).toBe(true);
-    await expect(topbar).toBeVisible();
-    await tapText(page, room, frame, fraction);
+    await page.waitForTimeout(400);
     await expect(topbar).toBeHidden();
   }
-  // A tap straight on a wrapped paragraph's text in the middle band toggles too.
+  await expect(message).toHaveCount(0);
+  await expect(frame.getByText(CALIBRE_FIRST, { exact: false })).toBeInViewport();
+  // A double tap straight on a wrapped paragraph's text in the middle band, and on the paragraph a link wraps whole,
+  // reaches its sentence: Listen from here, which for this book without a map says so in the foot. The link wrapping
+  // the text goes nowhere, the controls stay hidden and the page stays.
   const text = frame.locator(`p ${PLAIN}`).filter({ hasText: "The sentence 4 " }).first();
   const box = (await text.boundingBox())!;
   const viewport = (await room.locator(".reader-viewport").boundingBox())!;
   const x = Math.min(Math.max(box.x + 20, viewport.x + viewport.width * 0.35), viewport.x + viewport.width * 0.65);
-  await page.mouse.click(x, box.y + Math.min(box.height / 2, 10));
-  await expect(topbar).toBeVisible();
-  await page.mouse.click(x, box.y + Math.min(box.height / 2, 10));
-  await expect(topbar).toBeHidden();
-  // A tap on the paragraph a link wraps whole toggles too, and stays on the page.
   const whole = frame.getByText(CALIBRE_WRAPPED, { exact: false });
   const wholeBox = (await whole.boundingBox())!;
-  const wx = viewport.x + viewport.width * 0.5, wy = wholeBox.y + Math.min(wholeBox.height / 2, 10);
-  await page.mouse.click(wx, wy);
-  await expect(topbar).toBeVisible();
-  await page.mouse.click(wx, wy);
-  await expect(topbar).toBeHidden();
+  for (const [tapX, tapY] of [[x, box.y + Math.min(box.height / 2, 10)], [viewport.x + viewport.width * 0.5, wholeBox.y + Math.min(wholeBox.height / 2, 10)]]) {
+    await doubleTap(page, tapX!, tapY!);
+    await expect(message).toHaveAttribute("data-kind", "error");
+    await expect(message).toContainText("Prepare a matching audiobook map for this passage first.");
+    await expect(topbar).toBeHidden();
+    await message.getByRole("button", { name: "Dismiss", exact: true }).click();
+    await expect(message).toHaveCount(0);
+  }
   await expect(frame.getByText(CALIBRE_FIRST, { exact: false })).toBeInViewport();
   // The second part is another file: further on in the text, not on the page shown.
   await expect(frame.getByText(CALIBRE_SECOND, { exact: false })).not.toBeInViewport();

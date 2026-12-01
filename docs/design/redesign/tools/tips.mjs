@@ -66,7 +66,7 @@ export const T = {
   restart: 'Restarts the worker program on this machine. Sonder asks first and gives it no new work meanwhile. While it is busy, it offers Restart anyway.',
 
   // Reader
-  readingMode: 'Pages turns page by page. Scroll is one column that moves. Switching keeps your place and the highlighted sentence.',
+  readingMode: 'Pages turns page by page: swipe, or tap near the left or right edge. Scroll is one column that moves. Double-tap a sentence to listen from there. Tap above or below the text to show or hide the controls. Switching keeps your place and the highlighted sentence.',
   follow: 'On: the reader keeps the sentence being read aloud in view and highlights it. Off: the page stays where you put it and nothing is highlighted.',
 
   // Now playing

@@ -120,7 +120,7 @@ export const pageOf = (page: Page): Promise<Shown> =>
     return { ids, starts, lines, bottom, height: box.height, pad: parseFloat(style.paddingBottom) || 0, line: parseFloat(style.lineHeight) || 24, parts: host.getAttribute("data-parts") ?? "", pages: host.getAttribute("data-pages"), box: where };
   });
 /**
- * A tap in the outer third of the band, and the page it turned to. `before` is the page as the caller has just read
+ * A tap on the outer 15% of the band (#932), and the page it turned to. `before` is the page as the caller has just read
  * it; without it the page is read first.
  */
 export const turn = async (page: Page, direction: 1 | -1, before?: Shown) => {

@@ -118,10 +118,11 @@ try {
   // `#reader/<ebook id>` is an old name kept for good (#455): it opens a reader of this EPUB, the reader's own page or
   // Now playing's Read face. The reader is found by the EPUB it shows, so either one is checked, and only this one.
   const room = page.locator(`.reader-room[data-ebook="${ebookId}"]`);
-  // The reader head has no More button (#592): Listen from here is the long-press on a sentence and Read from audio
+  // The reader head has no More button (#592): Listen from here is a double tap on a sentence (#932) and Read from audio
   // is the foot's Back to narration. The helper reveals the controls and retries a swallowed tap (#413).
   const controls = createReaderControls({ page, room });
-  // Long-press the sentence that starts with `text` where it is on the page the reader shows.
+  // Double-tap the sentence that starts with `text` where it is on the page the reader shows, in the text's middle
+  // 70%: a tap on the outer 15% on either side turns the page in pages mode (#932).
   const pressSentence = async (text) => {
     const bookText = room.locator(".reader-viewport .prepared-text").first();
     await expect(bookText).toBeVisible();
@@ -142,14 +143,11 @@ try {
       return [];
     }, probe);
     const point = rects
-      .map((r) => ({ x: r.x + Math.min(r.width / 2, 20), y: r.y + r.height / 2 }))
-      .find((p) => p.x > viewport.x && p.x < viewport.x + viewport.width && p.y > viewport.y && p.y < viewport.y + viewport.height);
+      .map((r) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 }))
+      .find((p) => p.x > viewport.x + viewport.width * 0.15 && p.x < viewport.x + viewport.width * 0.85 && p.y > viewport.y && p.y < viewport.y + viewport.height);
     if (!point) throw new Error(`The sentence "${probe}…" is not on the page the reader shows`);
     await controls.hide();
-    await page.mouse.move(point.x, point.y);
-    await page.mouse.down();
-    await page.waitForTimeout(800);
-    await page.mouse.up();
+    await controls.listen(point);
     await expect(room.getByRole("status").filter({ hasText: "Listening from here" })).toBeVisible();
   };
   for (const chosen of samples) {

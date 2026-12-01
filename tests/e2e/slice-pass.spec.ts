@@ -89,9 +89,9 @@ test("the slice pass walks every item at 390 by 844 and 1280 by 800 against the 
     for (const item of [
       "Discover search", "The Get sheet opened and closed", "A Book page", "Library chips", "The Shelf picker",
       "Settings › Account", "Settings › Appearance", "Settings › Playback", "Settings › Connections", "Settings › Users", "Settings › Library and storage", "Settings › App",
-      "The offline line", "Read in Now playing on the narrated sentence", "A tap that moves nothing shows the controls",
+      "The offline line", "Read in Now playing on the narrated sentence", "A tap on the head shows the controls and moves nothing",
       "Appearance opened and closed with the narrated sentence kept", "The sleep timer from the foot", "Search, a bookmark and Back to narration",
-      "A long-press listens from the sentence and Undo returns", "The face remembered across a reopen", "An ebook-only book on Read with its slider and no narration",
+      "A double tap listens from the sentence and Undo returns", "The face remembered across a reopen", "An ebook-only book on Read with its slider and no narration",
     ]) expect(names).toContain(`${size}: ${item}`);
   // A screenshot of each step, at both sizes.
   expect(report.screenshots.length).toBeGreaterThanOrEqual(2 * 22);

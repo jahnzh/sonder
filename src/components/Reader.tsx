@@ -52,6 +52,7 @@ import type { PositionEntry } from "../position-history";
 import { useDesktop } from "../now-playing-desktop";
 import { spreadHostWidth } from "../reader-spread";
 import { createPreparedView, type PreparedTarget, type PreparedView } from "../prepared-view";
+import { bandTapToggles } from "../reader-taps";
 import { PREPARED_CHANGED_EVENT, reportRefused, type PreparedBook } from "../prepared-book";
 import { createTextRail, type RailSeam, type TextRail } from "../text-rail";
 import { railSegments, readoutLine, readoutShare, type RailReadout } from "../text-rail-model";
@@ -86,7 +87,7 @@ const placeOf = (book: Book | null | undefined, trackId: string | undefined, pos
 });
 const mixHex = (a: string, b: string, amount: number) =>
   "#" + [1, 3, 5].map((i) => Math.round(parseInt(a.slice(i, i + 2), 16) * amount + parseInt(b.slice(i, i + 2), 16) * (1 - amount)).toString(16).padStart(2, "0")).join("");
-// Narration jumps to a long-pressed sentence: listening, then a book, then headphones.
+// Narration jumps to a double-tapped sentence: listening, then a book, then headphones.
 function BookToHeadphones({ size = 20 }: { size?: number }) {
   return (
     <svg aria-hidden="true" width={size * 1.5} height={size} viewBox="0 0 36 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -408,7 +409,7 @@ export function ReaderView({
       setOpenAttempt((value) => value + 1);
     }
   };
-  const longPress = useRef<(sentence: string) => void>(() => {});
+  const doubleTap = useRef<(sentence: string) => void>(() => {});
   useEffect(() => {
     if (!book || !source || !viewport.current) return;
     let disposed = false;
@@ -417,7 +418,9 @@ export function ReaderView({
       onRelocated: (sentence) => preparedMoved.current(sentence),
       onGesture: () => following.gesture(),
       onAction: (action) => pageAction.current(action),
-      onLongPress: (sentence) => longPress.current(sentence),
+      onDoubleTap: (sentence) => doubleTap.current(sentence),
+      // A long press is left free: the Guide's word lookup takes it (#936).
+      onLongPress: () => {},
       onLink: (target) => preparedLink.current(target),
       // The server prepared the book again: its manifest and parts are read anew, once or twice; a book that
       // keeps answering "stale" is an error to the reader, not a loop.
@@ -792,11 +795,10 @@ export function ReaderView({
     engine.current?.turn(direction < 0 ? -1 : 1);
     ended();
   };
-  longPress.current = (sentence) => listenAt(sentence, true);
+  doubleTap.current = (sentence) => listenAt(sentence, true);
   pageAction.current = (action) => {
     if (action === "previous") turn(-1);
     else if (action === "next") turn(1);
-    else if (action === "controls") setControlsVisible(value => !value);
     else if (action === "close") onClose?.();
   };
   useEffect(() => {
@@ -1061,11 +1063,22 @@ export function ReaderView({
   }, [rowTaken]);
   // The next tap on a control ends a notice with Undo (spec #586 "How long").
   // The notice leaves on the next task, not in the capture phase: React would unmount the message's own Play or Pause
-  // before its click reached it, and the narration would not stop (#592, found with Listen from here's long-press).
+  // before its click reached it, and the narration would not stop (#592, found with Listen from here's press).
   // Only the notice shown at the tap leaves, not one the control's own click posted (removing a bookmark).
   const tapControls = (event: { target: EventTarget | null }) => {
     const seen = messages.state.notice;
     if (seen && tappedControl(event.target)) setTimeout(() => messages.tapped(seen), 0);
+  };
+  // A tap on the head or the foot, outside their controls, shows or hides the controls (#932, ADR 0019 amended
+  // 2026-12-01); the book's text keeps its taps for reading. A desktop shows them always. A tap while a setting's
+  // pop-up is open only closes it: the pop-up closes on the press, so whether one was open is read then.
+  const popupAtPress = useRef(false);
+  const pressBand = () => {
+    popupAtPress.current = footSetting !== null;
+  };
+  const tapBand = (event: { target: EventTarget | null }) => {
+    if (desktop || popupAtPress.current || !bandTapToggles(event.target)) return;
+    setControlsVisible((value) => !value);
   };
   return (
     <div className="reader-room inline-reader" data-controls-visible={controls} data-appearance={appearanceOpen ? "docked" : undefined} data-contents={showContents} data-ebook={id} data-current-passage={follow ? currentInterval?.paragraphId : undefined}>
@@ -1076,7 +1089,7 @@ export function ReaderView({
       )}
       {/* The head (#587): its box stays whether the controls show or not; at rest it names the book and the
           chapter, and its controls are visibility: hidden, so they are neither seen, tapped nor read. */}
-      <header className="reader-head" data-controls={controls} onClickCapture={tapControls}>
+      <header className="reader-head" data-controls={controls} onClickCapture={tapControls} onPointerDownCapture={pressBand} onClick={tapBand}>
       <p className="reader-head-rest"><span className="type-caption">{headRestLine(book?.title, currentSection?.title || barChapter)}</span></p>
       <div className="reader-topbar">
         {onClose &&<button className="icon-button" aria-label="Close reader" onClick={() => { setControlsVisible(false); setAppearanceOpen(false); onClose(); }}><ChevronDown size={22} /></button>}
@@ -1168,7 +1181,7 @@ export function ReaderView({
       </div>
       {/* The foot (#587): its box stays whether the controls show or not. At rest the progress line, where the
           narration is and a small Play or Pause; with the controls shown the timeline and the transport row. */}
-      <section className="reader-player" aria-label="Player" data-controls={controls} data-recording={recording ? undefined : "none"} data-message={message?.kind} data-message-place={messageAt ?? undefined} onClickCapture={tapControls}>
+      <section className="reader-player" aria-label="Player" data-controls={controls} data-recording={recording ? undefined : "none"} data-message={message?.kind} data-message-place={messageAt ?? undefined} onClickCapture={tapControls} onPointerDownCapture={pressBand} onClick={tapBand}>
         {message && (
           <ReaderFootMessage message={message} actions={messageActions} play={p.book && atRest.has("pause") && messageAt === "row" ? { playing: p.playing, toggle: p.toggle } : null} />
         )}

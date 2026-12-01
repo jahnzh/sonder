@@ -8,6 +8,7 @@ import { bandBoxes, expectTextUncovered, intersects, showControls } from "./read
 import { openRead } from "./now-playing";
 import { gotoRead } from "./read-face";
 import { bookText, textFrame } from "./reader-view";
+import { tapFoot } from "./reader-controls";
 // Speed and the sleep timer in the reader's foot (#589, #890, spec #586 "Speed and the sleep timer in the foot"; ADR
 // 0019 amended 2026-11-24; boards ReaderSpeed.dc.html, ReaderSleep.dc.html): each opens a pop-up above its button
 // with its label and a Stepper, each change applied at once; the transport row stays usable underneath, the pop-up
@@ -265,8 +266,8 @@ for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as co
       await room.getByRole("button", { name: "Bookmark current sentence", exact: true }).click();
       await expect(popup).toHaveCount(0);
       await expect(room.getByRole("button", { name: "Remove bookmark from current sentence", exact: true })).toHaveAttribute("aria-pressed", "true");
-      // A tap on the text hides the controls; shown again, no pop-up is open.
-      await tapText(page, room, 0.5);
+      // A tap on the foot beside its controls hides them (#932); shown again, no pop-up is open.
+      await tapFoot(page, room);
       await expect(room.locator(".reader-topbar")).toBeHidden();
       await showControls(page, room);
       await expect(popup).toHaveCount(0);
@@ -433,16 +434,11 @@ async function swipeCatcher(page: Page) {
   for (const [type, x] of [["pointerdown", 0.7], ["pointermove", 0.5], ["pointerup", 0.3]] as const)
     await catcher.dispatchEvent(type, { pointerType: "touch", isPrimary: true, pointerId: 7, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: at.x + at.width * x, clientY: at.y + at.height / 2 });
 }
-// A tap that reaches the text itself, past the catcher (on the prepared text): the reader's own handlers take it as
-// a tap in the middle of the page and show or hide the controls.
-async function tapPastCatcher(room: Locator) {
-  await room.locator(".reader-viewport").evaluate((host) => {
-    const band = host.getBoundingClientRect();
-    const x = band.left + band.width / 2, y = band.top + band.height / 2;
-    const target = host.querySelector(".prepared-text") ?? host;
-    for (const type of ["pointerdown", "pointerup"])
-      target.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerType: "mouse", isPrimary: true, clientX: x, clientY: y }));
-  });
+// The controls hidden while a pop-up is open: a click on the head with no press before it (#932). A real tap on the
+// head or the foot then only closes the pop-up (its press closes it first), so no tap does this; the rule that the
+// controls hiding closes the pop-up is checked through the head's own handler.
+async function hideByHead(room: Locator) {
+  await room.locator(".reader-head").dispatchEvent("click");
 }
 
 // #890 review: the late close a swipe leaves must not close the next setting's pop-up.
@@ -491,14 +487,21 @@ test("nothing but its own button opens a setting pop-up: not focus, a hover, Esc
     await page.keyboard.press(key);
     await expect(popups).toHaveCount(0);
   }
-  // Its button opens it; the controls hiding (a tap that reaches the text past the catcher) closes it.
+  // Its button opens it; the controls hiding closes it.
   await speed.click();
   await expect(popupOf(page, "Speed")).toBeVisible();
-  await tapPastCatcher(room);
+  await hideByHead(room);
   await expect(room.locator(".reader-topbar")).toBeHidden();
   await expect(popups).toHaveCount(0);
   await showControls(page, room);
   await expect(popups).toHaveCount(0);
+  // A tap on the foot beside its controls while it is open only closes it: the controls stay (#932).
+  await speed.click();
+  await expect(popupOf(page, "Speed")).toBeVisible();
+  await tapFoot(page, room);
+  await expect(popups).toHaveCount(0);
+  await page.waitForTimeout(300);
+  await expect(room.locator(".reader-topbar")).toBeVisible();
   // Last, since with nothing open it leaves the reader: Escape closes Now playing, and opens no pop-up.
   await page.keyboard.press("Escape");
   await expect(popups).toHaveCount(0);

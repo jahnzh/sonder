@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { readerFixture } from "../reader-fixture";
 import { skipOnMobile } from "./mobile";
 import { applyInsets, bandBoxes, expectTextUncovered, INSET_PROFILES, intersects, type Box } from "./reader-bands";
+import { tapFoot, tapHead } from "./reader-controls";
 import { openRead } from "./now-playing";
 import { gotoRead } from "./read-face";
 import { bookText, textFrame } from "./reader-view";
@@ -134,7 +135,8 @@ for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as co
     });
 
 for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as const)
-  test(`six taps on the text change no box, no scroll offset and no resize of the view in ${label} mode`, async ({ page, browserName }) => {
+  // #932: a tap on the head or the foot shows or hides the controls; a tap in the middle of the text does not.
+  test(`six taps on the head and the foot toggle the controls, one on the text does not, and none changes a box, the scroll offset or the view's size in ${label} mode`, async ({ page, browserName }) => {
     const { ebook } = await fixture(page, `Taps ${label}`);
     await applyInsets(page, browserName, INSET_PROFILES[2]!);
     await withReader(page, { mode }, async () => {
@@ -144,11 +146,23 @@ for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as co
       const { text } = before.boxes;
       for (let tap = 0; tap < 6; tap++) {
         const shown = (await room.getAttribute("data-controls-visible")) === "true";
-        await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+        // Shown by the head, then by the foot, then the head again; hidden by the foot beside its controls (the
+        // head's middle then holds controls of its own).
+        await (!shown && tap !== 2 ? tapHead : tapFoot)(page, room);
         await expect(room).toHaveAttribute("data-controls-visible", String(!shown));
         await expect(room.locator(".reader-topbar")).toBeVisible({ visible: !shown });
         expect(await frameState(room)).toEqual(before);
         await expectTextUncovered(room);
+      }
+      // A tap in the middle of the text, with the controls hidden and then shown: they stay as they were, and in
+      // pages mode no page turns (a single tap there waits for nothing and does nothing).
+      for (const shown of ["false", "true"]) {
+        await expect(room).toHaveAttribute("data-controls-visible", shown);
+        await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+        await page.waitForTimeout(400);
+        await expect(room).toHaveAttribute("data-controls-visible", shown);
+        expect(await frameState(room)).toEqual(before);
+        if (shown === "false") await tapHead(page, room);
       }
       // Still nothing moved once the view had time to answer a resize it should not have got.
       await page.waitForTimeout(400);
@@ -216,8 +230,9 @@ test("at rest and with the controls shown as on Reader.dc.html and ReaderControl
   const atRest = await expectTextUncovered(room);
   expect(atRest.head.height).toBeCloseTo(44, 0);
   expect(atRest.foot.height).toBeCloseTo(72, 0);
-  // The controls shown: the same boxes; the head's controls and the foot's timeline and row, in the board's order.
-  await page.mouse.click(atRest.text.x + atRest.text.width / 2, atRest.text.y + atRest.text.height / 2);
+  // The controls shown (a tap on the head, #932): the same boxes; the head's controls and the foot's timeline and
+  // row, in the board's order.
+  await tapHead(page, room);
   await expect(room.locator(".reader-topbar")).toBeVisible();
   await expect(head.locator(".reader-head-rest")).toBeHidden();
   await expect(foot.locator(".reader-foot-rest")).toBeHidden();
@@ -243,8 +258,8 @@ test("at rest and with the controls shown as on Reader.dc.html and ReaderControl
   }
   // Exactly one Play or Pause at a time: the rest one has left the accessibility tree.
   await expect(room.getByRole("button", { name: /^(Play|Pause) narration$/ })).toHaveCount(1);
-  // The next tap hides them again.
-  await page.mouse.click(shown.text.x + shown.text.width / 2, shown.text.y + shown.text.height / 2);
+  // The next tap, on the foot beside its controls, hides them again.
+  await tapFoot(page, room);
   await expect(room.locator(".reader-topbar")).toBeHidden();
   await expect(head.locator(".reader-head-rest")).toBeVisible();
 });
@@ -264,7 +279,7 @@ test("the reader inside Now playing gets the same bands with the insets", async 
   expect(foot.height).toBeCloseTo(72 + INSET_PROFILES[2]!.bottom, 0);
   expect(text.y).toBeCloseTo(head.y + head.height, 0);
   expect(text.y + text.height).toBeCloseTo(foot.y, 0);
-  await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+  await tapHead(page, room);
   await expect(room.locator(".reader-topbar")).toBeVisible();
   // The head holds Now playing's Listen or Read control after Close.
   await inOrder(room.locator(".reader-head"), HEAD.slice(0, 1));
