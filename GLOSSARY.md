@@ -147,7 +147,7 @@ One of the two sides of the screen for the work in use: Listen, the player, or R
 _Avoid_: View, tab, mode (which is pages or scroll)
 
 **Head**:
-The band at the top of the reader's page, 44 high plus the phone's safe area. At rest it names the book and chapter; a tap on the text shows the reader's controls in it. It keeps its height either way, so the text never moves.
+The band at the top of the reader's page, 44 high plus the phone's safe area. At rest it names the book and chapter; tapping the head or the foot shows the reader's controls in them. It keeps its height either way, so the text never moves.
 _Avoid_: Top bar, toolbar, header
 
 **Foot**:

@@ -1,10 +1,11 @@
-// Shows the reader's controls with a tap in the middle of the text, for the specs that need its head or its foot's
-// transport (#662). A tap there toggles the controls (`pageAction("controls")` in src/components/Reader.tsx), so a
-// second tap while the first is still on its way hides them again: on a busy host the render after a tap took longer
-// than the 1.5 s the earlier helper waited, it tapped again, the head showed for a moment, the second tap hid it, and
-// the next click on a head button waited for a visible button until the test's timeout. Here a tap is repeated only
-// when the room still says the controls are off once a tap can no longer be on its way: the room's
-// `data-controls-visible` is written in the same render as the head's visibility.
+// Shows the reader's controls with a tap on the head, for the specs that need its head or its foot's transport (#662,
+// #932). A tap on the head or the foot outside their controls toggles the controls (`tapBand` in
+// src/components/Reader.tsx); a tap on the text no longer does. So a second tap while the first is still on its way
+// hides them again: on a busy host the render after a tap took longer than the 1.5 s the earlier helper waited, it
+// tapped again, the head showed for a moment, the second tap hid it, and the next click on a head button waited for a
+// visible button until the test's timeout. Here a tap is repeated only when the room still says the controls are off
+// once a tap can no longer be on its way: the room's `data-controls-visible` is written in the same render as the
+// head's visibility.
 import { expect, type Locator, type Page } from "@playwright/test";
 
 /** How long a tap may take to show the controls before it counts as lost: the render of the reader under load. */
@@ -17,10 +18,35 @@ export async function revealControls(page: Page, room: Locator, { timeout = 30_0
   const topbar = room.locator(".reader-topbar");
   await expect(async () => {
     if ((await room.getAttribute("data-controls-visible")) !== "true") {
-      const text = (await room.locator(".reader-viewport").boundingBox())!;
-      await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+      await tapHead(page, room);
       await expect(room).toHaveAttribute("data-controls-visible", "true", { timeout: TAP_RENDER_MS });
     }
     await expect(topbar).toBeVisible({ timeout: 1000 });
   }).toPass({ timeout });
+}
+
+/**
+ * A tap on the middle of the reader's head (`room` is the `.reader-room`): at rest the head names the book and the
+ * chapter there, and its controls are hidden, so the tap shows or hides the controls (#932).
+ */
+export async function tapHead(page: Page, room: Locator) {
+  const head = (await room.locator(".reader-head").boundingBox())!;
+  await page.mouse.click(head.x + head.width / 2, head.y + head.height / 2);
+}
+
+/**
+ * A tap on the foot beside its controls (#932): in the middle of its width, 2 px under its top edge, above the
+ * progress line at rest (8 down) and the timeline with the controls shown (4 down), so the foot itself takes it.
+ */
+export async function tapFoot(page: Page, room: Locator) {
+  const foot = (await room.locator(".reader-player").boundingBox())!;
+  await page.mouse.click(foot.x + foot.width / 2, foot.y + 2);
+}
+
+/**
+ * A double tap at a point of the text band: Listen from here on the sentence there (#932). Both taps in one
+ * `click` of two, so their events are milliseconds apart, well inside the double tap's 350 ms.
+ */
+export async function doubleTap(page: Page, x: number, y: number) {
+  await page.mouse.click(x, y, { clickCount: 2 });
 }

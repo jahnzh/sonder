@@ -8,6 +8,7 @@ import {highlightShown,bookText,textFrame} from "./reader-view";
 import {openRead,nowPlaying} from "./now-playing";
 import { playFromLibrary } from "./library-play";
 import { gotoRead } from "./read-face";
+import { doubleTap, tapHead } from "./reader-controls";
 test.afterEach(async({page})=>{await page.unrouteAll({behavior:"wait"});});
 // The tests route the reader's answers (a refused map, a restarting server): once a service worker controls the page,
 // WebKit's requests no longer pass page.route (#523), so it is blocked, as in the other reader specs (#596).
@@ -41,11 +42,11 @@ async function start(page:Page,title:string){
  await openRead(page);
  await expect(textFrame(page.locator(".inline-reader"))).toBeVisible();
 }
+// The controls show on a tap on the head (#932), not on the text.
 async function showControls(page:Page,scope:string){
  const topbar=page.locator(`${scope} .reader-topbar`);
  if(await topbar.isVisible())return;
- const box=(await page.locator(`${scope} .reader-viewport`).boundingBox())!;
- await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+ await tapHead(page,page.locator(scope));
  await expect(topbar).toBeVisible();
 }
 // The player paused on `interval`, then Now playing's reader opened from a fresh load: with a map shown, the reader
@@ -90,7 +91,8 @@ async function checkHeading(page:Page){
  expect(Math.abs(await centre(dialog.getByRole("radiogroup",{name:"Listen or read",exact:true}))-close)).toBeLessThan(1);
  expect(Math.abs(await centre(dialog.getByRole("button",{name:"Search this book",exact:true}))-close)).toBeLessThan(1);
 }
-test("page gestures show controls and long-press listens from that sentence",async({page})=>{
+// #932: the head shows the controls and the text's middle does not; a long press is left free; a double tap listens.
+test("a tap on the head shows the controls, one on the text does not, a long press listens from nowhere and a double tap listens from that sentence",async({page})=>{
  const {ebook,map,manifest,title}=await fixture(page,"Integrated narration");
  await start(page,title);
  const before=(await(await page.request.get(`/api/reader/${ebook}`)).json()).checkpoint;
@@ -99,16 +101,28 @@ test("page gestures show controls and long-press listens from that sentence",asy
  // The player bar stays visible while reading.
  await expect(room.getByRole("button",{name:"Play narration",exact:true})).toBeVisible();
  await expect(room.getByRole("slider",{name:/^Seek in /})).toBeHidden();
+ // A tap in the middle of the text shows nothing.
+ await textFrame(room).waitFor();
+ const band=(await room.locator(".reader-viewport").boundingBox())!;
+ await page.mouse.click(band.x+band.width/2,band.y+band.height/2);
+ await page.waitForTimeout(400);
+ await expect(room).toHaveAttribute("data-controls-visible","false");
  await showControls(page,".inline-reader");
  await expect(room.getByRole("slider",{name:/^Seek in /})).toBeVisible();
  await checkHeading(page);
  const text=bookText(page,".inline-reader").locator("p").nth(1);
  await text.waitFor();
  const box=(await text.boundingBox())!;
- await page.mouse.move(box.x+Math.min(box.width/2,80),box.y+Math.min(box.height/2,10));
- await page.mouse.down(); await page.waitForTimeout(650); await page.mouse.up();
- // Long-press plays the narration from that sentence, with Undo.
+ const at={x:box.x+Math.min(box.width/2,80),y:box.y+Math.min(box.height/2,10)};
  const toast=room.getByRole("status").filter({hasText:"Listening from here"});
+ // A long press no longer listens from here: it is kept for the Guide's word lookup (#936).
+ await page.mouse.move(at.x,at.y);
+ await page.mouse.down(); await page.waitForTimeout(650); await page.mouse.up();
+ await page.waitForTimeout(300);
+ await expect(toast).toHaveCount(0);
+ await expect(room.getByRole("button",{name:"Pause narration",exact:true})).toHaveCount(0);
+ // A double tap plays the narration from that sentence, with Undo.
+ await doubleTap(page,at.x,at.y);
  await expect(toast).toBeVisible();
  await expect(room.getByRole("button",{name:"Pause narration",exact:true})).toBeVisible();
  // Undo is the foot's message action (#591).
@@ -132,7 +146,7 @@ test("page gestures show controls and long-press listens from that sentence",asy
  await slider.fill(String(Math.ceil(target.start)+1));
  await expect(room).toHaveAttribute("data-current-passage",target.paragraphId);
  await expect(room.locator(".reader-player-info")).toContainText("% of book");
- // No More sheet (#592): Listen from here is the long-press above, Read from audio the foot's Back to narration.
+ // No More sheet (#592): Listen from here is the double tap above, Read from audio the foot's Back to narration.
  await showControls(page,".inline-reader");
  await expect(room.locator(".reader-topbar").getByRole("button",{name:"More",exact:true})).toHaveCount(0);
  await pageAway();

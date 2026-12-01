@@ -11,6 +11,7 @@ import {longSentence,pageTurnFixture,PACED_CHARACTERS_PER_SECOND} from "../page-
 import {closeAppearance,openAppearance,setStepper} from "./reader-appearance";
 import {openRead} from "./now-playing";
 import { installReaderFrames } from "./reader-frames";
+import { tapHead } from "./reader-controls";
 // The page turns inside a sentence that crosses a page (#508, spec #503): in Page mode, when the narration's
 // reported position reaches the first word on the next page. The narration's position is set on the player's
 // audio element without playing it (headless Firefox plays no audio in this suite).
@@ -540,10 +541,8 @@ test("after a change of text size and after a resize the turn comes at the new b
   const before=await firstBreak();
   // A larger text size, set in the reader's options while it follows the sentence's start.
   const topbar=room.locator(".reader-topbar");
-  if(!await topbar.isVisible()){
-   const box=(await room.locator(".reader-viewport").boundingBox())!;
-   await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
-  }
+  // A tap on the head shows the controls (#932).
+  if(!await topbar.isVisible())await tapHead(page,room);
   // From Appearance docked under the text (#588).
   await recordMeasuredFrames(page);
   await openAppearance(page,room);

@@ -96,7 +96,9 @@ test("each page opens from the reader and its back button returns to the same pl
   // The reader follows the saved Reading mode since #803 (pages by default); `data-mode` names the one it shows.
   const column = (await room.locator(".reader-viewport").getAttribute("data-mode")) === "scroll";
   for (let turn = 1; turn <= 2; turn++) {
-    await page.mouse.click(box.x + box.width * 0.9, box.y + box.height / 2);
+    // A tap on the right edge in pages mode; in scroll mode a tap turns nothing (#932), the key does.
+    if (column) await page.keyboard.press("ArrowRight");
+    else await page.mouse.click(box.x + box.width * 0.9, box.y + box.height / 2);
     // A turn moves the pages one band's width on; the column in scroll mode (#802) nine tenths of its height down.
     if (column) await expect.poll(async () => (await placeOf(room)).top).toBeGreaterThanOrEqual(turn * (box.height * 0.9 - 2));
     else await expect.poll(async () => (await placeOf(room)).left).toBeGreaterThanOrEqual(turn * (box.width - 1));

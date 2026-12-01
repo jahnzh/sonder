@@ -39,6 +39,16 @@ test("pages are turned by a tap: each begins where the one before ended, back re
   const again = await turn(page, 1);
   expect(again.lines).toEqual(reopened.lines);
   expect(ordinal(back.ids.at(-1)!)).toBeLessThanOrEqual(ordinal(again.ids[0]!));
+  // Two quick taps on the right edge turn two pages, each at once, and start no Listen from here (#932): two turns
+  // back from where they led is the page they left.
+  const { box } = again;
+  await page.mouse.click(box.x + box.width * 0.92, box.y + box.height / 2, { clickCount: 2 });
+  await expect.poll(async () => (await pageOf(page)).lines[0], { timeout: 15000 }).not.toBe(again.lines[0]);
+  const twice = await settledPage(page);
+  await expect(page.locator(".reader-player > .reader-message")).toHaveCount(0);
+  const one = await turn(page, -1, twice);
+  expect(one.lines).not.toEqual(again.lines);
+  expect((await turn(page, -1, one)).lines).toEqual(again.lines);
 });
 
 test("a swipe, the arrow keys and the desktop's page arrows turn the page too", async ({ page }) => {

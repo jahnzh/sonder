@@ -12,6 +12,7 @@ import {closeAppearance,openAppearance} from "./reader-appearance";
 import {tapPages} from "./reader-tap";
 import { skipOnMobile } from "./mobile";
 import {bookText,textFrame,expectHighlightDrawn} from "./reader-view";
+import { tapHead } from "./reader-controls";
 // One reading view (ADR 0017, #501): the reader shows the book's own text and nothing else. The Lyrics and Word
 // views are gone with their switch, their settings, the `P` key and the timing correction; `F` stays.
 test.use({serviceWorkers:"block"});
@@ -164,8 +165,7 @@ test("the reader and its Reading sync page offer no timing correction for the se
  const interval=map.intervals.find((i:any)=>i.section===1);
  // The place the correction showed: a ready map of the recording in the player, and a sentence on the page.
  const room=await openFollowing(page,book,interval);
- const box=(await room.locator(".reader-viewport").boundingBox())!;
- await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+ await tapHead(page,room);
  await expect(room.locator(".reader-topbar")).toBeVisible();
  const noCorrection=async(where:ReturnType<Page["locator"]>)=>{
   await expect(where.getByText(/Correct this sentence/)).toHaveCount(0);

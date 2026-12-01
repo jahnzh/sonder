@@ -8,6 +8,7 @@ import {skipOnMobile} from "./mobile";
 import {READER_SPEC_TIMEOUT_MS,READER_WAIT_MS} from "./timing";
 import { playFromLibrary } from "./library-play";
 import {openListen,openRead} from "./now-playing";
+import { tapHead } from "./reader-controls";
 // Geometry regression checks for issues #1 (seek/heading alignment) and #2 (reader-first Now Playing), on Now playing's
 // two faces (#593): Listen measured against NowPlaying.dc.html, Read with the reader's head and foot.
 const sizes=[[360,740],[390,844],[430,932],[1280,800]] as const;
@@ -404,8 +405,8 @@ async function showReaderTopbar(page:Page,room:Locator){
  const topbar=room.locator(".reader-topbar");
  if(await topbar.isVisible())return;
  await expect(room.locator(".reader-viewport .prepared-text")).toBeVisible({timeout:READER_WAIT_MS.followHighlight});
- const box=await boxOf(room.locator(".reader-viewport"));
- await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+ // A tap on the head shows the controls (#932).
+ await tapHead(page,room);
  await expect(topbar).toBeVisible({timeout:READER_WAIT_MS.followHighlight});
 }
 /** Seed narration progress and open the aligned Layout reader once for a #122 fixture. */

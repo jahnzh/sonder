@@ -9,6 +9,7 @@ import { playFromLibrary } from "./library-play";
 import { skipWithoutBlobStore } from "./mobile";
 import { installCpuThrottle } from "./cpu-throttle";
 import {expectPlaysDeviceCopy,isDeviceCopySrc} from "./device-copy";
+import { tapHead } from "./reader-controls";
 // SONDER_E2E_CPU_THROTTLE=4 runs it on a processor slowed four times (Chromium).
 installCpuThrottle(test);
 
@@ -72,8 +73,8 @@ async function playAndPause(page: Page, title: string) {
 async function showReaderControls(page: Page) {
   const topbar=page.locator(".inline-reader .reader-topbar");
   if(await topbar.isVisible()) return;
-  const box=(await page.locator(".inline-reader .reader-viewport").boundingBox())!;
-  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+  // A tap on the head shows the controls (#932).
+  await tapHead(page,page.locator(".inline-reader"));
   await expect(topbar).toBeVisible();
 }
 // The Audiobook page, from Now playing (#593): Listen's book button, then the Book page's Audiobook row.

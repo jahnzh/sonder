@@ -13,6 +13,7 @@ import { PreparedStaleError, positionInBook, type PreparedBook } from "./prepare
 import { SPREAD_GAP } from "./reader-spread";
 import { pagedWords, type PagedWord } from "./reader-page-turn";
 import { BLOCKS_IN_LINK } from "./reader-links";
+import { readTap, type Tap } from "./reader-taps";
 import { readerBlockSelector } from "./reading-types";
 import type { RailSeam } from "./text-rail";
 
@@ -39,9 +40,11 @@ export type PreparedViewEvents = {
   onRelocated(sentence: string): void;
   /** The reader of the book touched the text: a scroll, a wheel, a press on a link. */
   onGesture(): void;
-  /** A tap in the middle of the band, or in its left or right third, or a sideways swipe. */
-  onAction(action: "previous" | "next" | "controls"): void;
-  /** A long press on a sentence. */
+  /** A sideways swipe, or in pages mode a tap on the band's outer 15% on the left or the right (reader-taps.ts). */
+  onAction(action: "previous" | "next"): void;
+  /** A double tap on a sentence: in the middle 70% of the band in pages mode, anywhere in scroll mode. */
+  onDoubleTap(sentence: string): void;
+  /** A long press on a sentence. Nothing of the reader's own: kept for the Guide's word lookup (#936). */
   onLongPress(sentence: string): void;
   /** A tap on a link to another place of the book. */
   onLink(target: PreparedTarget): void;
@@ -694,16 +697,22 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     if (!anchor || !text.contains(anchor) || anchor.querySelector(BLOCKS_IN_LINK)) return null;
     return anchor.hasAttribute("href") || anchor.hasAttribute("data-part") ? anchor : null;
   };
-  /** The sentence at a point of the band: the one drawn there, else the one before that place in its block. */
+  /**
+   * The sentence at a point of the band: the one drawn there, else the one before that place in its block. The text
+   * position rail's grip reaches over the line ends beside it and draws nothing there (ADR 0019): a tap on it is the
+   * text's, so the text under it counts.
+   */
   const sentenceAt = (x: number, y: number): string | null => {
-    const element = doc.elementFromPoint(x, y);
-    if (!element || !text.contains(element)) return null;
+    const element = doc.elementsFromPoint(x, y).find((candidate) => text.contains(candidate));
+    if (!element) return null;
     const direct = element.closest("[data-s]");
     if (direct) return direct.getAttribute("data-s");
     const caret =
       (doc as Document & { caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node } | null }).caretPositionFromPoint?.(x, y)?.offsetNode ??
       (doc as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null }).caretRangeFromPoint?.(x, y)?.startContainer;
     const node: Node = caret && text.contains(caret) ? caret : element;
+    // The text's own margin, under the rail's column: no sentence is there.
+    if (node === text) return null;
     const inside = node.nodeType === 1 ? (node as Element) : node.parentElement;
     const spans = (inside?.closest(readerBlockSelector) ?? inside?.closest("section[data-section]"))?.querySelectorAll("[data-s]");
     if (!spans?.length) return null;
@@ -716,6 +725,8 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   let start: { x: number; y: number; time: number } | null = null;
   let hold: ReturnType<typeof setTimeout> | null = null;
   let held = false;
+  /** The tap in the middle of the band that waits for a second one (reader-taps.ts). */
+  let lastTap: Tap | null = null;
   const release = () => {
     if (hold) clearTimeout(hold);
     hold = null;
@@ -723,7 +734,11 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   const down = (event: PointerEvent) => {
     if (event.button !== 0) return;
     gesture();
-    if (linkAt(event.target)) return;
+    if (linkAt(event.target)) {
+      // A link's tap is the link's: it is no half of a double tap.
+      lastTap = null;
+      return;
+    }
     start = { x: event.clientX, y: event.clientY, time: event.timeStamp };
     held = false;
     release();
@@ -732,11 +747,12 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       hold = null;
       if (!start) return;
       held = true;
+      lastTap = null;
       const sentence = sentenceAt(start.x, start.y);
       if (sentence) events.onLongPress(sentence);
     };
     // A busy page can run this timer late, while the pointerup that ended a short tap waits behind it: a late timer
-    // gives that pointerup a moment to arrive before the long press listens from here (#589).
+    // gives that pointerup a moment to arrive before the tap counts as a long press (#589).
     hold = setTimeout(() => {
       if (performance.now() - pressed > HOLD_MS + 100) hold = setTimeout(longPress, 50);
       else longPress();
@@ -748,6 +764,7 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
   const cancel = () => {
     release();
     start = null;
+    lastTap = null;
   };
   const up = (event: PointerEvent) => {
     release();
@@ -755,12 +772,20 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     start = null;
     if (!from || held) return;
     const dx = event.clientX - from.x, dy = event.clientY - from.y;
-    if (Math.abs(dx) > SWIPE && Math.abs(dx) > Math.abs(dy)) events.onAction(dx > 0 ? "previous" : "next");
-    else if (Math.abs(dx) < MOVE_LIMIT && Math.abs(dy) < MOVE_LIMIT && event.timeStamp - from.time < HOLD_MS) {
+    if (Math.abs(dx) < MOVE_LIMIT && Math.abs(dy) < MOVE_LIMIT && event.timeStamp - from.time < HOLD_MS) {
+      // A tap: at once a page turn on an edge in pages mode, else perhaps the first of a double tap. Nothing waits.
       const bounds = host.getBoundingClientRect();
       const fraction = (event.clientX - bounds.left) / Math.max(1, bounds.width);
-      events.onAction(fraction < 0.3 ? "previous" : fraction > 0.7 ? "next" : "controls");
+      const read = readTap(lastTap, { x: event.clientX, y: event.clientY, time: event.timeStamp, fraction }, pages ? "pages" : "scroll");
+      lastTap = read.pending;
+      if (read.action === "listen") {
+        const sentence = sentenceAt(event.clientX, event.clientY);
+        if (sentence) events.onDoubleTap(sentence);
+      } else if (read.action) events.onAction(read.action);
+      return;
     }
+    lastTap = null;
+    if (Math.abs(dx) > SWIPE && Math.abs(dx) > Math.abs(dy)) events.onAction(dx > 0 ? "previous" : "next");
   };
   const click = (event: MouseEvent) => {
     const anchor = (event.target as Element | null)?.closest?.("a");

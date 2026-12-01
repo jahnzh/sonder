@@ -177,8 +177,9 @@ async function walkPlaces({page,context,size,book,snap,step}){
  });
 }
 
-// Read in Now playing (#596): a tap that moves nothing, Appearance with the narrated sentence kept, the sleep timer from
-// the foot, Search and a bookmark and Back to narration, a long-press with Undo, the face remembered across a reopen.
+// Read in Now playing (#596): a tap on the head that shows the controls and moves nothing (#932), Appearance with the
+// narrated sentence kept, the sleep timer from the foot, Search and a bookmark and Back to narration, a double tap with
+// Undo, the face remembered across a reopen.
 async function walkRead({page,size,book,ebook,sequence,middle,snap,step,report}){
  const full=page.getByRole('dialog',{name:'Now playing',exact:true});
  const room=page.locator('.inline-reader'),head=room.locator('.reader-topbar'),foot=room.locator('.reader-player');
@@ -220,14 +221,13 @@ async function walkRead({page,size,book,ebook,sequence,middle,snap,step,report})
   ready=true;
  },{recordingId:book.recordingId,paragraphId:middle.paragraphId});
  if(!ready)return;
- await step('A tap that moves nothing shows the controls',async()=>{
+ await step('A tap on the head shows the controls and moves nothing',async()=>{
   // Where the text is: a page turn or a scroll moves the prepared text under the band (the scroller's offsets and the
   // text's box).
   const state=()=>room.evaluate(el=>{const scroller=el.querySelector('.reader-viewport .prepared-scroll'),text=el.querySelector('.reader-viewport .prepared-text')?.getBoundingClientRect();return {hash:location.hash,passage:el.getAttribute('data-current-passage'),scroll:scroller?[Math.round(scroller.scrollLeft),Math.round(scroller.scrollTop)]:null,text:text?[Math.round(text.left),Math.round(text.top)]:null};});
   if(size.width<760)await controls.hide();
   const before=await state();
-  const box=await room.locator('.reader-viewport').boundingBox();
-  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+  await controls.show();
   await expect(head).toBeVisible();
   await page.waitForTimeout(500);
   expect(await state()).toEqual(before);
@@ -302,17 +302,17 @@ async function walkRead({page,size,book,ebook,sequence,middle,snap,step,report})
   await expect(full).toBeVisible();
   await onNarration();
  });
- await step('A long-press listens from the sentence and Undo returns',async()=>{
+ await step('A double tap listens from the sentence and Undo returns',async()=>{
   await seek(middle.middle);
   await onNarration();
   const before=(await audio()).position;
   if(size.width<760)await controls.hide();
   let at=null,last=null;
   await expect.poll(async()=>{const point=await narratedPressPoint(room),stable=!!point&&!!last&&Math.abs(point.x-last.x)<0.5&&Math.abs(point.y-last.y)<0.5;last=point;if(stable)at=point;return stable;},{message:`the narrated sentence ${middle.paragraphId} has no stable line on the page to press`}).toBe(true);
-  await page.mouse.move(at.x,at.y);await page.mouse.down();await page.waitForTimeout(800);await page.mouse.up();
+  await controls.listen(at);
   await expect(room.getByRole('status').filter({hasText:'Listening from here'})).toBeVisible();
   await expect.poll(async()=>!(await audio()).paused,{timeout:20000}).toBe(true);
-  await snap('long-press');
+  await snap('double-tap');
   await shown(room.locator('.reader-message').getByRole('button',{name:'Undo',exact:true})).click();
   await expect.poll(async()=>Math.abs((await audio()).position-before),{timeout:20000}).toBeLessThan(3);
   // Nothing played before the press, so Undo stops the narration again (src/components/Reader.tsx); if it still
