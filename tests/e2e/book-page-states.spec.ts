@@ -101,12 +101,15 @@ test("a Discover result outside the library opens the Book page; Add to library 
   await expect(shown.getByRole("button", { name: /^(Mark as finished|Remove from library|Hardcover)/ })).toHaveCount(0);
   // Files with Get where a file is missing (a work outside the library lists none of its recordings), neither Get
   // the main action; About.
-  await expect(files(page).getByRole("listitem")).toHaveText([/^Audiobook/, /^Ebook/, /^Reading sync/]);
+  await expect(files(page).getByRole("listitem")).toHaveText([/^Audiobook/, /^Ebook/, /^Reading sync/, /^Guide/]);
   await expect(files(page).getByRole("listitem").nth(0)).toHaveAccessibleName("Audiobook Not added");
   await expect(files(page).getByRole("listitem").nth(1)).toHaveAccessibleName("Ebook Not added");
   await expect(files(page).getByRole("button", { name: "Get an audiobook", exact: true })).toHaveAttribute("data-kind", "secondary");
   await expect(files(page).getByRole("button", { name: "Get an ebook", exact: true })).toHaveAttribute("data-kind", "secondary");
   await expect(files(page).getByRole("listitem").nth(2)).toHaveAccessibleName("Reading sync Needs an audiobook");
+  // The Guide row (#934): muted without an EPUB, and no Prepare.
+  await expect(files(page).getByRole("listitem").nth(3)).toContainText("Needs an EPUB");
+  await expect(files(page).getByRole("button", { name: "Prepare the Guide", exact: true })).toHaveCount(0);
   await expect(shown.getByRole("heading", { level: 2 })).toHaveText(["Files", "About"]);
   // Measures (board BookNotInLibrary, with Want to read beside it since #721 part c1, as Listen and Read stand): two
   // 44 buttons that fill the column, Add to library first; file rows 64.

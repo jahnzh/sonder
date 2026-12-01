@@ -201,8 +201,8 @@ const snapshots = async (sources = ACTIVITY_SOURCES) => ({
   noProbes: await collectActivity(deps({}), { probes: false }, sources),
 });
 
-/** The sources that existed when the Activity module was split; the ebook-set checks came later (#325). */
-const sourcesAtSplit = ACTIVITY_SOURCES.filter((source) => source.kind !== "ebook-set");
+/** The sources that existed when the Activity module was split; the ebook-set checks (#325) and the Guide (#934) came later. */
+const sourcesAtSplit = ACTIVITY_SOURCES.filter((source) => source.kind !== "ebook-set" && source.kind !== "guide");
 
 /**
  * The record from before the split, less what went with Hardcover (#721 part d): its queues' items and the Hardcover
@@ -319,7 +319,7 @@ test("no process name or item detail the server sends says alignment, and the id
   assert.ok(names.length > 40, "the rows cover every kind of process and item");
   assert.deepEqual(names.filter((name) => /alignment/i.test(name)), []);
   assert.deepEqual(all.probesAnswer.processes.map((process) => process.id), [
-    "acquisitions", "server-copies", "series-acquisition", "alignment", "ebook-set", "backups", "torrent-client",
+    "acquisitions", "server-copies", "series-acquisition", "alignment", "ebook-set", "backups", "guide", "torrent-client",
     "alignment-host:wsl", "alignment-host:lisa", "imports",
   ]);
   assert.deepEqual(all.probesFail.processes.map((process) => process.id).filter((id) => id.startsWith("alignment")), ["alignment", "alignment-pool"]);

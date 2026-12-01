@@ -277,6 +277,25 @@ CREATE TABLE IF NOT EXISTS acquisition_packs(acquisition_id TEXT PRIMARY KEY REF
 CREATE TABLE IF NOT EXISTS acquisition_works(acquisition_id TEXT NOT NULL REFERENCES acquisitions(id),work_id TEXT NOT NULL REFERENCES works(id),position REAL,title TEXT NOT NULL,cover TEXT,status TEXT NOT NULL DEFAULT 'waiting' CHECK(status IN ('waiting','ready','choose')),files TEXT,book_id TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(acquisition_id,work_id));
 CREATE INDEX IF NOT EXISTS acquisition_works_work ON acquisition_works(work_id);
 `);
+// The Guide (#934, ADR 0008 and 0009): one row per preparation of an EPUB edition (`build_id`), and what it found. An
+// edition's readers see its active build; Prepare again makes a new build that becomes active only once it is ready.
+// Each chunk's entries, aliases, snapshots, mentions and spend are written in one transaction with the job's counters,
+// so a restart goes on from `completed_chunks`. `guide_spend_log` holds every paid call, for the monthly spend cap.
+// Removing an edition removes its Guide (CASCADE); its spend stays in the ledger without the edition (SET NULL).
+sqlite.exec(`
+CREATE TABLE IF NOT EXISTS guide_jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,build_id TEXT NOT NULL UNIQUE,ebook_edition_id TEXT NOT NULL REFERENCES ebook_editions(id) ON DELETE CASCADE,is_active INTEGER NOT NULL DEFAULT 0 CHECK(is_active IN (0,1)),status TEXT NOT NULL CHECK(status IN ('queued','preparing','ready','stopped','failed','cancelled')),total_chunks INTEGER NOT NULL DEFAULT 0,completed_chunks INTEGER NOT NULL DEFAULT 0,completed_end_ordinal INTEGER NOT NULL DEFAULT -1,model_id TEXT,prompt_version TEXT NOT NULL,fingerprint TEXT,input_tokens INTEGER NOT NULL DEFAULT 0,output_tokens INTEGER NOT NULL DEFAULT 0,estimated_cost_usd REAL NOT NULL DEFAULT 0,error TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS guide_jobs_edition ON guide_jobs(ebook_edition_id,is_active);
+CREATE TABLE IF NOT EXISTS guide_entries(id TEXT PRIMARY KEY,build_id TEXT NOT NULL REFERENCES guide_jobs(build_id) ON DELETE CASCADE,ebook_edition_id TEXT NOT NULL REFERENCES ebook_editions(id) ON DELETE CASCADE,canonical_name TEXT NOT NULL,kind TEXT NOT NULL,first_ordinal INTEGER NOT NULL,first_sentence_id TEXT NOT NULL,first_section INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS guide_entries_build ON guide_entries(build_id,first_ordinal);
+CREATE TABLE IF NOT EXISTS guide_aliases(id INTEGER PRIMARY KEY AUTOINCREMENT,entry_id TEXT NOT NULL REFERENCES guide_entries(id) ON DELETE CASCADE,build_id TEXT NOT NULL REFERENCES guide_jobs(build_id) ON DELETE CASCADE,surface TEXT NOT NULL,normalized_surface TEXT NOT NULL,first_ordinal INTEGER NOT NULL,is_global_match INTEGER NOT NULL DEFAULT 1 CHECK(is_global_match IN (0,1)),source TEXT NOT NULL CHECK(source IN ('model','acronym_linker')));
+CREATE INDEX IF NOT EXISTS guide_aliases_build ON guide_aliases(build_id,entry_id);
+CREATE TABLE IF NOT EXISTS guide_snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT,entry_id TEXT NOT NULL REFERENCES guide_entries(id) ON DELETE CASCADE,build_id TEXT NOT NULL REFERENCES guide_jobs(build_id) ON DELETE CASCADE,chunk_index INTEGER NOT NULL,start_ordinal INTEGER NOT NULL,end_ordinal INTEGER NOT NULL,end_sentence_id TEXT NOT NULL,section_index INTEGER NOT NULL,core_identity TEXT NOT NULL,recent_context TEXT NOT NULL,dont_confuse_with_json TEXT NOT NULL DEFAULT '[]',salience_score REAL NOT NULL DEFAULT 1.0);
+CREATE INDEX IF NOT EXISTS guide_snapshots_build ON guide_snapshots(build_id,entry_id,end_ordinal);
+CREATE TABLE IF NOT EXISTS guide_mentions(id INTEGER PRIMARY KEY AUTOINCREMENT,entry_id TEXT NOT NULL REFERENCES guide_entries(id) ON DELETE CASCADE,build_id TEXT NOT NULL REFERENCES guide_jobs(build_id) ON DELETE CASCADE,sentence_id TEXT NOT NULL,ordinal INTEGER NOT NULL,section_index INTEGER NOT NULL,char_start INTEGER NOT NULL,char_end INTEGER NOT NULL,surface TEXT NOT NULL,is_first_in_section INTEGER NOT NULL CHECK(is_first_in_section IN (0,1)),sections_since_prior INTEGER,salience_score REAL NOT NULL DEFAULT 1.0);
+CREATE INDEX IF NOT EXISTS guide_mentions_build ON guide_mentions(build_id,entry_id,ordinal);
+CREATE TABLE IF NOT EXISTS guide_spend_log(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL CHECK(kind IN ('prepare','live_ai','jev')),ebook_edition_id TEXT REFERENCES ebook_editions(id) ON DELETE SET NULL,model_id TEXT,input_tokens INTEGER NOT NULL DEFAULT 0,output_tokens INTEGER NOT NULL DEFAULT 0,estimated_cost_usd REAL NOT NULL DEFAULT 0,created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS guide_spend_log_created ON guide_spend_log(created_at);
+`);
 // One-time copy of the single-account Hardcover key, state and queues to the admin (#15). The old rows stay for rollback.
 export function migrateHardcoverToUsers(): void {
   sqlite.transaction(() => {

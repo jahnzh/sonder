@@ -101,6 +101,8 @@ import {
 } from "./downloads.ts";
 import { encrypt, passwordMatches, hashToken } from "./security.ts";
 import { createGuideProvider, type GuideModelProvider, type GuideProvider } from "./guide-provider.ts";
+import { guideLoop, registerGuide } from "./guide-jobs.ts";
+import { cancelGuideBuild, resumeGuideBuild } from "./guide-store.ts";
 import {
   getSetting,
   getSecret,
@@ -424,6 +426,7 @@ export async function createApp(options?: {
       setDisabled: setHostDisabled,
       restarts: hostRestartStates,
     },
+    guide: { resume: (buildId: string) => resumeGuideBuild(buildId), cancel: (buildId: string) => cancelGuideBuild(buildId) },
   };
   registerActivity(app, activityDeps);
   background.add(activitySamplerLoop(app, activityDeps));
@@ -1128,6 +1131,9 @@ export async function createApp(options?: {
   background.add(seriesResaveLoop((message) => app.log.warn(message)));
   // Prepared text is made ahead (#827): a sweep after the start and every hour; preparing runs off this thread.
   background.add(preparedTextLoop(app.log));
+  // A book's Guide is prepared only when the administrator asks (#934): one 500-word chunk a round.
+  registerGuide(app);
+  background.add(guideLoop(guideProvider));
   app.post("/api/import", async (req) => {
     ensureMediaStorage();
     let title = "";

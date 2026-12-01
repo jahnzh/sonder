@@ -242,6 +242,8 @@ test("a work with only an EPUB and a place in it, beside a PDF edition whose fil
       available: true,
       check: null,
       place: { progression: 0.4, origin: "reading", updatedAt: T0 + 15 * DAY },
+      // An EPUB's Guide (#934): none prepared yet; a PDF has none.
+      guide: { active: null, rebuild: null },
     },
     { id: "eb-pdf", format: "pdf", size: 0, available: false, check: null, place: null },
   ]);

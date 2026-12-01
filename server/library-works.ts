@@ -16,6 +16,7 @@
  * progress and error) is left out for anyone else.
  */
 import type { FastifyInstance } from "fastify";
+import { guideSummaries } from "./guide-store.ts";
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { and, eq, inArray } from "drizzle-orm";
@@ -221,6 +222,8 @@ function ebooksByWork(userId: number, workIds: string[], files: FileCheck[]) {
   for (const workId of new Set(rows.map((row) => row.workId)))
     for (const member of listEbookSetMembers(workId))
       checks.set(member.ebookId, { status: member.status, holdReason: member.holdReason });
+  // Each EPUB's Guide (#934): its active build and a Prepare again that runs.
+  const guides = guideSummaries(rows.filter((row) => row.format === "epub").map((row) => row.id));
   for (const row of rows) {
     const place = places.get(row.id);
     const ebook: WorkEbook = {
@@ -229,6 +232,7 @@ function ebooksByWork(userId: number, workIds: string[], files: FileCheck[]) {
       ...ebookFile(row.source, (path) => checkedFileSize(files, path)),
       check: checks.get(row.id) ?? null,
       place: place ? { progression: place.progression, origin: place.origin, updatedAt: place.updatedAt } : null,
+      ...(row.format === "epub" ? { guide: guides.get(row.id) ?? { active: null, rebuild: null } } : {}),
     };
     byWork.set(row.workId, [...(byWork.get(row.workId) ?? []), ebook]);
   }

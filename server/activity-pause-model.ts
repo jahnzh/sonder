@@ -6,13 +6,14 @@ export const PAUSABLE_PROCESSES = [
   "alignment",
   "ebook-set",
   "backups",
+  "guide",
 ] as const;
 export type PausableProcess = (typeof PAUSABLE_PROCESSES)[number];
 
 /**
  * What pausing does and does not stop, in the words shown next to the switch. Each sentence is the design's tooltip of
  * the same queue (`docs/design/redesign/tools/tips.mjs`: downloadQueue, copies, seriesSearch, syncQueue,
- * ebookChecks, backups); a test keeps the two identical. The server cannot import the design, so the words live here.
+ * ebookChecks, backups, guideQueue); a test keeps the two identical. The server cannot import the design, so the words live here.
  */
 export const PAUSE_EFFECT: Record<PausableProcess, string> = {
   acquisitions:
@@ -23,6 +24,7 @@ export const PAUSE_EFFECT: Record<PausableProcess, string> = {
   "ebook-set":
     "Off: no new check of an ebook against the narration starts. One that is running finishes. Turning the reading sync queue off holds these checks too.",
   backups: "Off: no new daily backup starts. One that is running finishes. A deploy still makes its own backup.",
+  guide: "Off: no new part of a Guide is prepared. The part that is running finishes, and preparing goes on from there when it is on again.",
 };
 
 /** An environment flag that disables the loop for good; the UI shows it and refuses to toggle it. */

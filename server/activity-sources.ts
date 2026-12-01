@@ -9,6 +9,7 @@ import { seriesAcquisitionSource } from "./series-acquisition-activity.ts";
 import { alignmentSource } from "./alignment-activity.ts";
 import { ebookSetSource } from "./ebook-set-activity.ts";
 import { backupSource } from "./backups-activity.ts";
+import { guideSource } from "./guide-activity.ts";
 
 export const ACTIVITY_SOURCES = [
   acquisitionSource,
@@ -17,4 +18,5 @@ export const ACTIVITY_SOURCES = [
   alignmentSource,
   ebookSetSource,
   backupSource,
+  guideSource,
 ];

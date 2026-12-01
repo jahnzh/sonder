@@ -118,6 +118,25 @@
         }
       },
       {
+        "id": "guide",
+        "label": "Guide preparation",
+        "type": "loop",
+        "notTracked": false,
+        "pausable": true,
+        "paused": false,
+        "lockedBy": null,
+        "pauseEffect": "Off: no new part of a Guide is prepared. The part that is running finishes, and preparing goes on from there when it is on again.",
+        "health": "ok",
+        "reason": null,
+        "since": null,
+        "counts": {
+          "running": 0,
+          "queued": 0,
+          "failed": 0,
+          "stuck": 0
+        }
+      },
+      {
         "id": "torrent-client",
         "label": "Torrent client",
         "type": "service",
@@ -1669,6 +1688,25 @@
         }
       },
       {
+        "id": "guide",
+        "label": "Guide preparation",
+        "type": "loop",
+        "notTracked": false,
+        "pausable": true,
+        "paused": false,
+        "lockedBy": null,
+        "pauseEffect": "Off: no new part of a Guide is prepared. The part that is running finishes, and preparing goes on from there when it is on again.",
+        "health": "ok",
+        "reason": null,
+        "since": null,
+        "counts": {
+          "running": 0,
+          "queued": 0,
+          "failed": 0,
+          "stuck": 0
+        }
+      },
+      {
         "id": "torrent-client",
         "label": "Torrent client",
         "type": "service",
@@ -3158,6 +3196,25 @@
         "pauseEffect": "Off: no new daily backup starts. One that is running finishes. A deploy still makes its own backup.",
         "health": "ok",
         "reason": "No backup yet · Next run within 10 minutes",
+        "since": null,
+        "counts": {
+          "running": 0,
+          "queued": 0,
+          "failed": 0,
+          "stuck": 0
+        }
+      },
+      {
+        "id": "guide",
+        "label": "Guide preparation",
+        "type": "loop",
+        "notTracked": false,
+        "pausable": true,
+        "paused": false,
+        "lockedBy": null,
+        "pauseEffect": "Off: no new part of a Guide is prepared. The part that is running finishes, and preparing goes on from there when it is on again.",
+        "health": "ok",
+        "reason": null,
         "since": null,
         "counts": {
           "running": 0,

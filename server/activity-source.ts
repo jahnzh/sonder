@@ -57,6 +57,8 @@ export type ActivityDeps = {
   setPaused: (id: PausableProcess, paused: boolean) => void;
   /** The alignment worker hosts' controls (#357 PR 3); absent where a test does not need them. */
   workerHosts?: WorkerHostControls;
+  /** Resume and Cancel of a Guide preparation (#934); absent where a test does not need them. */
+  guide?: import("./guide-activity.ts").GuideControls;
   now?: () => number;
 };
 

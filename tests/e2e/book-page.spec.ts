@@ -133,7 +133,10 @@ test("a book with both files and a ready reading sync, as the boards draw it, at
   await expect(shown.getByRole("button", { name: "Read", exact: true })).toBeEnabled();
   // The groups in the boards' order: Files, This device, About; then the group of Hardcover, Mark as finished, Remove.
   await expect(shown.getByRole("heading", { level: 2 })).toHaveText(["Files", "This device", "About"]);
-  await expect(files(page).getByRole("listitem")).toHaveText([/^Audiobook/, /^Ebook/, /^Reading sync/]);
+  await expect(files(page).getByRole("listitem")).toHaveText([/^Audiobook/, /^Ebook/, /^Reading sync/, /^Guide/]);
+  // The Guide row (#934): not prepared yet, with the administrator's Prepare.
+  await expect(files(page).getByRole("listitem").nth(3)).toContainText("Not prepared");
+  await expect(files(page).getByRole("button", { name: "Prepare the Guide", exact: true })).toBeVisible();
   await expect(files(page).getByRole("button", { name: /^Audiobook Book page QA · \d+ min · On server$/ })).toBeVisible();
   await expect(files(page).getByRole("button", { name: /^Ebook EPUB · [\d.]+ (KB|MB) · On server/ })).toBeVisible();
   const sync = files(page).getByRole("listitem").nth(2);

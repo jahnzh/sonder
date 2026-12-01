@@ -182,7 +182,7 @@ function MamSeedingGroup({ torrents }: { torrents: MamSeeding[] }) {
 const READING_SYNC_QUEUES: Array<[QueueId, TipName]> = [["alignment", "syncQueue"]];
 const DOWNLOAD_QUEUES_BEFORE: Array<[QueueId, TipName]> = [["acquisitions", "downloadQueue"]];
 const DOWNLOAD_QUEUES_AFTER: Array<[QueueId, TipName]> = [["server-copies", "copies"], ["series-acquisition", "seriesSearch"]];
-const OTHER_QUEUES: Array<[QueueId, TipName]> = [["ebook-set", "ebookChecks"], ["backups", "backups"]];
+const OTHER_QUEUES: Array<[QueueId, TipName]> = [["ebook-set", "ebookChecks"], ["backups", "backups"], ["guide", "guideQueue"]];
 
 export function ActivityServer({
   online,

@@ -3,6 +3,7 @@
 export const T = {
   // Book
   readingSync: 'The ebook follows the narration: the sentence being read aloud is highlighted, and any sentence can start the audio from its place. It needs an audiobook and an EPUB of the same book.',
+  guide: 'The people, places and terms of this book, each with a short reminder that stops at your place. In the reader, a long press on a word looks it up. It needs an EPUB.',
   keep: 'On: this device keeps the audiobook, the ebook and the reading sync, and saves what arrives later, so the book works without a connection. Off removes them from this device only, after asking. Your place is kept.',
 
   // Audiobook
@@ -56,6 +57,7 @@ export const T = {
   seriesSearch: 'Off: no new search or download for a series starts.',
   ebookChecks: 'Off: no new check of an ebook against the narration starts. One that is running finishes. Turning the reading sync queue off holds these checks too.',
   backups: 'Off: no new daily backup starts. One that is running finishes. A deploy still makes its own backup.',
+  guideQueue: 'Off: no new part of a Guide is prepared. The part that is running finishes, and preparing goes on from there when it is on again.',
   imports: 'Imports run, but their progress is not shown here yet.',
 
   // Worker
@@ -88,7 +90,7 @@ export const T = {
 
 /** Screen, then its entries in the order they appear: [the entry's name, its tooltip]. */
 export const tipGroups = [
-  ['Book', [['Reading sync', T.readingSync], ['Keep on this device', T.keep]]],
+  ['Book', [['Reading sync', T.readingSync], ['Guide', T.guide], ['Keep on this device', T.keep]]],
   ['Audiobook', [['Recordings', T.recordings], ['Available from', T.audioFrom], ['Plays from', T.playsFrom], ['Report a problem', T.problem]]],
   ['Ebook', [['Editions', T.editions], ['Available from', T.ebookFrom], ['Export the file', T.exportFile]]],
   ['Get audiobook, Get ebook', [['Recordings', T.getRecordings], ['Editions', T.getEditions]]],
@@ -96,7 +98,7 @@ export const tipGroups = [
   ['Series', [['Books', T.seriesBooks], ['Get the audiobooks', T.seriesAudio], ['Get the ebooks', T.seriesEbooks]]],
   ['Activity, Now', [['Needs attention', T.attention], ['In progress', T.progress], ['Waiting', T.waiting], ['Finished today', T.finished]]],
   ['Activity, This device', [['Used by Sonder', T.used], ['Protected storage', T.protectedStorage], ['Kept on this device', T.kept]]],
-  ['Activity, Server', [['Reading sync queue', T.syncQueue], ['Prepare for all books', T.prepareAll], ['Workers', T.workers], ['Download queue', T.downloadQueue], ['Torrent client', T.torrent], ['Copies to server', T.copies], ['Series search', T.seriesSearch], ['Ebook checks', T.ebookChecks], ['Database backups', T.backups], ['Imports', T.imports]]],
+  ['Activity, Server', [['Reading sync queue', T.syncQueue], ['Prepare for all books', T.prepareAll], ['Workers', T.workers], ['Download queue', T.downloadQueue], ['Torrent client', T.torrent], ['Copies to server', T.copies], ['Series search', T.seriesSearch], ['Ebook checks', T.ebookChecks], ['Database backups', T.backups], ['Guide preparation', T.guideQueue], ['Imports', T.imports]]],
   ['Worker', [['Code version', T.codeVersion], ['Use this worker', T.useWorker], ['Restart', T.restart]]],
   ['Now playing', [['Speed', T.speed], ['Earlier positions', T.earlier]]],
   ['Reader', [['Reading mode', T.readingMode], ['Follow the narration', T.follow]]],

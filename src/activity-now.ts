@@ -11,7 +11,7 @@
 import type { DeviceSaveEntry } from "./device-saves";
 import {
   SEARCH_SKIPPED_LINE, SEARCH_STOPPED_LINE, downloadLine, ebookCheckLine, failedLine, finishedLine, readingSyncLine, serverCopyLine, seriesSearchLine, spareEditionsLine,
-  withStepCount, withReason, withUser, deviceSaveLine, ALREADY_HAS_COPY_LINE, searchReason, SERIES_NOT_SAVED_AGAIN_LINE, SERIES_SAVED_AGAIN_LINE, metadataMatchLine,
+  withStepCount, withReason, withUser, guideActivityLine, deviceSaveLine, ALREADY_HAS_COPY_LINE, searchReason, SERIES_NOT_SAVED_AGAIN_LINE, SERIES_SAVED_AGAIN_LINE, metadataMatchLine,
   type DownloadFacts, type EbookCheckFacts, type ReadingSyncJobFacts, type SeriesSearchFacts, type ServerCopyFacts,
 } from "./status-lines";
 import type { ActivityItem, ActivityItemAction, ActivityProcess, ActivityResponse } from "./types";
@@ -62,10 +62,10 @@ export type NowOpens =
 
 /** The kinds of entry a row can show, in the order a group prefers them (`ENTRY_ORDER`). */
 export type NowEntryKind =
-  | "download" | "server-copy" | "series-search" | "ebook-check" | "reading-sync" | "device-save"
+  | "download" | "server-copy" | "series-search" | "ebook-check" | "reading-sync" | "guide" | "device-save"
   | "backup" | "process";
 const ENTRY_ORDER: NowEntryKind[] = [
-  "download", "server-copy", "series-search", "ebook-check", "reading-sync", "device-save", "backup", "process",
+  "download", "server-copy", "series-search", "ebook-check", "reading-sync", "guide", "device-save", "backup", "process",
 ];
 
 export type NowRow = {
@@ -143,6 +143,7 @@ const ENTRY_OF: Record<ActivityItem["kind"], NowEntryKind> = {
   "ebook-set": "ebook-check",
   alignment: "reading-sync",
   backup: "backup",
+  guide: "guide",
 };
 
 const ICON_OF: Partial<Record<NowEntryKind, NowIcon>> = {
@@ -150,6 +151,7 @@ const ICON_OF: Partial<Record<NowEntryKind, NowIcon>> = {
   "server-copy": "audiobook",
   "ebook-check": "ebook",
   "reading-sync": "reading-sync",
+  guide: "ebook",
   "device-save": "audiobook",
 };
 
@@ -200,6 +202,8 @@ function movingLine(item: ActivityItem): string | null {
       });
       return line && item.state === "running" ? withStepCount(line, facts.files, facts.audio) : line;
     }
+    case "guide":
+      return guideActivityLine({ status: facts.status, entries: facts.entries, progress: item.progress, reason: item.error });
     default:
       return null;
   }
@@ -226,6 +230,8 @@ function doneLine(item: ActivityItem): string | null {
         return finishedLine({ entry: "reading-sync", status: "partial", coverage: facts.coverage });
       // "No text matched", "New reading sync not used", "Not available, English only": the vocabulary's own words.
       return movingLine(item);
+    case "guide":
+      return guideActivityLine({ status: facts.status, entries: facts.entries });
     default:
       return null;
   }
@@ -280,6 +286,8 @@ function serverEntry(item: ActivityItem, now: number, spares: Map<string, { tota
   // A failed series search names which search failed and why (#717).
   else if (failed && item.facts.kind === "series-acquisition")
     line = seriesSearchLine({ status: "failed", search: item.facts.search, reason: item.error });
+  // A failed Guide preparation says why (the provider's answer), as a stopped one does.
+  else if (failed && item.facts.kind === "guide") line = guideActivityLine({ status: "failed", entries: item.facts.entries, reason: item.error });
   else if (failed) line = failedLine({ entry: entry as "download" });
   else if (item.state === "done") line = doneLine(item);
   else if (spare) line = spareEditionsLine(spare);
