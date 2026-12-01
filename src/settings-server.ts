@@ -73,6 +73,16 @@ export const APPROVING_NOTE = "Approving sends an invite link by email. The link
 export const NO_REQUESTS = "No account requests";
 export const KEYS_ENCRYPTED = "Connection keys are stored encrypted on your server.";
 
+/** An empty input removes the cap; an invalid or unfinished number must never clear it. */
+export function guideSpendCapInput(value: string, badInput = false): { value: number | null } | { error: string } {
+  const error = { error: "Enter an amount greater than zero, or leave it empty." };
+  if (badInput) return error;
+  if (value === "") return { value: null };
+  const amount = Number(value);
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) || !Number.isFinite(amount) || amount <= 0) return error;
+  return { value: amount };
+}
+
 /** MyAnonamouse's status line (#911): refused (with the day it was), the session saved, or none saved. */
 export function mamStatus(settings: { mamConfigured?: boolean; mamRefusedAt?: number | null } | null): string {
   if (!settings?.mamConfigured) return "Not set up";

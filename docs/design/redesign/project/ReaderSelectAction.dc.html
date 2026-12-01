@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reader: a phrase selected</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=Manrope:wght@600;700&family=Literata:ital,wght@0,400;1,400&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#dd8966}a:hover{color:#f0a586}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #101510; color: #e6eadf; font-family: 'DM Sans', system-ui, sans-serif; display: flex; flex-direction: column">
+<header style="height: 44px; flex: none; box-sizing: border-box; padding: 0 24px; display: flex; align-items: center; justify-content: center"><span style="margin: 0; font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #a9b59d; white-space: nowrap">Pro Git · Git and Other Systems</span></header>
+<main style="position: relative; flex: 1; min-height: 0; box-sizing: border-box; padding: 14px 24px 18px">
+<div data-clip="page" style="height: 696px; overflow: hidden"><div style="margin-top: 0px; font-family: 'Literata', Georgia, serif; font-size: 18px; line-height: 29px">
+<p style="margin: 0">If you follow those guidelines, working with a Subversion server can be more bearable. However, if it’s possible to move to a real Git server, doing so can gain your team a lot more.</p>
+<h2 style="margin: 0; padding: 29px 0; font-family: 'Literata', Georgia, serif; font-weight: 400; font-size: 26px; line-height: 29px">Git and Mercurial</h2>
+<p style="margin: 0">The <a href="ReaderLookupCard.dc.html" style="color: inherit; text-decoration-line: underline; text-decoration-style: dotted; text-decoration-color: color-mix(in srgb, currentColor 55%, transparent); text-decoration-thickness: 1.5px; text-underline-offset: 4px">DVCS</a> universe is larger than just Git. In fact, there are many other systems in this space, each with their own angle on how to do <span style="background: color-mix(in srgb, currentColor 24%, transparent); border-radius: 4px; padding: 1px 0; -webkit-box-decoration-break: clone; box-decoration-break: clone">distributed version control</span> correctly. Apart from Git, the most popular is <a href="ReaderLookupCard.dc.html" style="color: inherit; text-decoration-line: underline; text-decoration-style: dotted; text-decoration-color: color-mix(in srgb, currentColor 55%, transparent); text-decoration-thickness: 1.5px; text-underline-offset: 4px">Mercurial</a>, and the two are very similar in many respects.</p>
+<p style="margin: 0; text-indent: 1.4em">The good news, if you prefer Git’s client-side behavior but are working with a project whose source code is controlled with Mercurial, is that there’s a way to use Git as a client for a Mercurial-hosted repository. Since the way Git talks to server repositories is through remotes, it should come as no surprise that this bridge is implemented as a remote helper.</p>
+</div></div>
+<div aria-hidden="true" style="position: absolute; top: 14px; right: 0; bottom: 18px; width: 24px"><span style="position: absolute; top: 0; bottom: 0; right: 10px; width: 4px; border-radius: 999px; background: #3c4934; display: block"></span><span style="position: absolute; top: 0; height: 86%; right: 10px; width: 4px; border-radius: 999px; background: #a9b59d; display: block"></span><span style="position: absolute; top: calc(86% - 8px); right: 8px; width: 8px; height: 16px; border-radius: 999px; background: #e6eadf; box-shadow: 0 0 0 2px #101510; display: block"></span></div>
+</main>
+<footer style="height: 72px; flex: none; box-sizing: border-box; padding: 8px 16px 0; display: flex; flex-direction: column; gap: 4px">
+<span aria-hidden="true" style="height: 2px; border-radius: 999px; background: #3c4934; display: block"><span style="display: block; width: 86%; height: 2px; border-radius: 999px; background: #a9b59d"></span></span>
+<div style="height: 44px; display: flex; align-items: center; gap: 12px"><p role="status" data-clip="line" style="flex: 1; min-width: 0; margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: #e6eadf; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">“distributed version control”</p><a href="ReaderLookupCard.dc.html" style="height: 44px; flex: none; box-sizing: border-box; padding: 0 16px; border-radius: 8px; background: {{accent}}; color: #101510; font-size: 14px; line-height: 20px; font-weight: 600; text-decoration: none; display: flex; align-items: center">Look up</a></div>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#dd8966","options":["#dd8966","#e0b060","#8fb8a0","#9db4e8"]},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() {
+return { accent: this.props.accent ?? '#dd8966' };
+}
+}
+</script>
+</body>
+</html>
