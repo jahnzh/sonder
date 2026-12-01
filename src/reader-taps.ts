@@ -20,16 +20,24 @@ export type Tap = { x: number; y: number; time: number; fraction: number };
 export type TapAction = "previous" | "next" | "listen";
 
 /**
+ * Whether a press at `tap` arrives within the double-tap window and reach of `pending` (and outside pages mode's
+ * outer edge turn zones): used on pointerdown to suppress native browser double-tap text selection before it starts.
+ */
+export function isSecondTap(pending: Tap | null, tap: Tap, mode: "pages" | "scroll"): boolean {
+  if (!pending) return false;
+  if (mode === "pages" && (tap.fraction < EDGE || tap.fraction > 1 - EDGE)) return false;
+  const gap = tap.time - pending.time;
+  return gap >= 0 && gap <= DOUBLE_TAP_MS && Math.abs(tap.x - pending.x) <= DOUBLE_TAP_REACH && Math.abs(tap.y - pending.y) <= DOUBLE_TAP_REACH;
+}
+
+/**
  * What a tap does, given the tap before it that still waits for a second one (`pending`), and the tap that waits
  * after it. An edge tap in pages mode and a double tap leave nothing waiting, so two quick taps on an edge turn two
  * pages and a third quick tap in the middle is a first tap again.
  */
 export function readTap(pending: Tap | null, tap: Tap, mode: "pages" | "scroll"): { action: TapAction | null; pending: Tap | null } {
   if (mode === "pages" && (tap.fraction < EDGE || tap.fraction > 1 - EDGE)) return { action: tap.fraction < EDGE ? "previous" : "next", pending: null };
-  if (pending) {
-    const gap = tap.time - pending.time;
-    if (gap >= 0 && gap <= DOUBLE_TAP_MS && Math.abs(tap.x - pending.x) <= DOUBLE_TAP_REACH && Math.abs(tap.y - pending.y) <= DOUBLE_TAP_REACH) return { action: "listen", pending: null };
-  }
+  if (isSecondTap(pending, tap, mode)) return { action: "listen", pending: null };
   return { action: null, pending: tap };
 }
 

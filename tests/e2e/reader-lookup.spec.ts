@@ -323,6 +323,83 @@ test("a phrase dragged over puts Look up in the foot, and its card lists earlier
   await expectMarkInBand(room, "old lantern");
 });
 
+test("touch double-tap never opens text selection, and touch hold-and-drag looks up multi-word phrases (#949)", { tag: "@smoke" }, async ({ page }) => {
+  const book = await fixture(page, "Lookup touch phrase");
+  await gotoRead(page, book.ebook);
+  const room = roomOf(page);
+  await expect(room.locator(".reader-viewport .prepared-text")).toBeVisible();
+  await settled(room);
+
+  // Pick a word in the middle 70% of the band (never the outer 15% edge turn zones).
+  const scroller = room.locator(".reader-viewport .prepared-scroll");
+  const road = await wordPoint(room, "road", "first", "number 1");
+  const dispatchTouch = (type: "pointerdown" | "pointermove" | "pointerup", x: number, y: number, pointerId = 11) =>
+    scroller.dispatchEvent(type, { pointerType: "touch", pointerId, isPrimary: true, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y });
+
+  // Touch double-tap: triggers Listen from here (no-map alert), prevents touch selectstart, and leaves no Look up bar.
+  await dispatchTouch("pointerdown", road.x, road.y, 10);
+  await dispatchTouch("pointerup", road.x, road.y, 10);
+  await dispatchTouch("pointerdown", road.x, road.y, 10);
+  const selectPrevented = await scroller.evaluate((el) => {
+    const ev = new Event("selectstart", { bubbles: true, cancelable: true });
+    el.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  });
+  expect(selectPrevented).toBe(true);
+  await dispatchTouch("pointerup", road.x, road.y, 10);
+  // Either auto-alignment finished ("Listening from here") or has not yet ("Prepare a matching audiobook map...").
+  await expect(room.locator(".reader-player .reader-message")).toContainText(/Listening from here|Prepare a matching audiobook map/);
+  await expect(room.locator(".reader-player .reader-foot-select")).toHaveCount(0);
+  expect(await page.evaluate(() => document.getSelection()?.toString() ?? "")).toBe("");
+
+  // Desktop mouse double-click in the middle also triggers Listen with zero stray selection or Look up bar.
+  await page.mouse.click(road.x, road.y, { clickCount: 2 });
+  await expect(room.locator(".reader-player .reader-foot-select")).toHaveCount(0);
+  expect(await page.evaluate(() => document.getSelection()?.toString() ?? "")).toBe("");
+
+  // Touch hold on "old" immediately highlights it, dragging across the space to "lantern" highlights "old lantern"
+  // without creating a native browser selection, and lifting puts Look up in the foot.
+  const oldWord = await wordPoint(room, "old", "first", "swung");
+  const lanternWord = await wordPoint(room, "lantern", "first", "swung");
+  await dispatchTouch("pointerdown", oldWord.x, oldWord.y);
+  await expect(room.locator(".reader-viewport .sonder-lookup")).toHaveText("old");
+  await dispatchTouch("pointermove", (oldWord.right + lanternWord.left) / 2, oldWord.y);
+  await dispatchTouch("pointermove", lanternWord.x, lanternWord.y);
+  expect((await room.locator(".reader-viewport .sonder-lookup").allTextContents()).join("")).toBe("old lantern");
+  expect(await page.evaluate(() => document.getSelection()?.toString() ?? "")).toBe("");
+  await dispatchTouch("pointerup", lanternWord.x, lanternWord.y);
+
+  const bar = room.locator(".reader-player .reader-foot-select");
+  await expect(bar.getByRole("status")).toHaveText("“old lantern”");
+  // Tapping back into prose dismisses the highlight and Look up bar cleanly.
+  await dispatchTouch("pointerdown", road.x, road.y, 12);
+  await dispatchTouch("pointerup", road.x, road.y, 12);
+  await expect(bar).toHaveCount(0);
+  await expect(room.locator(".reader-viewport .sonder-lookup")).toHaveCount(0);
+
+  // Hold-drag "old lantern" again and tap Look up to open its card.
+  await dispatchTouch("pointerdown", oldWord.x, oldWord.y, 13);
+  await expect(room.locator(".reader-viewport .sonder-lookup")).toHaveText("old");
+  await dispatchTouch("pointermove", lanternWord.x, lanternWord.y, 13);
+  await dispatchTouch("pointerup", lanternWord.x, lanternWord.y, 13);
+  await expect(bar.getByRole("status")).toHaveText("“old lantern”");
+  await bar.getByRole("button", { name: "Look up", exact: true }).click();
+  const lookup = card(room);
+  await expect(lookup.getByRole("heading", { name: "old lantern", exact: true })).toBeVisible();
+  await expectUncovered(room, lookup);
+  await expectMarkInBand(room, "old lantern");
+
+  // While the Lookup card is open, hold-dragging another multi-word phrase ("smoke curtain") switches the card to it.
+  const smokeWord = await wordPoint(room, "smoke", "first", "curtain");
+  const curtainWord = await wordPoint(room, "curtain", "first", "smoke");
+  await dispatchTouch("pointerdown", smokeWord.x, smokeWord.y, 14);
+  await expect(room.locator(".reader-viewport .sonder-lookup")).toHaveText("smoke");
+  await dispatchTouch("pointermove", curtainWord.x, curtainWord.y, 14);
+  await dispatchTouch("pointerup", curtainWord.x, curtainWord.y, 14);
+  await expect(lookup.getByRole("heading", { name: "smoke curtain", exact: true })).toBeVisible();
+  await expectMarkInBand(room, "smoke curtain");
+});
+
 test("narration plays on while the card is open, and its passage links move the reader without seeking or pausing", async ({ page }) => {
   await page.addInitScript(() => {
     const elements: HTMLAudioElement[] = [];

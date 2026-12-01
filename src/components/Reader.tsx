@@ -952,7 +952,12 @@ export function ReaderView({
   // A press on Look up clears the browser's selection before its click arrives: the bar stays for that press.
   const selectPressed = useRef(false);
   selectionChanged.current = (selection) => {
-    if (lookupRef.current || (!selection && selectPressed.current)) return;
+    if (!selection && selectPressed.current) return;
+    if (selection && lookupRef.current) {
+      openLookup.current({ surface: selection.text, sentence: selection.sentence, charStart: selection.charStart, charEnd: selection.charEnd });
+      return;
+    }
+    if (lookupRef.current) return;
     setSelected(selection);
   };
   const lookUpSelection = () => {
