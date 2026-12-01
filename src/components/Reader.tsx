@@ -441,6 +441,7 @@ export function ReaderView({
     }
   };
   const doubleTap = useRef<(sentence: string) => void>(() => {});
+  const dismissControls = useRef<(since?: number) => void>(() => {});
   const openLookup = useRef<(request: LookupRequest) => void>(() => {});
   const selectionChanged = useRef<(selection: TextSelection | null) => void>(() => {});
   const bandResized = useRef<() => void>(() => {});
@@ -449,10 +450,11 @@ export function ReaderView({
     let disposed = false;
     const host = viewport.current;
     const view = createPreparedView(host, source, {
-      onRelocated: (sentence) => preparedMoved.current(sentence),
+      onRelocated: (sentence) => { dismissControls.current(); preparedMoved.current(sentence); },
       onGesture: () => following.gesture(),
-      onAction: (action) => pageAction.current(action),
+      onAction: (action) => { dismissControls.current(); pageAction.current(action); },
       onDoubleTap: (sentence) => doubleTap.current(sentence),
+      onTap: (at) => dismissControls.current(at),
       // A long press on a word looks it up in the Guide (#936); a selected phrase puts Look up in the foot.
       onLongPress: (word) => openLookup.current({ surface: word.word, sentence: word.sentence, charStart: word.charStart, charEnd: word.charEnd }),
       onSelectionChange: (selection) => selectionChanged.current(selection),
@@ -1272,10 +1274,18 @@ export function ReaderView({
     if (seen && tappedControl(event.target)) setTimeout(() => messages.tapped(seen), 0);
   };
   // A tap on the head or the foot, outside their controls, shows or hides the controls (#932, ADR 0019 amended
-  // 2026-12-01); the book's text keeps its taps for reading. A desktop shows them always. A tap while a setting's
-  // pop-up is open only closes it: the pop-up closes on the press, so whether one was open is read then.
+  // 2026-12-01); a plain single tap on the text, a page turn or a scroll hides them when already shown (#947), never
+  // opening them. A desktop shows them always. A tap while a setting's pop-up is open only closes it: the pop-up
+  // closes on the press, so whether one was open is read then.
   const popupAtPress = useRef(false);
+  const lastBandPress = useRef(-Infinity);
+  dismissControls.current = (since) => {
+    if (desktop || appearanceOpen || footSetting !== null) return;
+    if (since !== undefined && lastBandPress.current > since) return;
+    setControlsVisible(false);
+  };
   const pressBand = () => {
+    lastBandPress.current = performance.now();
     popupAtPress.current = footSetting !== null;
   };
   const tapBand = (event: { target: EventTarget | null }) => {
