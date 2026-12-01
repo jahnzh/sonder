@@ -25,7 +25,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * src/reader-taps.ts, copied because the live checks run without TypeScript (tests/live-reader-controls.test.mjs keeps
  * the two equal).
  */
-export const BAND_CONTROLS = 'button, a[href], input, select, textarea, label, [role="slider"], [role="button"], [role="spinbutton"], [role="radiogroup"], [data-message-action], .reader-audio-timeline, .reader-foot-popup';
+export const BAND_CONTROLS = 'button, a[href], input, select, textarea, label, [role="slider"], [role="button"], [role="spinbutton"], [role="radiogroup"], [data-message-action], .reader-audio-timeline, .reader-foot-popup, .reader-foot-select';
 
 /**
  * A point of the foot (`foot` is the `.reader-player` locator) where a tap reaches the foot itself and none of its

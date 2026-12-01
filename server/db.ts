@@ -296,6 +296,11 @@ CREATE INDEX IF NOT EXISTS guide_mentions_build ON guide_mentions(build_id,entry
 CREATE TABLE IF NOT EXISTS guide_spend_log(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL CHECK(kind IN ('prepare','live_ai','jev')),ebook_edition_id TEXT REFERENCES ebook_editions(id) ON DELETE SET NULL,model_id TEXT,input_tokens INTEGER NOT NULL DEFAULT 0,output_tokens INTEGER NOT NULL DEFAULT 0,estimated_cost_usd REAL NOT NULL DEFAULT 0,created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS guide_spend_log_created ON guide_spend_log(created_at);
 `);
+// A reader's Guide mode and knowledge cutoff for one edition (#935, #936, ADR 0007): the cutoff is the flat sentence
+// ordinal the Guide and Lookup cards may know up to in spoiler-free mode. It moves only when the reader changes it.
+sqlite.exec(`
+CREATE TABLE IF NOT EXISTS user_guide_state(user_id INTEGER NOT NULL,ebook_edition_id TEXT NOT NULL REFERENCES ebook_editions(id) ON DELETE CASCADE,mode TEXT NOT NULL DEFAULT 'spoiler_free',cutoff_ordinal INTEGER,cutoff_sentence_id TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(user_id,ebook_edition_id));
+`);
 // One-time copy of the single-account Hardcover key, state and queues to the admin (#15). The old rows stay for rollback.
 export function migrateHardcoverToUsers(): void {
   sqlite.transaction(() => {

@@ -1,0 +1,369 @@
+/* The Lookup card (#936; ReaderLookupCard, ReaderLookupExpanded, ReaderLookupCutoff, ReaderLookupFallback,
+   DesktopReaderLookup). Tokens from tokens.css, colours from the existing variables. On a phone the card takes the dock
+   row in place of the foot (reader.css hides the foot while it is docked) and sizes to what it holds, at most 480 high,
+   scrolling inside beyond that; on a desktop it is the side panel beside the text. */
+.reader-lookup {
+  box-sizing: border-box;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+}
+.reader-lookup[data-layout="dock"] {
+  max-height: min(480px, 60dvh);
+  border-radius: var(--corner-group) var(--corner-group) 0 0;
+  /* It stands where the foot stood: it keeps clear of the home bar as the foot did. */
+  padding-bottom: var(--reader-safe-bottom, 0px); /* tokens: the safe-area inset as the reader keeps it, 0 on a desktop (reader.css) */
+}
+.reader-lookup[data-layout="side"] {
+  grid-area: lookup;
+  width: min(360px, 32vw);
+  max-height: calc(100% - var(--space-24));
+  align-self: start;
+  margin: var(--space-8) var(--space-24) var(--space-16) 0;
+  border-radius: var(--corner-group);
+}
+.reader-lookup-top {
+  flex: none;
+  box-sizing: border-box;
+  height: 48px;
+  padding: var(--space-4) var(--space-4) 0 var(--space-16);
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+.reader-lookup-caption {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+.reader-lookup-gap {
+  flex: 1;
+}
+.reader-lookup-pill {
+  flex: none;
+  height: var(--height-control);
+  padding: 0;
+  display: flex;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.reader-lookup-pill > span {
+  padding: var(--space-4) var(--space-8);
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  border-radius: var(--corner-round);
+  background: var(--raised);
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+}
+.reader-lookup-close {
+  flex: none;
+  width: var(--height-control);
+  height: var(--height-control);
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--corner-control);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.reader-lookup-done,
+.reader-lookup-update,
+.reader-lookup-action {
+  flex: none;
+  box-sizing: border-box;
+  height: var(--height-control);
+  min-width: var(--height-control);
+  padding: 0 var(--space-12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  border: 0;
+  border-radius: var(--corner-control);
+  background: transparent;
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.reader-lookup-done,
+.reader-lookup-update {
+  color: var(--accent);
+}
+.reader-lookup-done {
+  margin-right: var(--space-4);
+}
+.reader-lookup-update {
+  margin-right: calc(-1 * var(--space-12));
+}
+.reader-lookup button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.reader-lookup button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.reader-lookup-name {
+  flex: none;
+  margin: 0;
+  padding: 0 var(--space-16) var(--space-12);
+  overflow-wrap: anywhere;
+}
+.reader-lookup-rule {
+  flex: none;
+  display: block;
+  height: 1px;
+  background: var(--border);
+}
+/* What scrolls inside the card when it holds more than 480: the summary, the passages, the milestones. */
+.reader-lookup-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 0 var(--space-16) var(--space-16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.reader-lookup[data-expanded] .reader-lookup-scroll {
+  padding-top: var(--space-12);
+}
+.reader-lookup[data-view="cutoff"] .reader-lookup-scroll {
+  padding: 0;
+  gap: 0;
+}
+.reader-lookup-scroll p {
+  margin: 0;
+}
+.reader-lookup-muted {
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+.reader-lookup-names {
+  color: var(--text);
+}
+.reader-lookup-small {
+  font-size: 12px;
+  line-height: 16px;
+}
+.reader-lookup-passages {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+.reader-lookup-passage {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--height-control);
+  padding: 0 var(--space-12);
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  border: 0;
+  border-radius: var(--corner-control);
+  background: var(--raised);
+  color: var(--text);
+  font: 400 14px/20px var(--font-body);
+  text-align: left;
+  cursor: pointer;
+}
+.reader-lookup-passage > svg,
+.reader-lookup-passage-head > svg {
+  flex: none;
+  color: var(--muted);
+}
+.reader-lookup-passage-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.reader-lookup-passage-place {
+  flex: none;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.reader-lookup-passage[data-quote] {
+  padding: var(--space-12);
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-4);
+}
+.reader-lookup-passage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.reader-lookup-quote {
+  font-family: "Literata Variable", Georgia, serif;
+  font-style: italic;
+  font-size: 16px;
+  line-height: 24px;
+}
+.reader-lookup-milestones {
+  display: flex;
+  flex-direction: column;
+}
+.reader-lookup-actions {
+  margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-12)) calc(-1 * var(--space-12));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.reader-lookup[data-expanded] .reader-lookup-actions {
+  margin: 0 calc(-1 * var(--space-12));
+}
+.reader-lookup-milestone-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.reader-lookup-milestone {
+  box-sizing: border-box;
+  min-height: var(--height-control);
+  padding: var(--space-8) 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+.reader-lookup-heading {
+  margin: 0;
+  padding-top: var(--space-4);
+  color: var(--muted);
+}
+.reader-lookup-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-8);
+}
+.reader-lookup-failed .reader-lookup-action {
+  margin-left: calc(-1 * var(--space-12));
+  color: var(--accent);
+}
+/* The cutoff editor's rows (ReaderLookupCutoff.dc.html): 52 high, a line between them. */
+.reader-lookup-row {
+  position: relative;
+  box-sizing: border-box;
+  min-height: var(--height-row);
+  padding: 0 var(--space-16);
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  border-bottom: 1px solid var(--border);
+}
+.reader-lookup-row[data-off] .reader-lookup-row-name {
+  color: var(--muted);
+}
+.reader-lookup-row-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  white-space: nowrap;
+}
+.reader-lookup-mode {
+  flex: none;
+  width: 216px;
+}
+.reader-lookup-stepper {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.reader-lookup-stepper > button {
+  width: var(--height-control);
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--corner-control);
+  background: var(--raised);
+  color: var(--text);
+  font: 500 18px/20px var(--font-body);
+  cursor: pointer;
+}
+.reader-lookup-step {
+  width: 104px;
+  text-align: center;
+  white-space: nowrap;
+}
+.reader-lookup-preview {
+  padding: var(--space-12) var(--space-16) var(--space-16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+/* Look up in the foot (ReaderSelectAction.dc.html): a phrase selected in the text puts its words and Look up in the
+   foot's place. It stands inside the foot's own box, so nothing over the text moves or is covered. */
+.reader-player[data-select] {
+  position: relative;
+}
+.reader-foot-select {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  box-sizing: border-box;
+  padding: var(--space-8) var(--space-16) 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  background: var(--background);
+}
+.reader-foot-select-row {
+  height: var(--height-control);
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+}
+.reader-foot-select-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.reader-foot-select-line {
+  display: block;
+  height: 2px;
+  border-radius: var(--corner-round);
+  background: var(--border);
+}
+@media (min-width: 760px) {
+  .reader-foot-select {
+    padding: var(--space-12) var(--space-24) var(--space-16);
+    justify-content: center;
+  }
+  .reader-foot-select-line {
+    display: none;
+  }
+}

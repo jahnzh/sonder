@@ -366,13 +366,14 @@
     --reader-bar: 0px;
     --reader-desktop-margin: calc(var(--space-24) + var(--height-control) + var(--space-16));
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    /* The third column is the side panel beside the text (a Lookup card, #936): none while nothing is in it. */
+    grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-rows: 60px minmax(0, 1fr) auto auto;
     grid-template-areas:
-      "head head"
-      "contents text"
-      "contents dock"
-      "foot foot";
+      "head head head"
+      "contents text lookup"
+      "contents dock lookup"
+      "foot foot foot";
   }
   .reader-head {
     grid-area: head;
@@ -826,6 +827,13 @@
     grid-template-rows: var(--reader-head) minmax(0, 1fr) auto;
   }
   .reader-room[data-appearance="docked"] > .reader-player {
+    display: none;
+  }
+  /* A Lookup card docks the same way (#936, ADR 0019 amended 2026-12-01): in the foot's place, the text above it. */
+  .reader-room[data-lookup="docked"] {
+    grid-template-rows: var(--reader-head) minmax(0, 1fr) auto;
+  }
+  .reader-room[data-lookup="docked"] > .reader-player {
     display: none;
   }
 }

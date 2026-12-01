@@ -539,3 +539,15 @@ export const guideSpendLog = sqliteTable("guide_spend_log", {
   estimatedCostUsd: real("estimated_cost_usd").notNull().default(0),
   createdAt: integer("created_at").notNull(),
 }, (t) => [index("guide_spend_log_created").on(t.createdAt)]);
+// A reader's Guide mode and knowledge cutoff for one edition (#935, #936, ADR 0007).
+export const GUIDE_MODES = ["spoiler_free", "complete"] as const;
+export type GuideMode = (typeof GUIDE_MODES)[number];
+export const userGuideState = sqliteTable("user_guide_state", {
+  userId: integer("user_id").notNull(),
+  ebookEditionId: text("ebook_edition_id").notNull().references(() => ebookEditions.id, { onDelete: "cascade" }),
+  mode: text("mode", { enum: GUIDE_MODES }).notNull().default("spoiler_free"),
+  /** The flat sentence ordinal the Guide may know up to in spoiler-free mode; null until the reader has one. */
+  cutoffOrdinal: integer("cutoff_ordinal"),
+  cutoffSentenceId: text("cutoff_sentence_id"),
+  updatedAt: integer("updated_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.userId, t.ebookEditionId] })]);

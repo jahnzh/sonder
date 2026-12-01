@@ -51,7 +51,9 @@ import type { Book } from "../types";
 import type { PositionEntry } from "../position-history";
 import { useDesktop } from "../now-playing-desktop";
 import { spreadHostWidth } from "../reader-spread";
-import { createPreparedView, type PreparedTarget, type PreparedView } from "../prepared-view";
+import { createPreparedView, type PreparedTarget, type PreparedView, type TextSelection } from "../prepared-view";
+import { ReaderLookupCard, type CutoffChange } from "./ReaderLookupCard";
+import { quoted, type GuideState, type LookupAnswer, type LookupRequest } from "../lookup-card-model";
 import { bandTapToggles } from "../reader-taps";
 import { PREPARED_CHANGED_EVENT, reportRefused, type PreparedBook } from "../prepared-book";
 import { createTextRail, type RailSeam, type TextRail } from "../text-rail";
@@ -150,6 +152,14 @@ export function ReaderView({
   const [railHeld, setRailHeld] = useState<RailReadout | null>(null);
   // Appearance docked under the text in place of the foot (#588); not in the address.
   const [appearanceOpen, setAppearanceOpen] = useState(false);
+  // The Lookup card (#936): docked under the text on a phone, beside it on a desktop; not in the address. Its cutoff
+  // is the one its first answer was given at, until the reader changes it in the card (ADR 0007).
+  const [lookup, setLookup] = useState<{ request: LookupRequest; answer: LookupAnswer | null; failed: boolean; changing: boolean } | null>(null);
+  const lookupRef = useRef(lookup);
+  lookupRef.current = lookup;
+  const lookupRun = useRef(0);
+  // A phrase selected in the text: Look up in the foot (ReaderSelectAction.dc.html).
+  const [selected, setSelected] = useState<TextSelection | null>(null);
   // The messages in the foot (#591): one at a time, by `messageToShow`.
   const messages = useReaderMessages();
   // Where the narration was before the latest Listen from here, for its Undo.
@@ -410,6 +420,9 @@ export function ReaderView({
     }
   };
   const doubleTap = useRef<(sentence: string) => void>(() => {});
+  const openLookup = useRef<(request: LookupRequest) => void>(() => {});
+  const selectionChanged = useRef<(selection: TextSelection | null) => void>(() => {});
+  const bandResized = useRef<() => void>(() => {});
   useEffect(() => {
     if (!book || !source || !viewport.current) return;
     let disposed = false;
@@ -419,8 +432,9 @@ export function ReaderView({
       onGesture: () => following.gesture(),
       onAction: (action) => pageAction.current(action),
       onDoubleTap: (sentence) => doubleTap.current(sentence),
-      // A long press is left free: the Guide's word lookup takes it (#936).
-      onLongPress: () => {},
+      // A long press on a word looks it up in the Guide (#936); a selected phrase puts Look up in the foot.
+      onLongPress: (word) => openLookup.current({ surface: word.word, sentence: word.sentence, charStart: word.charStart, charEnd: word.charEnd }),
+      onSelectionChange: (selection) => selectionChanged.current(selection),
       onLink: (target) => preparedLink.current(target),
       // The server prepared the book again: its manifest and parts are read anew, once or twice; a book that
       // keeps answering "stale" is an error to the reader, not a loop.
@@ -431,8 +445,9 @@ export function ReaderView({
       },
       onLoadFailed: (error) => messages.error(loadError(error)),
       onRefused: (part, refused) => reportRefused(id, source.manifest.key, part, refused),
-      // The band changed (Appearance docked or closed): the narrated sentence is brought into it again.
-      onBandResized: () => redrawHighlight(),
+      // The band changed (Appearance or a Lookup card docked or closed): the narrated sentence is brought into it
+      // again, or with a Lookup card open the looked-up word.
+      onBandResized: () => bandResized.current(),
     }, { mode: preferences.mode === "scroll" ? "scroll" : "pages", spread: !!spreadWidth });
     engine.current = view;
     // A place chosen on the rail (a drag, a click, a key) is the reader's own choice, as a page turn by hand is
@@ -796,6 +811,101 @@ export function ReaderView({
     ended();
   };
   doubleTap.current = (sentence) => listenAt(sentence, true);
+  // ---- The Lookup card (#936) ------------------------------------------------------------------------------------
+  // Where the reader is, for the cutoff the Guide suggests (ADR 0007): the narrated sentence while following the
+  // narration, else the first sentence on the page.
+  const positionOrdinal = () => {
+    const player = playerRef.current;
+    const narrated = follow ? following.narratedSentence(mapRef.current, placeOf(player.book, player.track?.id, player.position)) : null;
+    const at = places.ordinalOf(narrated?.paragraphId ?? latest.current?.paragraphId);
+    return at >= 0 ? at : null;
+  };
+  const askLookup = (request: LookupRequest, state?: Pick<GuideState, "mode" | "cutoffOrdinal">) =>
+    api<LookupAnswer>(`/ebooks/${encodeURIComponent(id)}/guide/lookup`, {
+      method: "POST",
+      body: JSON.stringify({
+        surface: request.surface,
+        sentenceId: request.sentence,
+        ordinal: places.ordinalOf(request.sentence) >= 0 ? places.ordinalOf(request.sentence) : null,
+        charStart: request.charStart,
+        charEnd: request.charEnd,
+        positionOrdinal: positionOrdinal(),
+        ...(state ? { mode: state.mode, cutoffOrdinal: state.cutoffOrdinal } : {}),
+      }),
+    });
+  // Asks for the card's answer; a newer lookup or a closed card drops it.
+  const answerLookup = (request: LookupRequest, state?: Pick<GuideState, "mode" | "cutoffOrdinal">) => {
+    const run = ++lookupRun.current;
+    setLookup((current) => (current ? { ...current, failed: false } : current));
+    void askLookup(request, state).then(
+      (answer) => { if (lookupRun.current === run) setLookup((current) => (current ? { ...current, answer, failed: false, changing: false } : current)); },
+      () => { if (lookupRun.current === run) setLookup((current) => (current ? { ...current, failed: !current.answer, changing: false } : current)); },
+    );
+  };
+  openLookup.current = (request) => {
+    const view = engine.current;
+    if (!view) return;
+    // One panel docks at a time: the card takes Appearance's place.
+    setAppearanceOpen(false);
+    setSelected(null);
+    view.clearSelection();
+    view.setLookupHighlight({ sentence: request.sentence, charStart: request.charStart, charEnd: request.charEnd });
+    setLookup({ request, answer: null, failed: false, changing: false });
+    answerLookup(request);
+  };
+  const closeLookup = () => {
+    lookupRun.current++;
+    engine.current?.setLookupHighlight(null);
+    setLookup(null);
+  };
+  // A change in the card's cutoff editor is the reader's own choice: saved, and the entry shown at the new cutoff.
+  const changeCutoff = (change: CutoffChange) => {
+    const current = lookupRef.current;
+    if (!current?.answer) return;
+    const { state } = current.answer;
+    const run = ++lookupRun.current;
+    setLookup({ ...current, changing: true });
+    void api<GuideState>(`/ebooks/${encodeURIComponent(id)}/guide/state`, {
+      method: "PUT",
+      body: JSON.stringify({ mode: change.mode ?? state.mode, cutoffOrdinal: state.cutoffOrdinal, action: change.action, positionOrdinal: positionOrdinal() }),
+    }).then(
+      (saved) => {
+        if (lookupRun.current !== run) return;
+        answerLookup(current.request, saved);
+      },
+      () => {
+        if (lookupRun.current === run) setLookup((open) => (open ? { ...open, changing: false } : open));
+      },
+    );
+  };
+  // A passage link moves the reader there, paged away from the narration, which plays on where it is.
+  const showPassage = (sentenceId: string) => {
+    following.pageAway();
+    void showFragment(sentenceId, false);
+  };
+  // A press on Look up clears the browser's selection before its click arrives: the bar stays for that press.
+  const selectPressed = useRef(false);
+  selectionChanged.current = (selection) => {
+    if (lookupRef.current || (!selection && selectPressed.current)) return;
+    setSelected(selection);
+  };
+  const lookUpSelection = () => {
+    if (!selected) return;
+    openLookup.current({ surface: selected.text, sentence: selected.sentence, charStart: selected.charStart, charEnd: selected.charEnd });
+  };
+  bandResized.current = () => {
+    const open = lookupRef.current, view = engine.current;
+    if (!open || !view) return redrawHighlight();
+    // The looked-up word stays in what is left of the band above the card (or beside it); not the reader's move. It
+    // is measured in the next frame, once the view has laid the text out again in the new band.
+    requestAnimationFrame(() => {
+      if (lookupRef.current?.request !== open.request || engine.current !== view) return;
+      const settled = following.beginOwnDisplay();
+      void view.keepLookupVisible(open.request.sentence).finally(settled);
+    });
+  };
+  // Another book, or the reader closed: no card stays open.
+  useEffect(() => () => { lookupRun.current++; setLookup(null); setSelected(null); }, [id]);
   pageAction.current = (action) => {
     if (action === "previous") turn(-1);
     else if (action === "next") turn(1);
@@ -1081,7 +1191,7 @@ export function ReaderView({
     setControlsVisible((value) => !value);
   };
   return (
-    <div className="reader-room inline-reader" data-controls-visible={controls} data-appearance={appearanceOpen ? "docked" : undefined} data-contents={showContents} data-ebook={id} data-current-passage={follow ? currentInterval?.paragraphId : undefined}>
+    <div className="reader-room inline-reader" data-controls-visible={controls} data-appearance={appearanceOpen ? "docked" : undefined} data-lookup={lookup ? (desktop ? "side" : "docked") : undefined} data-contents={showContents} data-ebook={id} data-current-passage={follow ? currentInterval?.paragraphId : undefined}>
       {loading && (
         <p className="reader-loading" role="status">
           <Loader2 className="spin" /> Opening your book…
@@ -1092,7 +1202,7 @@ export function ReaderView({
       <header className="reader-head" data-controls={controls} onClickCapture={tapControls} onPointerDownCapture={pressBand} onClick={tapBand}>
       <p className="reader-head-rest"><span className="type-caption">{headRestLine(book?.title, currentSection?.title || barChapter)}</span></p>
       <div className="reader-topbar">
-        {onClose &&<button className="icon-button" aria-label="Close reader" onClick={() => { setControlsVisible(false); setAppearanceOpen(false); onClose(); }}><ChevronDown size={22} /></button>}
+        {onClose &&<button className="icon-button" aria-label="Close reader" onClick={() => { setControlsVisible(false); setAppearanceOpen(false); closeLookup(); onClose(); }}><ChevronDown size={22} /></button>}
         {faceControl ? (
           <div className="reader-topbar-face">{faceControl}</div>
         ) : (
@@ -1132,7 +1242,7 @@ export function ReaderView({
           <Bookmark size={21} fill={pageBookmark ? "currentColor" : "none"} />
         </button>
         <button className="icon-button" aria-label="Search this book" disabled={!book} onClick={() => openPage("search")}><Search size={20} /></button>
-        <button className="icon-button reader-appearance-button" aria-label="Reader appearance" aria-expanded={appearanceOpen} onClick={() => { setAppearanceOpen(true); }}>Aa</button>
+        <button className="icon-button reader-appearance-button" aria-label="Reader appearance" aria-expanded={appearanceOpen} onClick={() => { if (!desktop) closeLookup(); setAppearanceOpen(true); }}>Aa</button>
       </div>
       </header>
       <div className="reader-body">
@@ -1166,9 +1276,37 @@ export function ReaderView({
           {footSetting && <TextCatcher key={footSetting} viewport={viewport} onClose={() => setFootSetting(null)} />}
           {desktop && <button className="reader-edge reader-edge-next" aria-label="Next page" onClick={()=>turn(1)}><ArrowRight size={20}/></button>}
         </div>
+        {/* On a desktop the Lookup card is the side panel beside the text (#936, DesktopReaderLookup.dc.html). */}
+        {desktop && lookup && (
+          <ReaderLookupCard
+            layout={"side"}
+            request={lookup.request}
+            answer={lookup.answer}
+            failed={lookup.failed}
+            changing={lookup.changing}
+            onRetry={() => answerLookup(lookup.request, lookup.answer?.state)}
+            onClose={closeLookup}
+            onPassage={showPassage}
+            onCutoff={changeCutoff}
+          />
+        )}
       </div>
       {/* The dock row (#587): Appearance docked in place of the foot (#588). */}
       <div className="reader-dock">
+        {/* On a phone the Lookup card docks here in the foot's place (#936, ReaderLookupCard.dc.html). */}
+        {!desktop && lookup && (
+          <ReaderLookupCard
+            layout={"dock"}
+            request={lookup.request}
+            answer={lookup.answer}
+            failed={lookup.failed}
+            changing={lookup.changing}
+            onRetry={() => answerLookup(lookup.request, lookup.answer?.state)}
+            onClose={closeLookup}
+            onPassage={showPassage}
+            onCutoff={changeCutoff}
+          />
+        )}
         {appearanceOpen && (
           <ReaderAppearance
             preferences={preferences}
@@ -1181,7 +1319,27 @@ export function ReaderView({
       </div>
       {/* The foot (#587): its box stays whether the controls show or not. At rest the progress line, where the
           narration is and a small Play or Pause; with the controls shown the timeline and the transport row. */}
-      <section className="reader-player" aria-label="Player" data-controls={controls} data-recording={recording ? undefined : "none"} data-message={message?.kind} data-message-place={messageAt ?? undefined} onClickCapture={tapControls} onPointerDownCapture={pressBand} onClick={tapBand}>
+      <section className="reader-player" aria-label="Player" data-controls={controls} data-recording={recording ? undefined : "none"} data-message={message?.kind} data-message-place={messageAt ?? undefined} data-select={selected && !lookup ? "phrase" : undefined} onClickCapture={tapControls} onPointerDownCapture={pressBand} onClick={tapBand}>
+        {/* A phrase selected in the text (#936, ReaderSelectAction.dc.html): its words and Look up, in the foot. */}
+        {selected && !lookup && (
+          <div className="reader-foot-select">
+            <span className="reader-foot-select-line" aria-hidden="true" />
+            <div className="reader-foot-select-row">
+              <p className="reader-foot-select-text type-label" role="status">{quoted(selected.text)}</p>
+              <Button
+                kind="primary"
+                onPointerDown={() => { selectPressed.current = true; }}
+                onPointerUp={() => setTimeout(() => { selectPressed.current = false; }, 0)}
+                onPointerCancel={() => { selectPressed.current = false; }}
+                // The press keeps the selection where the browser allows it.
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => { selectPressed.current = false; lookUpSelection(); }}
+              >
+                Look up
+              </Button>
+            </div>
+          </div>
+        )}
         {message && (
           <ReaderFootMessage message={message} actions={messageActions} play={p.book && atRest.has("pause") && messageAt === "row" ? { playing: p.playing, toggle: p.toggle } : null} />
         )}
