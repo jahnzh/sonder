@@ -250,6 +250,8 @@ export function registerGuideLookup(app: FastifyInstance) {
     const input = lookupBody.parse(req.body ?? {});
     epubEdition(editionId);
     const book = await guideBook(editionId);
-    return resolveLookup(book, editionId, await getUserGuideState(userId, editionId, input.positionOrdinal), input);
+    const sentenceOrdinal = input.sentenceId ? (book.sentenceOrdinals.get(input.sentenceId) ?? -1) : -1;
+    const visible = sentenceOrdinal >= 0 ? sentenceOrdinal : typeof input.ordinal === "number" && input.ordinal < book.sentences.length ? input.ordinal : null;
+    return resolveLookup(book, editionId, await getUserGuideState(userId, editionId, input.positionOrdinal, visible), input);
   });
 }

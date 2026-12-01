@@ -73,12 +73,23 @@ function savedOrdinal(userId: number, editionId: string, book: GuideBook): numbe
 }
 
 /**
- * The reader's position, the ceiling of spoiler-free mode: the server's saved place. A device's position (`hint`,
- * the narrated sentence or the page's first) is trusted only to lower it, or where the server has no place; without
- * either, the end of the book's first section.
+ * Maximum sentences below the top-of-page checkpoint that can still sit on the same rendered page. Pages mode saves
+ * the first sentence on screen as the checkpoint, so a word tapped lower on that same page lies slightly ahead of
+ * `savedOrdinal` without crossing into unread pages or chapters.
  */
-export function readingOrdinal(userId: number, editionId: string, book: GuideBook, hint?: number | null) {
-  const saved = savedOrdinal(userId, editionId, book);
+const SAME_PAGE_WINDOW = 30;
+
+/**
+ * The reader's position, the ceiling of spoiler-free mode: the server's saved place. A device's position (`hint`,
+ * the narrated sentence) is trusted only to lower it, or where the server has no place; without either, the end of
+ * the book's first section. When a lookup names the sentence tapped on screen (`visible`), a sentence within one
+ * page below the saved top-of-page checkpoint in the same section counts as already visible on screen.
+ */
+export function readingOrdinal(userId: number, editionId: string, book: GuideBook, hint?: number | null, visible?: number | null) {
+  let saved = savedOrdinal(userId, editionId, book);
+  if (saved !== null && typeof visible === "number" && visible > saved && visible < book.sentences.length && visible - saved <= SAME_PAGE_WINDOW) {
+    if (sectionAt(book, visible)?.index === sectionAt(book, saved)?.index) saved = visible;
+  }
   const device = typeof hint === "number" && hint >= 0 && hint < book.sentences.length ? hint : null;
   if (saved !== null) return device !== null ? Math.min(saved, device) : saved;
   if (device !== null) return device;
@@ -117,9 +128,9 @@ export function spoilerFreeGuideState(book: GuideBook, state: GuideState): Guide
 }
 
 /** Initializes the cutoff once; subsequent reads never silently move it with the reader. */
-export async function getUserGuideState(userId: number, editionId: string, hint?: number | null): Promise<GuideState> {
+export async function getUserGuideState(userId: number, editionId: string, hint?: number | null, visible?: number | null): Promise<GuideState> {
   const book = await guideBook(editionId);
-  const current = clampOrdinal(book, readingOrdinal(userId, editionId, book, hint));
+  const current = clampOrdinal(book, readingOrdinal(userId, editionId, book, hint, visible));
   let value = stored(userId, editionId);
   if (!value || value.cutoffOrdinal === null) {
     value = { mode: value?.mode ?? "spoiler_free", cutoffOrdinal: current, cutoffSentenceId: book.sentences[current]?.id ?? null };

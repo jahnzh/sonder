@@ -368,3 +368,17 @@ test("the word under a press: letters joined across an apostrophe or a hyphen, n
   assert.equal(word(32), null, "the dash between spaces");
   assert.equal(word(text.length), null, "after the full stop");
 });
+
+test("a lookup lower on the same page sees up to its cutoff, while a later chapter stays clamped", async () => {
+  await chooseCutoff(S.kat.ordinal, endOf(1));
+  // Pages mode checkpoints the top sentence of chapter 1; tapping a sentence further down that same page still honors
+  // the cutoff on that page, while a forged lookup in chapter 3 cannot lift the ceiling out of chapter 1.
+  readTo(section(1).startOrdinal);
+  const samePage = await lookup({ surface: "Donut", sentenceId: S.road.id });
+  assert.equal(samePage.kind, "fallback");
+  assert.deepEqual(samePage.earlierMentions.map((item: { sentenceId: string }) => item.sentenceId), [S.kat.id]);
+  const crossChapter = await lookup({ surface: "Mordecai", sentenceId: S.mordecai.id });
+  assert.equal(crossChapter.kind, "fallback");
+  assert.equal(crossChapter.earlierMentions.length, 0);
+  assertNoChapterThree(crossChapter);
+});
