@@ -24,8 +24,8 @@ delete process.env.SONDER_GUIDE_LLM_URL;
 type Mention = { surface: string; kind: string; entityId?: string | null; coreIdentity?: string | null; recentContext?: string | null };
 type Call = { passage: string; registry: { id: string; name: string; kind: string; aliases: string[] }[]; retry: "meta" | "json" | null; prompt: string; authorization?: string };
 const calls: Call[] = [];
-/** What the stand-in model answers for one call; a number is an HTTP status. */
-let answer: (call: Call) => Mention[] | number = () => [];
+/** What the stand-in model answers for one call; a number is an HTTP status, or a custom raw OpenAI response body. */
+let answer: (call: Call) => Mention[] | number | { raw: Record<string, unknown> } = () => [];
 
 const stub = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
@@ -45,6 +45,7 @@ const stub = createServer(async (req, res) => {
     return res.end(JSON.stringify({ error: "down" }));
   }
   res.writeHead(200, { "content-type": "application/json" });
+  if ("raw" in reply) return res.end(JSON.stringify(reply.raw));
   res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ mentions: reply }) } }], usage: { prompt_tokens: 1000, completion_tokens: 200 }, model: "test-model" }));
 });
 await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
@@ -539,4 +540,43 @@ test("a single transient 502 during extraction retries once and commits the chun
   assert.equal(job(buildId).status, "ready");
   assert.equal(job(buildId).completed_chunks, 1);
   assert.equal(entries(buildId).length, 1);
+});
+
+test("transient empty text retries once, while exhausted reasoning budget does not retry and still records spend (#953)", async () => {
+  // 1. Transient empty text with finish_reason=stop retries once and commits.
+  const bookF = await preparedFixture({ chapters: { "one.xhtml": chapter("One", `Captain Rhea returned safely. ${filler(38)}`) } });
+  const editionF = await importBook("work-guide-f", "Guide F", bookF);
+  let attempts = 0;
+  answer = (asked) =>
+    ++attempts === 1
+      ? { raw: { choices: [{ finish_reason: "stop", message: { content: "" } }], usage: { prompt_tokens: 500, completion_tokens: 10 }, model: "test-model" } }
+      : answerB(asked);
+  const buildF = (await call(admin, "POST", `/api/ebooks/${editionF}/guide/prepare`)).json().active.buildId as string;
+  await tick();
+  assert.equal(attempts, 2);
+  assert.equal(job(buildF).status, "ready");
+  assert.equal(job(buildF).input_tokens, 1500, "partial tokens from the failed empty attempt are accounted for");
+
+  // 2. Exhausted reasoning budget (after provider-level max_tokens expansion) is NOT retried by extractChunk and logs spend.
+  const bookG = await preparedFixture({ chapters: { "one.xhtml": chapter("One", `Captain Rhea anchored in harbor. ${filler(38)}`) } });
+  const editionG = await importBook("work-guide-g", "Guide G", bookG);
+  let exhaustedCalls = 0;
+  answer = () => {
+    exhaustedCalls++;
+    return {
+      raw: {
+        choices: [{ finish_reason: "length", message: { content: null } }],
+        usage: { prompt_tokens: 600, completion_tokens: 8192, completion_tokens_details: { reasoning_tokens: 8192 } },
+        model: "test-model",
+      },
+    };
+  };
+  const spentBefore = monthSpent();
+  const buildG = (await call(admin, "POST", `/api/ebooks/${editionG}/guide/prepare`)).json().active.buildId as string;
+  await tick();
+  // Provider makes 2 calls (8192 -> 16384), extractChunk does NOT retry again (would be 4 calls if treated as transient).
+  assert.equal(exhaustedCalls, 2);
+  assert.equal(job(buildG).status, "failed");
+  assert.match(job(buildG).error, /used its whole output budget on reasoning/);
+  assert.ok(monthSpent() > spentBefore, "billed reasoning tokens on failure are still logged to spend ledger");
 });

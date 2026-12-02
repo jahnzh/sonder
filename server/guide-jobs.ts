@@ -15,7 +15,7 @@ import { getSecret, getSetting } from "./services.ts";
 import { extractBook } from "./reader.ts";
 import { requireAdmin } from "./users.ts";
 import type { BackgroundProcess } from "./background-runner.ts";
-import type { GuideModelProvider, GuideProvider } from "./guide-provider.ts";
+import { readErrorUsage, type GuideModelProvider, type GuideProvider } from "./guide-provider.ts";
 import { choiceProbability, optionalJev } from "./guide-jev.ts";
 import {
   JSON_RETRY, META_RETRY, chunkSections, hasMetaReference, norm, promptFor, readMentions, resolveChunk,
@@ -100,23 +100,34 @@ function prefixRegistry(buildId: string, beforeOrdinal: number): RegistryEntry[]
 
 type Usage = { inputTokens: number; outputTokens: number; costUsd: number; model: string };
 const isTransientProviderError = (error: unknown) =>
-  error instanceof Error && /(?:timed out|could not be reached|HTTP (?:429|5\d\d))/.test(error.message);
+  error instanceof Error && /The provider (?:timed out|could not be reached|returned no text|returned HTTP (?:429|5\d\d))\./.test(error.message);
 
 /** One chunk's call: retries a transient provider failure once, then asks again once for a missing mentions list and once for a meta-reference. */
 async function extractChunk(provider: GuideProvider, connection: NonNullable<ReturnType<typeof guideConnection>>, prompt: string, usage: Usage) {
+  const recordUsage = (entry: { inputTokens: number; outputTokens: number; model?: string }) => {
+    usage.inputTokens += entry.inputTokens;
+    usage.outputTokens += entry.outputTokens;
+    usage.costUsd += estimateCostUsd(connection.model, entry.inputTokens, entry.outputTokens);
+    if (entry.model) usage.model = entry.model;
+  };
   const ask = async (suffix = "") => {
     let answer;
     try {
       answer = await provider.completeJson({ ...connection, prompt: prompt + suffix, maxOutputTokens: MAX_OUTPUT_TOKENS });
     } catch (error) {
+      const partial = readErrorUsage(error);
+      if (partial) recordUsage(partial);
       if (!isTransientProviderError(error)) throw error;
       await new Promise((resolve) => setTimeout(resolve, 250));
-      answer = await provider.completeJson({ ...connection, prompt: prompt + suffix, maxOutputTokens: MAX_OUTPUT_TOKENS });
+      try {
+        answer = await provider.completeJson({ ...connection, prompt: prompt + suffix, maxOutputTokens: MAX_OUTPUT_TOKENS });
+      } catch (retryError) {
+        const retryPartial = readErrorUsage(retryError);
+        if (retryPartial) recordUsage(retryPartial);
+        throw retryError;
+      }
     }
-    usage.inputTokens += answer.inputTokens;
-    usage.outputTokens += answer.outputTokens;
-    usage.costUsd += estimateCostUsd(connection.model, answer.inputTokens, answer.outputTokens);
-    usage.model = answer.model || connection.model;
+    recordUsage(answer);
     return readMentions(answer.text);
   };
   let mentions = await ask();
