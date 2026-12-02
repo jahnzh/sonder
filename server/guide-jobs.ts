@@ -100,7 +100,7 @@ function prefixRegistry(buildId: string, beforeOrdinal: number): RegistryEntry[]
 
 type Usage = { inputTokens: number; outputTokens: number; costUsd: number; model: string };
 const isTransientProviderError = (error: unknown) =>
-  error instanceof Error && /(?:timed out|could not be reached|HTTP (?:429|5\d\d))/.test(error.message);
+  error instanceof Error && /The provider (?:timed out|could not be reached|returned no text|returned HTTP (?:429|5\d\d))\./.test(error.message);
 
 /** One chunk's call: retries a transient provider failure once, then asks again once for a missing mentions list and once for a meta-reference. */
 async function extractChunk(provider: GuideProvider, connection: NonNullable<ReturnType<typeof guideConnection>>, prompt: string, usage: Usage) {

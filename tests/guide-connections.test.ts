@@ -306,3 +306,165 @@ test("OpenRouter sends low reasoning effort, unwraps fenced JSON, reports body t
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });
+
+test("OpenRouter automatically recovers when reasoning exhausts max_tokens or reasoning params are rejected (#953)", async () => {
+  const { createGuideProvider } = await import("../server/guide-provider.ts");
+  const seen: any[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    seen.push(body);
+
+    // 1. Binary-thinking model (like deepseek-v4.1-flash): burns max_tokens when reasoning is on, succeeds with enabled:false.
+    if (body.model === "deepseek/deepseek-v4.1-flash") {
+      res.writeHead(200, { "content-type": "application/json" });
+      if (body.reasoning?.enabled === false) {
+        return res.end(JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: '{"mentions":[]}' } }],
+          usage: { prompt_tokens: 100, completion_tokens: 40, completion_tokens_details: { reasoning_tokens: 0 } },
+          model: body.model,
+        }));
+      }
+      return res.end(JSON.stringify({
+        choices: [{ finish_reason: "length", message: { content: null, reasoning: "thinking..." } }],
+        usage: { prompt_tokens: 100, completion_tokens: 8192, completion_tokens_details: { reasoning_tokens: 8192 } },
+        model: body.model,
+      }));
+    }
+
+    // 2. Mandatory-reasoning model (like gemini-4-hydrogen): rejects enabled:false with 400, succeeds with expanded max_tokens.
+    if (body.model === "google/gemini-4-hydrogen") {
+      if (body.reasoning?.enabled === false) {
+        res.writeHead(400, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: { code: 400, message: "Reasoning is mandatory" } }));
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      if ((body.max_tokens ?? 0) <= 8192) {
+        return res.end(JSON.stringify({
+          choices: [{ finish_reason: "length", message: { content: '{"mentions":[' } }],
+          usage: { prompt_tokens: 200, completion_tokens: 8192, completion_tokens_details: { reasoning_tokens: 7900 } },
+          model: body.model,
+        }));
+      }
+      return res.end(JSON.stringify({
+        choices: [{ finish_reason: "stop", message: { content: '{"mentions":[{"surface":"Carl"}]}' } }],
+        usage: { prompt_tokens: 200, completion_tokens: 9000, completion_tokens_details: { reasoning_tokens: 7900 } },
+        model: body.model,
+      }));
+    }
+
+    // 3. Model that rejects any reasoning parameter with 400.
+    if (body.model === "vendor/no-reasoning-param") {
+      if ("reasoning" in body) {
+        res.writeHead(400, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: { code: 400, message: "Unknown field reasoning" } }));
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({
+        choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }],
+        usage: { prompt_tokens: 50, completion_tokens: 10 },
+        model: body.model,
+      }));
+    }
+
+    // 4. Model that exhausts even expanded max_tokens on reasoning.
+    if (body.model === "vendor/always-exhausted") {
+      if (body.reasoning?.enabled === false) {
+        res.writeHead(400, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: { code: 400, message: "Reasoning is mandatory" } }));
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({
+        choices: [{ finish_reason: "length", message: { content: null } }],
+        usage: { prompt_tokens: 50, completion_tokens: body.max_tokens ?? 8192, completion_tokens_details: { reasoning_tokens: body.max_tokens ?? 8192 } },
+        model: body.model,
+      }));
+    }
+
+    // 5. Non-OpenRouter endpoint hitting max_tokens once, succeeding when doubled.
+    res.writeHead(200, { "content-type": "application/json" });
+    if ((body.max_tokens ?? 0) <= 4096) {
+      return res.end(JSON.stringify({
+        choices: [{ finish_reason: "length", message: { content: '{"truncated":' } }],
+        usage: { prompt_tokens: 30, completion_tokens: 4096 },
+        model: body.model,
+      }));
+    }
+    return res.end(JSON.stringify({
+      choices: [{ finish_reason: "stop", message: { content: '{"truncated":false}' } }],
+      usage: { prompt_tokens: 30, completion_tokens: 5000 },
+      model: body.model,
+    }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const provider = createGuideProvider({ llmUrl: url });
+
+    // Case 1: DeepSeek exhausts 8192 tokens -> retries with enabled:false, sums billed tokens, and caches mode for next chunk.
+    const ds1 = await provider.completeJson({
+      provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "deepseek/deepseek-v4.1-flash", apiKey: "key", prompt: "chunk 1", maxOutputTokens: 8192,
+    });
+    assert.equal(ds1.text, '{"mentions":[]}');
+    assert.equal(ds1.inputTokens, 200);
+    assert.equal(ds1.outputTokens, 8192 + 40);
+    assert.deepEqual(seen.slice(-2).map((b) => b.reasoning), [{ effort: "low" }, { enabled: false }]);
+
+    const beforeDs2 = seen.length;
+    const ds2 = await provider.completeJson({
+      provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "deepseek/deepseek-v4.1-flash", apiKey: "key", prompt: "chunk 2", maxOutputTokens: 8192,
+    });
+    assert.equal(ds2.text, '{"mentions":[]}');
+    assert.equal(seen.length - beforeDs2, 1, "cached reasoning:disabled skips the failing first attempt");
+    assert.deepEqual(seen.at(-1)?.reasoning, { enabled: false });
+
+    // Case 2: Gemini Hydrogen hits length with truncated JSON -> enabled:false returns 400 -> expands max_tokens to 16384 with effort:low.
+    const beforeH = seen.length;
+    const h = await provider.completeJson({
+      provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-4-hydrogen", apiKey: "key", prompt: "dense chunk", maxOutputTokens: 8192,
+    });
+    assert.equal(h.text, '{"mentions":[{"surface":"Carl"}]}');
+    assert.deepEqual(
+      seen.slice(beforeH).map((b) => ({ reasoning: b.reasoning, max_tokens: b.max_tokens })),
+      [
+        { reasoning: { effort: "low" }, max_tokens: 8192 },
+        { reasoning: { enabled: false }, max_tokens: 8192 },
+        { reasoning: { effort: "low" }, max_tokens: 16384 },
+      ],
+    );
+
+    // Case 3: Model rejecting reasoning parameter retries without it and caches omit.
+    const beforeNoR = seen.length;
+    const nr1 = await provider.completeJson({
+      provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "vendor/no-reasoning-param", apiKey: "key", prompt: "hi",
+    });
+    assert.equal(nr1.text, '{"ok":true}');
+    assert.equal(seen.length - beforeNoR, 2);
+    assert.equal("reasoning" in seen.at(-1), false);
+    const beforeNoR2 = seen.length;
+    await provider.completeJson({
+      provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "vendor/no-reasoning-param", apiKey: "key", prompt: "hi 2",
+    });
+    assert.equal(seen.length - beforeNoR2, 1);
+    assert.equal("reasoning" in seen.at(-1), false);
+
+    // Case 4: Still exhausted after retry gives a clear reasoning-budget error.
+    await assert.rejects(
+      () => provider.completeJson({
+        provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "vendor/always-exhausted", apiKey: "key", prompt: "hi", maxOutputTokens: 8192,
+      }),
+      /used its whole output budget on reasoning/,
+    );
+
+    // Case 5: Non-OpenRouter endpoint hitting length doubles max_tokens and succeeds.
+    const beforeOther = seen.length;
+    const other = await provider.completeJson({
+      provider: "openai-compatible", baseUrl: "https://api.example.test/v1", model: "local-llm", apiKey: "key", prompt: "hi", maxOutputTokens: 4096,
+    });
+    assert.equal(other.text, '{"truncated":false}');
+    assert.deepEqual(seen.slice(beforeOther).map((b) => b.max_tokens), [4096, 8192]);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
