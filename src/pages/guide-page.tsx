@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isAdmin } from "../lib";
 import { changeGuideState, guideEntry, guideListing } from "../keep-guide";
 import { InfoMark } from "../parts/Tooltip";
 import { Segmented } from "../parts/Segmented";
+import { LinkedGuideText, type EntityLinkTarget } from "../components/LinkedGuideText";
 import type { GuideDetail, GuideListing, GuideMode, GuidePassage } from "../guide-types";
 import "./guide-page.css";
 
@@ -22,12 +23,15 @@ export function GuideBrowsePanel({ editionId, onSentence, onSearchBook, currentS
   const [kind, setKind] = useState("all");
   const [inSection, setInSection] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
+  const [history, setHistory] = useState<Array<{ id: string; canonicalName: string }>>([]);
   const [detail, setDetail] = useState<{ value: GuideDetail; key: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const generation = useRef(0);
   const updating = useRef(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  const pendingScrollId = useRef<string | null>(null);
   const base = `/ebooks/${encodeURIComponent(editionId)}/guide`;
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
 
@@ -64,11 +68,42 @@ export function GuideBrowsePanel({ editionId, onSentence, onSearchBook, currentS
 
   const changeState = async (patch: Patch) => {
     updating.current = true;
-    setBusy(true); setError(""); setSelected(null); setDetail(null); generation.current++; setListing(null);
+    setBusy(true); setError(""); setSelected(null); setHistory([]); setDetail(null); generation.current++; setListing(null);
     try { await changeGuideState(editionId, patch); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "The Guide setting could not be saved."); }
     finally { updating.current = false; setBusy(false); refresh(); }
   };
+  const revealEntry = useCallback((entryId: string) => {
+    pendingScrollId.current = entryId;
+    setSelected(entryId);
+    if (listing && !listing.entries.some((entry) => entry.id === entryId)) {
+      setQuery("");
+      setKind("all");
+      setInSection(false);
+    }
+  }, [listing]);
+  const jumpToEntity = useCallback((target: EntityLinkTarget) => {
+    if (detail?.value && detail.value.id !== target.entryId) {
+      setHistory((prev) => [...prev, { id: detail.value.id, canonicalName: detail.value.canonicalName }].slice(-20));
+    }
+    revealEntry(target.entryId);
+  }, [detail, revealEntry]);
+  const goBackEntry = useCallback(() => {
+    setHistory((prev) => {
+      if (!prev.length) return prev;
+      const previous = prev[prev.length - 1]!;
+      revealEntry(previous.id);
+      return prev.slice(0, -1);
+    });
+  }, [revealEntry]);
+  useEffect(() => {
+    const targetId = pendingScrollId.current;
+    if (!targetId || !listing || !listRef.current) return;
+    if (!listing.entries.some((entry) => entry.id === targetId)) return;
+    pendingScrollId.current = null;
+    const node = [...listRef.current.querySelectorAll<HTMLElement>(".guide-entry")].find((el) => el.dataset.entryId === targetId);
+    node?.scrollIntoView({ block: "nearest" });
+  }, [listing, selected]);
   const buildAction = async (action: "prepare" | "cancel") => {
     setBusy(true); setError("");
     try { await api(`${base}/${action}`, { method: "POST", body: "{}" }); refresh(); }
@@ -124,12 +159,14 @@ export function GuideBrowsePanel({ editionId, onSentence, onSearchBook, currentS
             <button type="button" aria-pressed={kind === "all"} onClick={() => setKind("all")}>All</button>
             {kinds.filter(([value]) => listing.kinds.includes(value)).map(([value, label]) => <button key={value} type="button" aria-pressed={kind === value} onClick={() => setKind(value)}>{label}</button>)}
           </div>
-          {!listing.entries.length ? <p className="guide-note">No entries found.</p> : <div className="guide-entries">
-            {listing.entries.map((entry) => <div className="guide-entry" key={entry.id}>
-              <button type="button" className="guide-entry-toggle" aria-expanded={selected === entry.id} onClick={() => setSelected(selected === entry.id ? null : entry.id)}>
+          {!listing.entries.length ? <p className="guide-note">No entries found.</p> : <div className="guide-entries" ref={listRef}>
+            {listing.entries.map((entry) => <div className="guide-entry" key={entry.id} data-entry-id={entry.id}>
+              <button type="button" className="guide-entry-toggle" aria-expanded={selected === entry.id} onClick={() => { setHistory([]); setSelected(selected === entry.id ? null : entry.id); }}>
                 <span><strong>{entry.canonicalName}</strong><small>{entry.coreIdentity}</small></span><span className="guide-entry-meta">{entry.kind}<small>{entry.mentionCount} {entry.mentionCount === 1 ? "mention" : "mentions"}</small></span>
               </button>
-              {selected === entry.id && detail?.value.id === entry.id && detail.key === `${listing.state.mode}:${listing.state.cutoffOrdinal}` && <EntryDetail detail={detail.value} onSentence={onSentence} />}
+              {selected === entry.id && detail?.value.id === entry.id && detail.key === `${listing.state.mode}:${listing.state.cutoffOrdinal}` && (
+                <EntryDetail detail={detail.value} onSentence={onSentence} onSelectEntity={jumpToEntity} backLabel={history.at(-1)?.canonicalName ?? null} onBack={goBackEntry} />
+              )}
             </div>)}
           </div>}
           {admin && status === "ready" && <button type="button" className="guide-link guide-prepare-again" disabled={busy} onClick={() => void buildAction("prepare")}>Prepare again</button>}
@@ -139,14 +176,33 @@ export function GuideBrowsePanel({ editionId, onSentence, onSearchBook, currentS
   );
 }
 
-function EntryDetail({ detail, onSentence }: { detail: GuideDetail; onSentence: (id: string) => void }) {
+function EntryDetail({ detail, onSentence, onSelectEntity, backLabel, onBack }: {
+  detail: GuideDetail;
+  onSentence: (id: string) => void;
+  onSelectEntity: (target: EntityLinkTarget) => void;
+  backLabel: string | null;
+  onBack: () => void;
+}) {
+  const selfNames = useMemo(() => [detail.canonicalName, ...detail.aliases], [detail.canonicalName, detail.aliases]);
   const passage = (label: string, value: GuidePassage) => <div className="guide-passage"><strong>{label}</strong><button type="button" className="guide-link" onClick={() => onSentence(value.sentenceId)}>{value.sectionTitle}: {value.quote}</button></div>;
   return <div className="guide-detail">
-    <p>{detail.coreIdentity}</p>{detail.recentContext && <p>{detail.recentContext}</p>}
+    {backLabel && <button type="button" className="guide-link guide-back-link" onClick={onBack}>← Back to {backLabel}</button>}
+    <p><LinkedGuideText text={detail.coreIdentity} entities={detail.linkedEntities} selfNames={selfNames} onSelect={onSelectEntity} /></p>
+    {detail.recentContext && <p><LinkedGuideText text={detail.recentContext} entities={detail.linkedEntities} selfNames={selfNames} onSelect={onSelectEntity} /></p>}
     {!!detail.aliases.length && <p><strong>Also known as:</strong> {detail.aliases.join(", ")}</p>}
-    {!!detail.dontConfuseWith.length && <p><strong>Don't confuse with:</strong> {detail.dontConfuseWith.join(", ")}</p>}
+    {!!detail.dontConfuseWith.length && (
+      <p>
+        <strong>Don't confuse with:</strong>{" "}
+        {detail.dontConfuseWith.map((item, index) => (
+          <Fragment key={`${index}-${item}`}>
+            {index > 0 ? ", " : ""}
+            <LinkedGuideText text={item} entities={detail.linkedEntities} selfNames={selfNames} onSelect={onSelectEntity} />
+          </Fragment>
+        ))}
+      </p>
+    )}
     {passage("First introduced", detail.firstIntroduced)}
     {detail.mostRecentBeforeHere && passage("Most recent before here", detail.mostRecentBeforeHere)}
-    {detail.milestones.length > 1 && <details><summary>Earlier milestones</summary>{detail.milestones.slice(1).map((item) => <div key={`${item.chunkIndex}:${item.endOrdinal}`}><strong>{item.sectionTitle}</strong><p>{item.coreIdentity} {item.recentContext}</p></div>)}</details>}
+    {detail.milestones.length > 1 && <details><summary>Earlier milestones</summary>{detail.milestones.slice(1).map((item) => <div key={`${item.chunkIndex}:${item.endOrdinal}`}><strong>{item.sectionTitle}</strong><p><LinkedGuideText text={`${item.coreIdentity} ${item.recentContext}`.trim()} entities={detail.linkedEntities} selfNames={selfNames} onSelect={onSelectEntity} /></p></div>)}</details>}
   </div>;
 }

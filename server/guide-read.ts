@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { guideBundleTag, type GuideBundle, type GuideBuildStatus, type GuideDetail, type GuideEntry, type GuideMilestone, type GuidePassage } from "../src/guide-types.ts";
+import { findLinkedEntities } from "../src/guide-links.ts";
 import { sqlite } from "./db.ts";
 import { guideBook, getUserGuideState, spoilerFreeGuideState } from "./guide-state.ts";
 import { guideSummary, type GuideJobRow } from "./guide-store.ts";
@@ -13,7 +14,7 @@ const querySchema = z.object({
 });
 type EntryRow = { id: string; canonicalName: string; kind: string; firstOrdinal: number; firstSentenceId: string; firstSection: number };
 type Snapshot = { entryId: string; chunkIndex: number; endOrdinal: number; endSentenceId: string; sectionIndex: number; coreIdentity: string; recentContext: string; dontConfuseWithJson: string };
-type Alias = { entryId: string; surface: string };
+type Alias = { entryId: string; surface: string; isGlobalMatch: number };
 type Mention = { entryId: string; ordinal: number; sentenceId: string; sectionIndex: number };
 
 /** All queries, including detail, use the same bounded set of snapshots, aliases and mentions. */
@@ -36,7 +37,7 @@ async function visibleGuide(userId: number, editionId: string, query: z.infer<ty
     end_sentence_id AS endSentenceId,section_index AS sectionIndex,core_identity AS coreIdentity,recent_context AS recentContext,
     dont_confuse_with_json AS dontConfuseWithJson FROM guide_snapshots WHERE build_id=? AND end_ordinal<=? ORDER BY end_ordinal DESC,id DESC`)
     .all(buildId, limit) as Snapshot[];
-  const aliases = sqlite.prepare("SELECT entry_id AS entryId,surface FROM guide_aliases WHERE build_id=? AND first_ordinal<=? ORDER BY id").all(buildId, limit) as Alias[];
+  const aliases = sqlite.prepare("SELECT entry_id AS entryId,surface,is_global_match AS isGlobalMatch FROM guide_aliases WHERE build_id=? AND first_ordinal<=? ORDER BY id").all(buildId, limit) as Alias[];
   const mentions = sqlite.prepare("SELECT entry_id AS entryId,ordinal,sentence_id AS sentenceId,section_index AS sectionIndex FROM guide_mentions WHERE build_id=? AND ordinal<=? ORDER BY ordinal DESC,id DESC").all(buildId, limit) as Mention[];
   const sectionTitle = (index: number) => book.sections.find((section) => section.index === index)?.title ?? "";
   const byEntry = <T extends { entryId: string }>(rows: T[]) => {
@@ -49,6 +50,7 @@ async function visibleGuide(userId: number, editionId: string, query: z.infer<ty
     return result;
   };
   const snapshotsOf = byEntry(snapshots), aliasesOf = byEntry(aliases), mentionsOf = byEntry(mentions);
+  const globalAliasesOf = byEntry(aliases.filter((alias) => alias.isGlobalMatch === 1));
   const visible = entries.flatMap((entry): GuideEntry[] => {
     const snapshot = snapshotsOf.get(entry.id)?.[0];
     if (!snapshot) return [];
@@ -60,7 +62,7 @@ async function visibleGuide(userId: number, editionId: string, query: z.infer<ty
   const readyOrdinal = mode === "spoiler_free" ? Math.min(active?.completed_end_ordinal ?? -1, limit) : active?.completed_end_ordinal ?? -1;
   const readySection = book.sections.find((section) => readyOrdinal >= section.startOrdinal && readyOrdinal <= section.endOrdinal);
   const sections = mode === "spoiler_free" ? book.sections.filter((section) => section.startOrdinal <= limit) : book.sections;
-  return { state, book, build, active, visible, snapshotsOf, mentionsOf, sectionTitle, sections, readyUpToSectionTitle: readySection?.title ?? null };
+  return { state, book, build, active, visible, snapshotsOf, globalAliasesOf, mentionsOf, sectionTitle, sections, readyUpToSectionTitle: readySection?.title ?? null };
 }
 
 function dontConfuseWith(json: string): string[] {
@@ -151,9 +153,21 @@ export function registerGuideRead(app: FastifyInstance) {
       sectionIndex: snapshot.sectionIndex, sectionTitle: guide.sectionTitle(snapshot.sectionIndex),
       coreIdentity: snapshot.coreIdentity, recentContext: snapshot.recentContext,
     }));
-    const detail: GuideDetail = { ...entry, dontConfuseWith: dontConfuseWith(snapshots[0].dontConfuseWithJson),
+    const dontConfuse = dontConfuseWith(snapshots[0].dontConfuseWithJson);
+    const linkedEntities = findLinkedEntities(
+      entry.id,
+      [entry.canonicalName, ...entry.aliases],
+      [entry.coreIdentity, entry.recentContext, ...dontConfuse, ...milestones.flatMap((item) => [item.coreIdentity, item.recentContext])],
+      guide.visible.map((item) => ({
+        id: item.id,
+        canonicalName: item.canonicalName,
+        names: (guide.globalAliasesOf.get(item.id) ?? []).map((alias) => alias.surface),
+        latestOrdinal: guide.mentionsOf.get(item.id)?.[0]?.ordinal ?? item.firstOrdinal,
+      })),
+    );
+    const detail: GuideDetail = { ...entry, dontConfuseWith: dontConfuse,
       firstIntroduced: passage(entry.firstSentenceId, entry.firstOrdinal, entry.firstSection),
-      mostRecentBeforeHere: recent ? passage(recent.sentenceId, recent.ordinal, recent.sectionIndex) : null, milestones };
+      mostRecentBeforeHere: recent ? passage(recent.sentenceId, recent.ordinal, recent.sectionIndex) : null, milestones, linkedEntities };
     return detail;
   });
 }

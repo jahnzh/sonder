@@ -382,3 +382,54 @@ test("a lookup lower on the same page sees up to its cutoff, while a later chapt
   assert.equal(crossChapter.earlierMentions.length, 0);
   assertNoChapterThree(crossChapter);
 });
+
+test("linkedEntities respects spoiler-free cutoff across lookup, Guide detail, and offline bundle parity (#955)", async () => {
+  const { guideBundle } = await import("../server/guide-read.ts");
+  const local = await import("../src/guide-local.ts");
+  const { extractBook } = await import("../server/reader.ts");
+
+  // Add a Donut entry in Chapter 1 and update Katia's Chapter 2 snapshot to mention both Donut (Ch.1) and Mordecai (Ch.3).
+  const active = sqlite.prepare("SELECT build_id FROM guide_jobs WHERE ebook_edition_id=? AND is_active=1 ORDER BY id DESC LIMIT 1").get(edition) as { build_id: string };
+  const buildId = active.build_id;
+  sqlite.prepare("INSERT INTO guide_entries(id,build_id,ebook_edition_id,canonical_name,kind,first_ordinal,first_sentence_id,first_section) VALUES(?,?,?,?,?,?,?,?)")
+    .run(`donut_${buildId}`, buildId, edition, "Donut", "person", S.kat.ordinal, S.kat.id, S.kat.sectionIndex);
+  sqlite.prepare("INSERT INTO guide_snapshots(entry_id,build_id,chunk_index,start_ordinal,end_ordinal,end_sentence_id,section_index,core_identity,recent_context,dont_confuse_with_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
+    .run(`donut_${buildId}`, buildId, 0, section(1).startOrdinal, endOf(1), index.sentences[endOf(1)]!.id, section(1).index, "Donut is a royal cat travelling with Katia.", "She walks beside Katia.", "[]");
+  sqlite.prepare("UPDATE guide_snapshots SET recent_context=? WHERE build_id=? AND entry_id=? AND end_ordinal=?")
+    .run("Katia fights beside Donut and hears rumors of Mordecai.", buildId, `katia_${buildId}`, endOf(2));
+
+  // At Chapter 2 cutoff: Donut IS linked (introduced in Ch.1), Mordecai is NOT linked (introduced in Ch.3 — spoiler-free!).
+  await chooseCutoff(endOf(2), endOf(3));
+  const atCh2 = await lookup({ surface: "Katia", sentenceId: S.arm.id });
+  assert.equal(atCh2.kind, "entry");
+  assert.deepEqual(atCh2.entry.linkedEntities, [{ id: `donut_${buildId}`, canonicalName: "Donut", surfaces: ["Donut"] }]);
+
+  // Guide detail endpoint matches identically.
+  const detailCh2 = (await app.inject({ method: "GET", url: `/api/ebooks/${edition}/guide/entries/katia_${buildId}?mode=spoiler_free&cutoffOrdinal=${endOf(2)}`, cookies: { sonder_session: admin } })).json();
+  assert.deepEqual(detailCh2.linkedEntities, [{ id: `donut_${buildId}`, canonicalName: "Donut", surfaces: ["Donut"] }]);
+
+  // Clicking Donut (via entryId) resolves Donut at the same cutoff both online and offline (queryLocalLookup).
+  const bundle = (await guideBundle(edition))!;
+  const extracted = await extractBook(edition);
+  const localBook = local.localBook(extracted.sections);
+  const followOnline = await lookup({ surface: "Donut", entryId: `donut_${buildId}`, sentenceId: S.arm.id, mode: "spoiler_free", cutoffOrdinal: endOf(2) });
+  assert.equal(followOnline.kind, "entry");
+  assert.equal(followOnline.entry.id, `donut_${buildId}`);
+  assert.deepEqual(followOnline.entry.linkedEntities, [{ id: `katia_${buildId}`, canonicalName: "Katia", surfaces: ["Katia"] }]);
+  const followOffline = local.queryLocalLookup(bundle, atCh2.state, { surface: "Donut", entryId: `donut_${buildId}`, sentenceId: S.arm.id, mode: "spoiler_free", cutoffOrdinal: endOf(2) }, localBook);
+  assert.equal(followOffline.kind, "entry");
+  assert.deepEqual(followOffline.entry.linkedEntities, followOnline.entry.linkedEntities);
+
+  // Attempting to jump to future entry Mordecai at Chapter 2 cutoff via entryId is refused (returns fallback, zero leak).
+  const futureOffline = local.queryLocalLookup(bundle, atCh2.state, { surface: "Mordecai", entryId: `mordecai_${buildId}`, sentenceId: S.arm.id, mode: "spoiler_free", cutoffOrdinal: endOf(2) }, localBook);
+  assert.equal(futureOffline.kind, "fallback");
+
+  // At Chapter 3 cutoff: both Donut and Mordecai are visible and linked from Katia's earlier milestone.
+  await chooseCutoff(endOf(3), endOf(3));
+  const atCh3 = await lookup({ surface: "Katia", sentenceId: S.hekla.id });
+  assert.equal(atCh3.kind, "entry");
+  assert.deepEqual(
+    atCh3.entry.linkedEntities.map((item: { canonicalName: string }) => item.canonicalName),
+    ["Donut", "Mordecai"],
+  );
+});

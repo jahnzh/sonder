@@ -17,6 +17,7 @@ import { sqlite } from "./db.ts";
 import { currentUserId } from "./users.ts";
 import { norm } from "./guide-extract.ts";
 import type { GuideState } from "../src/guide-types.ts";
+import { findLinkedEntities, type EntityLinkCandidate, type LinkedEntity } from "../src/guide-links.ts";
 import { getUserGuideState, guideBook, sectionAt, stateFor, type GuideBook } from "./guide-state.ts";
 import { getSetting } from "./services.ts";
 import { cachedLiveAnswer } from "./guide-live-cache.ts";
@@ -52,6 +53,7 @@ export type LookupEntry = {
   firstIntroduced: LookupPassage;
   mostRecentBeforeHere: LookupPassage | null;
   milestones: LookupMilestone[];
+  linkedEntities: LinkedEntity[];
 };
 export type LookupAnswer =
   | { kind: "entry"; query: string; state: GuideState; entry: LookupEntry }
@@ -160,6 +162,34 @@ const parseNames = (json: string) => {
   }
 };
 
+/** Visible Guide entries at `snapshotLimit` that can be cross-linked from another entry's copy (#955). */
+function linkCandidatesAt(buildId: string, snapshotLimit: number): EntityLinkCandidate[] {
+  const entries = sqlite
+    .prepare(
+      `SELECT e.id, e.canonical_name AS canonicalName,
+              COALESCE((SELECT MAX(m.ordinal) FROM guide_mentions m WHERE m.build_id=e.build_id AND m.entry_id=e.id AND m.ordinal<=?), e.first_ordinal) AS latestOrdinal
+       FROM guide_entries e
+       WHERE e.build_id=? AND e.first_ordinal<=?
+         AND EXISTS (SELECT 1 FROM guide_snapshots s WHERE s.build_id=e.build_id AND s.entry_id=e.id AND s.end_ordinal<=?)`,
+    )
+    .all(snapshotLimit, buildId, snapshotLimit, snapshotLimit) as { id: string; canonicalName: string; latestOrdinal: number }[];
+  const aliases = sqlite
+    .prepare("SELECT entry_id AS entryId, surface FROM guide_aliases WHERE build_id=? AND is_global_match=1 AND first_ordinal<=? ORDER BY id")
+    .all(buildId, snapshotLimit) as { entryId: string; surface: string }[];
+  const byEntry = new Map<string, string[]>();
+  for (const alias of aliases) {
+    const list = byEntry.get(alias.entryId);
+    if (list) list.push(alias.surface);
+    else byEntry.set(alias.entryId, [alias.surface]);
+  }
+  return entries.map((entry) => ({
+    id: entry.id,
+    canonicalName: entry.canonicalName,
+    names: byEntry.get(entry.id) ?? [],
+    latestOrdinal: entry.latestOrdinal,
+  }));
+}
+
 /**
  * Resolves a lookup against the reader's saved state (`saved`, as `getUserGuideState` gives it: in spoiler-free mode
  * its cutoff is already no higher than the position). The request may narrow the mode to spoiler-free and the cutoff
@@ -221,6 +251,13 @@ export function resolveLookup(book: GuideBook, editionId: string, saved: GuideSt
       .prepare("SELECT MAX(ordinal) AS ordinal FROM guide_mentions WHERE build_id=? AND entry_id=? AND ordinal<=?")
       .get(build!.build_id, entry.id, recentLimit) as { ordinal: number | null };
     const mostRecentBeforeHere = recent.ordinal !== null && recent.ordinal !== firstIntroduced.ordinal ? passageOf(book, recent.ordinal) : null;
+    const dontConfuseWith = parseNames(latest!.dont_confuse_with_json);
+    const linkedEntities = findLinkedEntities(
+      entry.id,
+      [entry.canonical_name, ...aliases],
+      [latest!.core_identity, latest!.recent_context, ...dontConfuseWith, ...earlier.flatMap((snapshot) => [snapshot.core_identity, snapshot.recent_context])],
+      linkCandidatesAt(build!.build_id, snapshotLimit),
+    );
     return {
       kind: "entry",
       query,
@@ -231,7 +268,7 @@ export function resolveLookup(book: GuideBook, editionId: string, saved: GuideSt
         entryKind: entry.kind,
         coreIdentity: latest!.core_identity,
         recentContext: latest!.recent_context,
-        dontConfuseWith: parseNames(latest!.dont_confuse_with_json),
+        dontConfuseWith,
         aliases,
         firstIntroduced,
         mostRecentBeforeHere,
@@ -243,6 +280,7 @@ export function resolveLookup(book: GuideBook, editionId: string, saved: GuideSt
           coreIdentity: snapshot.core_identity,
           recentContext: snapshot.recent_context,
         })),
+        linkedEntities,
       },
     };
   }
