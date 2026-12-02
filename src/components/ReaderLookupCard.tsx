@@ -4,8 +4,9 @@
 // book's text (ADR 0019). It shows a Guide entry up to the reader's knowledge cutoff, or the earlier mentions of words
 // the Guide does not hold; its cutoff pill opens the Mode and knowledge cutoff editor in place, with Done. The card's
 // cutoff stays as it is while the narration plays on (ADR 0007). Passage links move the reader, never the narration.
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronDown, ChevronRight, ChevronUp, Loader2, X } from "lucide-react";
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, X } from "lucide-react";
+import { LinkedGuideText, type EntityLinkTarget } from "./LinkedGuideText";
 import { Segmented } from "../parts/Segmented";
 import { InfoMark } from "../parts/Tooltip";
 import { tip } from "../tooltip-texts";
@@ -42,6 +43,11 @@ export type ReaderLookupCardProps = {
   /** All entries: the Guide's browser (beside the text on a desktop, the Guide page on a phone). */
   onAllEntries?: () => void;
   onSuggest: (suggestion: GuideSuggestion) => void;
+  /** Another Guide entity mentioned inside the current entry (#955): open it in-place at the same cutoff. */
+  onSelectEntity?: (target: EntityLinkTarget) => void;
+  /** Previous entry label when drilled in via an entity link; tapping Back returns to it. */
+  backLabel?: string | null;
+  onBack?: () => void;
 };
 
 function Passage({ label, passage, quote, onPassage }: { label: string; passage: LookupPassage; quote: boolean; onPassage: (id: string) => void }) {
@@ -66,7 +72,7 @@ function Passage({ label, passage, quote, onPassage }: { label: string; passage:
   );
 }
 
-export function ReaderLookupCard({ layout, editionId, ordinal, positionOrdinal, request, answer, failed, onRetry, onClose, onPassage, onCutoff, changing, onAllEntries, onSuggest }: ReaderLookupCardProps) {
+export function ReaderLookupCard({ layout, editionId, ordinal, positionOrdinal, request, answer, failed, onRetry, onClose, onPassage, onCutoff, changing, onAllEntries, onSuggest, onSelectEntity, backLabel, onBack }: ReaderLookupCardProps) {
   const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine && connection.get().reached);
@@ -92,8 +98,17 @@ export function ReaderLookupCard({ layout, editionId, ordinal, positionOrdinal, 
   useEffect(() => {
     setExpanded(false);
     setEditing(false);
-  }, [request.sentence, request.charStart, request.charEnd, request.surface]);
+  }, [request.sentence, request.charStart, request.charEnd, request.surface, request.entryId]);
+  const linkedEntities = answer?.kind === "entry" ? answer.entry.linkedEntities : undefined;
+  const selfNames = useMemo(
+    () => (answer?.kind === "entry" ? [answer.entry.canonicalName, ...answer.entry.aliases] : undefined),
+    [answer],
+  );
   const Shell = layout === "side" ? "aside" : "section";
+  const shell = useRef<HTMLElement>(null);
+  // A pressed link or Back is gone with the entry it stood in: the card takes the focus, so Escape still closes it.
+  const holdFocus = () => shell.current?.focus({ preventScroll: true });
+  const selectEntity = onSelectEntity && ((target: EntityLinkTarget) => { holdFocus(); onSelectEntity(target); });
   const keys = (event: KeyboardEvent) => {
     if (event.key !== "Escape") return;
     event.stopPropagation();
@@ -181,8 +196,13 @@ export function ReaderLookupCard({ layout, editionId, ordinal, positionOrdinal, 
   );
   const caption = answer?.kind === "entry" ? kindCaption(answer.entry.entryKind) : answer ? NOT_IN_GUIDE : "Look up";
   return (
-    <Shell className="reader-lookup" data-layout={layout} data-view={answer?.kind ?? (failed ? "failed" : "loading")} data-expanded={expanded ? "" : undefined} aria-label="Look up" onKeyDown={keys}>
+    <Shell ref={shell} tabIndex={-1} className="reader-lookup" data-layout={layout} data-view={answer?.kind ?? (failed ? "failed" : "loading")} data-expanded={expanded ? "" : undefined} aria-label="Look up" onKeyDown={keys}>
       <div className="reader-lookup-top">
+        {backLabel && onBack && (
+          <button type="button" className="reader-lookup-back" aria-label={`Back to ${backLabel}`} title={`Back to ${backLabel}`} onClick={() => { holdFocus(); onBack(); }}>
+            <ChevronLeft size={20} aria-hidden="true" />
+          </button>
+        )}
         <span className="reader-lookup-caption type-caption">{caption}</span>
         {pill}
         <span className="reader-lookup-gap" />
@@ -202,13 +222,23 @@ export function ReaderLookupCard({ layout, editionId, ordinal, positionOrdinal, 
         )}
         {answer?.kind === "entry" && (
           <>
-            {!expanded && <p className="type-body">{answer.entry.coreIdentity}</p>}
-            {!expanded && answer.entry.recentContext && <p className="type-body">{answer.entry.recentContext}</p>}
+            {!expanded && <p className="type-body"><LinkedGuideText text={answer.entry.coreIdentity} entities={linkedEntities} selfNames={selfNames} onSelect={selectEntity} /></p>}
+            {!expanded && answer.entry.recentContext && <p className="type-body"><LinkedGuideText text={answer.entry.recentContext} entities={linkedEntities} selfNames={selfNames} onSelect={selectEntity} /></p>}
             {!expanded && answer.entry.aliases.length > 0 && (
               <p className="reader-lookup-muted type-label">Also called <span className="reader-lookup-names">{answer.entry.aliases.join(", ")}</span></p>
             )}
             {!expanded && answer.entry.dontConfuseWith.length > 0 && (
-              <p className="reader-lookup-muted type-label">Don’t confuse with <span className="reader-lookup-names">{answer.entry.dontConfuseWith.join(", ")}</span></p>
+              <p className="reader-lookup-muted type-label">
+                Don’t confuse with{" "}
+                <span className="reader-lookup-names">
+                  {answer.entry.dontConfuseWith.map((item, index) => (
+                    <Fragment key={`${index}-${item}`}>
+                      {index > 0 ? ", " : ""}
+                      <LinkedGuideText text={item} entities={linkedEntities} selfNames={selfNames} onSelect={selectEntity} />
+                    </Fragment>
+                  ))}
+                </span>
+              </p>
             )}
             <div className="reader-lookup-passages">
               <Passage label={PASSAGE_LABELS.first} passage={answer.entry.firstIntroduced} quote={expanded} onPassage={onPassage} />
@@ -227,7 +257,7 @@ export function ReaderLookupCard({ layout, editionId, ordinal, positionOrdinal, 
                     {answer.entry.milestones.map((milestone) => (
                       <li key={`${milestone.endOrdinal}-${milestone.recentContext}`} className="reader-lookup-milestone">
                         <span className="reader-lookup-muted reader-lookup-small">{shortSection(milestone.sectionTitle)}</span>
-                        <span className="type-label">{milestone.recentContext || milestone.coreIdentity}</span>
+                        <span className="type-label"><LinkedGuideText text={milestone.recentContext || milestone.coreIdentity} entities={linkedEntities} selfNames={selfNames} onSelect={selectEntity} /></span>
                       </li>
                     ))}
                   </ul>
@@ -274,7 +304,11 @@ export function ReaderLookupCard({ layout, editionId, ordinal, positionOrdinal, 
         {ai && (
           <div className="reader-lookup-ai">
             <div className="reader-lookup-ai-head"><span className="reader-lookup-caption type-caption">AI answer</span><span className="reader-lookup-ai-pill type-caption">{cutoffPill(ai)}</span></div>
-            {ai.answer.split(/\n+/).filter(Boolean).map((paragraph, index) => <p className="type-body" key={index}>{paragraph}</p>)}
+            {ai.answer.split(/\n+/).filter(Boolean).map((paragraph, index) => (
+              <p className="type-body" key={index}>
+                <LinkedGuideText text={paragraph} entities={ai.linkedEntities} selfNames={selfNames} onSelect={selectEntity} />
+              </p>
+            ))}
             {ai.stale && ai.newerMentions > 0 && (
               <div className="reader-lookup-ai-head"><p className="reader-lookup-muted type-label">{ai.newerMentions} newer {ai.newerMentions === 1 ? "mention" : "mentions"} since this answer</p>
                 {answer?.liveAiEnabled && <button type="button" className="reader-lookup-action reader-lookup-ai-action type-label" disabled={!online || asking} onClick={() => askAi(true)}>Refresh</button>}

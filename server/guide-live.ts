@@ -5,7 +5,7 @@ import { sqlite } from "./db.ts";
 import { currentUserId } from "./users.ts";
 import { getSetting } from "./services.ts";
 import { getUserGuideState, guideBook, sectionAt } from "./guide-state.ts";
-import { epubEdition, lookupBody, resolveLookup } from "./guide-lookup.ts";
+import { epubEdition, lookupBody, resolveLookup, withLinkedEntities } from "./guide-lookup.ts";
 import { cachedLiveAnswer, interveningMentions, liveQuery, type LiveAnswer } from "./guide-live-cache.ts";
 import { estimateCostUsd, guideConnection, guideSpendCap, NOT_CONFIGURED } from "./guide-jobs.ts";
 import { monthSpend } from "./guide-store.ts";
@@ -37,11 +37,11 @@ export function registerGuideLive(app: FastifyInstance, provider: GuideProvider)
     const entryId = lookup.kind === "entry" ? lookup.entry.id : null;
     if (!input.refresh) {
       const cached = await cachedLiveAnswer({ book, editionId, surface: input.surface, entryId, mode, cutoff, provider });
-      if (cached) return cached;
+      if (cached) return withLinkedEntities(editionId, lookup, cached);
     }
     const key = JSON.stringify([editionId, liveQuery(input.surface), mode, cutoff]);
     const running = inFlight.get(key);
-    if (running) return { ...(await running), cached: true };
+    if (running) return withLinkedEntities(editionId, lookup, { ...(await running), cached: true });
     const generate = async (): Promise<LiveAnswer> => {
       const cap = guideSpendCap();
       if (cap !== null && monthSpend() >= cap) throw Object.assign(new Error("Monthly Guide spend cap reached."), { statusCode: 429 });
@@ -73,6 +73,6 @@ export function registerGuideLive(app: FastifyInstance, provider: GuideProvider)
     };
     const pending = generate();
     inFlight.set(key, pending);
-    try { return await pending; } finally { if (inFlight.get(key) === pending) inFlight.delete(key); }
+    try { return withLinkedEntities(editionId, lookup, await pending); } finally { if (inFlight.get(key) === pending) inFlight.delete(key); }
   });
 }

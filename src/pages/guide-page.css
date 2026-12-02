@@ -35,4 +35,5 @@
 .guide-passage button { padding: var(--space-4) 0; }
 .guide-detail details { color: var(--muted); }
 .guide-detail summary { cursor: pointer; }
+.guide-back-link { align-self: flex-start; display: flex; align-items: center; gap: var(--space-4); }
 .guide-prepare-again { align-self: flex-start; }

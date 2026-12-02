@@ -3,6 +3,8 @@
 // an entry or the earlier mentions; this module names what the card shows of it. A passage is always "Most recent
 // before here", never the ambiguous "Last seen" (ADR 0007).
 
+import type { LinkedEntity } from "./guide-links";
+
 export type GuideMode = "spoiler_free" | "complete";
 export type GuideSection = { index: number; title: string; startOrdinal: number; endOrdinal: number };
 export type GuideState = {
@@ -32,10 +34,13 @@ export type LookupEntry = {
   firstIntroduced: LookupPassage;
   mostRecentBeforeHere: LookupPassage | null;
   milestones: LookupMilestone[];
+  linkedEntities?: LinkedEntity[];
 };
 export type LiveAiAnswer = {
   cached: boolean; answer: string; modelId: string | null; cutoffOrdinal: number; cutoffSectionTitle: string | null;
   mode: GuideMode; stale: boolean; newerMentions: number; createdAt: number;
+  /** The Guide entries the answer's words name, at the card's cutoff (#955). */
+  linkedEntities?: LinkedEntity[];
 };
 export type GuideSuggestion = { entryId: string; canonicalName: string; kind: string };
 export type LookupAnswer = (

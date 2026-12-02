@@ -31,7 +31,7 @@ ENV NODE_ENV=production HOST=127.0.0.1 PORT=3001 DATA_DIR=/app/data
 COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json tsconfig.json ./
 COPY --from=client --chown=node:node /app/dist ./dist
-COPY --chown=node:node src/types.ts src/guide-types.ts src/series-selection.ts src/appearance.ts src/reading-types.ts src/prepared-text-rules.ts ./src/
+COPY --chown=node:node src/types.ts src/guide-types.ts src/guide-links.ts src/series-selection.ts src/appearance.ts src/reading-types.ts src/prepared-text-rules.ts ./src/
 COPY --chown=node:node scripts/image-smoke.mjs ./scripts/image-smoke.mjs
 COPY --chown=node:node server ./server
 USER node

@@ -12,6 +12,7 @@
  * Pure: no React, no Dexie, no fetch. The server must not import this file.
  */
 import type { GuideBundle, GuideDetail, GuideEntry, GuideListing, GuideMilestone, GuideMode, GuidePassage, GuideSection, GuideState } from "./guide-types";
+import { findLinkedEntities, type EntityLinkCandidate } from "./guide-links";
 import type { LookupAnswer, LookupPassage } from "./lookup-card-model";
 
 /** One sentence of the book, in the Guide's flat order (`guideBook` on the server). */
@@ -154,7 +155,9 @@ function visibleGuide(bundle: Bundle, saved: GuideState, query: ListQuery, book:
   const entries = bundle.entries.filter((entry) => entry.firstOrdinal <= limit)
     .sort((a, b) => compare(nocase(a.canonicalName), nocase(b.canonicalName)) || compare(a.id, b.id));
   const snapshotsOf = byEntry(newestFirst(bundle.snapshots.filter((snapshot) => snapshot.endOrdinal <= limit), "endOrdinal"));
-  const aliasesOf = byEntry(bundle.aliases.filter((alias) => alias.firstOrdinal <= limit));
+  const visibleAliases = bundle.aliases.filter((alias) => alias.firstOrdinal <= limit);
+  const aliasesOf = byEntry(visibleAliases);
+  const globalAliasesOf = byEntry(visibleAliases.filter((alias) => alias.isGlobalMatch));
   const mentionsOf = byEntry(newestFirst(bundle.mentions.filter((mention) => mention.ordinal <= limit), "ordinal"));
   const sectionTitle = (index: number) => bundle.sections.find((section) => section.index === index)?.title ?? "";
   const visible = entries.flatMap((entry): GuideEntry[] => {
@@ -169,7 +172,7 @@ function visibleGuide(bundle: Bundle, saved: GuideState, query: ListQuery, book:
   const readySection = bundle.sections.find((section) => readyOrdinal >= section.startOrdinal && readyOrdinal <= section.endOrdinal);
   const plain = bundle.sections.map(({ index, title, startOrdinal, endOrdinal }) => ({ index, title, startOrdinal, endOrdinal }));
   const sections = mode === "spoiler_free" ? plain.filter((section) => section.startOrdinal <= limit) : plain;
-  return { state, visible, snapshotsOf, mentionsOf, sectionTitle, sections, readyUpToSectionTitle: readySection?.title ?? null };
+  return { state, visible, snapshotsOf, globalAliasesOf, mentionsOf, sectionTitle, sections, readyUpToSectionTitle: readySection?.title ?? null };
 }
 
 /** The build as the Guide page's status reads it (`GuideSummary`), from the bundle. */
@@ -208,14 +211,26 @@ export function queryLocalGuideEntry(bundle: Bundle, state: GuideState, entryId:
     chunkIndex: snapshot.chunkIndex, endOrdinal: snapshot.endOrdinal, endSentenceId: snapshot.endSentenceId, sectionIndex: snapshot.sectionIndex,
     sectionTitle: guide.sectionTitle(snapshot.sectionIndex), coreIdentity: snapshot.coreIdentity, recentContext: snapshot.recentContext,
   }));
-  return { ...entry, dontConfuseWith: snapshots[0]!.dontConfuseWith, firstIntroduced: passage(entry.firstSentenceId, entry.firstOrdinal, entry.firstSection),
-    mostRecentBeforeHere: recent ? passage(recent.sentenceId, recent.ordinal, recent.sectionIndex) : null, milestones };
+  const dontConfuseWith = snapshots[0]!.dontConfuseWith;
+  const linkedEntities = findLinkedEntities(
+    entry.id,
+    [entry.canonicalName, ...entry.aliases],
+    [entry.coreIdentity, entry.recentContext, ...dontConfuseWith, ...milestones.flatMap((item) => [item.coreIdentity, item.recentContext])],
+    guide.visible.map((item) => ({
+      id: item.id,
+      canonicalName: item.canonicalName,
+      names: (guide.globalAliasesOf.get(item.id) ?? []).map((alias) => alias.surface),
+      latestOrdinal: guide.mentionsOf.get(item.id)?.[0]?.ordinal ?? item.firstOrdinal,
+    })),
+  );
+  return { ...entry, dontConfuseWith, firstIntroduced: passage(entry.firstSentenceId, entry.firstOrdinal, entry.firstSection),
+    mostRecentBeforeHere: recent ? passage(recent.sentenceId, recent.ordinal, recent.sectionIndex) : null, milestones, linkedEntities };
 }
 
 // ---------------------------------------------------------------- the Lookup card's answer (guide-lookup.ts)
 
 export type LocalLookupRequest = {
-  surface: string; sentenceId?: string | null; ordinal?: number | null; charStart?: number | null; charEnd?: number | null;
+  surface: string; sentenceId?: string | null; ordinal?: number | null; entryId?: string | null; charStart?: number | null; charEnd?: number | null;
   mode?: GuideMode; cutoffOrdinal?: number | null;
 };
 /** How many earlier mentions the fallback lists (`EARLIER_MENTIONS`). */
@@ -280,6 +295,32 @@ function findEntry(bundle: Bundle, input: LocalLookupRequest, place: number | nu
   return best!.entry;
 }
 
+function localLinkCandidates(bundle: Bundle, snapshotLimit: number): EntityLinkCandidate[] {
+  const hasSnapshot = new Set<string>();
+  for (const snapshot of bundle.snapshots) if (snapshot.endOrdinal <= snapshotLimit) hasSnapshot.add(snapshot.entryId);
+  const globalAliases = new Map<string, string[]>();
+  for (const alias of bundle.aliases) {
+    if (!alias.isGlobalMatch || alias.firstOrdinal > snapshotLimit) continue;
+    const list = globalAliases.get(alias.entryId);
+    if (list) list.push(alias.surface);
+    else globalAliases.set(alias.entryId, [alias.surface]);
+  }
+  const latestMention = new Map<string, number>();
+  for (const mention of bundle.mentions) {
+    if (mention.ordinal > snapshotLimit) continue;
+    const prev = latestMention.get(mention.entryId);
+    if (prev === undefined || mention.ordinal > prev) latestMention.set(mention.entryId, mention.ordinal);
+  }
+  return bundle.entries
+    .filter((item) => item.firstOrdinal <= snapshotLimit && hasSnapshot.has(item.id))
+    .map((item) => ({
+      id: item.id,
+      canonicalName: item.canonicalName,
+      names: globalAliases.get(item.id) ?? [],
+      latestOrdinal: latestMention.get(item.id) ?? item.firstOrdinal,
+    }));
+}
+
 /**
  * `POST /api/ebooks/<id>/guide/lookup` on this device (the server's `resolveLookup`): `saved` is the reader's state
  * (spoiler-free: its cutoff already no higher than the position); the request may narrow it, never widen it. The
@@ -301,7 +342,15 @@ export function queryLocalLookup(bundle: Bundle | null, saved: GuideState, input
   const prepared = !!bundle && bundle.completedEndOrdinal >= 0;
   const known = spoilerFree ? Math.min(cutoff, bundle && bundle.status !== "ready" ? bundle.completedEndOrdinal : cutoff) : Number.POSITIVE_INFINITY;
   const snapshotLimit = Number.isFinite(known) ? known : Number.MAX_SAFE_INTEGER;
-  const entry = prepared && known >= 0 ? findEntry(bundle!, input, place, known) : null;
+  const selected = input.entryId && prepared && known >= 0
+    ? bundle!.entries.find((item) => item.id === input.entryId && item.firstOrdinal <= snapshotLimit)
+    : undefined;
+  const chosen = selected && (
+    lookupKey(selected.canonicalName) === lookupKey(input.surface) ||
+    bundle!.aliases.some((item) => item.entryId === selected.id && item.firstOrdinal <= snapshotLimit && lookupKey(item.surface) === lookupKey(input.surface)) ||
+    bundle!.mentions.some((item) => item.entryId === selected.id && item.ordinal <= snapshotLimit && lookupKey(item.surface) === lookupKey(input.surface))
+  ) ? selected : undefined;
+  const entry = input.entryId ? chosen ?? null : prepared && known >= 0 ? findEntry(bundle!, input, place, known) : null;
   const snapshots: Snapshot[] = entry ? newestFirst(bundle!.snapshots.filter((snapshot) => snapshot.entryId === entry.id && snapshot.endOrdinal <= snapshotLimit), "endOrdinal") : [];
   if (entry && snapshots.length) {
     const [latest, ...earlier] = snapshots;
@@ -325,15 +374,23 @@ export function queryLocalLookup(bundle: Bundle | null, saved: GuideState, input
     const mostRecentBeforeHere = recent && recent.ordinal !== firstIntroduced.ordinal
       ? passageOf(book, recent.ordinal) ?? { sentenceId: recent.sentenceId, ordinal: recent.ordinal, sectionIndex: recent.sectionIndex, sectionTitle: bundle!.sections.find((section) => section.index === recent!.sectionIndex)?.title ?? "", quote: "" }
       : null;
+    const dontConfuseWith = latest!.dontConfuseWith.filter((name) => typeof name === "string" && !!name.trim());
+    const linkedEntities = findLinkedEntities(
+      entry.id,
+      [entry.canonicalName, ...aliases],
+      [latest!.coreIdentity, latest!.recentContext, ...dontConfuseWith, ...earlier.flatMap((snapshot) => [snapshot.coreIdentity, snapshot.recentContext])],
+      localLinkCandidates(bundle!, snapshotLimit),
+    );
     return {
       kind: "entry", query, state: shownState, liveAiEnabled: false, cachedAi: null,
       entry: {
         id: entry.id, canonicalName: entry.canonicalName, entryKind: entry.kind, coreIdentity: latest!.coreIdentity, recentContext: latest!.recentContext,
-        dontConfuseWith: latest!.dontConfuseWith.filter((name) => typeof name === "string" && !!name.trim()), aliases, firstIntroduced, mostRecentBeforeHere,
+        dontConfuseWith, aliases, firstIntroduced, mostRecentBeforeHere,
         milestones: earlier.map((snapshot) => ({
           sectionIndex: snapshot.sectionIndex, sectionTitle: bundle!.sections.find((section) => section.index === snapshot.sectionIndex)?.title ?? "",
           endOrdinal: snapshot.endOrdinal, endSentenceId: snapshot.endSentenceId, coreIdentity: snapshot.coreIdentity, recentContext: snapshot.recentContext,
         })),
+        linkedEntities,
       },
     };
   }

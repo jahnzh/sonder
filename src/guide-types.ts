@@ -1,4 +1,5 @@
 import type { GuideSummary } from "./types";
+import type { LinkedEntity } from "./guide-links";
 
 export type GuideMode = "spoiler_free" | "complete";
 export type GuideSection = { index: number; title: string; startOrdinal: number; endOrdinal: number };
@@ -29,6 +30,7 @@ export type GuideMilestone = {
 };
 export type GuideDetail = GuideEntry & {
   dontConfuseWith: string[]; firstIntroduced: GuidePassage; mostRecentBeforeHere: GuidePassage | null; milestones: GuideMilestone[];
+  linkedEntities?: LinkedEntity[];
 };
 export type GuideListing = {
   build: GuideSummary; state: GuideState; sections: GuideSection[]; kinds: string[]; entries: GuideEntry[];

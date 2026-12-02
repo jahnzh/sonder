@@ -107,9 +107,10 @@ function writeBuild(status: "ready" | "preparing", completedEnd: number, active 
   alias("katia", "Kat", S.kat.ordinal);
   alias("katia", "Hekla", S.hekla.ordinal);
   snapshot("katia", 1, "Katia is a companion of the narrator.", "Her name is seen over her head.");
-  snapshot("katia", 2, "Katia is a companion who fights beside the narrator.", "She blocks a blow and loses part of her arm.", ["Donut"]);
-  snapshot("katia", 3, "Katia is a shapeshifter.", "She disguises herself as Hekla.");
-  snapshot("mordecai", 3, "Mordecai is a game guide.", "He waits by the door.");
+  // The entries name each other (#955): Katia's words name Mordecai a chapter before the book introduces him.
+  snapshot("katia", 2, "Katia is a companion who fights beside the narrator.", "She blocks a blow and loses part of her arm, long before Mordecai.", ["Donut"]);
+  snapshot("katia", 3, "Katia is a shapeshifter.", "She disguises herself as Hekla while Mordecai waits.");
+  snapshot("mordecai", 3, "Mordecai is a game guide.", "He waits by the door for Katia, whom Donut calls Kat.");
   mention("katia", S.intro, "Katia", true, null);
   mention("katia", S.kat, "Kat", false, 0);
   mention("katia", S.leaped, "Katia", true, 1);
@@ -185,7 +186,7 @@ const choose = async (mode: "spoiler_free" | "complete", cutoff: number, current
 const withoutBuild = <T extends { build?: unknown }>(value: T) => ({ ...value, build: undefined });
 
 test("the device's list and entry are the server's at every cutoff, mode and filter", async () => {
-  const seen = { listed: 0, empty: 0, details: 0, missing: 0 };
+  const seen = { listed: 0, empty: 0, details: 0, missing: 0, linked: 0, unlinked: 0 };
   for (const status of ["ready", "preparing"] as const) {
     writeBuild(status, status === "ready" ? endOf(3) : endOf(1));
     const bundle = await getBundle();
@@ -214,18 +215,37 @@ test("the device's list and entry are the server's at every cutoff, mode and fil
           assert.equal(mine, null, `${label} ${entry.canonicalName}`);
           seen.missing++;
         } else {
-          assert.deepEqual(mine, response.json(), `${label} ${entry.canonicalName}`);
+          const detail = response.json();
+          assert.deepEqual(mine, detail, `${label} ${entry.canonicalName}`);
           seen.details++;
+          // The entries its words name (#955): only those the cutoff shows, by the names it has revealed, never itself.
+          const visible = new Set((await json("GET", `${base}?mode=${state.mode}&cutoffOrdinal=${state.cutoffOrdinal}`)).entries.map((item: { id: string }) => item.id));
+          for (const linked of detail.linkedEntities as { id: string; surfaces: string[] }[]) {
+            assert.ok(visible.has(linked.id) && linked.id !== entry.id, `${label} ${entry.canonicalName} links ${linked.id}`);
+          }
+          if (detail.linkedEntities.length) seen.linked++;
+          else seen.unlinked++;
         }
       }
     }
   }
-  // Both sides of every rule were compared: lists with entries and without, entries shown and not yet.
-  assert.ok(seen.listed && seen.empty && seen.details && seen.missing, JSON.stringify(seen));
+  // Both sides of every rule were compared: lists with entries and without, entries shown and not yet, with links and without.
+  assert.ok(seen.listed && seen.empty && seen.details && seen.missing && seen.linked && seen.unlinked, JSON.stringify(seen));
+
+  // The whole book read: each entry links the other, Katia by the names the book has given her and never by her own.
+  writeBuild("ready", endOf(3));
+  const bundle = await getBundle();
+  const state = await choose("spoiler_free", endOf(3), endOf(3));
+  const detailOf = (name: string, cutoffOrdinal: number) => local.queryLocalGuideEntry(bundle, state, bundle.entries.find((entry) => entry.canonicalName === name)!.id, book, { mode: "spoiler_free", cutoffOrdinal });
+  const katia = bundle.entries.find((entry) => entry.canonicalName === "Katia")!.id, mordecai = bundle.entries.find((entry) => entry.canonicalName === "Mordecai")!.id;
+  assert.deepEqual(detailOf("Katia", endOf(3))!.linkedEntities, [{ id: mordecai, canonicalName: "Mordecai", surfaces: ["Mordecai"] }]);
+  assert.deepEqual(detailOf("Mordecai", endOf(3))!.linkedEntities, [{ id: katia, canonicalName: "Katia", surfaces: ["Katia", "Kat"] }]);
+  // A chapter earlier her words already hold his name, and the book has not introduced him: no link.
+  assert.deepEqual(detailOf("Katia", endOf(2))!.linkedEntities, []);
 });
 
 test("the device's Lookup card is the server's, with earlier mentions never past the cutoff or the place", async () => {
-  const kinds = { entry: 0, fallback: 0, mentions: 0 };
+  const kinds = { entry: 0, fallback: 0, mentions: 0, linked: 0 };
   for (const status of ["ready", "preparing"] as const) {
     writeBuild(status, status === "ready" ? endOf(3) : endOf(1));
     const bundle = await getBundle();
@@ -251,6 +271,15 @@ test("the device's Lookup card is the server's, with earlier mentions never past
           assert.deepEqual(local.queryLocalLookup(bundle, state, body, book), server, `${status} ${mode} ${cutoff}: ${JSON.stringify(body)}`);
           kinds[server.kind as "entry" | "fallback"]++;
           if (server.kind === "fallback" && server.earlierMentions.length) kinds.mentions++;
+          if (server.kind === "entry" && server.entry.linkedEntities.length) {
+            kinds.linked++;
+            // A link followed in the card asks for that entry by its id, at the card's cutoff: the device answers as the server.
+            const [linked] = server.entry.linkedEntities as { id: string; canonicalName: string }[];
+            const drilled = { surface: linked!.canonicalName, entryId: linked!.id, sentenceId: body.sentenceId, ordinal: body.ordinal, mode: server.state.mode, cutoffOrdinal: server.state.cutoffOrdinal };
+            const there = await json("POST", `${base}/lookup`, drilled);
+            assert.deepEqual(local.queryLocalLookup(bundle, state, drilled, book), there, `${status} ${mode} ${cutoff}: ${JSON.stringify(drilled)}`);
+            assert.equal(there.kind === "entry" && there.entry.id, linked!.id);
+          }
           if (server.state.mode === "spoiler_free") {
             const limit = server.state.cutoffOrdinal as number;
             for (const passage of server.kind === "fallback" ? server.earlierMentions : []) {
@@ -262,7 +291,7 @@ test("the device's Lookup card is the server's, with earlier mentions never past
       }
     }
   }
-  assert.ok(kinds.entry && kinds.fallback && kinds.mentions, JSON.stringify(kinds));
+  assert.ok(kinds.entry && kinds.fallback && kinds.mentions && kinds.linked, JSON.stringify(kinds));
   // Without a kept Guide the device still answers the earlier mentions from the book, before the place.
   const state = await choose("spoiler_free", endOf(3), endOf(3));
   const answer = local.queryLocalLookup(null, state, { surface: "Donut", sentenceId: S.slept.id, ordinal: S.slept.ordinal }, book);

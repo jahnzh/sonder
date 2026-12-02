@@ -332,3 +332,39 @@ test("offline earlier mentions respect the last known cutoff and the looked-up p
   assert.equal(narrowed.state.mode, "spoiler_free");
   assert.doesNotMatch(JSON.stringify(narrowed), /secret/);
 });
+
+test("an AI answer links the Guide entries it names, and only those its lookup's cutoff shows (#955)", async () => {
+  await settings({ guideLiveAiEnabled: true, guideProvider: "openai-compatible", guideModel: "test-model", guideKey: "secret" });
+  await state(admin, one);
+  const cache = (query: string, mode: "spoiler_free" | "complete", cutoff: number, answer: string) => sqlite
+    .prepare("INSERT OR REPLACE INTO guide_live_cache(ebook_edition_id,build_id,normalized_query,mode,cutoff_ordinal,answer,model_id,mention_count,created_at) VALUES(?,?,?,?,?,?,'test-model',0,1)")
+    .run(edition, buildId, query, mode, cutoff, answer);
+  const katia = { id: "katia-live", canonicalName: "Katia", surfaces: ["Katia"] };
+  const mordecai = { id: "mordecai-live", canonicalName: "Mordecai", surfaces: ["Mordecai"] };
+  const before = llmCalls().length;
+
+  // Words the Guide does not hold: the answer names Katia, whom the reader knows, and Mordecai, whom the book has not introduced.
+  cache("stone walls", "spoiler_free", one, "Katia passes the stone walls long before Mordecai does.");
+  let response = await lookup({ surface: "stone walls", cutoffOrdinal: one });
+  assert.equal(response.json().kind, "fallback");
+  assert.deepEqual(response.json().cachedAi.linkedEntities, [katia]);
+  response = await ask(admin, { surface: "Stone  Walls", cutoffOrdinal: one });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(response.json().cached, true);
+  assert.deepEqual(response.json().linkedEntities, [katia]);
+
+  // An entry's own AI answer never links the entry to itself.
+  cache("katia", "spoiler_free", one, "Katia is a traveller, and Mordecai is not yet known.");
+  response = await lookup({ surface: "Katia", sentenceId: book.sentences[intro]!.id, cutoffOrdinal: one });
+  assert.equal(response.json().kind, "entry");
+  assert.deepEqual(response.json().cachedAi.linkedEntities, []);
+
+  // Complete mode shows the whole book, so both are linked there.
+  await state(admin, one, "complete");
+  cache("stone walls", "complete", last, "Katia passes the stone walls long before Mordecai does.");
+  response = await lookup({ surface: "stone walls" });
+  assert.equal(response.json().state.mode, "complete");
+  assert.deepEqual(response.json().cachedAi.linkedEntities, [katia, mordecai]);
+  await state(admin, one);
+  assert.equal(llmCalls().length, before, "every answer came from the cache");
+});

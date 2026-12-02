@@ -65,7 +65,8 @@
   text-transform: none;
   white-space: nowrap;
 }
-.reader-lookup-close {
+.reader-lookup-close,
+.reader-lookup-back {
   flex: none;
   width: var(--height-control);
   height: var(--height-control);
@@ -78,6 +79,9 @@
   background: transparent;
   color: var(--text);
   cursor: pointer;
+}
+.reader-lookup-back {
+  margin-left: calc(-1 * var(--space-12));
 }
 .reader-lookup-done,
 .reader-lookup-update,

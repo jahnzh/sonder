@@ -517,3 +517,83 @@ test("on a desktop the card and the Guide share the side slot beside the text, a
   await expect(panel).toHaveCount(0);
   await expect(host).toHaveAttribute("data-spread", "two");
 });
+
+test("linked entities inside a Lookup card navigate in-place at the same cutoff with Back (#955)", async ({ page }) => {
+  const book = await fixture(page, "Lookup linked entities");
+  const one = book.sections[0]!;
+  const asked: { surface: string; entryId?: string | null; cutoffOrdinal?: number | null }[] = [];
+  await page.route(`**/api/ebooks/${book.ebook}/guide/lookup`, async (route: Route) => {
+    const body = route.request().postDataJSON();
+    asked.push(body);
+    const base = entryAnswer(book, body);
+    if (body.entryId === "ge_future_hunter" || /^future hunter$/i.test(body.surface)) {
+      return route.fulfill({
+        json: {
+          ...base,
+          entry: {
+            ...base.entry,
+            id: "ge_future_hunter",
+            canonicalName: "Future Hunter",
+            coreIdentity: "Future Hunter is a rival tracker watching Katia from the ridge.",
+            recentContext: "He waits near the bridge.",
+            aliases: [],
+            linkedEntities: [{ id: "ge_lookup_spec", canonicalName: "Katia", surfaces: ["Katia"] }],
+          },
+        },
+      });
+    }
+    if (/^katia/i.test(body.surface)) {
+      return route.fulfill({
+        json: {
+          ...base,
+          entry: {
+            ...base.entry,
+            recentContext: "Future Hunter claims Katia cannot cross the bridge unless Future Hunter's group fails.",
+            linkedEntities: [{ id: "ge_future_hunter", canonicalName: "Future Hunter", surfaces: ["Future Hunter"] }],
+          },
+          // The AI answer carries the entries its own words name.
+          cachedAi: {
+            cached: true, answer: "Mordecai trusts Katia.", modelId: "test-model", cutoffOrdinal: one.endOrdinal, cutoffSectionTitle: one.title,
+            mode: "spoiler_free", stale: false, newerMentions: 0, createdAt: 1,
+            linkedEntities: [{ id: "ge_mordecai", canonicalName: "Mordecai", surfaces: ["Mordecai"] }],
+          },
+        },
+      });
+    }
+    return route.continue();
+  });
+
+  await gotoRead(page, book.ebook);
+  const room = roomOf(page);
+  await expect(room.locator(".reader-viewport .prepared-text")).toBeVisible();
+  await settled(room);
+
+  await longPress(page, await wordPoint(room, "Katia"));
+  const lookup = card(room);
+  await expect(lookup.getByRole("heading", { name: "Katia", exact: true })).toBeVisible();
+  // Mentioned entity is linked as a button; Katia itself is never self-linked.
+  const futureLinks = lookup.locator("button.guide-entity-link", { hasText: "Future Hunter" });
+  await expect(futureLinks).toHaveCount(2);
+  await expect(lookup.locator("button.guide-entity-link", { hasText: "Katia" })).toHaveCount(0);
+  await expect(lookup.locator(".reader-lookup-ai button.guide-entity-link")).toHaveText(["Mordecai"]);
+
+  // Clicking the linked entity opens it in-place at the same cutoff and shows Back to Katia.
+  await futureLinks.first().click();
+  await expect(lookup.getByRole("heading", { name: "Future Hunter", exact: true })).toBeVisible();
+  expect(asked.at(-1)?.entryId).toBe("ge_future_hunter");
+  expect(asked.at(-1)?.cutoffOrdinal).toBe(one.endOrdinal);
+  // The link that was pressed is gone with Katia's entry: the card holds the focus.
+  await expect(lookup).toBeFocused();
+
+  const back = lookup.getByRole("button", { name: "Back to Katia", exact: true });
+  await expect(back).toBeVisible();
+  await back.click();
+  await expect(lookup.getByRole("heading", { name: "Katia", exact: true })).toBeVisible();
+  await expect(lookup.getByRole("button", { name: /^Back to / })).toHaveCount(0);
+
+  // After a link is followed, Escape still closes the card.
+  await futureLinks.first().click();
+  await expect(lookup.getByRole("heading", { name: "Future Hunter", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(lookup).toHaveCount(0);
+});

@@ -62,6 +62,7 @@ import { createTextRail, type RailSeam, type TextRail } from "../text-rail";
 import { railSegments, readoutLine, readoutShare, type RailReadout } from "../text-rail-model";
 import { sentencePlaces, type SentencePlaces } from "../reader-places";
 import { GuideBrowsePanel } from "../pages/guide-page";
+import { GUIDE_BACK_STEPS } from "./LinkedGuideText";
 import { GUIDE_STATE_EVENT, changeGuideState, guideBundle, guideLookup, readGuideState } from "../keep-guide";
 import { selectTermMarks, type TermMarkSpan } from "../guide-marks";
 import type { GuideBundle, GuideState as GuideStateFull } from "../guide-types";
@@ -160,7 +161,13 @@ export function ReaderView({
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   // The Lookup card (#936): docked under the text on a phone, beside it on a desktop; not in the address. Its cutoff
   // is the one its first answer was given at, until the reader changes it in the card (ADR 0007).
-  const [lookup, setLookup] = useState<{ request: LookupRequest; answer: LookupAnswer | null; failed: boolean; changing: boolean } | null>(null);
+  const [lookup, setLookup] = useState<{
+    request: LookupRequest;
+    answer: LookupAnswer | null;
+    failed: boolean;
+    changing: boolean;
+    history: Array<{ request: LookupRequest; label: string; state?: Pick<GuideState, "mode" | "cutoffOrdinal"> }>;
+  } | null>(null);
   const lookupRef = useRef(lookup);
   lookupRef.current = lookup;
   const lookupRun = useRef(0);
@@ -897,7 +904,7 @@ export function ReaderView({
     setSelected(null);
     view.clearSelection();
     view.setLookupHighlight({ sentence: request.sentence, charStart: request.charStart, charEnd: request.charEnd });
-    setLookup({ request, answer: null, failed: false, changing: false });
+    setLookup({ request, answer: null, failed: false, changing: false, history: [] });
     answerLookup(request);
   };
   const closeLookup = () => {
@@ -905,12 +912,27 @@ export function ReaderView({
     engine.current?.setLookupHighlight(null);
     setLookup(null);
   };
-  const chooseSuggestion = (suggestion: { entryId: string; canonicalName: string }) => {
+  // Another entry in the card, at the cutoff the card has. From a link in an entry's words (#955) the card keeps the
+  // step, so its Back returns to the entry the link stood in; a suggestion taken replaces what was asked.
+  const showEntry = (target: { entryId: string; canonicalName: string }, from: "suggestion" | "link") => {
     const current = lookupRef.current;
     if (!current?.answer) return;
-    const request = { ...current.request, surface: suggestion.canonicalName, entryId: suggestion.entryId };
-    setLookup({ ...current, request, answer: null, failed: false });
+    const label = current.answer.kind === "entry" ? current.answer.entry.canonicalName : current.request.surface;
+    const history = from === "link" ? [...current.history, { request: current.request, label, state: current.answer.state }].slice(-GUIDE_BACK_STEPS) : current.history;
+    const request: LookupRequest = { ...current.request, surface: target.canonicalName, entryId: target.entryId };
+    setLookup({ ...current, request, answer: null, failed: false, history });
     answerLookup(request, current.answer.state);
+  };
+  const chooseSuggestion = (suggestion: { entryId: string; canonicalName: string }) => showEntry(suggestion, "suggestion");
+  const selectLinkedEntity = (target: { entryId: string; canonicalName: string }) => showEntry(target, "link");
+  const goBackLookup = () => {
+    const current = lookupRef.current;
+    if (!current?.history.length) return;
+    const history = current.history.slice(0, -1);
+    const previous = current.history[current.history.length - 1]!;
+    const state = current.answer?.state ?? previous.state;
+    setLookup({ ...current, request: previous.request, answer: null, failed: false, history });
+    answerLookup(previous.request, state);
   };
   // The Guide's browser in the desktop's side slot, in a Lookup card's place.
   const showGuidePanel = () => {
@@ -1404,6 +1426,9 @@ export function ReaderView({
             onCutoff={changeCutoff}
             onAllEntries={allEntries}
             onSuggest={chooseSuggestion}
+            onSelectEntity={selectLinkedEntity}
+            backLabel={lookup.history.at(-1)?.label ?? null}
+            onBack={goBackLookup}
           />
         )}
         {sideShown === "guide" && book && <aside className="reader-desktop-guide" aria-label="Guide"><GuideBrowsePanel editionId={id} currentSectionIndex={locator?.section} onClose={() => setSidePanel(null)} onSearchBook={() => openPage("search")} onSentence={(paragraphId) => showPlace.current({ kind: "sentence", paragraphId, from: "guide" })} /></aside>}
@@ -1427,6 +1452,9 @@ export function ReaderView({
             onCutoff={changeCutoff}
             onAllEntries={allEntries}
             onSuggest={chooseSuggestion}
+            onSelectEntity={selectLinkedEntity}
+            backLabel={lookup.history.at(-1)?.label ?? null}
+            onBack={goBackLookup}
           />
         )}
         {appearanceOpen && (
