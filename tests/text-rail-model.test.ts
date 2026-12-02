@@ -12,6 +12,7 @@ import {
   barMap,
   dragPlace,
   dragRail,
+  narrationSegments,
   placeToY,
   pressRail,
   railKey,
@@ -38,7 +39,7 @@ function manifestOf(count: number[], chapters: { label: string; depth: number; s
   const total = count.reduce((sum, n) => sum + n, 0);
   const starts = count.map((_, section) => count.slice(0, section).reduce((sum, n) => sum + n, 0));
   const manifest = {
-    sections: count.map((_, section) => ({ title: `File ${section}` })),
+    sections: count.map((sentences, section) => ({ title: `File ${section}`, first: sentences ? `${section}:0` : null })),
     chapters: chapters.map((chapter) => ({ label: chapter.label, depth: chapter.depth, section: chapter.section, part: 0, sentence: `${chapter.section}:${chapter.at ?? 0}` as string | null })),
   };
   const ordinalOf = (id: string | null | undefined) => {
@@ -88,6 +89,69 @@ test("a book with one chapter is one segment, and a chapter without a sentence i
   const { manifest, index } = manifestOf([30], [{ label: "Start", depth: 0, section: 0 }]);
   manifest.chapters.push({ label: "Nothing", depth: 0, section: 0, part: 0, sentence: null });
   assert.deepEqual(railSegments(manifest, index), [{ label: "Start", start: 0, end: 1 }]);
+});
+
+/** `count` sentences of a file from its sentence `first`, as a map has them: read one a second from `from` in `trackId`. */
+const read = (trackId: string, from: number, section: number, first: number, count: number) =>
+  Array.from({ length: count }, (_, at) => ({ paragraphId: `${section}:${first + at}`, trackId, start: from + at, end: from + at + 1 }));
+
+test("synced to a recording, the chapters are the recording's own, each from the first sentence narrated in it (#957)", () => {
+  // The book's contents name one part. The recording reads no heading (a file's first sentence), cuts the second file
+  // in two, and leaves two sentences before that cut unread.
+  const { manifest, index } = manifestOf([10, 40, 50], [{ label: "Part one", depth: 0, section: 0 }]);
+  const intervals = [...read("a", 100, 1, 1, 18), ...read("a", 120, 1, 21, 19), ...read("a", 200, 2, 1, 49)];
+  const chapters = [
+    { title: "Opening Credits", trackId: "a", start: 0, end: 90 },
+    { title: "Chapter 1", trackId: "a", start: 90, end: 119.9 },
+    { title: "Chapter 2", trackId: "a", start: 119.9, end: 195 },
+    { title: "Chapter 3", trackId: "a", start: 195, end: 250 },
+    { title: "End Credits", trackId: "a", start: 250, end: 260 },
+  ];
+  const segments = narrationSegments(chapters, intervals, manifest, index)!;
+  // The credits have no sentence of the book: they are not drawn. The text before the first chapter is a segment.
+  assert.deepEqual(segments.map((segment) => segment.label), ["File 0", "Chapter 1", "Chapter 2", "Chapter 3"]);
+  // A chapter whose first narrated sentence is the first one read in its file begins at the file's start: the heading is its.
+  assert.equal(segments[1]!.start, 10 / 99);
+  assert.equal(segments[3]!.start, 50 / 99);
+  // One that begins inside a file begins at its own first narrated sentence, whatever is unread before it.
+  assert.equal(segments[2]!.start, (10 + 21) / 99);
+  assert.equal(segments[3]!.end, 1);
+  for (let at = 1; at < segments.length; at++) assert.equal(segments[at]!.start, segments[at - 1]!.end);
+  assert.deepEqual(railSegments(manifest, index).map((segment) => segment.label), ["Part one"]);
+});
+
+test("a sentence read across a chapter's start is the chapter's that has most of it; a chapter is placed by its own file", () => {
+  const { manifest, index } = manifestOf([20, 20], []);
+  const intervals = [
+    ...read("a", 0, 0, 0, 9),
+    { paragraphId: "0:9", trackId: "a", start: 9, end: 12 },
+    { paragraphId: "0:10", trackId: "a", start: 12, end: 13 },
+    // The second file's time starts at 0 again.
+    ...read("b", 0, 1, 0, 20),
+    // A sentence the book does not have is passed over.
+    { paragraphId: "7:0", trackId: "b", start: 30, end: 31 },
+  ];
+  const chapters = [
+    { title: "One", trackId: "a", start: 0, end: 10 },
+    { title: "Two", trackId: "a", start: 10, end: 20 },
+    // An end that is not known (a file whose length is not) holds nothing back.
+    { title: "Three", trackId: "b", start: 0, end: 0 },
+  ];
+  const segments = narrationSegments(chapters, intervals, manifest, index)!;
+  assert.deepEqual(segments.map((segment) => [segment.label, Math.round(segment.start * 39)]), [["One", 0], ["Two", 9], ["Three", 20]]);
+});
+
+test("without two chapters to place the book's contents stay; a chapter the map puts before the last one is left out", () => {
+  const { manifest, index } = manifestOf([30, 30], []);
+  const intervals = [...read("a", 0, 0, 0, 30), ...read("a", 30, 1, 0, 30)];
+  const whole = { title: "The file", trackId: "a", start: 0, end: 60 };
+  assert.equal(narrationSegments([whole], intervals, manifest, index), null);
+  assert.equal(narrationSegments([whole, { title: "Another file", trackId: "b", start: 0, end: 60 }], intervals, manifest, index), null);
+  assert.equal(narrationSegments([whole, { title: "Two", trackId: "a", start: 30, end: 60 }], [], manifest, index), null);
+  // The narration returns to the first file in its third chapter: that chapter has no place after the second.
+  const back = [...read("a", 0, 0, 0, 10), ...read("a", 10, 1, 0, 10), ...read("a", 20, 0, 10, 10), ...read("a", 30, 1, 10, 10)];
+  const chapters = [0, 10, 20, 30].map((start, at) => ({ title: `Chapter ${at + 1}`, trackId: "a", start, end: start + 10 }));
+  assert.deepEqual(narrationSegments(chapters, back, manifest, index)!.map((segment) => segment.label), ["Chapter 1", "Chapter 2", "Chapter 4"]);
 });
 
 test("a place and its y are one measure, and the ends of the rail are the book's ends", () => {

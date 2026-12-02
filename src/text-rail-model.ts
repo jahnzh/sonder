@@ -11,6 +11,7 @@
 // its bottom the last; its y is measured from the rail's top, 0 to `height`.
 import type { PreparedManifest } from "../server/prepared-text";
 import type { SentenceIndex } from "./prepared-book";
+import type { AlignmentInterval } from "./reading-types";
 
 /** A chapter on the rail: its label and its run of places, from its first sentence to the next chapter's. */
 export type RailSegment = { label: string; start: number; end: number };
@@ -45,7 +46,6 @@ export type RailScope = "book" | "chapter";
  * Chapters at a shallower depth than the one chosen stay. Text before the first chapter is a segment of its own.
  */
 export function railSegments(manifest: Pick<PreparedManifest, "chapters" | "sections">, index: Pick<SentenceIndex, "ordinalOf" | "total">): RailSegment[] {
-  const last = Math.max(1, index.total - 1);
   const placed = manifest.chapters
     .map((chapter) => ({ label: chapter.label, depth: chapter.depth, ordinal: index.ordinalOf(chapter.sentence) }))
     .filter((chapter) => chapter.ordinal >= 0);
@@ -57,10 +57,86 @@ export function railSegments(manifest: Pick<PreparedManifest, "chapters" | "sect
     if (starts(deeper).size > 1) break;
   }
   const chosen = placed.filter((chapter) => chapter.depth <= depth).sort((a, b) => a.ordinal - b.ordinal);
-  const runs: { label: string; ordinal: number }[] = [];
+  const runs: Run[] = [];
   for (const chapter of chosen) if (runs.at(-1)?.ordinal !== chapter.ordinal) runs.push(chapter);
-  if (!runs.length || runs[0]!.ordinal > 0) runs.unshift({ label: manifest.sections[0]?.title || "Start", ordinal: 0 });
-  return runs.map((run, at) => ({ label: run.label, start: run.ordinal / last, end: at + 1 < runs.length ? runs[at + 1]!.ordinal / last : 1 }));
+  return segmentsOf(runs, manifest, index);
+}
+
+/** A chapter's label and the sentence it begins at, by its count among the book's sentences. */
+type Run = { label: string; ordinal: number };
+/** The chapters as segments, each to the next one's start. Text before the first is a segment of its own. */
+function segmentsOf(runs: Run[], manifest: Pick<PreparedManifest, "sections">, index: Pick<SentenceIndex, "total">): RailSegment[] {
+  const last = Math.max(1, index.total - 1);
+  const all = !runs.length || runs[0]!.ordinal > 0 ? [{ label: manifest.sections[0]?.title || "Start", ordinal: 0 }, ...runs] : runs;
+  return all.map((run, at) => ({ label: run.label, start: run.ordinal / last, end: at + 1 < all.length ? all[at + 1]!.ordinal / last : 1 }));
+}
+
+/** A chapter of a recording: its title, its file, and where it begins and ends in that file, in seconds. */
+export type NarrationChapter = { title: string; trackId: string; start: number; end: number };
+
+/** The first index of `sorted` whose value is over `value` (its length for none). */
+function firstOver(sorted: readonly number[], value: number): number {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (sorted[middle]! > value) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+}
+
+/**
+ * The chapters drawn where the text is synced to a recording (#957): the recording's own chapters, the ones Chapters
+ * and the listening bar show, placed in the text by the map's narrated sentences (`intervals`). A chapter begins at
+ * the first sentence narrated in its time, or at the start of the book's section when no sentence of the section
+ * before that one is narrated (its heading is the chapter's). A chapter with no narrated sentence (credits, a chapter
+ * inside an unsynced passage) is not drawn, nor is one the map places before the chapter drawn last. Null when fewer
+ * than two chapters can be placed: the book's own contents are drawn then (`railSegments`).
+ */
+export function narrationSegments(
+  chapters: readonly NarrationChapter[],
+  intervals: readonly Pick<AlignmentInterval, "paragraphId" | "trackId" | "start" | "end">[],
+  manifest: Pick<PreparedManifest, "sections">,
+  index: Pick<SentenceIndex, "ordinalOf" | "total">,
+): RailSegment[] | null {
+  if (chapters.length < 2 || !intervals.length) return null;
+  // Each file's narrated sentences in the order they are read, by the middle of their time: a sentence read across a
+  // chapter's start belongs to the chapter that has most of it.
+  const read = new Map<string, { at: number[]; ordinal: number[] }>();
+  const narrated: number[] = [];
+  const timed = intervals
+    .map((interval) => ({ trackId: interval.trackId, at: (interval.start + interval.end) / 2, ordinal: index.ordinalOf(interval.paragraphId) }))
+    .filter((sentence) => sentence.ordinal >= 0)
+    .sort((a, b) => a.at - b.at);
+  for (const sentence of timed) {
+    let file = read.get(sentence.trackId);
+    if (!file) read.set(sentence.trackId, (file = { at: [], ordinal: [] }));
+    file.at.push(sentence.at);
+    file.ordinal.push(sentence.ordinal);
+    narrated.push(sentence.ordinal);
+  }
+  narrated.sort((a, b) => a - b);
+  const sectionStarts = manifest.sections
+    .map((section) => (section.first ? index.ordinalOf(section.first) : -1))
+    .filter((ordinal) => ordinal >= 0)
+    .sort((a, b) => a - b);
+
+  const runs: Run[] = [];
+  for (const chapter of chapters) {
+    const file = read.get(chapter.trackId);
+    if (!file) continue;
+    // The first sentence read at or after the chapter's start, and before its end where the end is known.
+    const at = firstOver(file.at, chapter.start - 1e-6);
+    if (at >= file.at.length || (chapter.end > chapter.start && file.at[at]! >= chapter.end)) continue;
+    const first = file.ordinal[at]!;
+    // The section's start, when every sentence from there to the first one read is not narrated.
+    const section = sectionStarts[firstOver(sectionStarts, first) - 1] ?? first;
+    const before = narrated[firstOver(narrated, first - 1) - 1] ?? -1;
+    const ordinal = section > before ? section : first;
+    if (ordinal > (runs.at(-1)?.ordinal ?? -1)) runs.push({ label: chapter.title, ordinal });
+  }
+  return runs.length < 2 ? null : segmentsOf(runs, manifest, index);
 }
 
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));

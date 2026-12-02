@@ -77,7 +77,7 @@ const px = (value: number) => `${Math.round(value * 10) / 10}px`;
 export function createTextRail(seam: RailSeam, options: RailOptions) {
   const { band } = seam;
   const doc = band.ownerDocument;
-  const { segments } = options;
+  let segments = options.segments;
   const span = (name: string) => {
     const element = doc.createElement("span");
     element.className = name;
@@ -92,7 +92,7 @@ export function createTextRail(seam: RailSeam, options: RailOptions) {
   rail.setAttribute("aria-orientation", "vertical");
   rail.setAttribute("aria-valuemin", "0");
   rail.setAttribute("aria-valuemax", "100");
-  const drawn = segments.map(() => span("text-rail-segment"));
+  let drawn = segments.map(() => span("text-rail-segment"));
   const read = span("text-rail-read");
   const overview = span("text-rail-overview");
   const overviewLit = span("text-rail-overview-lit");
@@ -337,6 +337,19 @@ export function createTextRail(seam: RailSeam, options: RailOptions) {
       if (next === narrated && follows === following) return;
       narrated = next;
       following = follows;
+      render();
+    },
+    /**
+     * The chapters from now on (#957: the recording's, once the reader has its map). A thumb that is held keeps the
+     * stretch of the book it was taken in until it is let go.
+     */
+    segments(next: RailSegment[]) {
+      const same = (a: RailSegment, b: RailSegment | undefined) => !!b && a.label === b.label && a.start === b.start && a.end === b.end;
+      if (next.length === segments.length && next.every((segment, at) => same(segment, segments[at]))) return;
+      segments = next;
+      for (const element of drawn) element.remove();
+      drawn = segments.map(() => span("text-rail-segment"));
+      rail.prepend(...drawn);
       render();
     },
     /** What the rail shows from now on; a thumb that is held keeps its chapter until it is let go. */
