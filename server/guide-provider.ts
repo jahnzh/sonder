@@ -21,7 +21,7 @@ const DEFAULT_URLS: Partial<Record<GuideModelProvider, string>> = {
 const DEFAULT_LLM_TIMEOUT_MS = 120_000;
 const MAX_RETRY_OUTPUT_TOKENS = 32_768;
 const MAX_CACHED_MODES = 64;
-type OpenRouterReasoningMode = "low" | "disabled" | "omit";
+type OpenRouterReasoningMode = "low" | "low_only" | "disabled" | "omit";
 const tokens = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 const isTimeout = (cause: unknown) => cause instanceof Error && (cause.name === "TimeoutError" || cause.name === "AbortError");
 const isHttp400 = (cause: unknown) => cause instanceof Error && cause.message === "The provider returned HTTP 400.";
@@ -36,9 +36,22 @@ const unwrapJson = (raw: string) => {
   return fenced ? fenced[1].trim() : trimmed;
 };
 const reasoningField = (mode: OpenRouterReasoningMode) =>
-  mode === "low" ? { reasoning: { effort: "low" } } : mode === "disabled" ? { reasoning: { enabled: false } } : {};
+  mode === "low" || mode === "low_only" ? { reasoning: { effort: "low" } } : mode === "disabled" ? { reasoning: { enabled: false } } : {};
 const expandedMaxTokens = (maxOutputTokens?: number) =>
   maxOutputTokens ? Math.min(Math.max(maxOutputTokens * 2, 1024), MAX_RETRY_OUTPUT_TOKENS) : 16_384;
+
+export type GuideUsageAttachment = { inputTokens: number; outputTokens: number; model: string };
+export function readErrorUsage(error: unknown): GuideUsageAttachment | null {
+  if (!(error instanceof Error)) return null;
+  const attached = (error as Error & { guideUsage?: GuideUsageAttachment }).guideUsage;
+  return attached && (attached.inputTokens > 0 || attached.outputTokens > 0) ? attached : null;
+}
+function withUsage(error: unknown, inputTokens: number, outputTokens: number, model: string): unknown {
+  if (error instanceof Error && (inputTokens > 0 || outputTokens > 0)) {
+    (error as Error & { guideUsage?: GuideUsageAttachment }).guideUsage = { inputTokens, outputTokens, model };
+  }
+  return error;
+}
 
 type CheckedContent = { ok: true; text: string } | { ok: false; kind: "empty" | "invalid_json"; cause?: unknown };
 function checkContent(text: unknown, json: boolean): CheckedContent {
@@ -114,16 +127,21 @@ export function createGuideProvider(options: { llmUrl?: string; jevUrl?: string 
       let currentMode: OpenRouterReasoningMode = openRouter ? (openRouterModes.get(modeKey) ?? "low") : "omit";
       let totalInput = 0;
       let totalOutput = 0;
+      let lastModel = model;
+      const deadline = Date.now() + (timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS);
 
       const send = async (mode: OpenRouterReasoningMode, maxTokens?: number) => {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error("The provider timed out.");
         const res = await post(`${base}/chat/completions`, { authorization: `Bearer ${apiKey}` }, {
           model, messages: [{ role: "user", content: prompt }],
           ...(json ? { response_format: { type: "json_object" } } : {}),
           ...(maxTokens ? { max_tokens: maxTokens } : {}),
           ...reasoningField(mode),
-        }, timeoutMs);
+        }, remaining);
         totalInput += tokens(res.usage?.prompt_tokens);
         totalOutput += tokens(res.usage?.completion_tokens);
+        if (typeof (res.modelVersion || res.model) === "string") lastModel = res.modelVersion || res.model;
         const choice = res.choices?.[0];
         return {
           res,
@@ -133,55 +151,83 @@ export function createGuideProvider(options: { llmUrl?: string; jevUrl?: string 
         };
       };
 
-      let attempt: Awaited<ReturnType<typeof send>>;
-      let fellBackToOmit = false;
+      const expandOnce = async (mode: OpenRouterReasoningMode, largerMax: number, fallback: Awaited<ReturnType<typeof send>>) => {
+        try {
+          return await send(mode, largerMax);
+        } catch (error) {
+          if (isHttp400(error)) return fallback;
+          throw error;
+        }
+      };
+
       try {
-        attempt = await send(currentMode, maxOutputTokens);
+        let attempt: Awaited<ReturnType<typeof send>>;
+        let fellBackToOmit = false;
+        try {
+          attempt = await send(currentMode, maxOutputTokens);
+        } catch (error) {
+          if (!openRouter || !isHttp400(error)) throw error;
+          if (currentMode === "disabled") {
+            openRouterModes.delete(modeKey);
+            currentMode = "low";
+            try {
+              attempt = await send(currentMode, maxOutputTokens);
+            } catch (retryError) {
+              if (!isHttp400(retryError)) throw retryError;
+              currentMode = "omit";
+              fellBackToOmit = true;
+              attempt = await send(currentMode, maxOutputTokens);
+            }
+          } else if (currentMode === "low" || currentMode === "low_only") {
+            currentMode = "omit";
+            fellBackToOmit = true;
+            attempt = await send(currentMode, maxOutputTokens);
+          } else {
+            throw error;
+          }
+        }
+
+        if (!attempt.checked.ok && attempt.finishReason === "length") {
+          const largerMax = expandedMaxTokens(maxOutputTokens);
+          const canExpand = !maxOutputTokens || largerMax > maxOutputTokens;
+          if (openRouter && currentMode === "low") {
+            const firstAttempt = attempt;
+            let disabledRejected = false;
+            try {
+              attempt = await send("disabled", maxOutputTokens);
+              if (attempt.checked.ok) rememberMode(modeKey, "disabled");
+            } catch (error) {
+              if (!isHttp400(error)) throw error;
+              disabledRejected = true;
+              rememberMode(modeKey, "low_only");
+            }
+            if ((disabledRejected || (!attempt.checked.ok && attempt.finishReason === "length")) && canExpand) {
+              attempt = await expandOnce(currentMode, largerMax, disabledRejected ? firstAttempt : attempt);
+            }
+          } else if (canExpand) {
+            attempt = await expandOnce(currentMode, largerMax, attempt);
+          }
+        }
+
+        if (!attempt.checked.ok) {
+          if (attempt.finishReason === "length") {
+            if (attempt.checked.kind === "empty") {
+              throw new Error(
+                attempt.reasoningTokens > 0
+                  ? "The model used its whole output budget on reasoning and returned no text."
+                  : "The model hit its output limit before returning text.",
+              );
+            }
+            throw new Error("The model hit its output limit before finishing JSON.", { cause: attempt.checked.cause });
+          }
+          if (attempt.checked.kind === "empty") throw new Error("The provider returned no text.");
+          throw new Error("The provider returned invalid JSON.", { cause: attempt.checked.cause });
+        }
+        if (fellBackToOmit) rememberMode(modeKey, "omit");
+        return { text: attempt.checked.text, inputTokens: totalInput, outputTokens: totalOutput, model: lastModel };
       } catch (error) {
-        if (!openRouter || currentMode !== "low" || !isHttp400(error)) throw error;
-        currentMode = "omit";
-        fellBackToOmit = true;
-        attempt = await send(currentMode, maxOutputTokens);
+        throw withUsage(error, totalInput, totalOutput, lastModel);
       }
-
-      if (!attempt.checked.ok && attempt.finishReason === "length") {
-        const largerMax = expandedMaxTokens(maxOutputTokens);
-        const canExpand = !maxOutputTokens || largerMax > maxOutputTokens;
-        if (openRouter && currentMode === "low") {
-          let disabledRejected = false;
-          try {
-            attempt = await send("disabled", maxOutputTokens);
-            if (attempt.checked.ok) rememberMode(modeKey, "disabled");
-          } catch (error) {
-            if (!isHttp400(error)) throw error;
-            disabledRejected = true;
-          }
-          if ((disabledRejected || (!attempt.checked.ok && attempt.finishReason === "length")) && canExpand) {
-            const retryMode: OpenRouterReasoningMode = disabledRejected ? currentMode : "disabled";
-            attempt = await send(retryMode, largerMax);
-            if (attempt.checked.ok && retryMode === "disabled") rememberMode(modeKey, "disabled");
-          }
-        } else if (canExpand) {
-          attempt = await send(currentMode, largerMax);
-        }
-      }
-
-      if (!attempt.checked.ok) {
-        if (attempt.finishReason === "length") {
-          if (attempt.checked.kind === "empty") {
-            throw new Error(
-              attempt.reasoningTokens > 0
-                ? "The model used its whole output budget on reasoning and returned no text."
-                : "The model hit its output limit before returning text.",
-            );
-          }
-          throw new Error("The model hit its output limit before finishing JSON.", { cause: attempt.checked.cause });
-        }
-        if (attempt.checked.kind === "empty") throw new Error("The provider returned no text.");
-        throw new Error("The provider returned invalid JSON.", { cause: attempt.checked.cause });
-      }
-      if (fellBackToOmit) rememberMode(modeKey, "omit");
-      return { text: attempt.checked.text, inputTokens: totalInput, outputTokens: totalOutput, model: attempt.res.modelVersion || attempt.res.model || model };
     } else if (provider === "anthropic") {
       answer = await post(`${base}/messages`, { "x-api-key": apiKey, "anthropic-version": "2023-06-01" }, {
         model, max_tokens: maxOutputTokens ?? 4096, messages: [{ role: "user", content: json ? `${prompt}\nRespond with only a JSON object.` : prompt }],

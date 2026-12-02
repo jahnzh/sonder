@@ -368,11 +368,15 @@ test("OpenRouter automatically recovers when reasoning exhausts max_tokens or re
       }));
     }
 
-    // 4. Model that exhausts even expanded max_tokens on reasoning.
+    // 4. Model that exhausts even expanded max_tokens on reasoning (and rejects >8192 max_tokens with 400).
     if (body.model === "vendor/always-exhausted") {
       if (body.reasoning?.enabled === false) {
         res.writeHead(400, { "content-type": "application/json" });
         return res.end(JSON.stringify({ error: { code: 400, message: "Reasoning is mandatory" } }));
+      }
+      if ((body.max_tokens ?? 0) > 8192) {
+        res.writeHead(400, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: { code: 400, message: "max_tokens exceeds model limit" } }));
       }
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({
@@ -382,7 +386,24 @@ test("OpenRouter automatically recovers when reasoning exhausts max_tokens or re
       }));
     }
 
-    // 5. Non-OpenRouter endpoint hitting max_tokens once, succeeding when doubled.
+    // 5. Model that ignores enabled:false (still hits length at 8192), then succeeds with original effort:low at 16384.
+    if (body.model === "vendor/ignores-disabled") {
+      res.writeHead(200, { "content-type": "application/json" });
+      if ((body.max_tokens ?? 0) <= 8192) {
+        return res.end(JSON.stringify({
+          choices: [{ finish_reason: "length", message: { content: null } }],
+          usage: { prompt_tokens: 40, completion_tokens: 8192, completion_tokens_details: { reasoning_tokens: 8192 } },
+          model: body.model,
+        }));
+      }
+      return res.end(JSON.stringify({
+        choices: [{ finish_reason: "stop", message: { content: '{"recovered":true}' } }],
+        usage: { prompt_tokens: 40, completion_tokens: 9000, completion_tokens_details: { reasoning_tokens: 8000 } },
+        model: body.model,
+      }));
+    }
+
+    // 6. Non-OpenRouter endpoint hitting max_tokens once, succeeding when doubled.
     res.writeHead(200, { "content-type": "application/json" });
     if ((body.max_tokens ?? 0) <= 4096) {
       return res.end(JSON.stringify({
@@ -419,7 +440,7 @@ test("OpenRouter automatically recovers when reasoning exhausts max_tokens or re
     assert.equal(seen.length - beforeDs2, 1, "cached reasoning:disabled skips the failing first attempt");
     assert.deepEqual(seen.at(-1)?.reasoning, { enabled: false });
 
-    // Case 2: Gemini Hydrogen hits length with truncated JSON -> enabled:false returns 400 -> expands max_tokens to 16384 with effort:low.
+    // Case 2: Gemini Hydrogen hits length with truncated JSON -> enabled:false returns 400 (cached as low_only) -> expands max_tokens to 16384 with effort:low.
     const beforeH = seen.length;
     const h = await provider.completeJson({
       provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-4-hydrogen", apiKey: "key", prompt: "dense chunk", maxOutputTokens: 8192,
@@ -430,6 +451,18 @@ test("OpenRouter automatically recovers when reasoning exhausts max_tokens or re
       [
         { reasoning: { effort: "low" }, max_tokens: 8192 },
         { reasoning: { enabled: false }, max_tokens: 8192 },
+        { reasoning: { effort: "low" }, max_tokens: 16384 },
+      ],
+    );
+    // Second length-truncated call for Gemini Hydrogen skips the doomed enabled:false 400 and goes straight to 16384.
+    const beforeH2 = seen.length;
+    await provider.completeJson({
+      provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-4-hydrogen", apiKey: "key", prompt: "dense chunk 2", maxOutputTokens: 8192,
+    });
+    assert.deepEqual(
+      seen.slice(beforeH2).map((b) => ({ reasoning: b.reasoning, max_tokens: b.max_tokens })),
+      [
+        { reasoning: { effort: "low" }, max_tokens: 8192 },
         { reasoning: { effort: "low" }, max_tokens: 16384 },
       ],
     );
@@ -449,15 +482,34 @@ test("OpenRouter automatically recovers when reasoning exhausts max_tokens or re
     assert.equal(seen.length - beforeNoR2, 1);
     assert.equal("reasoning" in seen.at(-1), false);
 
-    // Case 4: Still exhausted after retry gives a clear reasoning-budget error.
+    // Case 4: Still exhausted (even when >8192 max_tokens is rejected with 400) preserves the reasoning-budget error and attaches partial usage.
+    const { readErrorUsage } = await import("../server/guide-provider.ts");
     await assert.rejects(
       () => provider.completeJson({
         provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "vendor/always-exhausted", apiKey: "key", prompt: "hi", maxOutputTokens: 8192,
       }),
-      /used its whole output budget on reasoning/,
+      (error: unknown) =>
+        error instanceof Error &&
+        /used its whole output budget on reasoning/.test(error.message) &&
+        readErrorUsage(error)?.outputTokens === 8192,
     );
 
-    // Case 5: Non-OpenRouter endpoint hitting length doubles max_tokens and succeeds.
+    // Case 5: Model that ignores enabled:false retries with expanded max_tokens under the original effort:low mode.
+    const beforeIgn = seen.length;
+    const ign = await provider.completeJson({
+      provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "vendor/ignores-disabled", apiKey: "key", prompt: "hi", maxOutputTokens: 8192,
+    });
+    assert.equal(ign.text, '{"recovered":true}');
+    assert.deepEqual(
+      seen.slice(beforeIgn).map((b) => ({ reasoning: b.reasoning, max_tokens: b.max_tokens })),
+      [
+        { reasoning: { effort: "low" }, max_tokens: 8192 },
+        { reasoning: { enabled: false }, max_tokens: 8192 },
+        { reasoning: { effort: "low" }, max_tokens: 16384 },
+      ],
+    );
+
+    // Case 6: Non-OpenRouter endpoint hitting length doubles max_tokens and succeeds.
     const beforeOther = seen.length;
     const other = await provider.completeJson({
       provider: "openai-compatible", baseUrl: "https://api.example.test/v1", model: "local-llm", apiKey: "key", prompt: "hi", maxOutputTokens: 4096,
