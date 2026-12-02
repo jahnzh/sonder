@@ -155,6 +155,25 @@ export function findLinkedEntities(
     .sort((a, b) => compareStrings(nocase(a.canonicalName), nocase(b.canonicalName)) || compareStrings(a.id, b.id));
 }
 
+// An entry's every text is cut with the one list of its links, so the list's names are made ready once, not per text
+// (a main character has some 250 milestones and 170 links).
+const readyLinks = new WeakMap<readonly LinkedEntity[], { own: string; surfaces: Surface[] }>();
+function linkSurfaces(linkedEntities: readonly LinkedEntity[], selfNames: readonly string[]): Surface[] {
+  const own = selfNames.join("\n");
+  const ready = readyLinks.get(linkedEntities);
+  if (ready?.own === own) return ready.surfaces;
+  const seen = new Set<string>();
+  const surfaces = ownSurfaces(selfNames, seen);
+  for (const entity of linkedEntities) {
+    for (const raw of entity.surfaces.length ? entity.surfaces : [entity.canonicalName]) {
+      const item = compile(entity.id, entity.canonicalName, raw, seen);
+      if (item) surfaces.push(item);
+    }
+  }
+  readyLinks.set(linkedEntities, { own, surfaces });
+  return surfaces;
+}
+
 /** `text` as plain words and the names of `linkedEntities` in it, by the same rules that found them. */
 export function segmentLinkedText(
   text: string,
@@ -164,16 +183,7 @@ export function segmentLinkedText(
   if (!text) return [];
   if (!linkedEntities?.length) return [{ type: "text", text }];
 
-  const seen = new Set<string>();
-  const surfaces = ownSurfaces(selfNames, seen);
-  for (const entity of linkedEntities) {
-    for (const raw of entity.surfaces.length ? entity.surfaces : [entity.canonicalName]) {
-      const item = compile(entity.id, entity.canonicalName, raw, seen);
-      if (item) surfaces.push(item);
-    }
-  }
-
-  const kept = selectSpans(text, surfaces);
+  const kept = selectSpans(text, linkSurfaces(linkedEntities, selfNames));
   if (!kept.length) return [{ type: "text", text }];
 
   const segments: LinkedSegment[] = [];

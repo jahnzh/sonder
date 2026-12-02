@@ -97,3 +97,14 @@ test("a one-word name written with a capital is linked only where the text has t
   // A name found only in small letters is no name of the entry at all.
   assert.deepEqual(findLinkedEntities("ge_carl", ["Carl"], ["They will wait."], candidates), []);
 });
+
+test("an entry's texts are cut with its one list of links, and the same list under other own names is cut anew", () => {
+  const linked = [{ id: "ge_katia", canonicalName: "Katia", surfaces: ["Katia", "Kat"] }];
+  const text = "Kat and Katia met Kat.";
+  const names = (own: string[]) => segmentLinkedText(text, linked, own).filter((segment) => segment.type === "entity").map((segment) => segment.text);
+  assert.deepEqual(names(["Carl"]), ["Kat", "Katia", "Kat"]);
+  assert.deepEqual(names(["Carl"]), ["Kat", "Katia", "Kat"], "the list made ready once gives the same links again");
+  // Read as the entry whose own name is Kat, "Kat" holds its place and is no link.
+  assert.deepEqual(names(["Kat"]), ["Katia"]);
+  assert.deepEqual(names(["Carl"]), ["Kat", "Katia", "Kat"]);
+});

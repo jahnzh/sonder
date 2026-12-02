@@ -14,6 +14,18 @@ const kinds = [
 ] as const;
 type Patch = { mode?: GuideMode; action?: "update_to_position" | "step_back" | "step_forward" };
 
+/**
+ * Brings an entry to the top of the list's own scroller (the page, or the reader's side slot) and moves nothing else:
+ * `scrollIntoView` would also scroll every clipped box around the reader.
+ */
+function bringToTop(node: HTMLElement) {
+  let scroller = node.parentElement;
+  while (scroller && !(scroller.scrollHeight > scroller.clientHeight && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+  const page = !scroller || scroller === document.documentElement || scroller === document.body;
+  const box = page ? document.scrollingElement : scroller;
+  if (box) box.scrollTop += node.getBoundingClientRect().top - (page ? 0 : scroller!.getBoundingClientRect().top);
+}
+
 /** The same browser is used on the Guide page and in the reader's docked side slot. */
 export function GuideBrowsePanel({ editionId, onSentence, onSearchBook, currentSectionIndex, onClose }: {
   editionId: string; onSentence: (sentenceId: string) => void; onSearchBook: () => void;
@@ -104,7 +116,7 @@ export function GuideBrowsePanel({ editionId, onSentence, onSearchBook, currentS
     const node = [...(listRef.current?.querySelectorAll<HTMLElement>(".guide-entry") ?? [])].find((el) => el.dataset.entryId === targetId);
     if (!node) return;
     pendingScrollId.current = null;
-    node.scrollIntoView({ block: "start" });
+    bringToTop(node);
     node.querySelector<HTMLElement>(".guide-entry-toggle")?.focus({ preventScroll: true });
   }, [detail, listing]);
   const buildAction = async (action: "prepare" | "cancel") => {

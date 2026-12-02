@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { readerFixture } from "../reader-fixture";
@@ -115,13 +115,11 @@ test("non-admin Guide has no preparation actions", { tag: "@smoke" }, async ({ p
   await expect(page.getByRole("button", { name: "Prepare the guide", exact: true })).toHaveCount(0);
 });
 
-test("a name in a Guide entry opens that entry past a search that hides it, with Back to the first (#955)", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  const { workId, ebookId } = await fixture(page);
+/** A Guide whose first and last entries name each other (#955), with enough entries between them that the last begins below what is shown. */
+async function mockLinkedGuide(page: Page, ebookId: string) {
   const sections = [{ index: 0, title: "One", startOrdinal: 0, endOrdinal: 9 }];
   const state = { mode: "spoiler_free", cutoffOrdinal: 9, cutoffSentenceId: "0:9", cutoffSectionIndex: 0, cutoffSectionTitle: "One", cutoffPercent: 100, currentOrdinal: 9, currentSectionIndex: 0, currentSectionTitle: "One", behindReading: false, sections };
   const entryOf = (id: string, canonicalName: string, recentContext: string) => ({ id, canonicalName, kind: "person", firstOrdinal: 0, firstSentenceId: "0:0", firstSection: 0, firstSectionTitle: "One", coreIdentity: `${canonicalName} is in the story.`, recentContext, aliases: [], mentionCount: 1, inCurrentSection: true });
-  // Enough entries between the two that the second begins below what the phone shows.
   const entries = [
     entryOf("alice", "Alice", "She follows the White Rabbit down the hole."),
     ...Array.from({ length: 14 }, (_, index) => entryOf(`guest${index}`, `Guest ${index + 1}`, "A guest at the party.")),
@@ -143,10 +141,13 @@ test("a name in a Guide entry opens that entry past a search that hides it, with
     const active = { buildId: "fixture", status: "ready", entries: entries.length, completedChunks: 1, totalChunks: 1, completedEndOrdinal: 9, modelId: null, error: null, updatedAt: 1 };
     await route.fulfill({ json: { build: { active, rebuild: null }, state, sections, kinds: ["person"], entries: entries.filter((item) => item.canonicalName.toLowerCase().includes(q)), readyUpToSectionTitle: null } });
   });
-  await page.goto(`/#book/${encodeURIComponent(workId)}/guide`);
-  const list = page.locator(".guide-entries");
+}
+
+/** From Alice, found by a search, to the White Rabbit her words name and back; `guide` is the page or the side slot that holds the list. */
+async function followLinkAndBack(page: Page, guide: Locator) {
+  const list = guide.locator(".guide-entries");
   const toggle = (name: string) => list.locator(".guide-entry-toggle").filter({ has: page.locator("strong", { hasText: new RegExp(`^${name}$`) }) });
-  const search = page.getByRole("searchbox", { name: "Search the guide" });
+  const search = guide.getByRole("searchbox", { name: "Search the guide" });
   await search.fill("alice");
   await expect(list.locator(".guide-entry")).toHaveCount(1);
   await toggle("Alice").click();
@@ -168,4 +169,28 @@ test("a name in a Guide entry opens that entry past a search that hides it, with
   await expect(toggle("Alice")).toBeInViewport();
   await expect(list.locator("button.guide-entity-link")).toHaveText(["White Rabbit"]);
   await expect(list.getByRole("button", { name: /^Back to / })).toHaveCount(0);
+}
+
+test("a name in a Guide entry opens that entry past a search that hides it, with Back to the first (#955)", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { workId, ebookId } = await fixture(page);
+  await mockLinkedGuide(page, ebookId);
+  await page.goto(`/#book/${encodeURIComponent(workId)}/guide`);
+  await followLinkAndBack(page, page.locator(".guide-browse"));
+});
+
+test("in the desktop's side slot a followed link scrolls only the Guide, never the reader beside it (#955)", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { ebookId } = await fixture(page);
+  await mockLinkedGuide(page, ebookId);
+  await gotoRead(page, ebookId);
+  const room = page.locator(".reader-room");
+  await expect(room.locator(".reader-viewport")).toBeVisible();
+  await room.getByRole("button", { name: "Show the guide" }).click();
+  const panel = room.getByRole("complementary", { name: "Guide" });
+  await expect(panel).toBeVisible();
+  const places = async () => ({ text: await room.locator(".reader-viewport").boundingBox(), panel: await panel.boundingBox(), page: await page.evaluate(() => [window.scrollX, window.scrollY]) });
+  const before = await places();
+  await followLinkAndBack(page, panel);
+  expect(await places()).toEqual(before);
 });
