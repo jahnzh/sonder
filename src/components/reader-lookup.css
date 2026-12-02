@@ -87,7 +87,6 @@
   display: inline;
   padding: 0;
   border: 0;
-  border-radius: 3px;
   background: transparent;
   color: var(--accent);
   font: inherit;
