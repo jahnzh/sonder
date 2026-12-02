@@ -137,6 +137,71 @@ export function clockText(seconds: number) {
 export const releaseChapters = (chapters: CatalogueChapter[]): RecordingChapter[] =>
   [...chapters].sort((a, b) => a.startMs - b.startMs).map((chapter, index) => ({ title: chapter.title.trim() || `Chapter ${index + 1}`, start: ms(chapter.startMs / 1000) }));
 
+const AUDIO_EXT = /\.(?:m4b|m4a|mp3|opus|ogg|flac|aac|wav|wma)$/i;
+/** Generic numbered or filename-only chapter/track titles (e.g. "001", "Track 1", "Part 02", "CD1 - 03.mp3"). */
+const GENERIC_CHAPTER_TITLE =
+  /^(?:(?:disc|disk|cd|side|tape|part)\s*[-_.#:]?\s*\d{1,3}\s*[-_./:\s]+)?(?:track|part|file|disc|disk|cd|audio|section|segment|clip|side|tape|ch|chap)?\s*[-_.#:]?\s*\d{1,4}(?:\s*(?:[-_/]|of)\s*\d{1,4})*$/i;
+
+export function isGenericChapterTitle(title: string): boolean {
+  const cleaned = title.trim().replace(AUDIO_EXT, "").trim();
+  return !cleaned || GENERIC_CHAPTER_TITLE.test(cleaned);
+}
+
+/**
+ * Whether a recording's own chapter titles are missing or purely generic numbered/filename labels, so matching
+ * AudiobookDB release chapters should be applied automatically when the recording is linked.
+ */
+export function needsChapterTitles(tracks: TrackLike[]): boolean {
+  if (!tracks.length) return false;
+  const files = ordered(tracks);
+  // A single audio file with no embedded chapters always has only one placeholder entry for the whole book.
+  if (files.length === 1 && !(files[0].chapters?.length)) return true;
+  return fileChapters(files).every((chapter) => isGenericChapterTitle(chapter.title));
+}
+
+/**
+ * Automatically writes a linked AudiobookDB release's chapters as a recording override (`source = 'audiobookdb'`) when
+ * no manual chapter edit exists, the recording's own chapters are missing or generic numbered/filename titles, and the
+ * release length agrees within `CHAPTER_LENGTH_TOLERANCE_S`. Returns true when chapters were written.
+ */
+export function applyReleaseChaptersIfNeeded(
+  recordingId: string,
+  release: { lengthMs: number | null; chapters: CatalogueChapter[] },
+  options: { replaceAudiobookDb?: boolean } = {},
+): boolean {
+  if (!recordingRow(recordingId)) return false;
+  const existing = sqlite
+    .prepare("SELECT source FROM recording_metadata_overrides WHERE recording_id=? AND field='chapters'")
+    .get(recordingId) as { source: string | null } | undefined;
+  if (existing && (!options.replaceAudiobookDb || existing.source !== "audiobookdb")) return false;
+  const tracks = storedTracks(recordingId);
+  if (!needsChapterTitles(tracks)) return false;
+  const duration = ms(recordingLength(tracks));
+  const known = lengthKnown(tracks);
+  if (releaseAgreement(release, duration, known) !== null) return false;
+  const list = releaseChapters(release.chapters);
+  if (!list.length || list.length > CHAPTER_LIMIT) return false;
+  if (list.length > 1 && !known) return false;
+  for (const [index, chapter] of list.entries()) {
+    if (chapter.start < 0) return false;
+    if (index > 0 && chapter.start <= list[index - 1].start) return false;
+    if (duration > 0 && chapter.start >= duration) return false;
+  }
+  if (JSON.stringify(list) === JSON.stringify(fileChapters(tracks))) return false;
+  writeChapters(recordingId, list, "audiobookdb");
+  return true;
+}
+
+/** Applies chapters already stored on `recording_release_links` for `recordingId` when eligible. */
+export function applyLinkedReleaseChapters(recordingId: string): boolean {
+  const link = linkRow(recordingId);
+  if (!link) return false;
+  const stored = parsed(link.chapters);
+  const chapters = Array.isArray(stored) ? (stored as CatalogueChapter[]) : [];
+  if (!chapters.length) return false;
+  return applyReleaseChaptersIfNeeded(recordingId, { lengthMs: link.lengthMs, chapters });
+}
+
 // ---- Reading a recording ----
 type RecordingRow = { recordingId: string; workId: string; label: string };
 function recordingRow(recordingId: string): RecordingRow | null {

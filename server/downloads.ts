@@ -18,6 +18,7 @@ import * as s from "./schema.ts";
 import { mediaRoot, ensureMediaStorage } from "./storage.ts";
 import { TorBoxError, torboxUrl } from "./services.ts";
 import { audioFileExtension, audioFileMime, isCompleteMediaResponse } from "./media-response.ts";
+import { autoLinkRecording } from "./catalogue-links.ts";
 const controllers = new Map<string, AbortController>();
 let running = false;
 // Waits before the 2nd, 3rd and 4th attempt at one file.
@@ -351,6 +352,7 @@ export async function processServerDownloads() {
           .all()
           .sort((a, b) => a.index - b.index);
         if (!tracks.length) throw new Error("This book has no audio to save.");
+        const hadKnownDuration = tracks.every((t) => t.duration > 0);
         db.update(s.serverDownloads)
           .set({ status: "downloading", error: null, updatedAt: Date.now() })
           .where(eq(s.serverDownloads.recordingId, job.recordingId))
@@ -416,6 +418,7 @@ export async function processServerDownloads() {
           })
           .where(eq(s.serverDownloads.recordingId, job.recordingId))
           .run();
+        void autoLinkRecording(job.recordingId, { applyExisting: !hadKnownDuration });
       } catch (error) {
         // Cancelled: drop the partial files; a pause keeps them to continue.
         if (

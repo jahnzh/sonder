@@ -555,3 +555,140 @@ test("a match by hand or by ASIN gathers the other entries of the picked book's 
   assert.equal(links.workSeriesPosition("w-beautiful", "The Beautiful Place"), null);
   sqlite.prepare("DELETE FROM hardcover_links WHERE work_id='w-xwing'").run();
 });
+
+test("linkRecording auto-applies matching release chapters and linkWorkRecordings / linkUnlinkedRecordings auto-link late recordings without undoing Revert (#951)", async () => {
+  resetCatalogue();
+  sqlite.prepare("DELETE FROM recording_metadata_overrides").run();
+  sqlite.prepare("DELETE FROM settings WHERE key='migration:release-chapters-applied'").run();
+
+  // 1. Work linked to AudiobookDB BEFORE its recording exists (placeholder -> later downloaded & probed).
+  sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-late','A Long Way Home','Ida Vale','','Fiction',2020)").run();
+  await links.linkWork("w-late", { provider: "audiobookdb", id: "bk-asin" }, "manual");
+  assert.equal(links.releaseLink("rec-w-late"), null);
+
+  // Audio recording arrives with duration = 0 (not probed yet, no ASIN): skipped without linking.
+  sqlite
+    .prepare("INSERT INTO audio_editions(id,work_id,cover,narrator,rating,source_label) VALUES('ed-w-late','w-late','/covers/own.jpg','Unknown narrator',0,'TorBox · Cached')")
+    .run();
+  sqlite.prepare("INSERT INTO recordings(id,edition_id) VALUES('rec-w-late','ed-w-late')").run();
+  sqlite
+    .prepare("INSERT INTO tracks(id,recording_id,title,track_index,duration,source,source_type,chapters) VALUES('tr-w-late','rec-w-late','A Long Way Home.m4b',0,0,'/media/late.m4b','local','[]')")
+    .run();
+  assert.equal(await links.linkWorkRecordings("w-late"), 0);
+  assert.equal(links.releaseLink("rec-w-late"), null);
+
+  // Duration & generic "001"/"002" chapters are probed (36 001 s vs rl-asin 36 000 s = 1 s diff).
+  sqlite
+    .prepare("UPDATE tracks SET duration=36001, chapters=? WHERE id='tr-w-late'")
+    .run(JSON.stringify([{ title: "001", start: 0, end: 18_000 }, { title: "002", start: 18_000, end: 36_001 }]));
+  const pass = await links.linkUnlinkedRecordings("background");
+  assert.ok(pass.linked >= 1);
+  assert.equal(links.releaseLink("rec-w-late")?.releaseId, "rl-asin");
+  assert.equal(sqlite.prepare("SELECT narrator FROM audio_editions WHERE id='ed-w-late'").pluck().get(), "Mara Lind");
+
+  // Matching release chapters were automatically written as an audiobookdb override.
+  const override = sqlite
+    .prepare("SELECT source, value FROM recording_metadata_overrides WHERE recording_id='rec-w-late' AND field='chapters'")
+    .get() as { source: string; value: string } | undefined;
+  assert.equal(override?.source, "audiobookdb");
+  const appliedChapters = JSON.parse(override!.value) as { title: string; start: number }[];
+  assert.equal(appliedChapters.length, 12);
+  assert.deepEqual(appliedChapters[0], { title: "Chapter 1", start: 0 });
+  assert.deepEqual(appliedChapters[1], { title: "Chapter 2", start: 600 });
+
+  // Revert removes the override; subsequent linkWorkRecordings / linkUnlinkedRecordings do NOT re-apply it.
+  sqlite.prepare("DELETE FROM recording_metadata_overrides WHERE recording_id='rec-w-late' AND field='chapters'").run();
+  const callsBefore = control.calls.length;
+  assert.equal(await links.linkWorkRecordings("w-late"), 0);
+  assert.deepEqual(await links.linkUnlinkedRecordings("background"), { linked: 0, failed: 0 });
+  assert.equal(control.calls.length, callsBefore, "already-linked recordings need no API calls");
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) FROM recording_metadata_overrides WHERE recording_id='rec-w-late' AND field='chapters'").pluck().get(),
+    0,
+  );
+
+  // 2. Recording linked earlier by ASIN with duration = 0 gets stored release chapters applied once duration is probed.
+  sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-asin-late','A Long Way Home 2','Ida Vale','','Fiction',2020)").run();
+  sqlite
+    .prepare("INSERT INTO audio_editions(id,work_id,cover,narrator,rating,source_label) VALUES('ed-w-asin-late','w-asin-late','/covers/own.jpg','Unknown narrator',0,'TorBox · Cached')")
+    .run();
+  sqlite.prepare("INSERT INTO recordings(id,edition_id) VALUES('rec-w-asin-late','ed-w-asin-late')").run();
+  sqlite
+    .prepare("INSERT INTO tracks(id,recording_id,title,track_index,duration,source,source_type,chapters) VALUES('tr-w-asin-late','rec-w-asin-late','Book [B0ASINFIX1].m4b',0,0,'/media/B0ASINFIX1.m4b','local','[]')")
+    .run();
+  await links.linkWork("w-asin-late", { provider: "audiobookdb", id: "bk-asin" }, "manual");
+  assert.equal(links.releaseLink("rec-w-asin-late")?.releaseId, "rl-asin");
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) FROM recording_metadata_overrides WHERE recording_id='rec-w-asin-late' AND field='chapters'").pluck().get(),
+    0,
+    "chapters are not written while duration is still 0",
+  );
+  sqlite.prepare("UPDATE tracks SET duration=36000 WHERE id='tr-w-asin-late'").run();
+  assert.equal(await links.autoLinkRecording("rec-w-asin-late", { applyExisting: true }), true);
+  assert.equal(
+    sqlite.prepare("SELECT source FROM recording_metadata_overrides WHERE recording_id='rec-w-asin-late' AND field='chapters'").pluck().get(),
+    "audiobookdb",
+  );
+
+  // 3. One-time startup backfill applies stored chapters for pre-existing linked recordings once, then never fights Revert.
+  sqlite.prepare("DELETE FROM recording_metadata_overrides WHERE recording_id='rec-w-asin-late' AND field='chapters'").run();
+  assert.ok(links.backfillLinkedReleaseChapters() >= 1);
+  assert.equal(
+    sqlite.prepare("SELECT source FROM recording_metadata_overrides WHERE recording_id='rec-w-asin-late' AND field='chapters'").pluck().get(),
+    "audiobookdb",
+  );
+  sqlite.prepare("DELETE FROM recording_metadata_overrides WHERE recording_id='rec-w-asin-late' AND field='chapters'").run();
+  assert.equal(links.backfillLinkedReleaseChapters(), 0);
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) FROM recording_metadata_overrides WHERE recording_id='rec-w-asin-late' AND field='chapters'").pluck().get(),
+    0,
+  );
+
+  // 4. Multi-file recording with partial duration and an unmatched ASIN does not match by partial length.
+  sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-partial','A Long Way Home 3','Ida Vale','','Fiction',2020)").run();
+  await links.linkWork("w-partial", { provider: "audiobookdb", id: "bk-asin" }, "manual");
+  sqlite
+    .prepare("INSERT INTO audio_editions(id,work_id,cover,narrator,rating,source_label) VALUES('ed-w-partial','w-partial','/covers/own.jpg','Unknown narrator',0,'TorBox · Cached')")
+    .run();
+  sqlite.prepare("INSERT INTO recordings(id,edition_id) VALUES('rec-w-partial','ed-w-partial')").run();
+  sqlite
+    .prepare("INSERT INTO tracks(id,recording_id,title,track_index,duration,source,source_type,chapters) VALUES('tr-w-partial-0','rec-w-partial','Part 1 [B0NOMATCH1].mp3',0,36000,'/media/B0NOMATCH1-1.mp3','local','[]')")
+    .run();
+  sqlite
+    .prepare("INSERT INTO tracks(id,recording_id,title,track_index,duration,source,source_type,chapters) VALUES('tr-w-partial-1','rec-w-partial','Part 2 [B0NOMATCH1].mp3',1,0,'/media/B0NOMATCH1-2.mp3','local','[]')")
+    .run();
+  assert.equal(await links.linkWorkRecordings("w-partial"), 0);
+  assert.equal(links.releaseLink("rec-w-partial"), null);
+
+  // 5. Unmatchable works enter cooldown in linkUnlinkedRecordings so later works are never starved.
+  sqlite.prepare("DELETE FROM settings WHERE key='catalogue:auto-link-checked'").run();
+  sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-00-unmatchable','Unmatchable','Ida Vale','','Fiction',2020)").run();
+  await links.linkWork("w-00-unmatchable", { provider: "audiobookdb", id: "bk-asin" }, "manual");
+  sqlite
+    .prepare("INSERT INTO audio_editions(id,work_id,cover,narrator,rating,source_label) VALUES('ed-w-00-unmatchable','w-00-unmatchable','/covers/own.jpg','Unknown narrator',0,'Test')")
+    .run();
+  sqlite.prepare("INSERT INTO recordings(id,edition_id) VALUES('rec-w-00-unmatchable','ed-w-00-unmatchable')").run();
+  sqlite
+    .prepare("INSERT INTO tracks(id,recording_id,title,track_index,duration,source,source_type,chapters) VALUES('tr-w-00-unmatchable','rec-w-00-unmatchable','Wrong Length.m4b',0,1200,'/media/wrong.m4b','local','[]')")
+    .run();
+  sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-zz-matchable','Matchable','Ida Vale','','Fiction',2020)").run();
+  await links.linkWork("w-zz-matchable", { provider: "audiobookdb", id: "bk-asin" }, "manual");
+  sqlite
+    .prepare("INSERT INTO audio_editions(id,work_id,cover,narrator,rating,source_label) VALUES('ed-w-zz-matchable','w-zz-matchable','/covers/own.jpg','Unknown narrator',0,'Test')")
+    .run();
+  sqlite.prepare("INSERT INTO recordings(id,edition_id) VALUES('rec-w-zz-matchable','ed-w-zz-matchable')").run();
+  sqlite
+    .prepare("INSERT INTO tracks(id,recording_id,title,track_index,duration,source,source_type,chapters) VALUES('tr-w-zz-matchable','rec-w-zz-matchable','Right Length.m4b',0,36000,'/media/right.m4b','local','[]')")
+    .run();
+  // First pass with limit=1 attempts w-00-unmatchable (sorts first), records cooldown; second pass reaches w-zz-matchable.
+  assert.deepEqual(await links.linkUnlinkedRecordings("background", 1, now), { linked: 0, failed: 0 });
+  assert.equal(links.releaseLink("rec-w-zz-matchable"), null);
+  // Remove w-partial's unlinked recording or let the third pass reach w-zz-matchable after w-partial cools down.
+  assert.deepEqual(await links.linkUnlinkedRecordings("background", 1, now + 1000), { linked: 0, failed: 0 });
+  assert.deepEqual(await links.linkUnlinkedRecordings("background", 1, now + 2000), { linked: 1, failed: 0 });
+  assert.equal(links.releaseLink("rec-w-zz-matchable")?.releaseId, "rl-asin");
+
+  // 6. Non-AudiobookDB work (Open Library) is ignored cleanly.
+  await links.linkWork("w-quiet", { provider: "openlibrary", id: "OL27448W", author: "Nora Reader" }, "manual");
+  assert.equal(await links.linkWorkRecordings("w-quiet"), 0);
+});
