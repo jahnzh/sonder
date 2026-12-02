@@ -1,9 +1,12 @@
 import { Fragment, useMemo } from "react";
 import { segmentLinkedText, type LinkedEntity } from "../guide-links";
+import "./linked-guide-text.css";
 
 export type EntityLinkTarget = { entryId: string; canonicalName: string };
+/** How many followed links the Lookup card's Back and the Guide's "Back to" remember. */
+export const GUIDE_BACK_STEPS = 20;
 
-/** Renders Guide entry copy with clickable inline links to other mentioned Guide entities (#955). */
+/** A Guide entry's words, with the other Guide entries they name as links in the line of the text (#955). */
 export function LinkedGuideText({
   text,
   entities,
@@ -15,11 +18,10 @@ export function LinkedGuideText({
   selfNames?: readonly string[];
   onSelect?: (target: EntityLinkTarget) => void;
 }) {
-  const segments = useMemo(
-    () => (onSelect && entities?.length ? segmentLinkedText(text, entities, selfNames) : [{ type: "text" as const, text }]),
-    [text, entities, selfNames, onSelect],
-  );
-  if (!onSelect || !entities?.length || (segments.length === 1 && segments[0]!.type === "text")) return <>{text}</>;
+  // The words are cut only when they or their entry change, never because the page drew again with a new handler.
+  const linked = !!onSelect && !!entities?.length;
+  const segments = useMemo(() => (linked ? segmentLinkedText(text, entities, selfNames) : null), [linked, text, entities, selfNames]);
+  if (!onSelect || !segments?.some((segment) => segment.type === "entity")) return <>{text}</>;
   return (
     <>
       {segments.map((segment, index) =>

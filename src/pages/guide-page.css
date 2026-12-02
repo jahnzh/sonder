@@ -35,21 +35,5 @@
 .guide-passage button { padding: var(--space-4) 0; }
 .guide-detail details { color: var(--muted); }
 .guide-detail summary { cursor: pointer; }
-.guide-back-link { align-self: flex-start; min-height: 0; padding: var(--space-4) 0; }
-.guide-entity-link {
-  display: inline;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--accent);
-  font: inherit;
-  line-height: inherit;
-  text-align: left;
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-.guide-entity-link:hover,
-.guide-entity-link:focus-visible { text-decoration-color: var(--accent); }
+.guide-back-link { align-self: flex-start; display: flex; align-items: center; gap: var(--space-4); }
 .guide-prepare-again { align-self: flex-start; }

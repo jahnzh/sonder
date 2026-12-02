@@ -114,3 +114,58 @@ test("non-admin Guide has no preparation actions", { tag: "@smoke" }, async ({ p
   await expect(page.getByRole("button", { name: "Prepare again", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Prepare the guide", exact: true })).toHaveCount(0);
 });
+
+test("a name in a Guide entry opens that entry past a search that hides it, with Back to the first (#955)", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { workId, ebookId } = await fixture(page);
+  const sections = [{ index: 0, title: "One", startOrdinal: 0, endOrdinal: 9 }];
+  const state = { mode: "spoiler_free", cutoffOrdinal: 9, cutoffSentenceId: "0:9", cutoffSectionIndex: 0, cutoffSectionTitle: "One", cutoffPercent: 100, currentOrdinal: 9, currentSectionIndex: 0, currentSectionTitle: "One", behindReading: false, sections };
+  const entryOf = (id: string, canonicalName: string, recentContext: string) => ({ id, canonicalName, kind: "person", firstOrdinal: 0, firstSentenceId: "0:0", firstSection: 0, firstSectionTitle: "One", coreIdentity: `${canonicalName} is in the story.`, recentContext, aliases: [], mentionCount: 1, inCurrentSection: true });
+  // Enough entries between the two that the second begins below what the phone shows.
+  const entries = [
+    entryOf("alice", "Alice", "She follows the White Rabbit down the hole."),
+    ...Array.from({ length: 14 }, (_, index) => entryOf(`guest${index}`, `Guest ${index + 1}`, "A guest at the party.")),
+    entryOf("rabbit", "White Rabbit", "Alice follows him."),
+  ];
+  const links: Record<string, object[]> = {
+    alice: [{ id: "rabbit", canonicalName: "White Rabbit", surfaces: ["White Rabbit"] }],
+    rabbit: [{ id: "alice", canonicalName: "Alice", surfaces: ["Alice"] }],
+  };
+  await page.route(`**/api/ebooks/${encodeURIComponent(ebookId)}/guide**`, async (route) => {
+    const url = new URL(route.request().url());
+    const asked = /\/entries\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (asked) {
+      const entry = entries.find((item) => item.id === decodeURIComponent(asked))!;
+      const passage = { sentenceId: "0:0", ordinal: 0, sectionIndex: 0, sectionTitle: "One", quote: "Down the hole." };
+      return route.fulfill({ json: { ...entry, dontConfuseWith: [], firstIntroduced: passage, mostRecentBeforeHere: null, milestones: [], linkedEntities: links[entry.id] ?? [] } });
+    }
+    const q = (url.searchParams.get("q") ?? "").toLowerCase();
+    const active = { buildId: "fixture", status: "ready", entries: entries.length, completedChunks: 1, totalChunks: 1, completedEndOrdinal: 9, modelId: null, error: null, updatedAt: 1 };
+    await route.fulfill({ json: { build: { active, rebuild: null }, state, sections, kinds: ["person"], entries: entries.filter((item) => item.canonicalName.toLowerCase().includes(q)), readyUpToSectionTitle: null } });
+  });
+  await page.goto(`/#book/${encodeURIComponent(workId)}/guide`);
+  const list = page.locator(".guide-entries");
+  const toggle = (name: string) => list.locator(".guide-entry-toggle").filter({ has: page.locator("strong", { hasText: new RegExp(`^${name}$`) }) });
+  const search = page.getByRole("searchbox", { name: "Search the guide" });
+  await search.fill("alice");
+  await expect(list.locator(".guide-entry")).toHaveCount(1);
+  await toggle("Alice").click();
+  // The other entry her words name is a link; her own name in the same words is not.
+  await expect(list.locator("button.guide-entity-link")).toHaveText(["White Rabbit"]);
+  await list.locator("button.guide-entity-link").click();
+
+  // The search that hid him is cleared, and his entry is open at the top of what is shown, holding the focus.
+  await expect(search).toHaveValue("");
+  await expect(toggle("White Rabbit")).toHaveAttribute("aria-expanded", "true");
+  const back = list.getByRole("button", { name: "Back to Alice", exact: true });
+  await expect(back).toBeVisible();
+  await expect(toggle("White Rabbit")).toBeInViewport();
+  await expect(toggle("White Rabbit")).toBeFocused();
+  await expect(list.locator("button.guide-entity-link")).toHaveText(["Alice"]);
+
+  await back.click();
+  await expect(toggle("Alice")).toHaveAttribute("aria-expanded", "true");
+  await expect(toggle("Alice")).toBeInViewport();
+  await expect(list.locator("button.guide-entity-link")).toHaveText(["White Rabbit"]);
+  await expect(list.getByRole("button", { name: /^Back to / })).toHaveCount(0);
+});

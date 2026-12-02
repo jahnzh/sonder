@@ -551,6 +551,12 @@ test("linked entities inside a Lookup card navigate in-place at the same cutoff 
             recentContext: "Future Hunter claims Katia cannot cross the bridge unless Future Hunter's group fails.",
             linkedEntities: [{ id: "ge_future_hunter", canonicalName: "Future Hunter", surfaces: ["Future Hunter"] }],
           },
+          // The AI answer carries the entries its own words name.
+          cachedAi: {
+            cached: true, answer: "Mordecai trusts Katia.", modelId: "test-model", cutoffOrdinal: one.endOrdinal, cutoffSectionTitle: one.title,
+            mode: "spoiler_free", stale: false, newerMentions: 0, createdAt: 1,
+            linkedEntities: [{ id: "ge_mordecai", canonicalName: "Mordecai", surfaces: ["Mordecai"] }],
+          },
         },
       });
     }
@@ -569,16 +575,25 @@ test("linked entities inside a Lookup card navigate in-place at the same cutoff 
   const futureLinks = lookup.locator("button.guide-entity-link", { hasText: "Future Hunter" });
   await expect(futureLinks).toHaveCount(2);
   await expect(lookup.locator("button.guide-entity-link", { hasText: "Katia" })).toHaveCount(0);
+  await expect(lookup.locator(".reader-lookup-ai button.guide-entity-link")).toHaveText(["Mordecai"]);
 
   // Clicking the linked entity opens it in-place at the same cutoff and shows Back to Katia.
   await futureLinks.first().click();
   await expect(lookup.getByRole("heading", { name: "Future Hunter", exact: true })).toBeVisible();
   expect(asked.at(-1)?.entryId).toBe("ge_future_hunter");
   expect(asked.at(-1)?.cutoffOrdinal).toBe(one.endOrdinal);
+  // The link that was pressed is gone with Katia's entry: the card holds the focus.
+  await expect(lookup).toBeFocused();
 
   const back = lookup.getByRole("button", { name: "Back to Katia", exact: true });
   await expect(back).toBeVisible();
   await back.click();
   await expect(lookup.getByRole("heading", { name: "Katia", exact: true })).toBeVisible();
   await expect(lookup.getByRole("button", { name: /^Back to / })).toHaveCount(0);
+
+  // After a link is followed, Escape still closes the card.
+  await futureLinks.first().click();
+  await expect(lookup.getByRole("heading", { name: "Future Hunter", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(lookup).toHaveCount(0);
 });

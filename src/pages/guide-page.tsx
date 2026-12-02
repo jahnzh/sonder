@@ -3,7 +3,8 @@ import { api, isAdmin } from "../lib";
 import { changeGuideState, guideEntry, guideListing } from "../keep-guide";
 import { InfoMark } from "../parts/Tooltip";
 import { Segmented } from "../parts/Segmented";
-import { LinkedGuideText, type EntityLinkTarget } from "../components/LinkedGuideText";
+import { ChevronLeft } from "lucide-react";
+import { GUIDE_BACK_STEPS, LinkedGuideText, type EntityLinkTarget } from "../components/LinkedGuideText";
 import type { GuideDetail, GuideListing, GuideMode, GuidePassage } from "../guide-types";
 import "./guide-page.css";
 
@@ -73,6 +74,7 @@ export function GuideBrowsePanel({ editionId, onSentence, onSearchBook, currentS
     catch (cause) { setError(cause instanceof Error ? cause.message : "The Guide setting could not be saved."); }
     finally { updating.current = false; setBusy(false); refresh(); }
   };
+  // Opens an entry a link or Back names (#955). A search or a kind that hides it is cleared, so it is in the list.
   const revealEntry = useCallback((entryId: string) => {
     pendingScrollId.current = entryId;
     setSelected(entryId);
@@ -84,26 +86,27 @@ export function GuideBrowsePanel({ editionId, onSentence, onSearchBook, currentS
   }, [listing]);
   const jumpToEntity = useCallback((target: EntityLinkTarget) => {
     if (detail?.value && detail.value.id !== target.entryId) {
-      setHistory((prev) => [...prev, { id: detail.value.id, canonicalName: detail.value.canonicalName }].slice(-20));
+      setHistory((prev) => [...prev, { id: detail.value.id, canonicalName: detail.value.canonicalName }].slice(-GUIDE_BACK_STEPS));
     }
     revealEntry(target.entryId);
   }, [detail, revealEntry]);
   const goBackEntry = useCallback(() => {
-    setHistory((prev) => {
-      if (!prev.length) return prev;
-      const previous = prev[prev.length - 1]!;
-      revealEntry(previous.id);
-      return prev.slice(0, -1);
-    });
-  }, [revealEntry]);
+    const previous = history.at(-1);
+    if (!previous) return;
+    setHistory(history.slice(0, -1));
+    revealEntry(previous.id);
+  }, [history, revealEntry]);
+  // Once the entry and its detail are on the page, its name goes to the top of what is shown and takes the focus
+  // (the link that was pressed is gone with the entry it stood in).
   useEffect(() => {
     const targetId = pendingScrollId.current;
-    if (!targetId || !listing || !listRef.current) return;
-    if (!listing.entries.some((entry) => entry.id === targetId)) return;
+    if (!targetId || detail?.value.id !== targetId) return;
+    const node = [...(listRef.current?.querySelectorAll<HTMLElement>(".guide-entry") ?? [])].find((el) => el.dataset.entryId === targetId);
+    if (!node) return;
     pendingScrollId.current = null;
-    const node = [...listRef.current.querySelectorAll<HTMLElement>(".guide-entry")].find((el) => el.dataset.entryId === targetId);
-    node?.scrollIntoView({ block: "nearest" });
-  }, [listing, selected]);
+    node.scrollIntoView({ block: "start" });
+    node.querySelector<HTMLElement>(".guide-entry-toggle")?.focus({ preventScroll: true });
+  }, [detail, listing]);
   const buildAction = async (action: "prepare" | "cancel") => {
     setBusy(true); setError("");
     try { await api(`${base}/${action}`, { method: "POST", body: "{}" }); refresh(); }
@@ -186,7 +189,7 @@ function EntryDetail({ detail, onSentence, onSelectEntity, backLabel, onBack }: 
   const selfNames = useMemo(() => [detail.canonicalName, ...detail.aliases], [detail.canonicalName, detail.aliases]);
   const passage = (label: string, value: GuidePassage) => <div className="guide-passage"><strong>{label}</strong><button type="button" className="guide-link" onClick={() => onSentence(value.sentenceId)}>{value.sectionTitle}: {value.quote}</button></div>;
   return <div className="guide-detail">
-    {backLabel && <button type="button" className="guide-link guide-back-link" onClick={onBack}>← Back to {backLabel}</button>}
+    {backLabel && <button type="button" className="guide-link guide-back-link" onClick={onBack}><ChevronLeft size={16} aria-hidden="true" />Back to {backLabel}</button>}
     <p><LinkedGuideText text={detail.coreIdentity} entities={detail.linkedEntities} selfNames={selfNames} onSelect={onSelectEntity} /></p>
     {detail.recentContext && <p><LinkedGuideText text={detail.recentContext} entities={detail.linkedEntities} selfNames={selfNames} onSelect={onSelectEntity} /></p>}
     {!!detail.aliases.length && <p><strong>Also known as:</strong> {detail.aliases.join(", ")}</p>}

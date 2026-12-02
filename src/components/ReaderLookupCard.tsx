@@ -105,6 +105,10 @@ export function ReaderLookupCard({ layout, editionId, ordinal, positionOrdinal, 
     [answer],
   );
   const Shell = layout === "side" ? "aside" : "section";
+  const shell = useRef<HTMLElement>(null);
+  // A pressed link or Back is gone with the entry it stood in: the card takes the focus, so Escape still closes it.
+  const holdFocus = () => shell.current?.focus({ preventScroll: true });
+  const selectEntity = onSelectEntity && ((target: EntityLinkTarget) => { holdFocus(); onSelectEntity(target); });
   const keys = (event: KeyboardEvent) => {
     if (event.key !== "Escape") return;
     event.stopPropagation();
@@ -192,10 +196,10 @@ export function ReaderLookupCard({ layout, editionId, ordinal, positionOrdinal, 
   );
   const caption = answer?.kind === "entry" ? kindCaption(answer.entry.entryKind) : answer ? NOT_IN_GUIDE : "Look up";
   return (
-    <Shell className="reader-lookup" data-layout={layout} data-view={answer?.kind ?? (failed ? "failed" : "loading")} data-expanded={expanded ? "" : undefined} aria-label="Look up" onKeyDown={keys}>
+    <Shell ref={shell} tabIndex={-1} className="reader-lookup" data-layout={layout} data-view={answer?.kind ?? (failed ? "failed" : "loading")} data-expanded={expanded ? "" : undefined} aria-label="Look up" onKeyDown={keys}>
       <div className="reader-lookup-top">
         {backLabel && onBack && (
-          <button type="button" className="reader-lookup-back" aria-label={`Back to ${backLabel}`} title={`Back to ${backLabel}`} onClick={onBack}>
+          <button type="button" className="reader-lookup-back" aria-label={`Back to ${backLabel}`} title={`Back to ${backLabel}`} onClick={() => { holdFocus(); onBack(); }}>
             <ChevronLeft size={20} aria-hidden="true" />
           </button>
         )}
@@ -218,8 +222,8 @@ export function ReaderLookupCard({ layout, editionId, ordinal, positionOrdinal, 
         )}
         {answer?.kind === "entry" && (
           <>
-            {!expanded && <p className="type-body"><LinkedGuideText text={answer.entry.coreIdentity} entities={linkedEntities} selfNames={selfNames} onSelect={onSelectEntity} /></p>}
-            {!expanded && answer.entry.recentContext && <p className="type-body"><LinkedGuideText text={answer.entry.recentContext} entities={linkedEntities} selfNames={selfNames} onSelect={onSelectEntity} /></p>}
+            {!expanded && <p className="type-body"><LinkedGuideText text={answer.entry.coreIdentity} entities={linkedEntities} selfNames={selfNames} onSelect={selectEntity} /></p>}
+            {!expanded && answer.entry.recentContext && <p className="type-body"><LinkedGuideText text={answer.entry.recentContext} entities={linkedEntities} selfNames={selfNames} onSelect={selectEntity} /></p>}
             {!expanded && answer.entry.aliases.length > 0 && (
               <p className="reader-lookup-muted type-label">Also called <span className="reader-lookup-names">{answer.entry.aliases.join(", ")}</span></p>
             )}
@@ -230,7 +234,7 @@ export function ReaderLookupCard({ layout, editionId, ordinal, positionOrdinal, 
                   {answer.entry.dontConfuseWith.map((item, index) => (
                     <Fragment key={`${index}-${item}`}>
                       {index > 0 ? ", " : ""}
-                      <LinkedGuideText text={item} entities={linkedEntities} selfNames={selfNames} onSelect={onSelectEntity} />
+                      <LinkedGuideText text={item} entities={linkedEntities} selfNames={selfNames} onSelect={selectEntity} />
                     </Fragment>
                   ))}
                 </span>
@@ -253,7 +257,7 @@ export function ReaderLookupCard({ layout, editionId, ordinal, positionOrdinal, 
                     {answer.entry.milestones.map((milestone) => (
                       <li key={`${milestone.endOrdinal}-${milestone.recentContext}`} className="reader-lookup-milestone">
                         <span className="reader-lookup-muted reader-lookup-small">{shortSection(milestone.sectionTitle)}</span>
-                        <span className="type-label"><LinkedGuideText text={milestone.recentContext || milestone.coreIdentity} entities={linkedEntities} selfNames={selfNames} onSelect={onSelectEntity} /></span>
+                        <span className="type-label"><LinkedGuideText text={milestone.recentContext || milestone.coreIdentity} entities={linkedEntities} selfNames={selfNames} onSelect={selectEntity} /></span>
                       </li>
                     ))}
                   </ul>
@@ -302,7 +306,7 @@ export function ReaderLookupCard({ layout, editionId, ordinal, positionOrdinal, 
             <div className="reader-lookup-ai-head"><span className="reader-lookup-caption type-caption">AI answer</span><span className="reader-lookup-ai-pill type-caption">{cutoffPill(ai)}</span></div>
             {ai.answer.split(/\n+/).filter(Boolean).map((paragraph, index) => (
               <p className="type-body" key={index}>
-                <LinkedGuideText text={paragraph} entities={linkedEntities} selfNames={selfNames} onSelect={onSelectEntity} />
+                <LinkedGuideText text={paragraph} entities={ai.linkedEntities} selfNames={selfNames} onSelect={selectEntity} />
               </p>
             ))}
             {ai.stale && ai.newerMentions > 0 && (

@@ -1,0 +1,23 @@
+/* A Guide entry named in another entry's words (#955): a link in the line of the text, in the Lookup card and in the
+   Guide's entry alike. Tokens from parts/tokens.css; colours from appearance.css. */
+.guide-entity-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.guide-entity-link:hover,
+.guide-entity-link:focus-visible {
+  text-decoration-color: var(--accent);
+}
+.guide-entity-link:focus-visible {
+  outline-offset: 2px;
+}

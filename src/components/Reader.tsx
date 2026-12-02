@@ -62,6 +62,7 @@ import { createTextRail, type RailSeam, type TextRail } from "../text-rail";
 import { railSegments, readoutLine, readoutShare, type RailReadout } from "../text-rail-model";
 import { sentencePlaces, type SentencePlaces } from "../reader-places";
 import { GuideBrowsePanel } from "../pages/guide-page";
+import { GUIDE_BACK_STEPS } from "./LinkedGuideText";
 import { GUIDE_STATE_EVENT, changeGuideState, guideBundle, guideLookup, readGuideState } from "../keep-guide";
 import { selectTermMarks, type TermMarkSpan } from "../guide-marks";
 import type { GuideBundle, GuideState as GuideStateFull } from "../guide-types";
@@ -911,22 +912,19 @@ export function ReaderView({
     engine.current?.setLookupHighlight(null);
     setLookup(null);
   };
-  const chooseSuggestion = (suggestion: { entryId: string; canonicalName: string }) => {
-    const current = lookupRef.current;
-    if (!current?.answer) return;
-    const request = { ...current.request, surface: suggestion.canonicalName, entryId: suggestion.entryId };
-    setLookup({ ...current, request, answer: null, failed: false });
-    answerLookup(request, current.answer.state);
-  };
-  const selectLinkedEntity = (target: { entryId: string; canonicalName: string }) => {
+  // Another entry in the card, at the cutoff the card has. From a link in an entry's words (#955) the card keeps the
+  // step, so its Back returns to the entry the link stood in; a suggestion taken replaces what was asked.
+  const showEntry = (target: { entryId: string; canonicalName: string }, from: "suggestion" | "link") => {
     const current = lookupRef.current;
     if (!current?.answer) return;
     const label = current.answer.kind === "entry" ? current.answer.entry.canonicalName : current.request.surface;
-    const history = [...current.history, { request: current.request, label, state: current.answer.state }].slice(-20);
+    const history = from === "link" ? [...current.history, { request: current.request, label, state: current.answer.state }].slice(-GUIDE_BACK_STEPS) : current.history;
     const request: LookupRequest = { ...current.request, surface: target.canonicalName, entryId: target.entryId };
     setLookup({ ...current, request, answer: null, failed: false, history });
     answerLookup(request, current.answer.state);
   };
+  const chooseSuggestion = (suggestion: { entryId: string; canonicalName: string }) => showEntry(suggestion, "suggestion");
+  const selectLinkedEntity = (target: { entryId: string; canonicalName: string }) => showEntry(target, "link");
   const goBackLookup = () => {
     const current = lookupRef.current;
     if (!current?.history.length) return;

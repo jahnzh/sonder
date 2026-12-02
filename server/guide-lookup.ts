@@ -162,7 +162,11 @@ const parseNames = (json: string) => {
   }
 };
 
-/** Visible Guide entries at `snapshotLimit` that can be cross-linked from another entry's copy (#955). */
+/** The last sentence a lookup may know of: its cutoff, and for a Guide still being prepared only its committed chunks. */
+const knownLimit = (mode: GuideState["mode"], cutoff: number, build: BuildRow | null) =>
+  mode === "spoiler_free" ? Math.min(cutoff, build && build.status !== "ready" ? build.completed_end_ordinal : cutoff) : Number.MAX_SAFE_INTEGER;
+
+/** The Guide entries another entry's words may link to (#955): those the reader may see at `snapshotLimit`. */
 function linkCandidatesAt(buildId: string, snapshotLimit: number): EntityLinkCandidate[] {
   const entries = sqlite
     .prepare(
@@ -191,6 +195,20 @@ function linkCandidatesAt(buildId: string, snapshotLimit: number): EntityLinkCan
 }
 
 /**
+ * An AI answer with the Guide entries its words name (#955), held to what the lookup it stands under may show: the
+ * entries and aliases at that lookup's cutoff, and never the looked-up entry itself.
+ */
+export function withLinkedEntities<T extends { answer: string }>(editionId: string, lookup: LookupAnswer, live: T): T & { linkedEntities: LinkedEntity[] } {
+  const build = activeBuild(editionId);
+  const limit = knownLimit(lookup.state.mode, lookup.state.cutoffOrdinal, build);
+  const self = lookup.kind === "entry" ? lookup.entry : null;
+  const linkedEntities = build && build.completed_end_ordinal >= 0 && limit >= 0
+    ? findLinkedEntities(self?.id ?? "", self ? [self.canonicalName, ...self.aliases] : [], [live.answer], linkCandidatesAt(build.build_id, limit))
+    : [];
+  return { ...live, linkedEntities };
+}
+
+/**
  * Resolves a lookup against the reader's saved state (`saved`, as `getUserGuideState` gives it: in spoiler-free mode
  * its cutoff is already no higher than the position). The request may narrow the mode to spoiler-free and the cutoff
  * below the saved one; it can never widen either.
@@ -213,8 +231,8 @@ export function resolveLookup(book: GuideBook, editionId: string, saved: GuideSt
   const build = activeBuild(editionId);
   const prepared = !!build && build.completed_end_ordinal >= 0;
   // A Guide still being prepared knows only its committed chunks.
-  const known = spoilerFree ? Math.min(cutoff, build && build.status !== "ready" ? build.completed_end_ordinal : cutoff) : Number.POSITIVE_INFINITY;
-  const snapshotLimit = Number.isFinite(known) ? known : Number.MAX_SAFE_INTEGER;
+  const snapshotLimit = knownLimit(mode, cutoff, build);
+  const known = spoilerFree ? snapshotLimit : Number.POSITIVE_INFINITY;
   const selected = input.entryId && prepared && known >= 0
     ? sqlite.prepare("SELECT * FROM guide_entries WHERE id=? AND build_id=? AND first_ordinal<=?").get(input.entryId, build!.build_id, snapshotLimit) as EntryRow | undefined
     : undefined;
@@ -365,6 +383,6 @@ export function registerGuideLookup(app: FastifyInstance, provider: GuideProvide
       cachedLiveAnswer({ book, editionId, surface: input.surface, entryId: answer.kind === "entry" ? answer.entry.id : null, mode: answer.state.mode, cutoff, provider, jevTimeoutMs: LOOKUP_JEV_TIMEOUT_MS }),
       answer.kind === "fallback" ? suggest(provider, book, editionId, input, answer) : null,
     ]);
-    return { ...answer, liveAiEnabled: getSetting("guideLiveAiEnabled") === "true", cachedAi, ...(suggestion ? { suggestion } : {}) };
+    return { ...answer, liveAiEnabled: getSetting("guideLiveAiEnabled") === "true", cachedAi: cachedAi && withLinkedEntities(editionId, answer, cachedAi), ...(suggestion ? { suggestion } : {}) };
   });
 }

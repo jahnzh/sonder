@@ -1,8 +1,6 @@
 import type { GuideSummary } from "./types";
 import type { LinkedEntity } from "./guide-links";
 
-export type { LinkedEntity };
-
 export type GuideMode = "spoiler_free" | "complete";
 export type GuideSection = { index: number; title: string; startOrdinal: number; endOrdinal: number };
 export type GuideState = {

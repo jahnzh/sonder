@@ -218,3 +218,24 @@ test("malformed or non-array distinction JSON leaves the entry readable", async 
   }
   run("UPDATE guide_snapshots SET dont_confuse_with_json=? WHERE entry_id='early' AND chunk_index=0", JSON.stringify(["known distinction"]));
 });
+
+test("an entry's detail links the entries its words name, by the names and the entries the cutoff shows (#955)", async () => {
+  // Early's words at the end of Two name Future (introduced in Two) and Later (introduced in Three), Later also by an alias.
+  run("UPDATE guide_snapshots SET recent_context=? WHERE entry_id='early' AND chunk_index=1", "Early met Future, then Later, whom some call the Latecomer.");
+  run("INSERT INTO guide_aliases(entry_id,build_id,surface,normalized_surface,first_ordinal,source) VALUES('later','build','the Latecomer','the latecomer',?,'model')", three.start);
+  const future = { id: "future", canonicalName: "Future", surfaces: ["Future"] };
+  checkpoint(three.end);
+  await update({ mode: "spoiler_free", cutoffOrdinal: two.end });
+  let detail = await read(`${endpoint}/entries/early`);
+  assert.equal(detail.recentContext, "Early met Future, then Later, whom some call the Latecomer.");
+  assert.deepEqual(detail.linkedEntities, [future], "Later is not introduced at the end of Two, by its name or by its alias");
+  await update({ mode: "spoiler_free", cutoffOrdinal: three.end });
+  detail = await read(`${endpoint}/entries/early`);
+  assert.deepEqual(detail.linkedEntities, [future, { id: "later", canonicalName: "Later", surfaces: ["the Latecomer", "Later"] }]);
+  // A narrower request never links more than its own cutoff shows, and an entry that names no other links none.
+  assert.deepEqual((await read(`${endpoint}/entries/early?cutoffOrdinal=${two.end}`)).linkedEntities, [future]);
+  assert.deepEqual((await read(`${endpoint}/entries/early?cutoffOrdinal=${one.end}`)).linkedEntities, []);
+  assert.deepEqual((await read(`${endpoint}/entries/later`)).linkedEntities, []);
+  run("UPDATE guide_snapshots SET recent_context='secret context' WHERE entry_id='early' AND chunk_index=1");
+  run("DELETE FROM guide_aliases WHERE entry_id='later'");
+});
