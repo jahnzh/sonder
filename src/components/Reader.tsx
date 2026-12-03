@@ -29,7 +29,7 @@ import { keyEventContext, readerKeyAction } from "../keyboard";
 import { followsNarration } from "../follow-default";
 import { createReaderFollowing, type DeferredReturn, type NarrationPlace, type NarrationReturn } from "../reader-following";
 import { mapIdentityOf } from "../alignment-map-lifecycle";
-import { chapterTimeLeft, currentChapter, playbackTimeline } from "../chapters";
+import { chapterTimeLeft, currentChapter, listeningChapters, playbackTimeline } from "../chapters";
 import { ebookOnlyFootLine, footControls, footRestLine, headRestLine } from "../reader-bands";
 import { ReaderAppearance } from "./ReaderAppearance";
 import { Button } from "../parts/Button";
@@ -59,7 +59,7 @@ import { quoted, type GuideState, type LookupAnswer, type LookupRequest } from "
 import { bandTapToggles } from "../reader-taps";
 import { PREPARED_CHANGED_EVENT, reportRefused, type PreparedBook } from "../prepared-book";
 import { createTextRail, type RailSeam, type TextRail } from "../text-rail";
-import { railSegments, readoutLine, readoutShare, type RailReadout } from "../text-rail-model";
+import { narrationSegments, railSegments, readoutLine, readoutShare, type RailReadout } from "../text-rail-model";
 import { sentencePlaces, type SentencePlaces } from "../reader-places";
 import { GuideBrowsePanel } from "../pages/guide-page";
 import { GUIDE_BACK_STEPS } from "./LinkedGuideText";
@@ -329,6 +329,29 @@ export function ReaderView({
   useEffect(() => {
     rail.current?.narration(narratedPlace, follow);
   }, [narratedPlace, follow]);
+  // The rail's chapters (#957): where the text is synced to a recording, that recording's own chapters, the ones
+  // Chapters and the listening bar show, placed in the text by the map; else the book's contents.
+  const mapAudio = map ? books.find((audio) => audio.recordingId === map.recordingId) : undefined;
+  const narrationTracks = mapAudio?.tracks;
+  const railChapters = useMemo(() => {
+    if (!source) return [];
+    const narration =
+      map && narrationTracks
+        ? narrationSegments(
+            listeningChapters({ tracks: narrationTracks }).map((chapter) => ({ title: chapter.title, trackId: chapter.track.id, start: chapter.start, end: chapter.end })),
+            map.intervals,
+            source.manifest,
+            source.index,
+          )
+        : null;
+    return narration ?? railSegments(source.manifest, source.index);
+  }, [source, map, narrationTracks]);
+  // The rail is made with the text (below) from the chapters known then, and takes the later ones here.
+  const railChaptersNow = useRef(railChapters);
+  railChaptersNow.current = railChapters;
+  useEffect(() => {
+    rail.current?.segments(railChapters);
+  }, [railChapters]);
   // What the rail shows: the whole book or the chapter in view (Appearance, "Reading position").
   const railScope = useRef(preferences.positionScope);
   railScope.current = preferences.positionScope;
@@ -514,7 +537,7 @@ export function ReaderView({
         (ended as (() => void) | null)?.();
       },
     };
-    const textRail = createTextRail(railSeam, { segments: railSegments(source.manifest, source.index), sentences: source.index.total, scope: railScope.current, onHeld: setRailHeld });
+    const textRail = createTextRail(railSeam, { segments: railChaptersNow.current, sentences: source.index.total, scope: railScope.current, onHeld: setRailHeld });
     rail.current = textRail;
     textRail.narration(railNarration.current.place, railNarration.current.follow);
     following.openingDisplay();
@@ -747,7 +770,7 @@ export function ReaderView({
     const interval = map?.intervals.find(
         (interval) => interval.paragraphId === paragraphId,
       ),
-      audio = books.find((audio) => audio.recordingId === map?.recordingId);
+      audio = mapAudio;
     if (!interval || !audio) {
       messages.error("no-map");
       return;
