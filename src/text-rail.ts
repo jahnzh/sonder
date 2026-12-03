@@ -218,7 +218,6 @@ export function createTextRail(seam: RailSeam, options: RailOptions) {
     const pressed = pressRail(pointerOf(from), clamp01(spanShare(showing, shown())), height());
     held = { pointer, drag: pressed, span: showing, picked: pressed.grabbed ? pressed.u : null };
     released = null;
-    keyed = null;
     try {
       rail.setPointerCapture(pointer);
     } catch {
@@ -255,6 +254,8 @@ export function createTextRail(seam: RailSeam, options: RailOptions) {
       // Released already.
     }
     if (picked === null) {
+      // The thumb was moved: the place a key showed is no longer the rail's.
+      keyed = null;
       released = target;
       const release = ++releases;
       void seam.showPlace(target, true).finally(() => {

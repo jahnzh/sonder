@@ -44,7 +44,8 @@ function manifestOf(count: number[], chapters: { label: string; depth: number; s
   };
   const ordinalOf = (id: string | null | undefined) => {
     const found = id ? /^(\d+):(\d+)$/.exec(id) : null;
-    return found ? starts[Number(found[1])]! + Number(found[2]) : -1;
+    // A sentence the book does not have is nowhere, as in `SentenceIndex`.
+    return found && Number(found[2]) < (count[Number(found[1])] ?? 0) ? starts[Number(found[1])]! + Number(found[2]) : -1;
   };
   return { manifest: manifest as any, index: { total, ordinalOf } };
 }
@@ -126,10 +127,9 @@ test("a sentence read across a chapter's start is the chapter's that has most of
     ...read("a", 0, 0, 0, 9),
     { paragraphId: "0:9", trackId: "a", start: 9, end: 12 },
     { paragraphId: "0:10", trackId: "a", start: 12, end: 13 },
-    // The second file's time starts at 0 again.
-    ...read("b", 0, 1, 0, 20),
-    // A sentence the book does not have is passed over.
-    { paragraphId: "7:0", trackId: "b", start: 30, end: 31 },
+    // The second file's time starts at 0 again. Its first sentence is one the book does not have: it is passed over.
+    { paragraphId: "7:0", trackId: "b", start: 0, end: 1 },
+    ...read("b", 1, 1, 0, 20),
   ];
   const chapters = [
     { title: "One", trackId: "a", start: 0, end: 10 },

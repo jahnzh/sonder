@@ -253,9 +253,11 @@ test("synced to a recording, the rail is cut at the recording's chapters, not at
   const one = 1 / (opened.manifest.sentences - 1);
   const shown = async () => placeOf(opened.manifest, (await firstInView(page)) ?? "0:0");
   await expect.poll(async () => start - (await shown())).toBeLessThan(1.5 * one);
-  expect(start - (await shown())).toBeGreaterThanOrEqual(0);
+  // The sentence before the chapter is the place in view, and once the text has settled the thumb stands on it.
+  expect(start - (await shown())).toBeGreaterThan(0);
+  await expect.poll(async () => Math.abs((await railPlace(page)) - (await shown()))).toBeLessThan(1e-5);
   await expect(rail(page).locator(".text-rail-thumb")).toHaveAttribute("data-tone", "text");
-  // The rail's words are the chapter's that was asked for, though the place in view is the sentence before it.
+  // The rail's words are still the chapter's that was asked for.
   await expect(slider).toHaveAttribute("aria-valuetext", /^Second reading, \d+%\. The narration is in Opening\.$/);
   // Page Down again counts from the chapter shown, not from that sentence: the book's own second chapter is next.
   await page.keyboard.press("PageDown");
