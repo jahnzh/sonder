@@ -108,8 +108,8 @@ test("synced to a recording, the chapters are the recording's own, each from the
     { title: "End Credits", trackId: "a", start: 250, end: 260 },
   ];
   const segments = narrationSegments(chapters, intervals, manifest, index)!;
-  // The credits have no sentence of the book: they are not drawn. The text before the first chapter is a segment.
-  assert.deepEqual(segments.map((segment) => segment.label), ["File 0", "Chapter 1", "Chapter 2", "Chapter 3"]);
+  // The credits have no sentence of the book: they are not drawn. Before the first chapter the book's own stays.
+  assert.deepEqual(segments.map((segment) => segment.label), ["Part one", "Chapter 1", "Chapter 2", "Chapter 3"]);
   // A chapter whose first narrated sentence is the first one read in its file begins at the file's start: the heading is its.
   assert.equal(segments[1]!.start, 10 / 99);
   assert.equal(segments[3]!.start, 50 / 99);
@@ -139,6 +139,33 @@ test("a sentence read across a chapter's start is the chapter's that has most of
   ];
   const segments = narrationSegments(chapters, intervals, manifest, index)!;
   assert.deepEqual(segments.map((segment) => [segment.label, Math.round(segment.start * 39)]), [["One", 0], ["Two", 9], ["Three", 20]]);
+});
+
+test("where the narration does not reach, before its first chapter and after its last sentence, the book's own chapters stay", () => {
+  // A recording of the second and third files of five; the map ends ten sentences before the third file does.
+  const { manifest, index } = manifestOf([10, 30, 30, 30, 5], ["Front", "One", "Two", "Three", "About"].map((label, section) => ({ label, depth: 0, section })));
+  const intervals = [...read("a", 0, 1, 0, 30), ...read("a", 30, 2, 0, 20)];
+  const chapters = [
+    { title: "Chapter 1", trackId: "a", start: 0, end: 30 },
+    { title: "Chapter 2", trackId: "a", start: 30, end: 60 },
+  ];
+  const segments = narrationSegments(chapters, intervals, manifest, index)!;
+  // "Two" begins inside the narration: the recording's chapter stands there. The unread end of it stays Chapter 2's.
+  assert.deepEqual(segments.map((segment) => [segment.label, Math.round(segment.start * 104)]), [["Front", 0], ["Chapter 1", 10], ["Chapter 2", 40], ["Three", 70], ["About", 100]]);
+});
+
+test("a chapter the map puts out of the text's order is the one left out, not the chapters after it", () => {
+  const { manifest, index } = manifestOf([40, 10], []);
+  // The recording opens with the dedication, which this book prints at its end.
+  const intervals = [...read("a", 0, 1, 0, 10), ...read("a", 10, 0, 0, 40)];
+  const chapters = [
+    { title: "Dedication", trackId: "a", start: 0, end: 10 },
+    ...[10, 20, 30, 40].map((start, at) => ({ title: `Chapter ${at + 1}`, trackId: "a", start, end: start + 10 })),
+  ];
+  assert.deepEqual(
+    narrationSegments(chapters, intervals, manifest, index)!.map((segment) => [segment.label, Math.round(segment.start * 49)]),
+    [["Chapter 1", 0], ["Chapter 2", 10], ["Chapter 3", 20], ["Chapter 4", 30]],
+  );
 });
 
 test("without two chapters to place the book's contents stay; a chapter the map puts before the last one is left out", () => {

@@ -331,10 +331,10 @@ export function ReaderView({
   }, [narratedPlace, follow]);
   // The rail's chapters (#957): where the text is synced to a recording, that recording's own chapters, the ones
   // Chapters and the listening bar show, placed in the text by the map; else the book's contents.
-  const mapRecording = map?.recordingId;
-  const narrationTracks = mapRecording ? (p.book?.recordingId === mapRecording ? p.book : books.find((item) => item.recordingId === mapRecording))?.tracks : undefined;
+  const mapAudio = map ? books.find((audio) => audio.recordingId === map.recordingId) : undefined;
+  const narrationTracks = mapAudio?.tracks;
   const railChapters = useMemo(() => {
-    if (!source) return null;
+    if (!source) return [];
     const narration =
       map && narrationTracks
         ? narrationSegments(
@@ -346,10 +346,11 @@ export function ReaderView({
         : null;
     return narration ?? railSegments(source.manifest, source.index);
   }, [source, map, narrationTracks]);
+  // The rail is made with the text (below) from the chapters known then, and takes the later ones here.
   const railChaptersNow = useRef(railChapters);
   railChaptersNow.current = railChapters;
   useEffect(() => {
-    if (railChapters) rail.current?.segments(railChapters);
+    rail.current?.segments(railChapters);
   }, [railChapters]);
   // What the rail shows: the whole book or the chapter in view (Appearance, "Reading position").
   const railScope = useRef(preferences.positionScope);
@@ -536,7 +537,7 @@ export function ReaderView({
         (ended as (() => void) | null)?.();
       },
     };
-    const textRail = createTextRail(railSeam, { segments: railChaptersNow.current ?? railSegments(source.manifest, source.index), sentences: source.index.total, scope: railScope.current, onHeld: setRailHeld });
+    const textRail = createTextRail(railSeam, { segments: railChaptersNow.current, sentences: source.index.total, scope: railScope.current, onHeld: setRailHeld });
     rail.current = textRail;
     textRail.narration(railNarration.current.place, railNarration.current.follow);
     following.openingDisplay();
@@ -769,7 +770,7 @@ export function ReaderView({
     const interval = map?.intervals.find(
         (interval) => interval.paragraphId === paragraphId,
       ),
-      audio = books.find((audio) => audio.recordingId === map?.recordingId);
+      audio = mapAudio;
     if (!interval || !audio) {
       messages.error("no-map");
       return;

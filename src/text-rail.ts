@@ -1,6 +1,7 @@
 // The text position rail (#804, step 5 of #799; boards RailParts B, RailB, RailBDrag, RailBZoom, RailTry): a thin
 // column of the book's chapters in the text band's right margin, with a thumb for the place in view and a narration
-// mark for where the narration is. Plain DOM, no React. Its rules are text-rail-model.ts.
+// mark for where the narration is. Plain DOM, no React. Its rules are text-rail-model.ts. The chapters are the ones
+// the reader gives it: the book's own, or a recording's where the text is synced to it (#957).
 //
 // It shows the whole book, cut at its chapters, or the chapter of the place in view, cut at its sentences (the
 // reader's "Reading position shows", as the listening bar shows the whole audiobook or the current chapter).
@@ -117,6 +118,13 @@ export function createTextRail(seam: RailSeam, options: RailOptions) {
    * moves, the text stays as it is.
    */
   let held: { pointer: number; drag: RailDrag; span: RailSpan; picked: number | null } | null = null;
+  /**
+   * The place a key showed last, and the place in view once it was shown. A chapter can begin inside a line or a page
+   * (a recording's chapter, #957), and the place in view is then the sentence before it, in the chapter before. While
+   * the text stays there, the rail counts from the place shown (`standing`): its words and the chapter it shows are
+   * that place's, and the next Page Down or Page Up goes on from it. The thumb stays on the place in view.
+   */
+  let keyed: { place: number; seen: number } | null = null;
   let scope = options.scope;
   let touch: { pointer: number; x: number; y: number } | null = null;
   let disposed = false;
@@ -127,7 +135,9 @@ export function createTextRail(seam: RailSeam, options: RailOptions) {
     return { y: event.clientY - box.top - END_ROOM, dx: event.clientX - (box.right - CENTRE) };
   };
   /** What the rail shows: the whole book, or the chapter of the place in view (the one it was taken in, while held). */
-  const spanNow = () => held?.span ?? railSpan(segments, options.sentences, scope, released ?? place);
+  /** The place the rail counts from at rest: the one let go at or shown by a key, while the text stays there, else the place in view. */
+  const standing = () => released ?? keyed?.place ?? place;
+  const spanNow = () => held?.span ?? railSpan(segments, options.sentences, scope, standing());
   /** The thumb's place in the book. */
   const shown = () => (held ? spanPlace(held.span, dragPlace(held.drag, height())) : released ?? place);
 
@@ -190,8 +200,9 @@ export function createTextRail(seam: RailSeam, options: RailOptions) {
     }
     rail.toggleAttribute("data-held", !!held);
     rail.toggleAttribute("data-zoomed", !!picture.overview);
-    rail.setAttribute("aria-valuenow", String(railReadout(segments, now, showing).percent));
-    rail.setAttribute("aria-valuetext", railValueText(segments, now, narrated, following, showing));
+    const counted = held ? now : standing();
+    rail.setAttribute("aria-valuenow", String(railReadout(segments, counted, showing).percent));
+    rail.setAttribute("aria-valuetext", railValueText(segments, counted, narrated, following, showing));
     // The thumb's place, for the browser tests.
     rail.setAttribute("data-place", now.toFixed(6));
   };
@@ -207,6 +218,7 @@ export function createTextRail(seam: RailSeam, options: RailOptions) {
     const pressed = pressRail(pointerOf(from), clamp01(spanShare(showing, shown())), height());
     held = { pointer, drag: pressed, span: showing, picked: pressed.grabbed ? pressed.u : null };
     released = null;
+    keyed = null;
     try {
       rail.setPointerCapture(pointer);
     } catch {
@@ -296,19 +308,25 @@ export function createTextRail(seam: RailSeam, options: RailOptions) {
   };
   const key = (event: KeyboardEvent) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const asked = railKey(event.key, segments, shown(), spanNow());
+    const asked = railKey(event.key, segments, held ? shown() : standing(), spanNow());
     if (!asked) return;
     event.preventDefault();
     if (asked.kind === "band") seam.turn(asked.direction);
     else {
-      released = asked.place;
+      const target = asked.place;
+      released = target;
+      keyed = null;
       const release = ++releases;
       render();
-      void seam.showPlace(asked.place, true).finally(() => {
-        if (release !== releases || disposed) return;
-        released = null;
-        render();
-      });
+      void seam
+        .showPlace(target, true)
+        .catch(() => false)
+        .then((there) => {
+          if (release !== releases || disposed) return;
+          released = null;
+          if (there) keyed = { place: target, seen: place };
+          render();
+        });
     }
   };
   rail.addEventListener("pointerdown", down);
@@ -325,6 +343,7 @@ export function createTextRail(seam: RailSeam, options: RailOptions) {
 
   const unwatch = seam.watch((next) => {
     place = next;
+    if (keyed && next !== keyed.seen) keyed = null;
     if (!held) render();
   });
   const observer = new ResizeObserver(() => render());

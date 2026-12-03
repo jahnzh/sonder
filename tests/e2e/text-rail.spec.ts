@@ -230,7 +230,6 @@ test("a click on the rail moves the page there; away shows the narration mark; B
 });
 
 test("synced to a recording, the rail is cut at the recording's chapters, not at the book's contents (#957)", async ({ page }) => {
-  test.setTimeout(150000);
   const opened = await longBook(page, `Rail audio chapters ${randomUUID()}`);
   const read = opened.map.intervals.slice().sort((a: any, b: any) => a.start - b.start);
   // The recording's two chapters: the second begins just before the 100th mapped sentence is read.
@@ -240,18 +239,35 @@ test("synced to a recording, the rail is cut at the recording's chapters, not at
   await narrateAt(page, opened.book, read[20].start + 0.5);
   await gotoRead(page, opened.ebook);
   await expect(room(page)).toHaveAttribute("data-current-passage", read[20].paragraphId, { timeout: READER_WAIT_MS.followHighlight });
-  // The book's contents name thirty chapters; the rail shows the recording's two (and the text before the first, if any).
+  // The narration reaches into the book's first chapter only: the rail shows the recording's two chapters there, and
+  // the book's own twenty-nine after it (and its text before the first, if any).
   const lead = placeOf(opened.manifest, `${read[0].section}:0`) > 0 ? 1 : 0;
-  await expect(rail(page).locator(".text-rail-segment")).toHaveCount(2 + lead);
+  await expect(rail(page).locator(".text-rail-segment")).toHaveCount(lead + 2 + 29);
   const slider = page.getByRole("slider", { name: "Reading position" });
   await expect(slider).toHaveAttribute("aria-valuetext", /^Opening, \d+%\. Following the narration\.$/);
-  // Page Down: the next chapter of the recording, at the first sentence narrated in it.
-  await page.waitForTimeout(1500);
+  // Page Down: the next chapter of the recording. It begins inside a paragraph (the fixture's are six sentences), so
+  // its first line holds the end of the sentence before it, which is the place in view.
   await slider.focus();
   await page.keyboard.press("PageDown");
-  await expect.poll(async () => (await firstInView(page)) ?? "").toBe(second.paragraphId);
-  expect(Math.abs((await railPlace(page)) - placeOf(opened.manifest, second.paragraphId))).toBeLessThan(1e-5);
+  const start = placeOf(opened.manifest, second.paragraphId);
+  const one = 1 / (opened.manifest.sentences - 1);
+  const shown = async () => placeOf(opened.manifest, (await firstInView(page)) ?? "0:0");
+  await expect.poll(async () => start - (await shown())).toBeLessThan(1.5 * one);
+  expect(start - (await shown())).toBeGreaterThanOrEqual(0);
+  await expect(rail(page).locator(".text-rail-thumb")).toHaveAttribute("data-tone", "text");
+  // The rail's words are the chapter's that was asked for, though the place in view is the sentence before it.
   await expect(slider).toHaveAttribute("aria-valuetext", /^Second reading, \d+%\. The narration is in Opening\.$/);
+  // Page Down again counts from the chapter shown, not from that sentence: the book's own second chapter is next.
+  await page.keyboard.press("PageDown");
+  const next = `${read[0].section + 1}:0`;
+  await expect.poll(async () => (await firstInView(page)) ?? "").toBe(next);
+  // Page Up: the start of the chapter before, twice.
+  await page.keyboard.press("PageUp");
+  await expect.poll(async () => Math.abs(start - (await shown()))).toBeLessThan(1.5 * one);
+  await expect(slider).toHaveAttribute("aria-valuetext", /^Second reading, \d+%\. The narration is in Opening\.$/);
+  await page.keyboard.press("PageUp");
+  await expect.poll(shown).toBe(placeOf(opened.manifest, `${read[0].section}:0`));
+  await expect(slider).toHaveAttribute("aria-valuetext", /^Opening, \d+%\. The narration is in Opening\.$/);
 });
 
 test("a place chosen on the rail in the moment after a jump of ours is the reader's: following pauses and the place is saved", async ({ page }) => {
