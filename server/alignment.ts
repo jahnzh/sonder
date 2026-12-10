@@ -145,6 +145,11 @@ export function recordingHasLocalAudio(recordingId: string) {
     return false;
   }
 }
+/** The recording's whole audio is on the server: every track, as a whole-book sync needs (`backfillEligibility`). */
+export function recordingAudioOnServer(recordingId: string) {
+  const tracks = db.select().from(s.tracks).where(eq(s.tracks.recordingId, recordingId)).all();
+  return tracks.length > 0 && tracks.every((track) => !!localAudio(track));
+}
 export function firstRecordingWithLocalAudio(workId: string) {
   const rows = db
     .select({ id: s.recordings.id })
