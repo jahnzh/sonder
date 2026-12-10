@@ -1,6 +1,6 @@
 // The library by work on the device (#528, spec #526 "The library by work on the device"): what a page shows of
 // a stored work. Pure: no database, no window, so the overlay is tested with plain data.
-import type { LibraryWork, Progress } from "./types";
+import type { LibraryWork, Progress, WorkSearch } from "./types";
 import { alignmentJobActive } from "./reading-types";
 
 /** A reading place saved on this device for one ebook edition (the reader's checkpoint, `reader-position:<id>`). */
@@ -52,6 +52,9 @@ export function overlayDevicePlaces(work: LibraryWork, places: DevicePlaces): Li
   return changed ? { ...work, recordings, ebooks } : work;
 }
 
+/** A search Add to library queued (#965) waits or runs: the page reads again, and its row says so. */
+export const searchWaitsOrRuns = (search: WorkSearch | null | undefined): search is WorkSearch => search?.status === "pending" || search?.status === "searching";
+
 /**
  * Whether something of a work is moving, so the library is read again at the Downloads page's pace: an
  * acquisition (a queued media state), a search Add to library queued that waits or runs (#965), a copy to the
@@ -59,7 +62,7 @@ export function overlayDevicePlaces(work: LibraryWork, places: DevicePlaces): Li
  */
 export function workIsMoving(work: LibraryWork): boolean {
   if (work.mediaState?.state === "queued") return true;
-  if ([work.searches?.audio, work.searches?.ebook].some((search) => search?.status === "pending" || search?.status === "searching")) return true;
+  if (searchWaitsOrRuns(work.searches?.audio) || searchWaitsOrRuns(work.searches?.ebook)) return true;
   if (work.recordings.some((recording) => recording.serverCopy?.status === "queued" || recording.serverCopy?.status === "downloading"))
     return true;
   return work.readingSync.some((job) => alignmentJobActive(job.status) || alignmentJobActive(job.rebuild?.status));

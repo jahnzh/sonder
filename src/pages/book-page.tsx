@@ -207,10 +207,14 @@ export function BookPage(props: Props) {
   };
   /**
    * Add to library (#527): the work the server added, which for a Hardcover book not on the server is the work its
-   * import made or matched (ADR 0022). When that is another work, the page's address becomes its address.
+   * import made or matched (ADR 0022). When that is another work, the page's address becomes its address. `getting`
+   * is the file Get is about to choose by hand: the add queues no search for it (#965).
    */
-  const addToLibrary = async () => {
-    const answer = await api<{ ok: true; workId?: string }>(`/works/${encodeURIComponent(workId)}/library`, { method: "PUT" });
+  const addToLibrary = async (getting?: "audio" | "ebook") => {
+    const answer = await api<{ ok: true; workId?: string }>(`/works/${encodeURIComponent(workId)}/library`, {
+      method: "PUT",
+      ...(getting ? { body: JSON.stringify({ getting }) } : {}),
+    });
     await reload();
     await props.onChanged();
     window.dispatchEvent(new Event("sonder:library-changed"));
@@ -227,7 +231,7 @@ export function BookPage(props: Props) {
       return;
     }
     void run(async () => {
-      const added = await addToLibrary();
+      const added = await addToLibrary(kind === "audiobook" ? "audio" : "ebook");
       address.navigate({ name: "get", workId: added, kind });
     });
   };

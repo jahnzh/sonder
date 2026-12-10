@@ -338,7 +338,8 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
     setGetting(true);
     setRefusal("");
     try {
-      if (!work.inLibrary) await api(`/works/${encodeURIComponent(workId)}/library`, { method: "PUT" });
+      // The add queues no search for the audiobook got here (#965).
+      if (!work.inLibrary) await api(`/works/${encodeURIComponent(workId)}/library`, { method: "PUT", body: JSON.stringify({ getting: "audio" }) });
       const job = await api<Acquisition>(addPath(release), {
         method: "POST",
         // Sent only when the line under the button says the add replaces the download on its way.
