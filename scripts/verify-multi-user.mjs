@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {chromium,expect as baseExpect} from '@playwright/test';
-import {FORBIDDEN} from './multi-user-forbidden.mjs';
+import {ACCOUNT_SETTINGS_FIELDS,FORBIDDEN} from './multi-user-forbidden.mjs';
 import {verifyBaseURL} from './live-check-target.mjs';
 import {adminMultiUserVerifySnapshot,assertAdminMultiUserVerifyUnchanged} from './verify-multi-user-snapshot.mjs';
 import {assertNoLeakedPlaceholders} from './multi-user-placeholders.mjs';
@@ -55,9 +55,15 @@ try {
  check('User sees every title with audio, none of the admin\'s placeholders, an empty library and no progress',{userCatalogue:qaBooks.length,adminCatalogue:adminCatalogue.length,withAudio:withAudio.length,adminPlaceholders:adminCatalogue.length-withAudio.length});
  const forbidden=FORBIDDEN;
  for(const [method,url,data] of forbidden){const r=await qa.request.fetch(url,{method,data});if(r.status()!==403)throw Error(`${method} ${url} returned ${r.status()} for a regular user`);}
+ // Every account may Get (#966): its settings say which sources are connected (booleans) and the Library Genesis
+ // mirror, never a key, an account or Prowlarr's address; and it reads its own downloads, of which it has none.
  const settings=await(await qa.request.get('/api/settings')).json();
- if(JSON.stringify(settings).match(/torbox|prowlarr|transmission/i))throw Error('Regular-user settings expose admin fields: '+Object.keys(settings).join(','));
- check('Admin-only routes refuse the user; settings hide admin fields',{routes:forbidden.length});
+ const extra=Object.keys(settings).filter(key=>!ACCOUNT_SETTINGS_FIELDS.includes(key));
+ if(extra.length)throw Error('Regular-user settings expose admin fields: '+extra.join(','));
+ for(const [key,value] of Object.entries(settings))if(/Configured$/.test(key)&&typeof value!=='boolean')throw Error(`Regular-user settings give ${key} as more than yes or no`);
+ const ownDownloads=await qa.request.get('/api/acquisitions');
+ if(ownDownloads.status()!==200||JSON.stringify(await ownDownloads.json())!=='[]')throw Error('A new user reads downloads that are not its own: '+ownDownloads.status());
+ check('Admin-only routes refuse the user; settings hide admin fields; the user reads no download of another account',{routes:forbidden.length});
  // Not a book the administrator listened to in the last 48 h, while there is another (#774).
  const {book:playable,recent:playableRecent}=multiUserPlayable(qaBooks,adminCatalogue);
  if(!playable)throw Error('The user sees no title with audio');

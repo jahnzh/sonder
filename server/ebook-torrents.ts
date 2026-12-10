@@ -43,7 +43,7 @@ export function chooseEbookFile<T extends { name: string }>(files: readonly T[],
 export class InvalidEbookFileError extends Error {}
 
 // The refusals of `importEbook` that are about the file, which a later try would give again.
-const fileRefusals = /not a valid EPUB or PDF|exceeds the 150 MB limit|Choose an EPUB or PDF|could not be found/;
+const fileRefusals = /not a valid EPUB or PDF|exceeds the 150 MB limit|Choose an EPUB or PDF|could not be found|with another book/;
 
 /** A stream that fails when nothing arrives for `ms`, so a stalled transfer does not hold the download queue. */
 export function idleLimit(ms: number) {
@@ -77,25 +77,27 @@ export async function importTorrentEbook(
   filename: string,
   log: { warn: (...args: unknown[]) => void } = console,
 ) {
-  const [{ importEbook }, { sqlite }, { joinLibraryWithEbook }, { registerUploadedEbookSetMember }, { autoQueueAlignmentsForWork }] =
+  const [{ importEbook }, { sqlite }, { joinLibraryWithEbook }, { registerUploadedEbookSetMember }, { autoQueueAlignmentsForWork }, { userIsAdmin }] =
     await Promise.all([
       import("./ebooks.ts"),
       import("./db.ts"),
       import("./work-library.ts"),
       import("./ebook-set-evaluation.ts"),
       import("./alignment.ts"),
+      import("./users.ts"),
     ]);
+  const users = sqlite
+    .prepare("SELECT user_id AS userId FROM user_acquisitions WHERE acquisition_id=?")
+    .all(job.id) as { userId: number }[];
   let imported: { id: string };
   try {
-    imported = await importEbook(file, filename, job.workId || undefined);
+    // An edition another book has stays with it unless the administrator is one of those who got the download (#966).
+    imported = await importEbook(file, filename, job.workId || undefined, { move: !users.length || users.some(({ userId }) => userIsAdmin(userId)) });
   } catch (error) {
     // A refusal of the file is final; a broken or stalled transfer, or a disk failure, is tried again by the next refresh.
     if (fileRefusals.test((error as Error).message)) throw new InvalidEbookFileError((error as Error).message);
     throw error;
   }
-  const users = sqlite
-    .prepare("SELECT user_id AS userId FROM user_acquisitions WHERE acquisition_id=?")
-    .all(job.id) as { userId: number }[];
   for (const { userId } of users) joinLibraryWithEbook(userId, imported.id);
   if (job.workId && /\.epub$/i.test(filename)) {
     registerUploadedEbookSetMember(job.workId, imported.id);

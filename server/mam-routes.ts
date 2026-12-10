@@ -1,17 +1,19 @@
 // MyAnonamouse's routes (#911): its audiobook search for the Get audiobook sheet, the Get of one of its torrents, the
-// Settings check of the session, and the seeding of its torrents for Activity. The administrator's (`app.ts` holds
-// `/api/mam` and `/api/discover/mam` to the administrator). Every call to MAM goes through `sources/myanonamouse.ts`.
+// Settings check of the session, and the seeding of its torrents for Activity. The search and the add are Get's (every
+// account that may get media, spec #964); the check and the seeding list are the administrator's (`app.ts` holds
+// `/api/mam` to him). Every call to MAM goes through `sources/myanonamouse.ts`.
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { db, sqlite } from "./db.ts";
 import * as s from "./schema.ts";
-import { acquireReplacing, mamTorrentMayBeRemoved } from "./acquisitions.ts";
+import { acquireReplacing, acquisitionFor, mamTorrentMayBeRemoved } from "./acquisitions.ts";
 import type { MamSeeding } from "../src/types.ts";
 import { acquireForNewBook } from "./new-book.ts";
 import { packRequestFor } from "./series-pack-step.ts";
 import { getSeedingStates, type SeedingState } from "./transmission.ts";
-import { currentUserId } from "./users.ts";
+import { currentUser, currentUserId } from "./users.ts";
+import { requireVisibleWork } from "./work-library.ts";
 import { mam, mamAudiobookRelease, mamConfigured, mamIdOf, mamLink, MAM_UNCONFIGURED } from "./sources/myanonamouse.ts";
 
 type Row = ReturnType<typeof mamAudiobookRelease>;
@@ -80,16 +82,17 @@ export function registerMamRoutes(app: FastifyInstance) {
       })
       .parse(req.body);
     if (!mamConfigured()) throw Object.assign(new Error(MAM_UNCONFIGURED), { statusCode: 409 });
+    const userId = currentUserId(req);
+    // The book first: MyAnonamouse is not asked about a release for a book the account does not see.
+    if (input.workId) requireVisibleWork(userId, input.workId);
     const torrentId = mamIdOf(input.id)!;
     const row = await rowOf(torrentId);
     const link = mamLink(torrentId);
-    const userId = currentUserId(req);
     if (input.makeWork && !input.workId)
-      return acquireForNewBook(link, { title: row.title, author: row.author || null, language: row.language, narrator: row.narrator }, userId);
+      return acquisitionFor(currentUser(req), await acquireForNewBook(link, { title: row.title, author: row.author || null, language: row.language, narrator: row.narrator }, userId));
     const work = input.workId ? db.select().from(s.works).where(eq(s.works.id, input.workId)).get() : undefined;
-    if (input.workId && !work) throw new Error("The selected book could not be found.");
     const pack = input.pack ? packRequestFor(userId, input.workId, row.title) : undefined;
-    return acquireReplacing(link, {
+    return acquisitionFor(currentUser(req), await acquireReplacing(link, {
       workId: input.workId,
       replaceActive: input.replaceActive,
       pack,
@@ -99,7 +102,7 @@ export function registerMamRoutes(app: FastifyInstance) {
       language: row.language,
       narrator: row.narrator,
       userId,
-    });
+    }));
   });
 
   // Settings' check of the session: one small search. MAM's answer renews the session, kept by the client.

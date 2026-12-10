@@ -141,11 +141,14 @@ const passedHeaders = ["content-type", "content-length", "content-range", "accep
 
 const previewParams = z.object({ id: z.string().uuid() });
 
-/** The preview's file, its bytes and ranges proxied from TorBox's address, fetched here from the stored record. */
-async function serveBytes(req: FastifyRequest, reply: FastifyReply) {
+/**
+ * The preview's file, its bytes and ranges proxied from TorBox's address, fetched here from the stored record. Only
+ * for the account that started it (spec #964): another account's preview reads as one that has ended.
+ */
+async function serveBytes(req: FastifyRequest, reply: FastifyReply, userId: number) {
   const { id } = previewParams.parse(req.params);
   const record = previewRecord(id);
-  if (!record || record.endedAt !== null || record.fileId === null)
+  if (!record || record.userId !== userId || record.endedAt !== null || record.fileId === null)
     return reply.code(404).send({ error: "This preview has ended." });
   const fileId = record.fileId;
   const aborter = new AbortController();
@@ -186,9 +189,10 @@ async function serveBytes(req: FastifyRequest, reply: FastifyReply) {
 }
 
 /**
- * The preview's routes (the administrator's, by `/api/discover/` in the app's check): start one for an AudioBookBay
- * release (`abb/preview`, `{ slug }`) or a Prowlarr result (`prowlarr/preview`, `{ id }`); its bytes; its end.
- * The bodies are checked as the add routes check theirs.
+ * The preview's routes (Get's, by `/api/discover/` in the app's check: every account that may get media, spec #964):
+ * start one for an AudioBookBay release (`abb/preview`, `{ slug }`) or a Prowlarr result (`prowlarr/preview`,
+ * `{ id }`); its bytes; its end. The bodies are checked as the add routes check theirs. The bytes and the end are
+ * the account's that started the preview.
  */
 export function registerPreviewRoutes(
   app: FastifyInstance,
@@ -212,9 +216,11 @@ export function registerPreviewRoutes(
     const { id } = prowlarrBody.parse(req.body);
     return startPreview(await magnetOf({ source: "prowlarr", key: id }), userOf(req));
   });
-  app.route({ method: ["GET", "HEAD"], url: "/api/discover/previews/:id/audio", handler: serveBytes });
+  app.route({ method: ["GET", "HEAD"], url: "/api/discover/previews/:id/audio", handler: (req, reply) => serveBytes(req, reply, userOf(req)) });
   app.delete("/api/discover/previews/:id", async (req) => {
-    endPreview(previewParams.parse(req.params).id);
+    const { id } = previewParams.parse(req.params);
+    // Another account's preview is left as it is; the answer is the same (an unknown id is fine).
+    if (previewRecord(id)?.userId === userOf(req)) endPreview(id);
     return { ok: true };
   });
 }

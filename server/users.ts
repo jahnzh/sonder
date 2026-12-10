@@ -48,6 +48,23 @@ export function currentUserId(req: FastifyRequest): number { return currentUser(
 export function requireAdmin(req: FastifyRequest): void {
   if (currentUser(req).role !== "admin") throw Object.assign(new Error("Only the administrator can do this."), { statusCode: 403 });
 }
+/**
+ * Whether an account may get media (spec #964, decisions 1 and 2): the one rule every Get route and the series queue
+ * ask. Every signed-in account may, since an account exists only by the administrator's approval; a switch per account
+ * would replace this body and nothing else. What stays the administrator's asks `requireAdmin`.
+ */
+export function mayGetMedia(user: User | null | undefined): boolean {
+  return !!user;
+}
+/** The rule for a request: 401 without a session, 403 for an account that may not get media. */
+export function requireGetMedia(req: FastifyRequest): void {
+  if (!mayGetMedia(currentUser(req))) throw Object.assign(new Error("This account cannot get a book’s files."), { statusCode: 403 });
+}
+/** The rule for an account known by its id (a queued search runs without a request): an account that is gone may not. */
+export function userMayGetMedia(userId: number): boolean {
+  if (userId === ADMIN_USER_ID) return mayGetMedia(admin);
+  return mayGetMedia((sqlite.prepare("SELECT id,username,role FROM users WHERE id=?").get(userId) as User | undefined) ?? null);
+}
 export function userIsAdmin(userId: number) {
   if (userId === ADMIN_USER_ID) return true;
   const row = sqlite

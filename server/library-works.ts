@@ -12,8 +12,8 @@
  * read (`work-completion.ts`), ebook files as `GET /api/ebooks`, reading sync in the summary form of
  * `GET /api/alignments`, media states as `GET /api/books`, the Hardcover block as `GET /api/books`.
  * Every field is the requesting user's, or one every user of the work sees through such a route;
- * what only the administrator sees elsewhere (a copy to the server, an acquisition's status,
- * progress and error) is left out for anyone else.
+ * what only the administrator sees elsewhere (a copy to the server, an acquisition's error) is
+ * left out for anyone else.
  */
 import type { FastifyInstance } from "fastify";
 import { guideSummaries } from "./guide-store.ts";
@@ -148,7 +148,7 @@ function recordingsByWork(userId: number, workIds: string[], files: FileCheck[])
       .all()
       .map((place) => [place.recordingId, place]),
   );
-  // The copy queue is the administrator's, as `/api/acquisitions` and `/api/activity` are: a copy's
+  // The copy queue is the administrator's (Save to server), as `/api/activity` is: a copy's
   // status, progress and error (which can name server paths) are not shown to anyone else.
   const serverCopies = userIsAdmin(userId)
     ? new Map(
@@ -325,14 +325,16 @@ function workSeriesByWork(userId: number, workIds: string[]): Map<string, WorkSe
 
 /**
  * The media states of `workIds` for the user (ADR 0011, `getWorkMediaStates`) with their
- * acquisitions. An acquisition's status, progress and error are the administrator's, as
- * `/api/acquisitions` and `/api/activity` are: anyone else gets its id only.
+ * acquisitions. The acquisition behind a state is the user's own (`user_acquisitions`), so
+ * every account gets its status and progress (spec #964). Its error is the administrator's,
+ * as `accountAcquisition` leaves it out: the torrent client's words can name server paths.
  */
 function mediaStates(userId: number, workIds: string[]) {
   const states = getWorkMediaStates(userId, workIds);
   const acquisitionIds = [...states.values()].flatMap((state) => (state.acquisitionId ? [state.acquisitionId] : []));
+  const admin = userIsAdmin(userId);
   const acquisitions = new Map(
-    acquisitionIds.length && userIsAdmin(userId)
+    acquisitionIds.length
       ? (
           sqlite
             .prepare(
@@ -349,7 +351,7 @@ function mediaStates(userId: number, workIds: string[]) {
       state: state.state,
       holdReason: state.holdReason,
       acquisition: state.acquisitionId
-        ? { id: state.acquisitionId, status: job?.status ?? null, progress: job?.progress ?? null, error: job?.error ?? null }
+        ? { id: state.acquisitionId, status: job?.status ?? null, progress: job?.progress ?? null, error: admin ? (job?.error ?? null) : null }
         : null,
     });
   }

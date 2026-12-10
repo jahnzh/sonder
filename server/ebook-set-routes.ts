@@ -3,7 +3,8 @@ import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { db } from "./db.ts";
 import * as s from "./schema.ts";
-import { requireAdmin } from "./users.ts";
+import { currentUserId, requireAdmin, requireGetMedia } from "./users.ts";
+import { requireVisibleWork } from "./work-library.ts";
 import {
   fetchTopKIntoEbookSet,
   reevaluateEbookSetForWork,
@@ -30,13 +31,15 @@ export function registerEbookSetRoutes(app: FastifyInstance) {
     return setDefaultEbookOverride(workId, ebookId);
   });
 
+  // Get's (spec #964): the automatic fetch of a book's ebook, by an account that may get media, for a book it sees.
   app.post("/api/works/:workId/ebook-set/fetch", async (req) => {
-    requireAdmin(req);
+    requireGetMedia(req);
     const { workId } = req.params as { workId: string };
     const { source } = z
       .object({ source: z.enum(["libgen"]).default("libgen") })
       .parse(req.body ?? {});
-    return fetchTopKIntoEbookSet(workId, source);
+    requireVisibleWork(currentUserId(req), workId);
+    return fetchTopKIntoEbookSet(workId, source, { userId: currentUserId(req) });
   });
 
   app.post("/api/works/:workId/ebook-set/reevaluate", async (req) => {

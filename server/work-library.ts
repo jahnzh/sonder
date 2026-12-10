@@ -63,6 +63,14 @@ export function workVisibleTo(userId: number, workId: string, hidden?: Set<strin
   );
 }
 
+/**
+ * Get acts on a book the account sees (spec #964): a book it does not see (another account's placeholder, or none
+ * at all) reads as an unknown one, so a Get route adds no file to it.
+ */
+export function requireVisibleWork(userId: number, workId: string) {
+  if (!workVisibleTo(userId, workId)) throw new Error("The selected book could not be found.");
+}
+
 /** Whether `userId` has a hidden entry for the audio edition `editionId`. */
 function hidesEdition(userId: number, editionId: string) {
   return !!db

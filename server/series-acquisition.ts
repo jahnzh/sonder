@@ -38,7 +38,7 @@ import {
   workHasActiveQueuedAcquisition,
   workHasPlayableAudio,
 } from "./work-media-state.ts";
-import { userIsAdmin } from "./users.ts";
+import { userMayGetMedia } from "./users.ts";
 import { worksWithEbook, worksWithFile } from "./work-files.ts";
 
 export const SERIES_ACQUISITION_TICK_MS = 30_000;
@@ -135,14 +135,15 @@ export function seriesAcquisitionTickerEnabled() {
   return !isHeld("series-acquisition");
 }
 
+/** The series queue follows the one rule of Get (`mayGetMedia`, spec #964): every account's own searches run. */
 function canAcquireMedia(userId: number) {
-  return (deps.canAcquireMedia ?? userIsAdmin)(userId);
+  return (deps.canAcquireMedia ?? userMayGetMedia)(userId);
 }
 
 export function assertCanAcquireMedia(userId: number) {
   if (!canAcquireMedia(userId))
     throw Object.assign(
-      new Error("Only the administrator can do this."),
+      new Error("This account cannot get a book’s files."),
       { statusCode: 403 },
     );
 }

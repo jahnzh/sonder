@@ -147,23 +147,23 @@ test("Save series: the chosen books join the library, linked to AudiobookDB or O
   assert.deepEqual(origin.get("work-abdb-bk-butcher"), { source: "series", seriesId: "sr-expanse" });
   const placeholder = sqlite.prepare("SELECT e.cover FROM user_library u JOIN audio_editions e ON e.id=u.book_id WHERE u.user_id=2 AND e.work_id=?").pluck();
   assert.equal(placeholder.get("work-abdb-bk-butcher"), "https://images.audiobookdb.org/bk-butcher.jpg");
-  // The audiobook is searched for the AudiobookDB books, the ebook for the book with no audiobook; a reader may not
-  // acquire media, so each is skipped for them.
+  // The audiobook is searched for the AudiobookDB books, the ebook for the book with no audiobook. Every account may
+  // get media (#966), so the reader's searches run: the recording the work has counts as the audiobook.
   const jobs = sqlite.prepare("SELECT book_id AS bookId,kind,status,error FROM series_acquisition_jobs WHERE user_id=? ORDER BY book_id,kind");
-  assert.deepEqual(jobs.all(2), [
-    { bookId: "bk-butcher", kind: "audio", status: "failed", error: "no_permission" },
-    { bookId: "bk-leviathan", kind: "audio", status: "failed", error: "no_permission" },
-    { bookId: "openlibrary:OL17793652W", kind: "ebook", status: "failed", error: "no_permission" },
-  ]);
+  const searched = (userId: number) =>
+    jobs.all(userId).map((job) => { const { status, error, ...rest } = job as { status: string; error: string | null }; return { ...rest, failed: status === "failed", skipped: error === "has_audio" }; });
+  const expected = [
+    { bookId: "bk-butcher", kind: "audio", failed: false, skipped: false },
+    { bookId: "bk-leviathan", kind: "audio", failed: false, skipped: true },
+    { bookId: "openlibrary:OL17793652W", kind: "ebook", failed: false, skipped: false },
+  ];
+  await acquisition.tickSeriesAcquisition();
+  assert.deepEqual(searched(2), expected);
   // The administrator saves it too: the recording they have counts as the audiobook; the others are searched for.
   const own = await call(admin, "POST", "/api/series", { id: "sr-expanse", bookIds: ["bk-leviathan", "bk-butcher", "openlibrary:OL17793652W"], searchAudio: true });
   assert.equal(own.statusCode, 200, own.body);
   await acquisition.tickSeriesAcquisition();
-  assert.deepEqual(jobs.all(1).map((job) => { const { status: _status, error, ...rest } = job as { status: string; error: string | null }; return { ...rest, skipped: error === "has_audio" }; }), [
-    { bookId: "bk-butcher", kind: "audio", skipped: false },
-    { bookId: "bk-leviathan", kind: "audio", skipped: true },
-    { bookId: "openlibrary:OL17793652W", kind: "ebook", skipped: false },
-  ]);
+  assert.deepEqual(searched(1), expected);
   // The catalogue keeps the members' narrators and length, for the audio search's ranking.
   const butcher = sqlite.prepare("SELECT narrators,length_ms AS lengthMs,position,position_label AS label FROM series_catalogue_works WHERE book_id='bk-butcher'").get();
   assert.deepEqual(butcher, { narrators: '["Jefferson Mays"]', lengthMs: 5_400_000, position: 1.5, label: "1.5" });
@@ -247,7 +247,7 @@ test("AudiobookDB lists a book that had no audiobook: the row becomes its member
   assert.deepEqual([cibola.added, cibola.workId, cibola.audiobook, cibola.new], [true, "work-ol-OL17793652W", true, false]);
   const link = sqlite.prepare("SELECT provider,external_id AS id FROM work_catalogue_links WHERE work_id='work-ol-OL17793652W'").get();
   assert.deepEqual(link, { provider: "audiobookdb", id: "bk-cibola" });
-  // The administrator's ebook search moves to the book and the audiobook is searched for; the reader's are skipped.
+  // Each account's ebook search moves to the book and the audiobook is searched for: the administrator's and the reader's.
   const jobs = sqlite.prepare("SELECT book_id AS bookId,kind,status FROM series_acquisition_jobs WHERE user_id=? AND work_id='work-ol-OL17793652W' ORDER BY kind");
   assert.deepEqual(jobs.all(1).map((job) => [(job as { kind: string }).kind, (job as { bookId: string }).bookId]), [["audio", "bk-cibola"], ["ebook", "bk-cibola"]]);
   assert.equal((jobs.all(1)[0] as { status: string }).status === "failed", false);

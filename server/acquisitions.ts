@@ -21,7 +21,7 @@ import { torrentFacts } from "./sources/torrent.ts";
 import { getTorrentHealth } from "./torrent-health.ts";
 import { audioPattern } from "./preview-file.ts";
 import { getWorkMediaState, trackWorkMediaState } from "./work-media-state.ts";
-import { assignWaitingPackWorks, importPack, isPackAcquisition, leavePack, packOf, recordPack, settleJoinedBooks, type PackRequest } from "./acquisition-packs.ts";
+import { assignWaitingPackWorks, importPack, isPackAcquisition, leavePack, packOf, packWorks, recordPack, settleJoinedBooks, type PackRequest } from "./acquisition-packs.ts";
 import { checkDownloadedLanguage } from "./series-language-check.ts";
 import { autoLinkWorkRecordings } from "./catalogue-links.ts";
 import {
@@ -209,7 +209,18 @@ export async function acquire(
     createdAt: prior?.createdAt || Date.now(),
     updatedAt: Date.now(),
   };
+  // A failed download got again by another account for another book (#966) is that account's now: the accounts whose
+  // download it was leave it, so none of them reads a download of a book that is not its own. Their book reads
+  // "Not added" again, with Get.
+  const left =
+    prior && (prior.workId ?? null) !== (metadata.workId ?? null)
+      ? db.select().from(s.userAcquisitions).where(eq(s.userAcquisitions.acquisitionId, prior.id)).all().filter((row) => row.userId !== (metadata.userId ?? 1))
+      : [];
+  const leftWorks = left.length ? [...new Set([prior!.workId, ...packWorks(prior!.id).map((row) => row.workId)])] : [];
+  for (const row of left)
+    db.delete(s.userAcquisitions).where(and(eq(s.userAcquisitions.userId, row.userId), eq(s.userAcquisitions.acquisitionId, prior!.id))).run();
   startAcquisitionRecord(entry);
+  for (const row of left) for (const workId of leftWorks) if (workId) trackWorkMediaState(row.userId, workId);
   if (metadata.pack) recordPack(id, metadata.pack);
   else if (metadata.workId && isPackAcquisition(id)) {
     // A failed pack got again for one book: that book is one of the pack's too.
@@ -653,6 +664,75 @@ export async function controlAcquisition(
     error: null,
     updatedAt: Date.now(),
   });
+  return { ok: true };
+}
+
+/** Whether the acquisition is one of the account's own (`user_acquisitions`). */
+export function userHasAcquisition(userId: number, id: string) {
+  return !!db
+    .select()
+    .from(s.userAcquisitions)
+    .where(and(eq(s.userAcquisitions.userId, userId), eq(s.userAcquisitions.acquisitionId, id)))
+    .get();
+}
+
+/**
+ * An acquisition as an account that is not the administrator gets it (spec #964): the state of its own download.
+ * Never the magnet link (a private tracker's carries the administrator's passkey), the hash, the client's ids or
+ * folder, and never the stored error: the torrent client's own words, which can name paths on the server.
+ */
+export function accountAcquisition<T extends Acquisition>(job: T) {
+  const { magnet: _magnet, hash: _hash, remoteId: _remoteId, mamTorrentId: _mamTorrentId, seedPath: _seedPath, ...rest } = job;
+  return { ...rest, error: null };
+}
+
+/** A Get route's answer: the acquisition as it is for the administrator, `accountAcquisition` for anyone else. */
+export function acquisitionFor<T extends Acquisition>(user: { role: "admin" | "user" }, job: T) {
+  return user.role === "admin" ? job : accountAcquisition(job);
+}
+
+/** The account's own acquisitions, as `GET /api/acquisitions` answers an account that is not the administrator. */
+export function accountAcquisitions(userId: number) {
+  return db
+    .select({ job: s.acquisitions })
+    .from(s.acquisitions)
+    .innerJoin(s.userAcquisitions, eq(s.userAcquisitions.acquisitionId, s.acquisitions.id))
+    .where(eq(s.userAcquisitions.userId, userId))
+    .all()
+    .map(({ job }) => accountAcquisition(job));
+}
+
+const notFound = () => Object.assign(new Error("This download could not be found."), { statusCode: 404 });
+
+/**
+ * Retry or Cancel by an account that is not the administrator (spec #964): only a download of its own; another
+ * account's reads as an unknown one. Retry starts a failed or cancelled download again. Cancel stops the download
+ * when no other account waits for it; otherwise the account leaves it and it goes on for the others. The answer is
+ * the same either way, so it tells nothing of another account.
+ */
+export async function controlOwnAcquisition(
+  id: string,
+  action: "retry" | "cancel",
+  userId: number,
+  deps: { acquire?: typeof acquire; cancel?: Parameters<typeof cancelAcquisition>[1] } = {},
+) {
+  if (!userHasAcquisition(userId, id)) throw notFound();
+  const job = db.select().from(s.acquisitions).where(eq(s.acquisitions.id, id)).get();
+  if (!job) throw notFound();
+  if (action === "retry") {
+    if (job.status !== "error" && job.status !== "cancelled")
+      throw Object.assign(new Error("This download is not waiting for a retry."), { statusCode: 409 });
+    return accountAcquisition(await controlAcquisition(id, "retry", userId, { acquire: deps.acquire }) as Acquisition);
+  }
+  if (!(CANCELLABLE_ACQUISITION_STATUSES as readonly string[]).includes(job.status))
+    throw Object.assign(new Error("This download cannot be cancelled now."), { statusCode: 409 });
+  const shared =
+    db.select().from(s.userAcquisitions).where(eq(s.userAcquisitions.acquisitionId, id)).all().some((row) => row.userId !== userId);
+  if (shared) {
+    db.delete(s.userAcquisitions).where(and(eq(s.userAcquisitions.userId, userId), eq(s.userAcquisitions.acquisitionId, id))).run();
+    // The book stays one the account waits for: "Not added", with Get.
+    for (const workId of new Set([job.workId, ...packWorks(id).map((row) => row.workId)])) if (workId) trackWorkMediaState(userId, workId);
+  } else await cancelAcquisition(id, deps.cancel);
   return { ok: true };
 }
 

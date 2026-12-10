@@ -218,6 +218,14 @@ export function parseProwlarrEbooks(items: unknown): { files: ProwlarrEbook[]; l
   return { files, links };
 }
 
+/**
+ * Prowlarr's results for an account that is not the administrator (spec #964): without their address. The page is on
+ * one of the administrator's indexers, and what an indexer gives as its address can be a link with his passkey.
+ */
+export function withoutIndexerPages<T extends { source?: string; url?: string | null }>(rows: T[]): T[] {
+  return rows.map((row) => (row.source === "prowlarr" && row.url ? { ...row, url: "" } : row));
+}
+
 export type ProwlarrConfig = { url: string; key: string };
 async function request(
   config: ProwlarrConfig,
