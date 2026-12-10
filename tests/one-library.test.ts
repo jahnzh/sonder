@@ -1,8 +1,11 @@
-// One library for every account (#968, spec #964 part C): a book with a file is in the library of every account
-// that has not removed it. The rule at its three moments (a file arrives, an account is made, the one-time pass for
-// what is stored), a removed book staying removed, a book without a file staying with the account that added it,
-// each account's place and Want to read staying its own, a running download shown to every account that has the
-// book, and Discover's "In your library". TorBox is a fixture: nothing is fetched from outside.
+// One library for every account (#968, spec #964 part C): a book with a file that some account has in its library is
+// in the library of every account that has not removed it. The rule at its three moments (a file arrives, an account
+// is made, the one-time pass for what is stored), a book on the server that nobody has staying out until an account
+// adds it, a removed book staying removed (also after its files are deleted and it is downloaded again), a book
+// without a file staying with the account that added it, each account's place and Want to read staying its own, a
+// running download shown to every account that has the book, and Discover's "In your library". TorBox is a fixture:
+// nothing is fetched from outside. `tests/one-library-production.test.ts` runs the pass on a database shaped like
+// production's.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -116,21 +119,29 @@ async function finish(id: string) {
 }
 const pdf = () => Readable.from([Buffer.from("%PDF-1.4 a small book")]);
 
-const SEEDED = ["alice", "sherlock", "pride", "frankenstein", "time", "meditations", "gatsby", "war"].map((id) => `work-${id}`);
+// The sample books: the administrator has the first six; the last two are on the server and in no library.
+const HELD = ["alice", "sherlock", "pride", "frankenstein", "time", "meditations"].map((id) => `work-${id}`);
+const NOBODYS = ["work-gatsby", "work-war"];
 // A book only the administrator added, with no file yet: his alone.
 work("w-wanted", "A Book He Wants");
 assert.equal((await call(admin, "PUT", "/api/works/w-wanted/library")).statusCode, 200);
-// A book with an ebook only, on the server before the first account is made.
+// A book with an ebook only that the administrator has, on the server before the first account is made.
 work("w-ebook", "An Ebook Only");
 await importEbook(pdf(), "ebook-only.pdf", "w-ebook");
+assert.equal((await call(admin, "PUT", "/api/works/w-ebook/library")).statusCode, 200);
+// An ebook on the server that nobody has in a library.
+work("w-loose", "A Loose Ebook");
+await importEbook(Readable.from([Buffer.from("%PDF-1.4 a loose small book")]), "loose.pdf", "w-loose");
 
 const listener = await account("listener");
 
-test("an account that is made starts with every book that has a file, unread and with no place", async () => {
+test("an account that is made starts with every book with a file that an account has, unread and with no place; a book nobody has stays out", async () => {
   const works = await library(listener.cookie);
   const ids = works.map((entry) => entry.workId);
-  // Every sample book, the two the administrator does not have too, and the book with an ebook only.
-  for (const workId of [...SEEDED, "w-ebook"]) assert.ok(ids.includes(workId), `${workId} is in the new account's library`);
+  // The sample books the administrator has, and the book with an ebook only.
+  for (const workId of [...HELD, "w-ebook"]) assert.ok(ids.includes(workId), `${workId} is in the new account's library`);
+  // The books on the server that no account has: not in the new account's library either.
+  for (const workId of [...NOBODYS, "w-loose"]) assert.equal(ids.includes(workId), false, `${workId} is in no library`);
   assert.equal(ids.includes("w-wanted"), false, "a book without a file stays with the account that added it");
   assert.equal((await call(listener.cookie, "GET", "/api/works/w-wanted")).statusCode, 404);
   for (const entry of works) {
@@ -138,6 +149,7 @@ test("an account that is made starts with every book that has a file, unread and
     assert.equal(entry.finished, false);
     assert.equal(entry.wantToRead, false);
     assert.ok(entry.recordings.every((recording) => recording.progress === null), `${entry.workId} has no place`);
+    assert.ok(entry.recordings.length || entry.ebooks.length, `${entry.workId} has a file`);
   }
   assert.ok(works.find((entry) => entry.workId === "work-alice")!.recordings.length === 1);
   assert.deepEqual(works.find((entry) => entry.workId === "w-ebook")!.ebooks.map((ebook) => ebook.format), ["pdf"]);
@@ -146,13 +158,13 @@ test("an account that is made starts with every book that has a file, unread and
   const his = rowsOf(1, "work-alice")[0];
   assert.deepEqual(rowsOf(listener.id, "work-alice"), [{ bookId: "alice", status: "unread", addedAt: his.addedAt, shared: 1 }]);
   assert.equal(origin(listener.id, "work-alice"), "manual");
-  // The administrator's library is as it was: the two sample books he does not have are not added to it.
+  // The administrator's library is as it was: the two sample books nobody has are not added to it.
   const hisIds = (await library(admin)).map((entry) => entry.workId);
-  assert.equal(hisIds.includes("work-gatsby"), false);
-  assert.equal(hisIds.includes("work-war"), false);
-  // The older read by edition agrees.
+  for (const workId of [...NOBODYS, "w-loose"]) assert.equal(hisIds.includes(workId), false);
+  // The older read by edition agrees: the book nobody has is listed as on the server, outside the library.
   const books = (await ok(listener.cookie, "GET", "/api/books")).json() as { id: string; inLibrary: boolean; progress?: unknown }[];
-  assert.equal(books.find((book) => book.id === "gatsby")?.inLibrary, true);
+  assert.equal(books.find((book) => book.id === "alice")?.inLibrary, true);
+  assert.equal(books.find((book) => book.id === "gatsby")?.inLibrary, false);
   assert.equal(books.filter((book) => book.progress).length, 0);
 });
 
@@ -179,12 +191,17 @@ test("a book without a file stays with the account that added it until its first
   // A second recording of a book the account has joins it too, after the one it had: the recording it plays by
   // default stays the same.
   const chosen = theirs.chosenRecordingId;
-  audio("w-wanted", "ed-wanted-2");
-  const { shareWork } = await import("../server/one-library.ts");
-  shareWork("w-wanted");
+  download("wanted-2", "b", [1], "w-wanted");
+  await finish("wanted-2");
   const again = (await inLibrary(listener.cookie, "w-wanted"))!;
   assert.equal(again.recordings.length, 2);
   assert.equal(again.chosenRecordingId, chosen);
+  // A recording stored on the server that no account has is not handed out, whatever else arrives for the book.
+  audio("w-wanted", "ed-wanted-stray");
+  const { shareWork } = await import("../server/one-library.ts");
+  assert.equal(shareWork("w-wanted"), 0);
+  assert.equal(rowsOf(1, "w-wanted").length, 2);
+  assert.equal((await inLibrary(listener.cookie, "w-wanted"))!.recordings.length, 2);
 });
 
 test("a file that arrives by another road is shared too: a TorBox import, an ebook", async () => {
@@ -205,7 +222,7 @@ test("a file that arrives by another road is shared too: a TorBox import, an ebo
   assert.equal(theirs.ebooks.length, 1);
 });
 
-test("the one-time pass gives every account what is stored, once, and touches nothing an account has", async () => {
+test("the one-time pass gives every account what some account has, once, and touches nothing an account has; a book nobody has stays out", async () => {
   // The database as an older build left it: a second account made before the rule, with one book it got itself.
   sqlite.prepare("INSERT INTO users(id,username,role,password_hash,created_at) VALUES(40,'before','user','x',?)").run(Date.now());
   work("w-theirs", "Their Own Book");
@@ -213,47 +230,61 @@ test("the one-time pass gives every account what is stored, once, and touches no
   db.insert(s.userLibrary).values({ userId: 40, bookId: "ed-theirs", status: "listening", addedAt: 1000 }).run();
   sqlite.prepare("INSERT INTO user_progress(user_id,recording_id,track_id,position,duration,updated_at) VALUES(40,'recording-ed-theirs','ed-theirs-0',12,60,2000)").run();
   sqlite.prepare("INSERT INTO user_want_to_read(user_id,work_id,source,added_at) VALUES(40,'w-theirs','manual',3000)").run();
-  // A book it removed, and a book nobody has in a library (an upload of long ago).
+  // Its second recording, which only the administrator has, and a third that is stored and in no library.
+  audio("w-theirs", "ed-theirs-b");
+  db.insert(s.userLibrary).values({ userId: 1, bookId: "ed-theirs-b", status: "unread", addedAt: 5000 }).run();
+  audio("w-theirs", "ed-theirs-stray");
+  // A book it removed, and a book with a file that nobody has in a library (an upload of long ago).
   db.insert(s.userHiddenLibrary).values({ userId: 40, bookId: "sherlock" }).run();
   work("w-nobody", "Nobody's Book");
   audio("w-nobody", "ed-nobody");
   // A book with no file that only the administrator has.
   work("w-shelf", "On His Shelf");
   await ok(admin, "PUT", "/api/works/w-shelf/library");
-  // Its second recording, which the account that has the first never got.
-  audio("w-theirs", "ed-theirs-2");
-  sqlite.prepare("DELETE FROM user_library WHERE user_id=1 AND book_id IN ('ed-theirs','ed-theirs-2')").run();
-  sqlite.prepare("DELETE FROM user_library WHERE user_id=? AND book_id IN ('ed-theirs','ed-theirs-2','ed-nobody')").run(listener.id);
 
   const kept = (table: string) => JSON.stringify(sqlite.prepare(`SELECT * FROM ${table} ORDER BY 1,2`).all());
-  const before = { progress: kept("user_progress"), want: kept("user_want_to_read"), hidden: kept("user_hidden_library"), rows: sqlite.prepare("SELECT * FROM user_library ORDER BY 1,2").all() };
+  type Stored = { user_id: number; book_id: string; shared: number };
+  const before = { progress: kept("user_progress"), want: kept("user_want_to_read"), hidden: kept("user_hidden_library"), rows: sqlite.prepare("SELECT * FROM user_library ORDER BY 1,2").all() as Stored[] };
   sqlite.prepare("DELETE FROM settings WHERE key=?").run(ONE_LIBRARY_MARKER);
   const written = shareStoredWorksOnce();
   assert.ok(written && written > 0, "the pass wrote rows");
+  assert.equal(JSON.parse(sqlite.prepare("SELECT value FROM settings WHERE key=?").pluck().get(ONE_LIBRARY_MARKER) as string).rows, written);
   // Nothing an account had is changed: its place, its Want to read, its hidden entries, and every row it had.
   assert.equal(kept("user_progress"), before.progress);
   assert.equal(kept("user_want_to_read"), before.want);
   assert.equal(kept("user_hidden_library"), before.hidden);
-  const after = sqlite.prepare("SELECT * FROM user_library ORDER BY 1,2").all() as { user_id: number; book_id: string; shared: number }[];
-  for (const row of before.rows) assert.deepEqual(after.find((entry) => entry.user_id === (row as { user_id: number }).user_id && entry.book_id === (row as { book_id: string }).book_id), row);
-  assert.ok(after.filter((row) => !before.rows.some((old) => (old as { user_id: number }).user_id === row.user_id && (old as { book_id: string }).book_id === row.book_id)).every((row) => row.shared === 1), "every row the pass wrote is marked");
+  const after = sqlite.prepare("SELECT * FROM user_library ORDER BY 1,2").all() as Stored[];
+  for (const row of before.rows) assert.deepEqual(after.find((entry) => entry.user_id === row.user_id && entry.book_id === row.book_id), row);
+  const fresh = after.filter((row) => !before.rows.some((old) => old.user_id === row.user_id && old.book_id === row.book_id));
+  assert.equal(fresh.length, written);
+  assert.ok(fresh.every((row) => row.shared === 1), "every row the pass wrote is marked");
 
-  // The account from before has every book with a file, but not the one it removed and not the one without a file.
-  const theirs = sqlite.prepare("SELECT DISTINCT e.work_id FROM user_library u JOIN audio_editions e ON e.id=u.book_id WHERE u.user_id=40").pluck().all() as string[];
-  for (const workId of ["work-alice", "work-gatsby", "w-ebook", "w-nobody", "w-wanted", "w-theirs"]) assert.ok(theirs.includes(workId), `${workId} joined`);
+  // The account from before has every book with a file that an account has, but not the one it removed, not the
+  // one without a file, and none of the books nobody has.
+  const worksOf = (userId: number) => sqlite.prepare("SELECT DISTINCT e.work_id FROM user_library u JOIN audio_editions e ON e.id=u.book_id WHERE u.user_id=?").pluck().all(userId) as string[];
+  const theirs = worksOf(40);
+  for (const workId of [...HELD.filter((id) => id !== "work-sherlock"), "w-ebook", "w-wanted", "work-torbox-777", "w-ebook-later", "w-theirs"]) assert.ok(theirs.includes(workId), `${workId} joined`);
   assert.equal(theirs.includes("work-sherlock"), false, "a removed book stays removed");
   assert.equal(theirs.includes("w-shelf"), false, "a book without a file stays with the account that added it");
+  // A book with a file that no account has is in no library after the pass, and neither is a stored recording
+  // nobody has, though its book is in every library.
+  for (const userId of [1, 40, listener.id]) {
+    for (const workId of [...NOBODYS, "w-loose", "w-nobody"]) assert.equal(worksOf(userId).includes(workId), false, `${workId} stays out of the library of account ${userId}`);
+    assert.equal(rowsOf(userId, "w-theirs").some((row) => row.bookId === "ed-theirs-stray"), false);
+    assert.equal(rowsOf(userId, "w-wanted").some((row) => row.bookId === "ed-wanted-stray"), false);
+  }
   // A book it did not have gets the time the book is known since.
   assert.equal(rowsOf(40, "work-alice")[0].addedAt, rowsOf(1, "work-alice")[0].addedAt);
-  // Its own book: its row, its status and its time are as they were, and the second recording joined after it.
+  // Its own book: its row, its status and its time are as they were, and the recording the administrator has
+  // joined after it.
   const own = rowsOf(40, "w-theirs");
+  assert.equal(own.length, 2);
   assert.deepEqual(own[0], { bookId: "ed-theirs", status: "listening", addedAt: 1000, shared: 0 });
-  assert.deepEqual({ bookId: own[1].bookId, status: own[1].status, shared: own[1].shared }, { bookId: "ed-theirs-2", status: "unread", shared: 1 });
+  assert.deepEqual({ bookId: own[1].bookId, status: own[1].status, shared: own[1].shared }, { bookId: "ed-theirs-b", status: "unread", shared: 1 });
   assert.ok(own[1].addedAt > 1000);
-  // The other accounts got the book the account from before had brought; the administrator did not get what he removed.
-  assert.equal(rowsOf(1, "w-theirs").length, 2);
-  assert.equal(rowsOf(listener.id, "w-nobody").length, 1);
-  assert.equal(rowsOf(1, "work-gatsby").length, 0);
+  // The other accounts got the recording the account from before had brought.
+  assert.deepEqual(rowsOf(1, "w-theirs").map((row) => [row.bookId, row.shared]), [["ed-theirs", 1], ["ed-theirs-b", 0]]);
+  assert.deepEqual(rowsOf(listener.id, "w-theirs").map((row) => [row.bookId, row.shared, row.addedAt]), [["ed-theirs", 1, 1000], ["ed-theirs-b", 1, 5000]]);
   // Once: a second start writes nothing.
   const rows = sqlite.prepare("SELECT COUNT(*) FROM user_library").pluck().get();
   assert.equal(shareStoredWorksOnce(), null);
@@ -261,10 +292,13 @@ test("the one-time pass gives every account what is stored, once, and touches no
 });
 
 test("a book an account removed stays removed: for a file that arrives, for the pass, and for a download that finishes after the removal", async () => {
+  // A book on the server that nobody has: in no library, until the administrator adds it.
   work("w-removed", "A Book Removed");
   audio("w-removed", "ed-removed-1");
   const { shareWork } = await import("../server/one-library.ts");
-  shareWork("w-removed");
+  assert.equal(shareWork("w-removed"), 0, "an arrival for a book nobody has gives nothing out");
+  assert.equal(await inLibrary(listener.cookie, "w-removed"), undefined);
+  await ok(admin, "PUT", "/api/works/w-removed/library");
   assert.ok(await inLibrary(listener.cookie, "w-removed"));
   await ok(listener.cookie, "DELETE", "/api/works/w-removed/library");
   assert.equal(accountRemovedWork(listener.id, "w-removed"), true);
@@ -289,9 +323,10 @@ test("a book an account removed stays removed: for a file that arrives, for the 
   assert.equal(rowsOf(listener.id, "w-removed").length, 0);
   // Its file is on the server all the same, and the accounts that have the book got the recording.
   assert.equal(rowsOf(1, "w-removed").length, 3);
+  assert.equal(rowsOf(late.id, "w-removed").length, 3);
   // Discover lists it for the account as a book on the server that is not in its library.
-  const offered = ((await ok(listener.cookie, "GET", "/api/works")).json() as { works: WorkResult[] }).works;
-  assert.deepEqual(offered.map((entry) => entry.workId), ["w-removed"]);
+  const offered = async () => ((await ok(listener.cookie, "GET", "/api/works")).json() as { works: WorkResult[] }).works.map((entry) => entry.workId);
+  assert.ok((await offered()).includes("w-removed"));
 
   // A Get by hand after the removal adds the book again: at once, with what is there, and with the recording it gets.
   const got = await ok(listener.cookie, "POST", "/api/acquire", { magnet: magnet("e"), workId: "w-removed" });
@@ -299,7 +334,22 @@ test("a book an account removed stays removed: for a file that arrives, for the 
   assert.equal((await inLibrary(listener.cookie, "w-removed"))!.recordings.length, 3);
   await finish(got.json().id);
   assert.equal((await inLibrary(listener.cookie, "w-removed"))!.recordings.length, 4);
-  assert.deepEqual((await ok(listener.cookie, "GET", "/api/works")).json().works, []);
+  assert.equal((await offered()).includes("w-removed"), false);
+
+  // A book every account removed: a file that arrives for it gives nothing out, and an account made later does not
+  // start with it.
+  work("w-dropped", "Dropped By All");
+  audio("w-dropped", "ed-dropped-1");
+  await ok(admin, "PUT", "/api/works/w-dropped/library");
+  for (const cookie of [admin, listener.cookie, late.cookie]) await ok(cookie, "DELETE", "/api/works/w-dropped/library");
+  // The account from before the rule has no password to sign in with: its removal as the route writes it.
+  sqlite.prepare("DELETE FROM user_library WHERE user_id=40 AND book_id='ed-dropped-1'").run();
+  db.insert(s.userHiddenLibrary).values({ userId: 40, bookId: "ed-dropped-1" }).run();
+  assert.equal(sqlite.prepare("SELECT COUNT(*) FROM user_library WHERE book_id='ed-dropped-1'").pluck().get(), 0);
+  audio("w-dropped", "ed-dropped-2");
+  assert.equal(shareWork("w-dropped", Date.now(), "ed-dropped-2"), 0);
+  const later = await account("later");
+  assert.equal(await inLibrary(later.cookie, "w-dropped"), undefined);
 });
 
 test("each account's place, shelf status and Want to read are its own", async () => {
@@ -392,23 +442,59 @@ test("a download on its way shows to every account that has the book; Cancel and
   assert.equal((await call(listener.cookie, "POST", "/api/acquisitions/shared-failed/control", { action: "retry" })).statusCode, 404);
 });
 
-test("Discover says In your library by the same rule", async () => {
+test("Discover says In your library by the same rule, and a book on the server that an account adds joins every library", async () => {
   const search = async (cookie: string, q: string) => ((await ok(cookie, "GET", `/api/works?q=${encodeURIComponent(q)}`)).json() as { works: WorkResult[] }).works;
   // A book the administrator brought is in the other account's library: Discover says so.
   assert.deepEqual((await search(listener.cookie, "A Book He Wants")).map((entry) => [entry.workId, entry.inLibrary]), [["w-wanted", true]]);
-  // The sample book the administrator does not have is in the other account's library, and not in his.
-  assert.equal((await search(listener.cookie, "Gatsby"))[0].inLibrary, true);
+  // A sample book nobody has is in no library: Discover offers it to both.
+  assert.equal((await search(listener.cookie, "Gatsby"))[0].inLibrary, false);
   assert.equal((await search(admin, "Gatsby"))[0].inLibrary, false);
-  // Before a search, Discover lists the books on the server that are not in the library: the ones the account removed.
+  // Before a search, Discover lists the books on the server that are not in the library: the ones nobody has, and
+  // the ones the account removed.
   const offered = async (cookie: string) => ((await ok(cookie, "GET", "/api/works")).json() as { works: WorkResult[] }).works.map((entry) => entry.workId).sort();
-  assert.deepEqual(await offered(admin), ["work-gatsby", "work-war"]);
-  assert.deepEqual(await offered(listener.cookie), []);
+  const nobodys = ["w-dropped", "w-loose", "w-nobody", "work-gatsby", "work-war"];
+  assert.deepEqual(await offered(admin), nobodys);
+  assert.deepEqual(await offered(listener.cookie), nobodys);
+
+  // An account that wants nothing of one of them says so before anybody has it.
+  const hider = await account("hider");
+  await ok(hider.cookie, "DELETE", "/api/works/work-gatsby/library");
+  // The listener adds it from Discover's list: the book is in its library by its own act, and in the library of
+  // every other account that has not removed it, as a file that arrives is.
+  const before = Date.now();
+  await ok(listener.cookie, "PUT", "/api/works/work-gatsby/library");
+  assert.deepEqual(rowsOf(listener.id, "work-gatsby").map((row) => [row.bookId, row.shared]), [["gatsby", 0]]);
+  const his = rowsOf(1, "work-gatsby");
+  assert.deepEqual(his.map((row) => [row.bookId, row.status, row.shared]), [["gatsby", "unread", 1]]);
+  assert.ok(his[0].addedAt >= before);
+  assert.equal(origin(1, "work-gatsby"), "manual");
+  assert.equal((await search(admin, "Gatsby"))[0].inLibrary, true);
+  assert.equal(rowsOf(hider.id, "work-gatsby").length, 0, "the account that removed it stays without it");
+  assert.equal(accountRemovedWork(hider.id, "work-gatsby"), true);
+  assert.deepEqual(await offered(admin), nobodys.filter((id) => id !== "work-gatsby"));
+  // Adding it again changes nothing.
+  const count = sqlite.prepare("SELECT COUNT(*) FROM user_library").pluck().get();
+  await ok(listener.cookie, "PUT", "/api/works/work-gatsby/library");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) FROM user_library").pluck().get(), count);
+
+  // The older add by edition (Discover's card of an older client) shares the same way.
+  await ok(admin, "POST", "/api/library", { bookId: "war" });
+  assert.deepEqual(rowsOf(1, "work-war").map((row) => row.shared), [0]);
+  assert.deepEqual(rowsOf(listener.id, "work-war").map((row) => [row.bookId, row.shared]), [["war", 1]]);
+  // A book with an ebook only joins through its placeholder.
+  await ok(listener.cookie, "PUT", "/api/works/w-loose/library");
+  const loose = (await inLibrary(admin, "w-loose"))!;
+  assert.equal(loose.recordings.length, 0);
+  assert.equal(loose.ebooks.length, 1);
+  assert.deepEqual(rowsOf(1, "w-loose").map((row) => row.shared), [1]);
+  assert.deepEqual(await offered(admin), ["w-dropped", "w-nobody"]);
+
+  // A book an account removed is offered to it again, and adding it from there is the account's own act.
   await ok(listener.cookie, "DELETE", "/api/works/work-war/library");
-  assert.deepEqual(await offered(listener.cookie), ["work-war"]);
+  assert.deepEqual(await offered(listener.cookie), ["w-dropped", "w-nobody", "work-war"]);
   assert.equal((await search(listener.cookie, "The Art of War"))[0].inLibrary, false);
-  // Added again from there, it is in the library again, by the account's own act.
   await ok(listener.cookie, "PUT", "/api/works/work-war/library");
-  assert.deepEqual(await offered(listener.cookie), []);
+  assert.deepEqual(await offered(listener.cookie), ["w-dropped", "w-nobody"]);
   assert.deepEqual(rowsOf(listener.id, "work-war").map((row) => row.shared), [0]);
 });
 
@@ -417,8 +503,7 @@ test("the administrator removes a book's files whoever received it; a book that 
   work("w-files", "Files To Remove");
   await importEbook(Readable.from([Buffer.from("%PDF-1.4 a third small book")]), "files.pdf", "w-files");
   audio("w-files", "ed-files");
-  const { shareWork } = await import("../server/one-library.ts");
-  shareWork("w-files");
+  await ok(admin, "PUT", "/api/works/w-files/library");
   assert.deepEqual(rowsOf(listener.id, "w-files").map((row) => [row.bookId, row.shared]), [["ed-files", 1]]);
   // The removal's own check: a row the rule wrote does not keep the release.
   assert.equal(sqlite.prepare("SELECT COUNT(*) FROM user_library WHERE book_id='ed-files' AND user_id<>1 AND shared=0").pluck().get(), 0);
@@ -427,11 +512,13 @@ test("the administrator removes a book's files whoever received it; a book that 
   const theirs = (await inLibrary(listener.cookie, "w-files"))!;
   assert.equal(theirs.recordings.length, 0);
   assert.equal(theirs.ebooks.length, 1);
+  assert.deepEqual(rowsOf(listener.id, "w-files").map((row) => row.shared), [1]);
   // A book whose only file goes leaves the libraries that only received it, and stays where it was put on Want to read.
   work("w-gone", "Gone With Its Files");
   audio("w-gone", "ed-gone");
-  shareWork("w-gone");
+  await ok(admin, "PUT", "/api/works/w-gone/library");
   const reader = await account("reader");
+  assert.ok(await inLibrary(reader.cookie, "w-gone"));
   await ok(reader.cookie, "PUT", "/api/works/w-gone/want-to-read");
   purgeEditionForTests("ed-gone");
   assert.equal(await inLibrary(listener.cookie, "w-gone"), undefined);
@@ -439,4 +526,69 @@ test("the administrator removes a book's files whoever received it; a book that 
   const kept = (await inLibrary(reader.cookie, "w-gone"))!;
   assert.equal(kept.wantToRead, true);
   assert.equal(kept.recordings.length, 0);
+});
+
+test("another account's removal does not keep the administrator from removing a book's files, and outlives them: the book stays removed when it is downloaded again", async () => {
+  // A book of a series the administrator saved, with one recording that every account received.
+  work("w-series", "A Series Book");
+  audio("w-series", "ed-series-1");
+  await ok(admin, "PUT", "/api/works/w-series/library");
+  sqlite.prepare("INSERT INTO series_catalogue(id,name,author,book_count) VALUES('sr-one-library','One Library Saga','Ada Author',1)").run();
+  sqlite.prepare("INSERT INTO series_catalogue_works(series_id,book_id,work_id,title,position,cover,unreleased) VALUES('sr-one-library','bk-one-library','w-series','A Series Book',1,NULL,0)").run();
+  sqlite.prepare("INSERT INTO user_saved_series(user_id,series_id,saved_at) VALUES(1,'sr-one-library',?)").run(Date.now());
+  sqlite.prepare("INSERT INTO user_saved_series_works(user_id,series_id,book_id,work_id,introduced) VALUES(1,'sr-one-library','bk-one-library','w-series',1)").run();
+  const remover = await account("remover");
+  const keeper = await account("keeper");
+  assert.deepEqual(rowsOf(remover.id, "w-series").map((row) => [row.bookId, row.shared]), [["ed-series-1", 1]]);
+  // One account removes the book it received.
+  await ok(remover.cookie, "DELETE", "/api/works/w-series/library");
+  assert.equal(accountRemovedWork(remover.id, "w-series"), true);
+  assert.ok(sqlite.prepare("SELECT 1 FROM user_hidden_library WHERE user_id=? AND book_id='ed-series-1'").get(remover.id));
+
+  // The administrator's removal is not held by it: the release would go, and it goes.
+  const { previewSeriesRemoval, removeSavedSeries } = await import("../server/series-removal.ts");
+  const [release] = previewSeriesRemoval(1, "sr-one-library").works[0].audioEditions;
+  assert.deepEqual({ editionId: release.editionId, wouldDelete: release.wouldDelete, retainReason: release.retainReason }, { editionId: "ed-series-1", wouldDelete: true, retainReason: null });
+  const removed = await removeSavedSeries(1, "sr-one-library", ["bk-one-library"]);
+  assert.deepEqual(removed.audio.map((edition) => [edition.editionId, edition.wouldDelete]), [["ed-series-1", true]]);
+  assert.deepEqual(removed.fileErrors, []);
+  assert.equal(sqlite.prepare("SELECT 1 FROM audio_editions WHERE id='ed-series-1'").get(), undefined);
+  // The removal survives the deletion: the hidden entry of the deleted recording went with it, and the account has
+  // one of the book's placeholder in its place. The administrator, who removed the book too, likewise.
+  assert.equal(sqlite.prepare("SELECT COUNT(*) FROM user_hidden_library WHERE book_id='ed-series-1'").pluck().get(), 0);
+  assert.equal(accountRemovedWork(remover.id, "w-series"), true);
+  assert.equal(accountRemovedWork(1, "w-series"), true);
+  // An account that only had the recording has nothing of the book now, and did not remove it.
+  assert.equal(rowsOf(keeper.id, "w-series").length, 0);
+  assert.equal(accountRemovedWork(keeper.id, "w-series"), false);
+
+  // The book is downloaded again, by another account: the accounts that removed it do not get it back.
+  download("series-again", "5", [keeper.id], "w-series");
+  await finish("series-again");
+  assert.equal(rowsOf(keeper.id, "w-series").length, 1);
+  assert.ok(await inLibrary(listener.cookie, "w-series"), "an account that had not removed it receives it again");
+  assert.equal(rowsOf(remover.id, "w-series").length, 0);
+  assert.equal(await inLibrary(remover.cookie, "w-series"), undefined);
+  assert.equal(accountRemovedWork(remover.id, "w-series"), true);
+  assert.equal(rowsOf(1, "w-series").length, 0, "the administrator removed it with the series: it stays removed for him too");
+  // An account made after it starts with it; the one that removed it can add it again itself.
+  const newcomer = await account("newcomer");
+  assert.ok(await inLibrary(newcomer.cookie, "w-series"));
+  await ok(remover.cookie, "PUT", "/api/works/w-series/library");
+  assert.equal((await inLibrary(remover.cookie, "w-series"))!.recordings.length, 1);
+
+  // A hold that stays: another account's own row of the release (it added the book itself), and its place in it.
+  work("w-kept", "Kept By A Listener");
+  audio("w-kept", "ed-kept");
+  await ok(keeper.cookie, "PUT", "/api/works/w-kept/library");
+  sqlite.prepare("INSERT INTO series_catalogue_works(series_id,book_id,work_id,title,position,cover,unreleased) VALUES('sr-one-library','bk-kept','w-kept','Kept By A Listener',2,NULL,0)").run();
+  sqlite.prepare("INSERT INTO user_saved_series(user_id,series_id,saved_at) VALUES(1,'sr-one-library',?)").run(Date.now());
+  sqlite.prepare("INSERT INTO user_saved_series_works(user_id,series_id,book_id,work_id,introduced) VALUES(1,'sr-one-library','bk-kept','w-kept',1)").run();
+  const held = previewSeriesRemoval(1, "sr-one-library").works.find((entry) => entry.workId === "w-kept")!.audioEditions[0];
+  assert.equal(held.wouldDelete, false);
+  assert.match(held.retainReason ?? "", /Another listener still has this release in their library/);
+  sqlite.prepare("UPDATE user_library SET shared=1 WHERE user_id=? AND book_id='ed-kept'").run(keeper.id);
+  assert.equal(previewSeriesRemoval(1, "sr-one-library").works.find((entry) => entry.workId === "w-kept")!.audioEditions[0].wouldDelete, true);
+  await ok(keeper.cookie, "POST", "/api/progress", { recordingId: "recording-ed-kept", trackId: "ed-kept-0", position: 5, duration: 60, updatedAt: Date.now() });
+  assert.match(previewSeriesRemoval(1, "sr-one-library").works.find((entry) => entry.workId === "w-kept")!.audioEditions[0].retainReason ?? "", /listening progress/);
 });

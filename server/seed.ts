@@ -155,9 +155,6 @@ export function seed() {
             addedAt: Date.now() - i * 86400000,
           })
           .run();
-      // The last two sample books are on the server and not in the administrator's library, as books he removed
-      // (#968): a book with a file is in the library of every account that has not removed it.
-      else db.insert(s.userHiddenLibrary).values({ userId: 1, bookId: b.id }).run();
     });
   })();
 }

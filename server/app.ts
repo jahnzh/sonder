@@ -130,7 +130,7 @@ import {
 import type { Book } from "../src/types.ts";
 import { ownCover } from "../src/types.ts";
 import { getWorkMediaStates } from "./work-media-state.ts";
-import { shareStoredWorksOnce, shareWork } from "./one-library.ts";
+import { shareEdition, shareStoredWorksOnce, shareWork } from "./one-library.ts";
 const uploadDir = importedDir;
 export function listBooks(userId = 1): Book[] {
   const allTracks = db.select().from(s.tracks).all();
@@ -222,7 +222,8 @@ export async function createApp(options?: {
   seed();
   // Once: the shelf ebooks outside the administrator's library join it through their placeholders (#555).
   joinShelfEbooksOnce();
-  // Once: every account gets every book with a file that it has not removed (one library for every account, #968).
+  // Once: every account gets every book with a file that an account has in its library, unless it removed the book
+  // (one library for every account, #968).
   const sharedRows = shareStoredWorksOnce();
   if (sharedRows) console.log(`One library: ${sharedRows} library rows written for the books already on the server.`);
   sqlite
@@ -485,6 +486,8 @@ export async function createApp(options?: {
       .get();
     if (inserted && edition)
       setLibraryOrigin(currentUserId(req), edition.workId, "manual", { addedAt });
+    // A book with a file that an account adds is in every other account's library too (#968).
+    if (inserted) shareEdition(bookId, addedAt);
     return { ok: true };
   });
   app.patch("/api/library/:id", async (req) => {
@@ -828,10 +831,15 @@ export async function createApp(options?: {
       throw new Error("This torrent contains no supported audio files.");
     const id = `torbox-${torrentId}`;
     if (db.select().from(s.editions).where(eq(s.editions.id, id)).get()) {
-      db.insert(s.userLibrary)
-        .values({ userId: currentUserId(req), bookId: id, status: "unread", addedAt: Date.now() })
-        .onConflictDoNothing()
-        .run();
+      sqlite.transaction(() => {
+        const added =
+          db.insert(s.userLibrary)
+            .values({ userId: currentUserId(req), bookId: id, status: "unread", addedAt: Date.now() })
+            .onConflictDoNothing()
+            .run().changes > 0;
+        // A book on the server that an account adds is in every other account's library too (#968).
+        if (added) shareEdition(id);
+      })();
       return { id };
     }
     sqlite.transaction(() => {
@@ -877,7 +885,7 @@ export async function createApp(options?: {
       db.insert(s.userLibrary)
         .values({ userId: currentUserId(req), bookId: id, status: "unread", addedAt: Date.now() })
         .run();
-      // The book has a file: it is in every account's library (#968).
+      // The book has a file: when an account has it, every account that has not removed it gets it (#968).
       shareWork(`work-${id}`);
     })();
     return { id };
@@ -1353,7 +1361,7 @@ export async function createApp(options?: {
           .values({ userId: currentUserId(req), bookId: id, status: "unread", addedAt: Date.now() })
           .run();
         claimWorkAudio(workId, id);
-        // The book has a file: it is in every account's library (#968).
+        // The book has a file: when an account has it, every account that has not removed it gets it (#968).
         shareWork(workId);
       })();
       await autoQueueAlignmentsForWork(workId, { recordingId: `recording-${id}` }, req.log);

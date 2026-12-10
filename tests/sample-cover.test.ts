@@ -97,7 +97,7 @@ shelf(OWNER, "ed-order-covered", T0 + 8);
 shelf(OWNER, "ed-order-bare", T0 + 9);
 place(OWNER, "ed-order-bare", T0 + 10);
 
-// One library (#968): every book with a file is in every account's library, unless the account removed it. Sam removed
+// One library (#968): every book with a file that an account has is in every account's library, unless the account removed it. Sam removed
 // every recording but his own, so what he may see stays his edition alone.
 run(
   "INSERT INTO user_hidden_library(user_id,book_id) SELECT ?,e.id FROM audio_editions e WHERE NOT EXISTS(SELECT 1 FROM user_library u WHERE u.user_id=? AND u.book_id=e.id)",

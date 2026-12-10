@@ -14,6 +14,7 @@ import * as s from "./schema.ts";
 import { hiddenHardcoverPlaceholders } from "./hardcover.ts";
 import { removeUserLibraryRow, setLibraryOrigin } from "./library-origin.ts";
 import { ensurePlaceholder, placeholderEditionSql } from "./placeholder-edition.ts";
+import { shareWork } from "./one-library.ts";
 import { ADMIN_USER_ID, getUserSetting, listUserIds, setUserSetting } from "./users.ts";
 import { CONSENSUS_EBOOK_PREFIX } from "./ebook-set-consensus.ts";
 
@@ -93,6 +94,10 @@ export function workInLibrary(userId: number, workId: string) {
  * with no audio edition at all gets its placeholder made first (`ensurePlaceholder`, #467
  * decision 2), so it joins the library through it.
  *
+ * A work with a file that an account adds is in the library of every other account that has not
+ * removed it (one library for every account, #968): the rows written here are shared as an arrival is
+ * (`shareWork`), so a book on the server that nobody had joins every library when one account adds it.
+ *
  * When the work joins the library (the user had no row of it before), its library origin becomes
  * "manual", once for the work. Adding a work that is already in the library keeps its origin and
  * its shelf status, so a repeated request changes nothing.
@@ -105,18 +110,23 @@ export function addWorkToLibrary(userId: number, workId: string) {
     const targets = real.length ? real : editions.slice(0, 1);
     const joins = !editions.some((edition) => hasLibraryRow(userId, edition.id));
     const addedAt = Date.now();
+    let wrote = false;
     for (const edition of targets) {
       db.delete(s.userHiddenLibrary)
         .where(and(eq(s.userHiddenLibrary.userId, userId), eq(s.userHiddenLibrary.bookId, edition.id)))
         .run();
-      db.insert(s.userLibrary)
-        .values({ userId, bookId: edition.id, status: "unread", addedAt })
-        .onConflictDoNothing()
-        .run();
+      if (
+        db.insert(s.userLibrary)
+          .values({ userId, bookId: edition.id, status: "unread", addedAt })
+          .onConflictDoNothing()
+          .run().changes > 0
+      )
+        wrote = true;
     }
     if (real.length)
       for (const edition of editions)
         if (edition.placeholder && hasLibraryRow(userId, edition.id)) removeUserLibraryRow(userId, edition.id);
+    if (wrote) shareWork(workId, addedAt);
     if (joins) setLibraryOrigin(userId, workId, "manual", { addedAt });
   })();
 }

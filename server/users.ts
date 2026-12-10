@@ -105,7 +105,7 @@ export const passwordSchema=z.string().min(8).max(512);
 // Ids are never reused and the high water mark moves up in the same statement
 // batch as the insert, so callers wrap this in their own transaction when it
 // must stand or fall with other writes (POST /api/users, invite claims).
-// The account starts with every book that has a file (one library for every account, #968).
+// The account starts with every book with a file that an account has in its library (one library for every account, #968).
 export function createUser(username: string, password: string): number {
   const max=(sqlite.prepare("SELECT COALESCE(MAX(id), 1) AS id FROM users").get() as {id:number}).id;
   const next=Math.max(max,userIdHighWater())+1;

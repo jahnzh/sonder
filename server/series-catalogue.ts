@@ -31,6 +31,7 @@ import { LINKED_ENTRIES, authorMatches, englishRelease, linkWork, normaliseTitle
 import { applyTitleEdits, handSeriesMembers, isLocalSeriesId, localSeriesHead, localSeriesIds } from "./work-metadata.ts";
 import { workVisibleTo } from "./work-library.ts";
 import { ensurePlaceholder, isPlaceholderEdition } from "./placeholder-edition.ts";
+import { shareWork } from "./one-library.ts";
 import { fillSeriesCovers } from "./placeholder-cover.ts";
 import { hasServerMedia } from "./downloads.ts";
 import { getWorkMediaStates } from "./work-media-state.ts";
@@ -332,6 +333,8 @@ function addSeriesBook(userId: number, seriesId: string, member: SeriesMember, m
   if (inserted && !previouslyOwned) setLibraryOrigin(userId, workId, "series", { seriesId, addedAt });
   // A placeholder stays out of the library while the work has audio there.
   if (audio.length) for (const id of editions) if (!audio.includes(id)) removeUserLibraryRow(userId, id);
+  // A book with a file that a series brings joins every other account's library too (#968; spec #964, decision 9).
+  if (inserted) shareWork(workId, addedAt);
   return { workId, previouslyOwned };
 }
 

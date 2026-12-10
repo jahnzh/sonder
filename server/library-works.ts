@@ -569,8 +569,10 @@ const titleOrder = new Intl.Collator("en", { sensitivity: "base", numeric: true 
  * word of the query (`searchText`; a word may be in either), the ones in the user's library first,
  * then by title. Without: the works the user may see that are not in their library and that have a
  * file (a recording with a track, or an ebook edition), the newest work on the server first. A book
- * with a file is in every account's library unless the account removed it (`one-library.ts`, #968), so
- * these are the books the user removed, to be added again. At most `WORK_RESULTS_LIMIT`.
+ * with a file that an account has is in every account's library unless the account removed it
+ * (`one-library.ts`, #968), so these are the books no account has and the ones the user removed; adding
+ * one puts it in the user's library, and in every other account's that has not removed it. At most
+ * `WORK_RESULTS_LIMIT`.
  */
 export function serverWorks(userId: number, query: string | null): WorkResult[] {
   const hidden = hiddenHardcoverPlaceholders(userId);

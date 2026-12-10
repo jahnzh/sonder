@@ -138,9 +138,10 @@ sqlite.prepare("INSERT INTO user_settings(user_id,key,value) VALUES(1,'shelfEboo
 // The switch from Hardcover (#721 part d) would run the copy for every user at startup; marked done here, so these
 // tests run the copy themselves through its route (tests/hardcover-removed.test.ts covers the switch).
 sqlite.prepare("INSERT INTO settings(key,value) VALUES('migration:hardcover-removed','0')").run();
-// The one library's pass (#968) would put every book with a file in every account's library. It is marked done, so the
-// books outside a library here stay outside it, as a book the account removed is: this file is about each account's
-// own list (tests/one-library.test.ts covers the pass and two accounts' lists of one book they both have).
+// The one library's pass (#968) would put every book with a file that an account has in every account's library. It
+// is marked done, so the books outside a library here stay outside it until an account adds one: this file is about
+// each account's own list (tests/one-library.test.ts covers the pass and two accounts' lists of one book they both
+// have). A book with a file that an account puts on Want to read joins every library, and the mark stays its own.
 sqlite.prepare("INSERT INTO settings(key,value) VALUES('migration:one-library','fixture')").run();
 const { createApp } = await import("../server/app.ts");
 const app = await createApp({ background: { manual: true } });
@@ -196,11 +197,12 @@ test("Want to read on a book outside the library adds it to the library and mark
   // A second PUT changes nothing.
   assert.equal((await want(OWNER, "w-audio", true)).statusCode, 200);
   assert.deepEqual(await wanted(OWNER), ["w-audio"]);
-  // The second user: nothing of the owner's list shows, in the library read, the one-work read or Discover's.
+  // The second user: the book has a file, so it joined her library when the owner added it (#968); nothing of the
+  // owner's list shows, in the library read, the one-work read or Discover's.
   assert.deepEqual(await wanted(KIM), []);
   const kims = await oneWork(KIM, "w-audio");
   assert.equal(kims.wantToRead, false);
-  assert.equal(kims.inLibrary, false);
+  assert.equal(kims.inLibrary, true);
   assert.equal((await found(KIM, "matter")).find((w) => w.workId === "w-audio")?.wantToRead, false);
 });
 
@@ -218,9 +220,9 @@ test("a book without media joins the library through its placeholder", async () 
   assert.equal(work.inLibrary, true);
   assert.equal(work.wantToRead, true);
   assert.deepEqual(work.recordings, []);
-  // Kim sees the work (it has an ebook) but not Sam's mark.
+  // Kim has the work too (it has an ebook, and an account has it now, #968) but not Sam's mark.
   assert.equal((await oneWork(KIM, "w-ebook")).wantToRead, false);
-  assert.equal((await oneWork(KIM, "w-ebook")).inLibrary, false);
+  assert.equal((await oneWork(KIM, "w-ebook")).inLibrary, true);
 });
 
 test("taking a book off Want to read leaves it in the library; an empty JSON body is accepted", async () => {
@@ -248,6 +250,8 @@ test("a book that leaves the library leaves Want to read; added again it is not 
 });
 
 test("a mark left on a work outside the library (written by an earlier build or by hand) does not count", async () => {
+  // Kim removed the book; the mark is written past the route, which would have added it again.
+  assert.equal((await request(KIM, "/api/works/w-audio/library", "DELETE")).statusCode, 200);
   run("INSERT INTO user_want_to_read(user_id,work_id,source,added_at) VALUES(3,'w-audio','manual',?)", T0);
   const work = await oneWork(KIM, "w-audio");
   assert.equal(work.inLibrary, false);

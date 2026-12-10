@@ -12,7 +12,7 @@ import { audioParseOptions, normalizeChapters, type Chapter } from "./chapters.t
 import { db, sqlite } from "./db.ts";
 import { matchedWorkForMedia } from "./same-book.ts";
 import { addWorkToLibrary, claimWorkAudio, workVisibleTo } from "./work-library.ts";
-import { accountRemovedWork, shareWork } from "./one-library.ts";
+import { accountRemovedWork, shareEdition, shareWork } from "./one-library.ts";
 import { userIsAdmin } from "./users.ts";
 import * as s from "./schema.ts";
 import { getSecret, torbox, torboxUrl } from "./services.ts";
@@ -177,7 +177,9 @@ export async function acquire(
     // A book the account removed stays removed (#968): a Get by hand has put it back before it came here.
     if (existing.bookId && !removedBookOf(caller, existing.bookId)) {
       db.delete(s.userHiddenLibrary).where(and(eq(s.userHiddenLibrary.userId, caller), eq(s.userHiddenLibrary.bookId, existing.bookId))).run();
-      db.insert(s.userLibrary).values({userId: caller, bookId: existing.bookId, status: "unread", addedAt: Date.now()}).onConflictDoNothing().run();
+      // A recording on the server that an account gets is in every other account's library too (#968).
+      if (db.insert(s.userLibrary).values({userId: caller, bookId: existing.bookId, status: "unread", addedAt: Date.now()}).onConflictDoNothing().run().changes > 0)
+        shareEdition(existing.bookId);
     }
     return existing;
   }
@@ -395,8 +397,9 @@ function createBook(
       db.insert(s.userLibrary).values({ userId, bookId: id, status: "unread", addedAt: Date.now() }).onConflictDoNothing().run();
     }
     claimWorkAudio(workId, id);
-    // The book has a file: it is in every account's library (#968).
-    shareWork(workId);
+    // The book has a file: every account that has not removed it gets the recording, when some account has the book
+    // (#968; also when the accounts of the download removed it meanwhile).
+    shareWork(workId, Date.now(), id);
     setAcquisitionStatus(job.id, "ready", {
       progress: 1,
       error: null,

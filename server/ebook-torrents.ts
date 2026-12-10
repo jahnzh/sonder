@@ -99,8 +99,9 @@ export async function importTorrentEbook(
     if (fileRefusals.test((error as Error).message)) throw new InvalidEbookFileError((error as Error).message);
     throw error;
   }
-  // The import put the book in the library of every account that has not removed it (`shareWork`, #968). An account
-  // of the download that removed the book keeps it removed: nothing is joined here for it.
+  // The import shared the book with every account, when an account has it (`shareWork`, #968). The accounts of the
+  // download join it here by their own act, which shares it when they are the first to have it. An account of the
+  // download that removed the book keeps it removed: nothing is joined here for it.
   for (const { userId } of users) if (!job.workId || !accountRemovedWork(userId, job.workId)) joinLibraryWithEbook(userId, imported.id);
   if (job.workId && /\.epub$/i.test(filename)) {
     registerUploadedEbookSetMember(job.workId, imported.id);

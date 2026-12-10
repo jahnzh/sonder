@@ -68,7 +68,7 @@ run("INSERT INTO hardcover_links(work_id,book_id,slug,series) VALUES('w-matched'
 work("w-matched-dl", "Matched Download");
 run("INSERT INTO hardcover_links(work_id,book_id,slug,series) VALUES('w-matched-dl',4244,'matched-download','[]')");
 // The administrator's start step already ran on this database (`shelf-ebooks-join.test.ts` tests it), and so did the
-// one-time pass that gives every account every book with a file (#968, `one-library.test.ts`): the libraries are the
+// one-time pass that gives every account every book with a file that an account has (#968, `one-library.test.ts`): the libraries are the
 // ones written here, and a recording an account does not have stands for one it removed.
 run("INSERT INTO user_settings(user_id,key,value) VALUES(?,'shelfEbooksJoined','1')", OWNER);
 run("INSERT INTO settings(key,value) VALUES('migration:one-library','fixture')");
@@ -419,10 +419,10 @@ async function audioArrives(workId: string, torrentId: number, userId: number) {
   }
 }
 
-test("audio arriving for an ebook-only work: the real row with the status carried over, no placeholder row; a user who hid it untouched; an account without the book gets it (#968)", async () => {
+test("audio arriving for an ebook-only work: the real row with the status carried over, no placeholder row; a user who hid it untouched; an account that only received the book gets the recording (#968)", async () => {
   // w-arrive: an ebook-only work in the owner's library (listening) and in Sam's (finished) through
-  // its placeholder; Sam hid torbox-501 (the recording that arrives); Kim has nothing of it (its ebook
-  // was written before the rule, straight into the table).
+  // its placeholder; Sam hid torbox-501 (the recording that arrives); Kim received the book when the
+  // owner added it (a book with a file that an account adds joins every library, #968).
   work("w-arrive", "Arriving");
   run("INSERT INTO ebook_editions(id,work_id,format,source) VALUES('eb-arrive','w-arrive','epub','/books/arrive.epub')");
   assert.equal((await app.inject({ method: "PUT", url: "/api/works/w-arrive/library", cookies: as(OWNER) })).statusCode, 200);
@@ -441,7 +441,8 @@ test("audio arriving for an ebook-only work: the real row with the status carrie
   run("INSERT INTO user_hidden_library(user_id,book_id) VALUES(?,'torbox-501')", SAM);
   run("INSERT INTO user_ebook_progress(user_id,edition_id,cfi,chapter,updated_at) VALUES(?,'eb-arrive','epubcfi(/6/4)',2,?)", OWNER, T0);
   const sam = userState(SAM);
-  const kim = userState(KIM);
+  assert.deepEqual(libraryRows(KIM, "w-arrive"), [{ id: "placeholder-w-arrive", status: "unread" }]);
+  const kim = stateWithout(KIM, "w-arrive");
 
   const { editionId, hardcoverCalls } = await audioArrives("w-arrive", 501, OWNER);
   assert.equal(editionId, "torbox-501");
@@ -454,7 +455,7 @@ test("audio arriving for an ebook-only work: the real row with the status carrie
   );
   assert.deepEqual(userState(SAM), sam, "Sam hid the recording: his rows are left alone");
   assert.deepEqual(libraryRows(SAM, "w-arrive"), [{ id: "placeholder-w-arrive", status: "finished" }]);
-  // Kim did not have the book: it joins her library with the recording, unread, and nothing else of hers changes.
+  // Kim had the book through its placeholder: the recording takes its place, unread, and nothing else of hers changes.
   assert.deepEqual(libraryRows(KIM, "w-arrive"), [{ id: "torbox-501", status: "unread" }]);
   assert.equal(origin(KIM, "w-arrive"), "manual");
   assert.deepEqual(stateWithout(KIM, "w-arrive"), kim);

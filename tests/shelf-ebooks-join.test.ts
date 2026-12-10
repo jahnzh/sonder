@@ -76,7 +76,7 @@ ebook("upload-in", "w-in", "epub");
 // The switch from Hardcover (#721 part d) writes each user's Want to read copy result at startup; it is another
 // one-time step than this one, marked done so the rows here are this step's alone.
 run("INSERT INTO settings(key,value) VALUES('migration:hardcover-removed','0')");
-// So is the one library's pass (#968), which gives every account every book with a file: its test is
+// So is the one library's pass (#968), which gives every account every book with a file that an account has: its test is
 // `tests/one-library.test.ts`.
 run("INSERT INTO settings(key,value) VALUES('migration:one-library','fixture')");
 const { createApp } = await import("../server/app.ts");

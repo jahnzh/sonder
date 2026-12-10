@@ -117,14 +117,9 @@ function blockReasonForEdition(editionId: string, exceptUserId: number) {
       .get(editionId, exceptUserId)
   )
     return "Another listener still has this release in their library.";
-  if (
-    sqlite
-      .prepare(
-        `SELECT 1 FROM user_hidden_library WHERE book_id=? AND user_id<>? LIMIT 1`,
-      )
-      .get(editionId, exceptUserId)
-  )
-    return "Another listener still keeps this release hidden in their library.";
+  // Another account's removal of the book (`user_hidden_library`) does not keep its files (#968): under one library
+  // every account can remove a book it merely received. The removal outlives the files: `editionRemoved` moves it to
+  // the work's placeholder, so the book stays out of that account's library when it is downloaded again.
   if (
     sqlite
       .prepare(

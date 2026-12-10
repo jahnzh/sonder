@@ -214,7 +214,7 @@ async function linkEbook(id: string, workId: string | undefined) {
       .set({ workId })
       .where(eq(s.ebookEditions.id, id))
       .run();
-    // The book has a file now: it is in every account's library (#968).
+    // The book has a file now: when an account has it, every account that has not removed it gets it (#968).
     shareWork(workId);
     return removePendingMembersLeftBehind(id, workId);
   })();
@@ -381,7 +381,7 @@ async function downloadEbook(input: EbookResult & { workId?: string }, options: 
           set: { workId, format: ext!, source: path },
         })
         .run();
-      // The book has a file: it is in every account's library (#968).
+      // The book has a file: when an account has it, every account that has not removed it gets it (#968).
       shareWork(workId);
       return removePendingMembersLeftBehind(id, workId);
     })();
@@ -520,7 +520,7 @@ export async function importEbook(
           set: { source: path!, format: ext, workId },
         })
         .run();
-      // The book has a file: it is in every account's library (#968).
+      // The book has a file: when an account has it, every account that has not removed it gets it (#968).
       shareWork(workId);
       return removePendingMembersLeftBehind(id, workId);
     })();

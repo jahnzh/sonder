@@ -3,19 +3,22 @@
 // database, read as the owner (the administrator), Sam and Kim (two users who are not).
 //
 // Works, in the order they are made (the newest last). The rows below are a database from before one library for
-// every account (#968): the server's start gives every account every work with a file, so by the time the tests read,
-// the works marked "a file" are in all three libraries and the others only where they were put.
+// every account (#968): the server's start gives every account every work with a file that an account has, so by the
+// time the tests read, the works marked "a file, shared" are in all three libraries, the works with a file that
+// nobody has are in none, and the others only where they were put.
 // - w-matter "Matter" (Iain M. Banks): a recording with a file; put in the owner's library; matched to Hardcover 1001.
-// - w-windward "Look to Windward": a recording (a file); put in the owner's library.
-// - w-wasp "The Wasp Factory" (Iain Banks): a streamed recording (a file); put in nobody's library.
-// - w-cafe "Bjørn's Café" (Ana Núñez): an EPUB only (a file).
+//   A file, shared.
+// - w-windward "Look to Windward": a recording; put in the owner's library. A file, shared.
+// - w-wasp "The Wasp Factory" (Iain Banks): a streamed recording (a file); in nobody's library.
+// - w-cafe "Bjørn's Café" (Ana Núñez): an EPUB only (a file); in nobody's library.
 // - w-sam-shelf "Excession": only a placeholder, in Sam's library; matched to Hardcover 1002. No file.
-// - w-sam-ebook "Inversions": a placeholder put in Sam's library, and an EPUB (a file).
+// - w-sam-ebook "Inversions": a placeholder put in Sam's library, and an EPUB. A file, shared.
 // - w-consensus "The Player of Games": a placeholder in Sam's library and only an ebook set's consensus text. No file.
 // - w-consensus-only "The Bridge" (Iain Banks): no audio edition, only a consensus text. No file.
-// - w-removed "Walking on Glass" (Iain Banks): a recording (a file), removed by the owner after the start.
+// - w-removed "Walking on Glass" (Iain Banks): a recording; put in the owner's library (a file, shared), and removed by
+//   him after the start.
 // - 35 works "Limit Book <n>" by "Limit Author", without files.
-// - w-new "Transition" (Iain Banks): a recording (a file), made last.
+// - w-new "Transition" (Iain Banks): a recording (a file), made last; in nobody's library.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -119,6 +122,7 @@ const { CONSENSUS_EBOOK_PREFIX } = await import("../server/ebook-set-consensus.t
   ebook(`${CONSENSUS_EBOOK_PREFIX}w-consensus-only`, "w-consensus-only");
   work("w-removed", "Walking on Glass", "Iain Banks");
   audio("ed-removed", "w-removed");
+  shelf(1, "ed-removed", T0 + 5);
   for (let n = 1; n <= 35; n++) work(`w-limit-${n}`, `Limit Book ${n}`, "Limit Author");
   work("w-new", "Transition", "Iain Banks", 2009);
   audio("ed-new", "w-new");
@@ -179,21 +183,22 @@ test("a search matches every word in the title or the author, ignoring case and 
   assert.deepEqual(ids(await works(OWNER, "  walking   GLASS ")), ["w-removed"], "a removed work is still found by a search");
 });
 
-test("a search lists the user's library works first, then by title; a work with a file is in every library (#968)", async () => {
-  // The owner's library holds every work with a file but the one he removed.
+test("a search lists the user's library works first, then by title; a work with a file that an account has is in every library (#968)", async () => {
+  // The owner's library holds every work with a file that an account has, but the one he removed. The works with a
+  // file that nobody has (The Wasp Factory, Transition) are in no library.
   const owner = await works(OWNER, "banks");
   assert.deepEqual(ids(owner), [
     "w-sam-ebook",
     "w-windward",
     "w-matter",
-    "w-wasp",
-    "w-new",
     "w-sam-shelf",
     "w-consensus-only",
     "w-consensus",
+    "w-wasp",
+    "w-new",
     "w-removed",
   ]);
-  assert.deepEqual(owner.filter((work) => work.inLibrary).map((work) => work.workId), ["w-sam-ebook", "w-windward", "w-matter", "w-wasp", "w-new"]);
+  assert.deepEqual(owner.filter((work) => work.inLibrary).map((work) => work.workId), ["w-sam-ebook", "w-windward", "w-matter"]);
   const sam = await works(SAM, "banks");
   assert.deepEqual(ids(sam), [
     "w-sam-shelf",
@@ -201,14 +206,14 @@ test("a search lists the user's library works first, then by title; a work with 
     "w-windward",
     "w-matter",
     "w-consensus",
-    "w-wasp",
-    "w-new",
     "w-removed",
     "w-consensus-only",
+    "w-wasp",
+    "w-new",
   ]);
   assert.deepEqual(
     sam.filter((work) => work.inLibrary).map((work) => work.workId),
-    ["w-sam-shelf", "w-sam-ebook", "w-windward", "w-matter", "w-consensus", "w-wasp", "w-new", "w-removed"],
+    ["w-sam-shelf", "w-sam-ebook", "w-windward", "w-matter", "w-consensus", "w-removed"],
     "inLibrary is Sam's own: his two books without a file, and the owner's removal is not his",
   );
 });
@@ -216,8 +221,8 @@ test("a search lists the user's library works first, then by title; a work with 
 test("a work whose only audio is a placeholder hidden from the user, and that has no ebook, is left out", async () => {
   // Kim may not see Sam's placeholders of books without a file; Inversions has an ebook, so it is in every library.
   const kim = await works(KIM, "banks");
-  assert.deepEqual(ids(kim), ["w-sam-ebook", "w-windward", "w-matter", "w-wasp", "w-new", "w-removed", "w-consensus-only"]);
-  assert.deepEqual(kim.filter((work) => !work.inLibrary).map((work) => work.workId), ["w-consensus-only"]);
+  assert.deepEqual(ids(kim), ["w-sam-ebook", "w-windward", "w-matter", "w-removed", "w-consensus-only", "w-wasp", "w-new"]);
+  assert.deepEqual(kim.filter((work) => !work.inLibrary).map((work) => work.workId), ["w-consensus-only", "w-wasp", "w-new"]);
   assert.ok(!ids(await works(KIM, "excession")).length);
   assert.ok(!ids(await works(KIM, "player games")).length, "a consensus text does not make a hidden placeholder visible");
   // Inversions is in Kim's library through its placeholder (#968), which lends it its cover.
@@ -282,26 +287,35 @@ test("at most 30 works answer, in title order with numbers in order", async () =
   );
 });
 
-test("without a query: the works with a file that are not in the library, which are the ones the user removed (#968), the newest first", async () => {
-  // Every work with a file is in the owner's library but Walking on Glass, which he removed; works without a
-  // file (Excession, The Player of Games, The Bridge, the Limit books) are never listed.
-  assert.deepEqual(ids(await works(OWNER)), ["w-removed"]);
+test("without a query: the works with a file that are not in the library, which nobody has or the user removed (#968), the newest first", async () => {
+  // The works with a file that no account has (Transition, Bjørn's Café, The Wasp Factory) are in no library and
+  // are listed to everyone; so is Walking on Glass to the owner, who removed it. Works without a file (Excession,
+  // The Player of Games, The Bridge, the Limit books) are never listed.
+  assert.deepEqual(ids(await works(OWNER)), ["w-new", "w-removed", "w-cafe", "w-wasp"]);
   // An empty or blank query is the same list.
-  assert.deepEqual(ids(await works(OWNER, "")), ["w-removed"]);
-  assert.deepEqual(ids(await works(OWNER, "  ")), ["w-removed"]);
+  assert.deepEqual(ids(await works(OWNER, "")), ["w-new", "w-removed", "w-cafe", "w-wasp"]);
+  assert.deepEqual(ids(await works(OWNER, "  ")), ["w-new", "w-removed", "w-cafe", "w-wasp"]);
   // Kim and Sam removed nothing: the owner's removal is not theirs.
-  assert.deepEqual(ids(await works(KIM)), []);
-  assert.deepEqual(ids(await works(SAM)), []);
-  // Sam removes two: his list is those, the newest work first, each to be added again; nobody else's list changes.
+  assert.deepEqual(ids(await works(KIM)), ["w-new", "w-cafe", "w-wasp"]);
+  assert.deepEqual(ids(await works(SAM)), ["w-new", "w-cafe", "w-wasp"]);
+  assert.ok((await works(SAM)).every((work) => !work.inLibrary));
+  // Kim wants nothing of The Wasp Factory, and says so before anybody has it.
+  assert.equal((await request(KIM, "/api/works/w-wasp/library", "DELETE")).statusCode, 200);
+  // Sam adds two of them: each joins his library, and the library of every account that has not removed it.
+  for (const workId of ["w-wasp", "w-new"]) assert.equal((await request(SAM, `/api/works/${workId}/library`, "PUT")).statusCode, 200);
+  assert.deepEqual(ids(await works(SAM)), ["w-cafe"]);
+  assert.deepEqual(ids(await works(OWNER)), ["w-removed", "w-cafe"]);
+  assert.deepEqual(ids(await works(KIM)), ["w-cafe", "w-wasp"], "the book Kim removed stays out of her library");
+  // Sam removes them again: his list is those, the newest work first, each to be added again; nobody else's changes.
   for (const workId of ["w-wasp", "w-new"]) assert.equal((await request(SAM, `/api/works/${workId}/library`, "DELETE")).statusCode, 200);
   const sam = await works(SAM);
-  assert.deepEqual(ids(sam), ["w-new", "w-wasp"]);
+  assert.deepEqual(ids(sam), ["w-new", "w-cafe", "w-wasp"]);
   assert.ok(sam.every((work) => !work.inLibrary));
-  assert.deepEqual(ids(await works(OWNER)), ["w-removed"]);
-  assert.deepEqual(ids(await works(KIM)), []);
+  assert.deepEqual(ids(await works(OWNER)), ["w-removed", "w-cafe"]);
+  assert.deepEqual(ids(await works(KIM)), ["w-cafe", "w-wasp"]);
   assert.equal((await request(SAM, "/api/works/w-wasp/library", "PUT")).statusCode, 200);
   assert.equal((await request(SAM, "/api/works/w-new/library", "PUT")).statusCode, 200);
-  assert.deepEqual(ids(await works(SAM)), []);
+  assert.deepEqual(ids(await works(SAM)), ["w-cafe"]);
 });
 
 test("a query of one character or more than 150 is refused", async () => {

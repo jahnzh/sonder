@@ -60,7 +60,7 @@ const run = (sql: string, ...args: unknown[]) => sqlite.prepare(sql).run(...args
   for (const workId of ["w-one", "w-two", "w-other"]) shelf(1, workId);
   shelf(2, "w-one");
   shelf(3, "w-other");
-  // One library (#968): every book with a file is in every account's library unless the account removed it. Kim and
+  // One library (#968): every book with a file that an account has is in every account's library unless the account removed it. Kim and
   // Sam removed the books they do not have here.
   for (const userId of [2, 3])
     run(

@@ -518,7 +518,7 @@ test("work completion PATCH returns 404 when the work exists but is not in the u
     });
     assert.equal(outsider.statusCode, 200, outsider.body);
     const outsiderHeaders = { cookie: `sonder_session=${outsider.cookies[0]!.value}` };
-    // A new account starts with every book that has a file (#968): the outsider removes this one.
+    // A new account starts with every book with a file that an account has (#968): the outsider removes this one.
     const removed = await app.inject({ method: "DELETE", url: `/api/works/${workId}/library`, headers: outsiderHeaders });
     assert.equal(removed.statusCode, 200, removed.body);
     const denied = await app.inject({

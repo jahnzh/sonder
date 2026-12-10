@@ -538,7 +538,7 @@ test.describe("two accounts on one device", () => {
     await Promise.all([page.waitForEvent("load"), page.getByRole("button", { name: "Sign out" }).click()]);
   }
 
-  // One library for every account (#968): the second account starts with every book that has a file.
+  // One library for every account (#968): the second account starts with every book with a file that the first has.
   test("the chip and the favourites are each account's own; the second account has the books, and none of the first's marks", async ({ page }) => {
     await page.goto(base);
     await signIn(page, null, "admin-password");
@@ -557,7 +557,7 @@ test.describe("two accounts on one device", () => {
     await expect(page.locator(".library-tile")).toHaveCount(1);
     await signOut(page);
 
-    // The reader has Frankenstein in their own library, with every other book that has a file.
+    // The reader has Frankenstein in their own library, with every other book with a file that the administrator has.
     await signIn(page, "shelf-reader", "reader-password");
     const readerWorks = (await (await page.request.get(`${base}/api/library`)).json()) as { workId: string }[];
     expect(readerWorks.map((work) => work.workId)).toContain(frankenstein.workId);

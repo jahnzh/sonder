@@ -184,8 +184,9 @@ export async function makePackBook(job: Acquisition, workId: string, files: Stor
       db.insert(s.userLibrary).values({ userId, bookId: id, status: "unread", addedAt: Date.now() }).onConflictDoNothing().run();
     }
     claimWorkAudio(workId, id);
-    // The book has a file: it is in every account's library (#968).
-    shareWork(workId);
+    // The book has a file: every account that has not removed it gets the recording, when some account has the book
+    // (#968).
+    shareWork(workId, Date.now(), id);
     db.update(s.acquisitionWorks)
       .set({ status: "ready", files: JSON.stringify(files.map((file) => file.key)), bookId: id, updatedAt: Date.now() })
       .where(and(eq(s.acquisitionWorks.acquisitionId, job.id), eq(s.acquisitionWorks.workId, workId)))
@@ -339,7 +340,9 @@ export async function settleJoinedBooks(acquisitionId: string, userId: number, w
     // A book the account removed stays removed (#968): a Get by hand has put it back before it came here.
     if (accountRemovedWork(userId, row.workId)) continue;
     db.delete(s.userHiddenLibrary).where(and(eq(s.userHiddenLibrary.userId, userId), eq(s.userHiddenLibrary.bookId, row.bookId))).run();
-    db.insert(s.userLibrary).values({ userId, bookId: row.bookId, status: "unread", addedAt: Date.now() }).onConflictDoNothing().run();
+    // A recording on the server that an account gets is in every other account's library too (#968).
+    if (db.insert(s.userLibrary).values({ userId, bookId: row.bookId, status: "unread", addedAt: Date.now() }).onConflictDoNothing().run().changes > 0)
+      shareWork(row.workId);
   }
   return job;
 }
