@@ -7,7 +7,7 @@ import {chromium,expect as baseExpect} from '@playwright/test';
 import {ACCOUNT_SETTINGS_FIELDS,FORBIDDEN} from './multi-user-forbidden.mjs';
 import {verifyBaseURL} from './live-check-target.mjs';
 import {adminMultiUserVerifySnapshot,assertAdminMultiUserVerifyUnchanged} from './verify-multi-user-snapshot.mjs';
-import {assertNoLeakedPlaceholders} from './multi-user-placeholders.mjs';
+import {assertNoLeakedPlaceholders,notStartedWith} from './multi-user-placeholders.mjs';
 import {multiUserPlayable} from './live-check-recording.mjs';
 const expect=baseExpect.configure({timeout:25000});
 // Production reads APP_PASSWORD from .env. A local test server needs one too: the check signs in as the administrator
@@ -45,18 +45,29 @@ try {
  expect(qaStatus.user).toMatchObject({username,role:'user'});
  check('User signs in through the real sign-in screen');
  const qaBooks=await(await qa.request.get('/api/books')).json();
- // Every title with audio is shared; the administrator's placeholders are not (r6#1). A placeholder is an audio
- // edition whose recordings have no track (#483), whatever its id: an ebook-only book's (#555) too.
+ // One library for every account (#968): a new account starts with every book that has a file. Every title with
+ // audio is in its library; a book with an ebook only is there through its placeholder (an audio edition whose
+ // recordings have no track, #483, whatever its id); a book without a file stays with the account that added it,
+ // so any other placeholder the user sees is a leak (r6#1). Each book is unread and has no place: an account's
+ // shelf status and progress are its own.
  const withAudio=adminCatalogue.filter(b=>b.tracks?.length).map(b=>b.id).sort();
  expect(qaBooks.filter(b=>b.tracks?.length).map(b=>b.id).sort()).toEqual(withAudio);
- assertNoLeakedPlaceholders(qaBooks);
- expect(qaBooks.filter(b=>b.inLibrary).length).toBe(0);
- expect(qaBooks.filter(b=>b.progress).length).toBe(0);
- check('User sees every title with audio, none of the admin\'s placeholders, an empty library and no progress',{userCatalogue:qaBooks.length,adminCatalogue:adminCatalogue.length,withAudio:withAudio.length,adminPlaceholders:adminCatalogue.length-withAudio.length});
+ const qaEbooks=await qa.request.get('/api/ebooks');if(!qaEbooks.ok())throw Error('User cannot list the ebooks: '+qaEbooks.status());
+ const ebookWorks=[...new Set((await qaEbooks.json()).map(b=>b.workId))];
+ assertNoLeakedPlaceholders(qaBooks,ebookWorks);
+ const notStarted=notStartedWith(qaBooks);
+ if(notStarted.length)throw Error('A new user does not start with these books in its library, unread and with no place: '+notStarted.slice(0,10).map(b=>`${b.title??''} (${b.id})`).join(', '));
+ const qaLibrary=await qa.request.get('/api/library');if(!qaLibrary.ok())throw Error('User cannot read its library: '+qaLibrary.status());
+ const qaWorks=await qaLibrary.json();
+ const missingWorks=[...new Set([...adminCatalogue.filter(b=>b.tracks?.length).map(b=>b.workId),...ebookWorks])].filter(id=>!qaWorks.some(w=>w.workId===id));
+ if(missingWorks.length)throw Error('A new user\'s library lacks books that have a file: '+missingWorks.slice(0,10).join(', '));
+ if(qaWorks.some(w=>w.finished||w.wantToRead||w.recordings.some(r=>r.progress)||w.ebooks.some(e=>e.place)))throw Error('A new user\'s library holds a place, a finished book or a Want to read that is not its own');
+ check('User starts with every book that has a file in its library, unread and with no place, and sees no placeholder of a book without a file',{userCatalogue:qaBooks.length,userLibrary:qaWorks.length,adminCatalogue:adminCatalogue.length,withAudio:withAudio.length,ebookOnly:qaBooks.length-withAudio.length,adminPlaceholders:adminCatalogue.length-withAudio.length});
  const forbidden=FORBIDDEN;
  for(const [method,url,data] of forbidden){const r=await qa.request.fetch(url,{method,data});if(r.status()!==403)throw Error(`${method} ${url} returned ${r.status()} for a regular user`);}
  // Every account may Get (#966): its settings say which sources are connected (booleans) and the Library Genesis
- // mirror, never a key, an account or Prowlarr's address; and it reads its own downloads, of which it has none.
+ // mirror, never a key, an account or Prowlarr's address; and it reads its own downloads, of which it has none
+ // (a download another account started shows on the book it is for, never in this list, #968).
  const settings=await(await qa.request.get('/api/settings')).json();
  const extra=Object.keys(settings).filter(key=>!ACCOUNT_SETTINGS_FIELDS.includes(key));
  if(extra.length)throw Error('Regular-user settings expose admin fields: '+extra.join(','));
@@ -93,6 +104,7 @@ try {
  const track=playable.tracks[0];
  const wrote=await qa.request.post('/api/progress',{data:{recordingId:playable.recordingId,trackId:track.id,position:5,duration:track.duration||60,updatedAt:Date.now()},headers:{'x-sonder-user-id':String(qaId)}});
  if(!wrote.ok())throw Error('User progress write failed: '+wrote.status());
+ // The book is in the user's library already (#968); adding it again changes nothing and is not refused.
  const added=await qa.request.post('/api/library',{data:{bookId:playable.id}});if(!added.ok())throw Error('User library add failed');
  const mismatch=await qa.request.post('/api/progress',{data:{recordingId:playable.recordingId,trackId:track.id,position:9,duration:track.duration||60,updatedAt:Date.now()},headers:{'x-sonder-user-id':'1'}});
  if(mismatch.status()!==409)throw Error('A write tagged for another user was not refused: '+mismatch.status());
