@@ -840,3 +840,74 @@ heldTest("R2 HIGH 3: reevaluate queues the alignment of a member it moves from p
   assert.equal(backfillJobs(rejected).length, 1, "pending to rejected: queued");
   assert.equal(backfillJobs(held).length, 0, "main's reevaluate of a held member queued nothing");
 });
+
+// #978: the EPUB lands before the audiobook (Add to library searches both), and the audio arrives later.
+
+/** The work's recording plays from a stream only, in two files: nothing of it is on the server. */
+function streamOnly(workId: string) {
+  const first = sqlite
+    .prepare("SELECT t.id,t.recording_id AS recordingId FROM tracks t JOIN recordings r ON r.id=t.recording_id JOIN audio_editions e ON e.id=r.edition_id WHERE e.work_id=?")
+    .get(workId) as { id: string; recordingId: string };
+  sqlite.prepare("UPDATE tracks SET source=?,source_type='torbox' WHERE id=?").run("https://stream.test/one.mp3", first.id);
+  const second = `track-${randomUUID()}`;
+  db.insert(schema.tracks)
+    .values({ id: second, recordingId: first.recordingId, title: "Two", index: 1, duration: 3600, chapters: [], source: "https://stream.test/two.mp3", sourceType: "torbox" })
+    .run();
+  return { recordingId: first.recordingId, tracks: [first.id, second] };
+}
+
+/** A track's copy on the server, as Save to server and a Prepare's copy write it. */
+const copied = (trackId: string) =>
+  sqlite.prepare("INSERT INTO media_copies(track_id,path,size,mime) VALUES(?,?,?,?)").run(trackId, audio, readFileSync(audio).length, "audio/mpeg");
+
+heldTest("#978: a member held for want of audio is checked once the whole audio is on the server, and its sync is queued", async () => {
+  const workId = seedWork();
+  const { tracks } = streamOnly(workId);
+  behaviours = { Later: "forward" };
+  const ebookId = await uploadEpub(workId, "Later");
+  await ebookSetEvaluationsSettled();
+  assert.equal(member(workId, ebookId)?.holdReason, "awaiting_audio");
+  const heldAt = member(workId, ebookId)?.updatedAt;
+  await backgroundRunner(app).tick("ebook-set");
+  assert.equal(member(workId, ebookId)?.holdReason, "awaiting_audio", "without server audio the hold stands");
+  assert.equal(member(workId, ebookId)?.updatedAt, heldAt, "and its row is not written");
+  copied(tracks[0]);
+  await backgroundRunner(app).tick("ebook-set");
+  assert.equal(member(workId, ebookId)?.holdReason, "awaiting_audio", "a copy that is still arriving is not checked");
+  assert.equal(backfillJobs(ebookId).length, 0);
+  copied(tracks[1]);
+  process.env.ALIGNMENT_POOL_ENABLED = "0";
+  await backgroundRunner(app).tick("ebook-set");
+  assert.equal(member(workId, ebookId)?.holdReason, "awaiting_audio", "with no worker to check it the hold stands");
+  process.env.ALIGNMENT_POOL_ENABLED = "1";
+  await backgroundRunner(app).tick("ebook-set");
+  assert.equal(member(workId, ebookId)?.status, "accepted", "the loop checked the hold in the same round");
+  assert.equal(backfillJobs(ebookId).length, 1, "and queued the reading sync by itself");
+  await backgroundRunner(app).tick("ebook-set");
+  assert.equal(backfillJobs(ebookId).length, 1, "once");
+});
+
+heldTest("#978: a book whose sync was started with Prepare is left as it is", async () => {
+  const workId = seedWork();
+  const { recordingId, tracks } = streamOnly(workId);
+  const ebookId = (await seedLibgenEpub(workId, "Prepared")).ebookId;
+  seedMember(workId, ebookId, "held", "awaiting_audio");
+  for (const track of tracks) copied(track);
+  behaviours = { Prepared: "forward" };
+  const prepare = await app.inject({ method: "POST", url: "/api/alignments", payload: { ebookId, recordingId } });
+  assert.equal(prepare.statusCode, 200, prepare.body);
+  const jobs = () => (sqlite.prepare("SELECT COUNT(*) AS n FROM alignment_jobs").get() as { n: number }).n;
+  assert.equal(jobs(), 1);
+  await backgroundRunner(app).tick("ebook-set");
+  assert.equal(member(workId, ebookId)?.holdReason, "awaiting_audio", "no check beside the sync someone started");
+  assert.equal(jobs(), 1, "and no job of its own or of a consensus");
+});
+
+heldTest("#978: a held member whose ebook is linked to another work by now keeps its hold", async () => {
+  const workId = seedWork();
+  const other = seedWork();
+  const ebookId = (await seedLibgenEpub(other, "Moved")).ebookId;
+  seedMember(workId, ebookId, "held", "awaiting_audio");
+  await backgroundRunner(app).tick("ebook-set");
+  assert.equal(member(workId, ebookId)?.holdReason, "awaiting_audio");
+});
