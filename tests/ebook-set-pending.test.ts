@@ -840,3 +840,48 @@ heldTest("R2 HIGH 3: reevaluate queues the alignment of a member it moves from p
   assert.equal(backfillJobs(rejected).length, 1, "pending to rejected: queued");
   assert.equal(backfillJobs(held).length, 0, "main's reevaluate of a held member queued nothing");
 });
+
+// #978: the EPUB lands before the audiobook (Add to library searches both), and the audio arrives later.
+
+/** The work's recording plays from a stream only: nothing of it is on the server. */
+function streamOnly(workId: string) {
+  const track = sqlite
+    .prepare("SELECT t.id FROM tracks t JOIN recordings r ON r.id=t.recording_id JOIN audio_editions e ON e.id=r.edition_id WHERE e.work_id=?")
+    .get(workId) as { id: string };
+  sqlite.prepare("UPDATE tracks SET source=?,source_type='torbox' WHERE id=?").run("https://stream.test/audio.mp3", track.id);
+  return track.id;
+}
+
+heldTest("#978: a member held for want of audio is checked once the audio is on the server, and its sync is queued", async () => {
+  const workId = seedWork();
+  const trackId = streamOnly(workId);
+  behaviours = { Later: "forward" };
+  const ebookId = await uploadEpub(workId, "Later");
+  await ebookSetEvaluationsSettled();
+  assert.equal(member(workId, ebookId)?.holdReason, "awaiting_audio");
+  const heldAt = member(workId, ebookId)?.updatedAt;
+  await backgroundRunner(app).tick("ebook-set");
+  assert.equal(member(workId, ebookId)?.holdReason, "awaiting_audio", "without server audio the hold stands");
+  assert.equal(member(workId, ebookId)?.updatedAt, heldAt, "and its row is not written");
+  assert.equal(backfillJobs(ebookId).length, 0);
+  // The audio arrives as a copy on the server (Save to server, a Prepare's copy); a finished download writes local tracks.
+  sqlite.prepare("INSERT INTO media_copies(track_id,path,size,mime) VALUES(?,?,?,?)").run(trackId, audio, readFileSync(audio).length, "audio/mpeg");
+  process.env.ALIGNMENT_POOL_ENABLED = "0";
+  await backgroundRunner(app).tick("ebook-set");
+  assert.equal(member(workId, ebookId)?.holdReason, "awaiting_audio", "with no worker to check it the hold stands");
+  process.env.ALIGNMENT_POOL_ENABLED = "1";
+  await backgroundRunner(app).tick("ebook-set");
+  assert.equal(member(workId, ebookId)?.status, "accepted", "the loop checked the hold in the same round");
+  assert.equal(backfillJobs(ebookId).length, 1, "and queued the reading sync by itself");
+  await backgroundRunner(app).tick("ebook-set");
+  assert.equal(backfillJobs(ebookId).length, 1, "once");
+});
+
+heldTest("#978: a held member whose ebook is linked to another work by now keeps its hold", async () => {
+  const workId = seedWork();
+  const other = seedWork();
+  const ebookId = (await seedLibgenEpub(other, "Moved")).ebookId;
+  seedMember(workId, ebookId, "held", "awaiting_audio");
+  await backgroundRunner(app).tick("ebook-set");
+  assert.equal(member(workId, ebookId)?.holdReason, "awaiting_audio");
+});

@@ -9,12 +9,15 @@
  * request that adds a member starts a round at once instead of waiting for the next tick.
  *
  * The loop is also what re-examines a member held `awaiting_worker`: once a worker is configured and the hold is
- * older than `AWAITING_WORKER_RETRY_MS`, the member becomes pending again and is evaluated in the same round.
+ * older than `AWAITING_WORKER_RETRY_MS`, the member becomes pending again and is evaluated in the same round. And a
+ * member held `awaiting_audio`, once its book has audio on the server (#978): however the audio arrived (a finished
+ * download, a book of a pack, a finished copy to the server, an import), nothing else looks at the hold again.
  */
 import { and, eq, lte } from "drizzle-orm";
 import { db } from "./db.ts";
 import * as s from "./schema.ts";
 import { isHeld, isPaused } from "./activity-pause.ts";
+import { firstRecordingWithLocalAudio } from "./alignment.ts";
 import type { BackgroundProcess } from "./background-runner.ts";
 import {
   ebookSetWorkerConfigured,
@@ -44,6 +47,41 @@ function requeueAwaitingWorker(now: number) {
     .run();
 }
 
+/**
+ * Members held for want of audio whose book has a recording with audio on the server by now become pending (#978).
+ * The test is the check's own (`evaluateEbookSetMember`), so a member is never made pending to be held for want of
+ * audio again; a book without server audio is left as it is. A member whose ebook is linked to another work by now
+ * keeps its hold: pending, the round would remove it.
+ */
+function requeueAwaitingAudio(now: number) {
+  if (!ebookSetWorkerConfigured()) return;
+  const held = db
+    .select({ workId: s.workEbookSetMembers.workId, ebookId: s.workEbookSetMembers.ebookId })
+    .from(s.workEbookSetMembers)
+    .innerJoin(
+      s.ebookEditions,
+      and(eq(s.ebookEditions.id, s.workEbookSetMembers.ebookId), eq(s.ebookEditions.workId, s.workEbookSetMembers.workId)),
+    )
+    .where(and(eq(s.workEbookSetMembers.status, "held"), eq(s.workEbookSetMembers.holdReason, "awaiting_audio")))
+    .all();
+  const withAudio = new Map<string, boolean>();
+  for (const { workId, ebookId } of held) {
+    if (!withAudio.has(workId)) withAudio.set(workId, !!firstRecordingWithLocalAudio(workId));
+    if (!withAudio.get(workId)) continue;
+    db.update(s.workEbookSetMembers)
+      .set({ status: "pending", holdReason: null, updatedAt: now })
+      .where(
+        and(
+          eq(s.workEbookSetMembers.workId, workId),
+          eq(s.workEbookSetMembers.ebookId, ebookId),
+          eq(s.workEbookSetMembers.status, "held"),
+          eq(s.workEbookSetMembers.holdReason, "awaiting_audio"),
+        ),
+      )
+      .run();
+  }
+}
+
 function worksWithPendingMembers() {
   const rows = db
     .select({ workId: s.workEbookSetMembers.workId })
@@ -59,6 +97,7 @@ const held = () => isHeld("ebook-set") || isPaused("alignment");
 async function evaluateDue() {
   if (held()) return;
   requeueAwaitingWorker(Date.now());
+  requeueAwaitingAudio(Date.now());
   for (const workId of worksWithPendingMembers()) {
     // Both switches are read again before each member's check: the check that runs finishes, no other starts.
     if (held()) return;
