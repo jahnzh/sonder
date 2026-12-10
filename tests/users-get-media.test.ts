@@ -94,7 +94,10 @@ test("an account's Get is its own: it replaces, names and stops nothing of anoth
   // account has none on its way, so nothing is replaced. (No torrent client is set up here, so its own Get fails.)
   const got = await call(listener.cookie, "POST", "/api/acquire", { magnet, workId: "w-auth", replaceActive: true });
   assert.equal(got.statusCode, 400, got.body);
-  assert.match(got.body, /Local torrents are not configured/);
+  // The refusal is the plain line; the record keeps the administrator's words for his Activity.
+  assert.deepEqual(got.json().error, "Your server cannot download right now.");
+  assert.doesNotMatch(got.body, /setup script|docker|container/);
+  assert.match(db.select().from(s.acquisitions).where(eq(s.acquisitions.hash, "b".repeat(40))).get()!.error ?? "", /Local torrents are not configured/);
   assert.doesNotMatch(got.body, /admin-download|aaaa|passkey/);
   assert.equal(job("admin-download")?.status, "downloading");
   assert.deepEqual(usersOf("admin-download"), [1]);
@@ -119,6 +122,40 @@ test("an account's Get is its own: it replaces, names and stops nothing of anoth
   const health = await call(listener.cookie, "GET", "/api/torrents/health?fresh=1");
   assert.equal(health.statusCode, 200, health.body);
   assert.equal(health.json().status, "unconfigured");
+});
+
+test("an account that is not the administrator reads plain lines, not the server's insides", async () => {
+  const { accountTorrentHealth, SERVER_CANNOT_DOWNLOAD } = await import("../server/torrent-health.ts");
+  const { searchErrorFor, seriesWorkAcquisitions, SERIES_SOURCE_UNREACHED } = await import("../server/series-acquisition.ts");
+  // The torrent client's health: no command, no container, no version; the administrator's as it is.
+  const theirs = (await call(listener.cookie, "GET", "/api/torrents/health")).json();
+  assert.equal(theirs.message, SERVER_CANNOT_DOWNLOAD);
+  assert.match((await call(admin, "GET", "/api/torrents/health")).json().message, /setup script on your server/);
+  const down = { status: "unreachable", session: false, network: "unknown", version: "4.0.6 (38c164933e)", checkedAt: 1,
+    message: "The local torrent client cannot be reached. On the server, run: docker restart sonder-torrents" } as const;
+  assert.deepEqual(accountTorrentHealth(down), { ...down, version: null, message: SERVER_CANNOT_DOWNLOAD });
+  const ready = { ...down, status: "ok", session: true, network: "ok", message: "Local torrents are ready." } as const;
+  assert.deepEqual(accountTorrentHealth(ready), { ...ready, version: null });
+  // A failed add by the administrator answers as before.
+  const his = await call(admin, "POST", "/api/acquire", { magnet: `magnet:?xt=urn:btih:${"5".repeat(40)}`, workId: "w-auth" });
+  assert.match(his.body, /Local torrents are not configured\. Run the local torrent setup script/);
+  const failed = db.select().from(s.acquisitions).where(eq(s.acquisitions.hash, "5".repeat(40))).get()!;
+  db.delete(s.userAcquisitions).where(eq(s.userAcquisitions.acquisitionId, failed.id)).run();
+  db.delete(s.acquisitions).where(eq(s.acquisitions.id, failed.id)).run();
+  // A series search's stored error: a source's or the client's own words stay the administrator's.
+  const raw = "request to http://127.0.0.1:9696/api/v1/search failed, reason: connect ECONNREFUSED 127.0.0.1:9696";
+  assert.equal(searchErrorFor(1, raw), raw);
+  assert.equal(searchErrorFor(listener.id, raw), SERIES_SOURCE_UNREACHED);
+  assert.equal(searchErrorFor(listener.id, down.message), null);
+  assert.equal(searchErrorFor(listener.id, "Library Genesis is limiting requests."), "Library Genesis is limiting requests.");
+  assert.equal(searchErrorFor(listener.id, "http://127.0.0.1:9696 is limiting requests."), SERIES_SOURCE_UNREACHED);
+  assert.equal(searchErrorFor(listener.id, null), null);
+  // As the Series page reads the search of a book.
+  const search = (userId: number) => ({ id: `search-${userId}`, userId, seriesId: "series-plain", bookId: "book-plain", workId: "w-auth", kind: "audio", status: "failed", error: raw, updatedAt: 1 });
+  sqlite.prepare("INSERT INTO series_catalogue(id,name) VALUES('series-plain','Plain')").run();
+  db.insert(s.seriesAcquisitionJobs).values([search(1), search(listener.id)]).run();
+  assert.deepEqual(seriesWorkAcquisitions(listener.id, "series-plain", "book-plain", "w-auth", false).audio, { kind: "audio", status: "failed", error: SERIES_SOURCE_UNREACHED, skipReason: null });
+  assert.equal(seriesWorkAcquisitions(1, "series-plain", "book-plain", "w-auth", false).audio?.error, raw);
 });
 
 test("Get adds nothing to a book the account does not see", async () => {
@@ -208,7 +245,7 @@ test("GET /api/acquisitions and its control: an account's own downloads only; th
   // Retry starts it again for the account (no torrent client here, so it fails as its Get does).
   const retried = await control(listener.cookie, "listener-own", "retry");
   assert.equal(retried.statusCode, 400, retried.body);
-  assert.match(retried.body, /Local torrents are not configured/);
+  assert.deepEqual(retried.json(), { error: "Your server cannot download right now." });
   assert.deepEqual(usersOf("listener-own"), [listener.id]);
 });
 
@@ -249,4 +286,27 @@ test("a preview's bytes and end are the account's that started it", async () => 
   // Its own account ends it.
   assert.equal((await call(second.cookie, "DELETE", `/api/discover/previews/${preview}`)).statusCode, 200);
   assert.notEqual(ended(), null);
+});
+
+test("Get's Retry is the account's own: its failed download of a book it sees, a book of its own saved series", async () => {
+  work("w-retry", "Retry Story");
+  download("retry-failed", "4", [second.id], { workId: "w-retry", title: "Retry Story", status: "error", updatedAt: 1 });
+  const retry = (cookie: string, workId: string) => call(cookie, "POST", `/api/works/${workId}/media/retry`, {});
+  // Another account's failed download is none of the listener's: nothing is retried, and it joins nothing.
+  const other = await retry(listener.cookie, "w-retry");
+  assert.deepEqual([other.statusCode, other.json()], [400, { error: "This book is not waiting for a retry." }]);
+  assert.deepEqual(usersOf("retry-failed"), [second.id]);
+  assert.equal(job("retry-failed")?.updatedAt, 1);
+  // A book the account does not see is no book to it.
+  assert.deepEqual((await retry(listener.cookie, "w-owners")).json(), { error: "The selected book could not be found." });
+  // Its own account's Retry reaches the download (no torrent client here, so it fails as its Get does).
+  assert.deepEqual((await retry(second.cookie, "w-retry")).json(), { error: "Your server cannot download right now." });
+  assert.notEqual(job("retry-failed")?.updatedAt, 1);
+  // A series' Retry reads the account's own saved series: a book of another account's saved series is no book to it.
+  sqlite.prepare("INSERT INTO series_catalogue(id,name) VALUES('series-retry','Retry')").run();
+  sqlite.prepare("INSERT INTO user_saved_series(user_id,series_id,saved_at) VALUES(?,?,1)").run(second.id, "series-retry");
+  sqlite.prepare("INSERT INTO user_saved_series_works(user_id,series_id,book_id,work_id,introduced) VALUES(?,?,?,?,1)").run(second.id, "series-retry", "book-retry", "w-retry");
+  const theirs = await call(listener.cookie, "POST", "/api/series/series-retry/works/book-retry/acquisition/retry", { kind: "audio" });
+  assert.deepEqual([theirs.statusCode, theirs.json()], [400, { error: "This series work could not be found." }]);
+  assert.deepEqual(sqlite.prepare("SELECT id FROM series_acquisition_jobs WHERE series_id='series-retry'").all(), []);
 });

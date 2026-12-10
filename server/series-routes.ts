@@ -41,7 +41,7 @@ const optionalKind = z.object({ kind: z.enum(["audio", "ebook"]).optional() }).p
 
 /**
  * A series queue route's answer for the account asking (spec #964). The administrator's is as it is; another account's
- * carries its download as `accountAcquisition` gives it, and no address of a Prowlarr result (`withoutIndexerPages`),
+ * carries its download as `accountAcquisition` gives it, and no address of a Prowlarr release (`withoutIndexerPages`),
  * in the releases of a search and in the releases a book's search found.
  */
 function forAccount<T>(req: FastifyRequest, answer: T): T {
@@ -93,7 +93,9 @@ export function registerSeriesRoutes(app: FastifyInstance) {
     if (bookIds.length) requireAdmin(req);
     return await removeSavedSeries(currentUserId(req), id, bookIds);
   });
+  // Get's Retry for a book of a saved series: the account's own saved series, as the routes below.
   app.post("/api/series/:id/works/:bookId/acquisition/retry", async (req) => {
+    requireGetMedia(req);
     const { id, bookId } = workParams.parse(req.params);
     const { kind } = z.object({ kind: z.enum(["audio", "ebook"]) }).parse(req.body ?? {});
     return retrySeriesWorkAcquisition(currentUserId(req), id, bookId, kind);

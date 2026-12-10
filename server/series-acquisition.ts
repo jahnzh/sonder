@@ -38,7 +38,7 @@ import {
   workHasActiveQueuedAcquisition,
   workHasPlayableAudio,
 } from "./work-media-state.ts";
-import { userMayGetMedia } from "./users.ts";
+import { userIsAdmin, userMayGetMedia } from "./users.ts";
 import { worksWithEbook, worksWithFile } from "./work-files.ts";
 
 export const SERIES_ACQUISITION_TICK_MS = 30_000;
@@ -54,6 +54,22 @@ export const SERIES_SOURCE_RETRY_STEP_MS = 5 * 60_000;
  */
 export function isSourceReachFailure(message: string | null | undefined) {
   return !!message && /could not be reached|did not answer|timed? ?out|is unavailable|is limiting requests|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up/i.test(message);
+}
+
+/** What an account that is not the administrator reads of a search whose source could not be reached. */
+export const SERIES_SOURCE_UNREACHED = "A source could not be reached.";
+
+/**
+ * A series search's stored error as the account whose search it is reads it (spec #964). The administrator's is the
+ * text as stored. Another account's is a plain line, as `accountAcquisition` has none of a download's error: the text
+ * is a source's or the torrent client's own words, which can name an address or a command on the server. A source
+ * that limits requests is named, since the line that says when the search asks again is built from it; any other
+ * source out of reach is one line; any other failure has no reason, and the line says only that the search failed.
+ */
+export function searchErrorFor(userId: number, error: string | null): string | null {
+  if (!error || userIsAdmin(userId)) return error;
+  if (/^[A-Za-z' ]{1,40} is limiting requests\.?$/.test(error.trim())) return error;
+  return isSourceReachFailure(error) ? SERIES_SOURCE_UNREACHED : null;
 }
 
 export type SeriesAcquisitionKind = "audio" | "ebook";
@@ -602,7 +618,7 @@ function presentationForJob(
   return {
     kind,
     status: row.status as SeriesAcquisitionJobStatus,
-    error: row.error,
+    error: searchErrorFor(row.userId, row.error),
     skipReason: null,
   };
 }

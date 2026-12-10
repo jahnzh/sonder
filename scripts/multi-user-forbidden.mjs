@@ -3,8 +3,11 @@
 // since #966 and is not listed.
 // Shared by scripts/verify-multi-user.mjs (live) and tests/users.test.ts (unit).
 // Keep side-effect free: importing this module must not launch a browser or hit production.
-// The live check sends each request to production: every id names nothing ("qa-none") and every body is empty or
-// refused by its route, so a request that were let through would still change nothing.
+// The live check sends each request of `FORBIDDEN` to production: every id names nothing ("qa-none") and every body
+// is refused by its route, so a request that were let through would still change nothing. A route that would act on
+// an empty body goes in `FORBIDDEN_UNIT_ONLY`, which only the unit test sends.
+// `tests/users.test.ts` fails on a registered route that is not a GET and is in neither list here nor in its own list
+// of what every account may call: a route added later is classified there or here.
 
 /** @type {ReadonlyArray<readonly [string, string, Record<string, unknown>?]>} */
 export const FORBIDDEN = Object.freeze([
@@ -27,7 +30,6 @@ export const FORBIDDEN = Object.freeze([
   // Match and Edit.
   ["GET", "/api/catalogue/search?q=test"],
   ["GET", "/api/catalogue/match"],
-  ["POST", "/api/catalogue/match", {}],
   ["GET", "/api/works/qa-none/catalogue"],
   ["PUT", "/api/works/qa-none/catalogue", {}],
   ["DELETE", "/api/works/qa-none/catalogue"],
@@ -35,6 +37,7 @@ export const FORBIDDEN = Object.freeze([
   ["DELETE", "/api/recordings/qa-none/release"],
   ["GET", "/api/works/qa-none/metadata"],
   ["PATCH", "/api/works/qa-none/metadata", {}],
+  ["POST", "/api/works/qa-none/cover", {}],
   ["PATCH", "/api/recordings/qa-none/metadata", {}],
   ["GET", "/api/works/qa-none/metadata/match"],
   ["POST", "/api/works/qa-none/metadata/match", {}],
@@ -61,7 +64,8 @@ export const FORBIDDEN = Object.freeze([
   ["GET", "/api/alignments/backfill"],
   ["GET", "/api/alignments/pool"],
   ["GET", "/api/alignments/pool/staging"],
-  ["POST", "/api/alignments/pool/staging/remove", {}],
+  ["POST", "/api/alignments/recover", {}],
+  ["POST", "/api/alignments/qa-none/anchors", {}],
   ["GET", "/api/prepared-text"],
   // Preparing the Guide.
   ["POST", "/api/ebooks/qa-none/guide/prepare", {}],
@@ -90,6 +94,18 @@ export const FORBIDDEN = Object.freeze([
   ["POST", "/api/%61lignments", {}],
   ["POST", "/api/books/qa-none/%6beep", {}],
   ["GET", "/api/%61ctivity"],
+]);
+
+/**
+ * What stays the administrator's and would act on an empty body if it were let through (a match of the whole
+ * library, a sweep of the staged folders, the two backfills): the unit test sends these, the live check never does.
+ * @type {ReadonlyArray<readonly [string, string, Record<string, unknown>?]>}
+ */
+export const FORBIDDEN_UNIT_ONLY = Object.freeze([
+  ["POST", "/api/catalogue/match", {}],
+  ["POST", "/api/alignments/pool/staging/remove", {}],
+  ["POST", "/api/alignments/backfill", {}],
+  ["POST", "/api/prepared-text/backfill", {}],
 ]);
 
 /**

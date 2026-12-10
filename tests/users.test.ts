@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-expect-error Plain JS module shared with the live verify script.
-import { ACCOUNT_SETTINGS_FIELDS, FORBIDDEN } from "../scripts/multi-user-forbidden.mjs";
+import { ACCOUNT_SETTINGS_FIELDS, FORBIDDEN as LIVE_FORBIDDEN, FORBIDDEN_UNIT_ONLY } from "../scripts/multi-user-forbidden.mjs";
+const FORBIDDEN: [string, string, Record<string, unknown>?][] = [...LIVE_FORBIDDEN, ...FORBIDDEN_UNIT_ONLY];
 const temp=mkdtempSync(join(tmpdir(),"sonder-users-"));
 process.env.DATA_DIR=join(temp,"db"); process.env.MEDIA_ROOT=join(temp,"media"); process.env.REQUIRE_MEDIA_MOUNT="false"; process.env.NODE_ENV="test"; process.env.APP_PASSWORD="admin-password";
 const { createApp }=await import("../server/app.ts");
@@ -80,6 +81,46 @@ test("verify-multi-user forbidden routes return 403 for a regular user", async (
   } finally { globalThis.fetch=fetchBefore; }
  }
  assert.equal(JSON.stringify(sqlite.prepare("SELECT key,value FROM settings ORDER BY key").all()),settingsBefore,"every request of the list changes nothing, also let through");
+});
+
+// What every signed-in account may call that is not a GET (and the sign-in's own routes), each by its own rule: its
+// own library, progress, reader and appearance; Get, by `mayGetMedia`, with the series queue; the Guide's questions;
+// the removed Hardcover routes (410). A route added later joins this list or the administrator's, or the test fails.
+const EVERY_ACCOUNT = [
+ "POST /api/auth/login", "POST /api/auth/logout", "POST /api/auth/password", "POST /api/account-requests", "POST /api/invites/claim", "POST /api/csp-report",
+ "POST /api/library", "PATCH /api/library/:id", "DELETE /api/library/:id", "PUT /api/works/:id/library", "DELETE /api/works/:id/library",
+ "PUT /api/works/:id/want-to-read", "DELETE /api/works/:id/want-to-read", "PATCH /api/works/:id/completion", "PUT /api/works/:id/recording",
+ "PUT /api/works/:id/keep", "DELETE /api/works/:id/keep", "POST /api/progress", "PUT /api/appearance",
+ "PUT /api/reader/:id/progress", "POST /api/reader/:id/bookmarks", "DELETE /api/reader/:id/bookmarks/:id", "POST /api/reader/:id/prepared-refused",
+ "POST /api/ebooks/:id/guide/ask", "POST /api/ebooks/:id/guide/lookup", "PUT /api/ebooks/:id/guide/state",
+ // Get.
+ "POST /api/acquire", "POST /api/import", "POST /api/ebooks", "POST /api/ebooks/import", "POST /api/works/:id/ebook-set/fetch", "POST /api/works/:id/media/retry",
+ "POST /api/discover/abb/add", "POST /api/discover/abb/preview", "POST /api/discover/prowlarr/add", "POST /api/discover/prowlarr/preview", "POST /api/discover/mam/add",
+ "DELETE /api/discover/previews/:id", "POST /api/works/:id/pack", "POST /api/works/:id/packs/describe",
+ "POST /api/series", "POST /api/series/:id/ack", "POST /api/series/:id/queue/resume", "POST /api/series/:id/queue/stop", "POST /api/series/:id/works/:id/releases/select",
+ ...["again", "choose", "now", "retry", "skip"].map((name) => `POST /api/series/:id/works/:id/acquisition/${name}`),
+ // Removed with Hardcover: each answers 410 to anyone.
+ "PUT /api/hardcover/token", "POST /api/hardcover/test", "PATCH /api/hardcover/config", "POST /api/hardcover/sync", "PATCH /api/hardcover/shelf", "POST /api/hardcover/series",
+ "POST /api/hardcover/books", "PATCH /api/hardcover/lists/:id", "POST /api/hardcover/progress/pull", "PATCH /api/hardcover/edition",
+ // The browser tests' own seed, registered only under NODE_ENV=test.
+ "POST /api/test/seed-local-audio",
+];
+
+test("every route that is not a GET is the administrator's or named as every account's", () => {
+ // The app's routes as Fastify prints them: a tree, four columns a level, each node a piece of the path.
+ const stack: string[]=[], routes: string[]=[];
+ for (const line of app.printRoutes({commonPrefix:false}).split("\n")) {
+  const found=/^([│ ]*)[├└]── (.*?)(?: \(([A-Z, ]+)\))?$/.exec(line);
+  if (!found) continue;
+  stack.length=found[1].length/4; stack.push(found[2]);
+  const path=stack.join("").replace(/:[A-Za-z]+(\|:[A-Za-z]+)*/g,":id");
+  for (const method of (found[3]??"").split(", ")) if (method && method!=="GET" && method!=="HEAD") routes.push(`${method} ${path}`);
+ }
+ assert.ok(routes.length>100, `${routes.length} routes read`);
+ const administrators=FORBIDDEN.map(([method,url])=>`${method} ${decodeURIComponent(url.split("?")[0])}`);
+ const isAdministrators=(route:string)=>{const rule=new RegExp(`^${route.replace(/:id/g,"[^/]+")}$`); return administrators.some((entry)=>rule.test(entry));};
+ assert.deepEqual(routes.filter((route)=>!isAdministrators(route) && !EVERY_ACCOUNT.includes(route)),[],"a route in neither list");
+ assert.deepEqual(EVERY_ACCOUNT.filter((route)=>!routes.includes(route) || isAdministrators(route)),[],"an entry that is no route, or also the administrator's");
 });
 
 test("an account's settings say which sources are connected and name no key, account or private address", async () => {

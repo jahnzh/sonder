@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { db, sqlite } from "./db.ts";
 import * as s from "./schema.ts";
-import { acquire, acquisitionOfLink } from "./acquisitions.ts";
+import { acquire, acquisitionOfLink, hasPartInDownload, RELEASE_TAKEN } from "./acquisitions.ts";
 import { ensurePlaceholder, placeholderEditionSql } from "./placeholder-edition.ts";
 import { addWorkToLibrary, workInLibrary } from "./work-library.ts";
 
@@ -97,7 +97,11 @@ export async function acquireForNewBook(
 ): Promise<Acquisition & { workId: string }> {
   // A magnet by its hash, a MyAnonamouse link by its torrent id (#911); a failed one is no book's yet.
   const found = acquisitionOfLink(magnet);
-  const existing = found && found.status !== "error" ? found : undefined;
+  // A finished download's book is on the server for everyone; one on its way is its accounts' and of those who see
+  // its book (#966). Anyone else learns that the release is taken, and a cancelled one is no book's to them.
+  const part = !!found && (found.status === "ready" || hasPartInDownload(userId, found));
+  if (found && !part && found.status !== "error" && found.status !== "cancelled") throw Object.assign(new Error(RELEASE_TAKEN), { statusCode: 409 });
+  const existing = found && found.status !== "error" && part ? found : undefined;
   const known = existing ? workOfAcquisition(existing) : null;
   if (existing && known) {
     if (!workInLibrary(userId, known)) addWorkToLibrary(userId, known);

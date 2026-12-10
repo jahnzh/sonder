@@ -80,7 +80,7 @@ import { acquireForNewBook } from "./new-book.ts";
 import { registerPreviewRoutes, torboxPreviewLoop } from "./torbox-preview.ts";
 import { retrySeriesAcquisitionJob, seriesAcquisitionLoop } from "./series-acquisition.ts";
 import { getTorrentStates, transmission, transmissionConfigured } from "./transmission.ts";
-import { getTorrentHealth } from "./torrent-health.ts";
+import { accountTorrentHealth, getTorrentHealth } from "./torrent-health.ts";
 import { searchEbooks, saveEbook, listEbooks, importEbook, EBOOK_SOURCES } from "./ebooks.ts";
 import {
   ANNAS_DEFAULT_URL,
@@ -919,8 +919,8 @@ export async function createApp(options?: {
     // An account that is not the administrator retries and cancels a download of its own (spec #964). A copy to the
     // server, Pause and Resume (the torrent may be another account's too) stay the administrator's.
     if (currentUser(req).role !== "admin") {
-      if (id.startsWith("copy-") || action === "pause" || action === "resume") requireAdmin(req);
-      return controlOwnAcquisition(id, action as "retry" | "cancel", currentUserId(req));
+      if (id.startsWith("copy-") || action === "pause" || action === "resume") throw Object.assign(new Error("Only the administrator can do this."), { statusCode: 403 });
+      return controlOwnAcquisition(id, action, currentUserId(req));
     }
     if (action === "cancel") {
       if (id.startsWith("copy-")) throw new Error("A copy to the server is paused, not cancelled.");
@@ -944,8 +944,11 @@ export async function createApp(options?: {
     const { fresh } = z
       .object({ fresh: z.string().optional() })
       .parse(req.query ?? {});
-    // A fresh check asks the client and its port test at once: the administrator's, anyone else reads the kept one.
-    return getTorrentHealth((fresh === "1" || fresh === "true") && currentUser(req).role === "admin" ? 0 : undefined);
+    // A fresh check asks the client and its port test at once: the administrator's, anyone else reads the kept one,
+    // and reads it as `accountTorrentHealth` gives it.
+    const admin = currentUser(req).role === "admin";
+    const health = await getTorrentHealth((fresh === "1" || fresh === "true") && admin ? 0 : undefined);
+    return admin ? health : accountTorrentHealth(health);
   });
   app.post("/api/local/test", async () => {
     ensureMediaStorage();
