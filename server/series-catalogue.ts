@@ -21,6 +21,7 @@ import {
   audiobookDbReleases,
   audiobookDbSeries,
   isEnglish,
+  releasedLater,
   searchAudiobookDbSeries,
   type CatalogueSeries,
 } from "./audiobookdb.ts";
@@ -71,9 +72,6 @@ export type SeriesCatalogueEntry = { id: string; name: string; author: string | 
 
 const isAdminUser = (userId: number) =>
   userId === ADMIN_USER_ID || (sqlite.prepare("SELECT role FROM users WHERE id=?").pluck().get(userId) as string | undefined) === "admin";
-const today = () => new Date().toISOString().slice(0, 10);
-/** A date after today, or a year after this one: the book is not out yet. */
-export const releasedLater = (date: string | null, now = today()) => !!date && (date.length === 4 ? date > now.slice(0, 4) : date > now);
 const sameTitle = (a: string, b: string) => normaliseTitle(a) === normaliseTitle(b);
 
 // ---- Reading a series from AudiobookDB (and its gaps from Open Library) ----

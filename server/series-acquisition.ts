@@ -1,4 +1,4 @@
-import { isHeld } from "./activity-pause.ts";
+import { isHeld, isPaused } from "./activity-pause.ts";
 import type { BackgroundProcess } from "./background-runner.ts";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
@@ -23,7 +23,26 @@ import {
   type SeriesCandidateFacts,
   type StoredSeriesCandidate,
 } from "./series-queue-store.ts";
-import { seriesQueueOrder } from "./series-queue-order.ts";
+import {
+  SEARCH_QUEUE_ORDER,
+  SEARCH_QUEUE_TABLES,
+  searchQueueRows,
+  seriesQueueOrder,
+  type SearchJobStatus,
+  type SearchKind,
+  type SearchQueueName,
+} from "./search-queue.ts";
+import {
+  dropWorkSearches,
+  queueWorkSearch,
+  runWorkAudioSearch,
+  workSearchJob,
+  workSearchKinds,
+  workSearchOf,
+  workSearchStillSearching,
+  type WorkSearchJob,
+  type WorkSearchKind,
+} from "./work-search.ts";
 import { fetchTopKIntoEbookSet, seriesEbookSources } from "./ebook-set.ts";
 import { prowlarrConfig } from "./services.ts";
 import { mamUsable } from "./sources/myanonamouse.ts";
@@ -39,6 +58,7 @@ import {
   workHasPlayableAudio,
 } from "./work-media-state.ts";
 import { userIsAdmin, userMayGetMedia } from "./users.ts";
+import { workInLibrary } from "./work-library.ts";
 import { worksWithEbook, worksWithFile } from "./work-files.ts";
 
 export const SERIES_ACQUISITION_TICK_MS = 30_000;
@@ -72,12 +92,8 @@ export function searchErrorFor(userId: number, error: string | null): string | n
   return isSourceReachFailure(error) ? SERIES_SOURCE_UNREACHED : null;
 }
 
-export type SeriesAcquisitionKind = "audio" | "ebook";
-export type SeriesAcquisitionJobStatus =
-  | "pending"
-  | "searching"
-  | "done"
-  | "failed";
+export type SeriesAcquisitionKind = SearchKind;
+export type SeriesAcquisitionJobStatus = SearchJobStatus;
 
 export type SeriesAcquisitionSkipReason =
   | "unreleased"
@@ -327,6 +343,12 @@ function upsertJob(input: {
   error?: string | null;
 }) {
   const now = Date.now();
+  // Where the series' job searches for the file (it waits or runs), the file is its search's from here on (#965): the
+  // search Add to library queued for it leaves the queue. A job that queues nothing (the book has the file, is not out
+  // yet, was skipped, or the account may not get media) leaves the book's own search where it is.
+  const takeOver = (status: string) => {
+    if (status === "pending" || status === "searching") dropWorkSearches(input.userId, input.workId, input.kind);
+  };
   const existing =
     jobRowForWork(input.userId, input.workId, input.kind) ??
     jobRow(input.userId, input.seriesId, input.bookId, input.kind);
@@ -338,8 +360,11 @@ function upsertJob(input: {
       existing.status === "done" ||
       // The owner's Skip and Stop searching (#898) hold until the owner's Search now or Resume, which set it directly.
       (existing.status === "failed" && SERIES_OWNER_OUTCOMES.includes(existing.error ?? "")))
-  )
+  ) {
+    takeOver(existing.status);
     return existing.id;
+  }
+  takeOver(input.status);
   if (existing) {
     db.update(s.seriesAcquisitionJobs)
       .set({
@@ -371,6 +396,7 @@ function upsertJob(input: {
       status: input.status,
       error: input.error ?? null,
       updatedAt: now,
+      queuedAt: now,
     })
     .run();
   return id;
@@ -378,12 +404,13 @@ function upsertJob(input: {
 
 export function resetStaleSeriesAcquisitionJobs(now = Date.now()) {
   const staleBefore = now - SERIES_ACQUISITION_SEARCH_STALE_MS;
-  sqlite
-    .prepare(
-      `UPDATE series_acquisition_jobs SET status='pending', error=NULL, updated_at=?
-       WHERE status='searching' AND updated_at < ?`,
-    )
-    .run(now, staleBefore);
+  for (const table of Object.values(SEARCH_QUEUE_TABLES))
+    sqlite
+      .prepare(
+        `UPDATE ${table} SET status='pending', error=NULL, updated_at=?
+         WHERE status='searching' AND updated_at < ?`,
+      )
+      .run(now, staleBefore);
 }
 
 function reviveStrandedCancelledClaims(now = Date.now()) {
@@ -546,6 +573,58 @@ export function enqueueSeriesAcquisition(
   void tickSeriesAcquisition();
 }
 
+/**
+ * Add to library's searches (#965, spec #964 part A): for a work that has just joined the user's library, a search for
+ * its audiobook and one for its ebook wait in the queue, where the work lacks the file (`workSearchKinds`). The kind
+ * the user is getting by hand (`getting`: Get on a book outside the library adds it first) queues none; the other is
+ * still searched. An account that may not get media queues nothing. Answers the kinds queued. The queue starts at
+ * once in the process that works through it (`kickQueue`).
+ */
+export function enqueueWorkSearches(userId: number, workId: string, getting?: WorkSearchKind | null): WorkSearchKind[] {
+  if (!canAcquireMedia(userId)) return [];
+  const kinds = workSearchKinds(userId, workId).filter((kind) => kind !== getting);
+  for (const kind of kinds) queueWorkSearch(userId, workId, kind);
+  if (kinds.length) kickQueue();
+  return kinds;
+}
+
+/**
+ * Whether this process works through the queue: true from its loop's first tick until the server closes. A process
+ * that does not run the loop (the app opened without its background work, a server that is closing) only queues a
+ * search at Add to library and at Retry; it starts none, and the process whose loop runs finds the search at its
+ * next tick.
+ */
+let loopRuns = false;
+
+/**
+ * Starts the queue at once, so a search does not wait for the loop's next tick (at most 30 s away), in the process
+ * that works through the queue. A paused queue starts nothing: the run reads the switch before every job.
+ */
+function kickQueue(onQueueError: (error: unknown) => void = () => {}) {
+  if (loopRuns) tickSeriesAcquisition().catch(onQueueError);
+}
+
+/**
+ * A failed search of a book added on its own waits in the queue again; a hold its last audiobook search left is
+ * cleared, as a series Retry does. One that has not failed is refused (409), so a page older than the row cannot
+ * set a running search again; so is one the account may not make.
+ */
+function requeueWorkSearch(job: WorkSearchJob, onQueueError?: (error: unknown) => void) {
+  if (job.status !== "failed" || job.error === "no_permission")
+    throw Object.assign(new Error("This search has not failed."), { statusCode: 409 });
+  if (job.kind === "audio") clearWorkMediaHold(job.userId, job.workId);
+  queueWorkSearch(job.userId, job.workId, job.kind);
+  kickQueue(onQueueError);
+}
+
+/** Retry on the Book page's Audiobook or Ebook row (#965): the user's failed search for the work waits in the queue again. */
+export function retryWorkSearch(userId: number, workId: string, kind: WorkSearchKind) {
+  assertCanAcquireMedia(userId);
+  const job = workSearchOf(userId, workId, kind);
+  if (!job) throw Object.assign(new Error("This search could not be found."), { statusCode: 404 });
+  requeueWorkSearch(job);
+}
+
 function presentationForJob(
   kind: SeriesAcquisitionKind,
   row: typeof s.seriesAcquisitionJobs.$inferSelect | undefined,
@@ -650,16 +729,26 @@ export function seriesWorkAcquisitions(
  */
 export const SERIES_QUEUE_ORDER = seriesQueueOrder();
 
-function nextPendingSeriesJob(now: number) {
+type SeriesJob = typeof s.seriesAcquisitionJobs.$inferSelect;
+/** A job of the search queue (#965): a saved series' search, or one Add to library queued for a book on its own. */
+type QueueJob = { queue: "series"; job: SeriesJob } | { queue: "work"; job: WorkSearchJob };
+
+/** The next job of the one queue: the series' searches and those of books added on their own, in one order (`SEARCH_QUEUE_ORDER`). */
+function nextPendingJob(now: number): QueueJob | undefined {
   const row = sqlite
     .prepare(
-      `SELECT id FROM series_acquisition_jobs
+      `SELECT queue, id FROM (${searchQueueRows()})
        WHERE status='pending' AND (retry_at IS NULL OR retry_at <= ?)
-       ORDER BY ${SERIES_QUEUE_ORDER} LIMIT 1`,
+       ORDER BY ${SEARCH_QUEUE_ORDER} LIMIT 1`,
     )
-    .get(now) as { id: string } | undefined;
+    .get(now) as { queue: SearchQueueName; id: string } | undefined;
   if (!row) return undefined;
-  return db.select().from(s.seriesAcquisitionJobs).where(eq(s.seriesAcquisitionJobs.id, row.id)).get();
+  if (row.queue === "work") {
+    const job = workSearchJob(row.id);
+    return job && { queue: "work", job };
+  }
+  const job = db.select().from(s.seriesAcquisitionJobs).where(eq(s.seriesAcquisitionJobs.id, row.id)).get();
+  return job && { queue: "series", job };
 }
 
 let tickQueue: Promise<void> | null = null;
@@ -679,13 +768,17 @@ export async function tickSeriesAcquisition(
   if (tickQueue) return tickQueue;
   const run = async () => {
     resetStaleSeriesAcquisitionJobs();
+    // Activity's switch is read before every job, whoever started the run (the loop, an add, a Retry): switched off,
+    // the search that runs finishes and every job behind it waits (#965). The environment flag stops only the loop's
+    // own ticks, as before.
+    const paused = () => isPaused("series-acquisition");
     for (;;) {
       const now = deps.now ?? Date.now;
-      if (!nextPendingSeriesJob(now())) break;
+      if (paused() || !nextPendingJob(now())) break;
       const delay = Math.max(0, nextAcquisitionAt - now());
       if (delay) await (deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))(delay);
-      // Read after the wait: Search now, Skip or Stop may have changed what comes next meanwhile (#898).
-      const pending = nextPendingSeriesJob(now());
+      // Read after the wait: Pause, Search now, Skip or Stop may have changed what comes next meanwhile (#898).
+      const pending = paused() ? undefined : nextPendingJob(now());
       if (!pending) break;
       await processJob(pending, acquire).catch(() => {});
       nextAcquisitionAt = now() + (deps.intervalMs ?? (process.env.NODE_ENV === "test" ? 0 : SERIES_ACQUISITION_TICK_MS));
@@ -697,7 +790,8 @@ export async function tickSeriesAcquisition(
 
 /**
  * The series acquisition loop (ADR 0010). At start it frees the claims a previous process left behind; then it
- * works through the pending jobs every 30 s. Its switch and `SONDER_SKIP_SERIES_ACQUISITION` hold it.
+ * works through the pending jobs every 30 s: the saved series' searches and those Add to library queued for a book
+ * on its own (#965), in one order. Its switch and `SONDER_SKIP_SERIES_ACQUISITION` hold it.
  */
 export const seriesAcquisitionLoop: BackgroundProcess = {
   id: "series-acquisition",
@@ -705,7 +799,13 @@ export const seriesAcquisitionLoop: BackgroundProcess = {
   runAtStart: true,
   pausedBy: "series-acquisition",
   start: resetStrandedSeriesAcquisitionClaims,
-  tick: () => tickSeriesAcquisition(),
+  tick: () => {
+    loopRuns = true;
+    return tickSeriesAcquisition();
+  },
+  stop: () => {
+    loopRuns = false;
+  },
 };
 
 function seriesJobStillActive(jobId: string) {
@@ -716,71 +816,78 @@ function seriesJobStillActive(jobId: string) {
     .get();
 }
 
+/** The job's row as it is now; undefined once it is gone (a series removed, a book's own search dropped). */
+function queueJobNow(queue: SearchQueueName, jobId: string) {
+  return sqlite.prepare(`SELECT status FROM ${SEARCH_QUEUE_TABLES[queue]} WHERE id=?`).get(jobId) as { status: string } | undefined;
+}
+
 async function processJob(
-  job: typeof s.seriesAcquisitionJobs.$inferSelect,
+  { queue, job }: QueueJob,
   acquire: typeof defaultAcquire,
 ) {
+  const table = SEARCH_QUEUE_TABLES[queue];
+  // What only a series job has: its turn at the front and its search without a download (#898).
+  const settled = queue === "series" ? ", front_at=NULL, search_only=0" : "";
   const claimed = sqlite
     .prepare(
-      `UPDATE series_acquisition_jobs SET status='searching', error=NULL, retry_at=NULL, updated_at=?
+      `UPDATE ${table} SET status='searching', error=NULL, retry_at=NULL, updated_at=?
        WHERE id=? AND status='pending'`,
     )
     .run(Date.now(), job.id);
   if (!claimed.changes) return;
   let partialError: string | null = null;
   try {
-    if (job.kind === "audio") await runAudioJob(job, acquire);
-    else partialError = await runEbookJob(job);
-    if (!seriesJobStillActive(job.id)) return;
-    const latest = db
-      .select()
-      .from(s.seriesAcquisitionJobs)
-      .where(eq(s.seriesAcquisitionJobs.id, job.id))
-      .get();
-    if (!latest || latest.status !== "searching") return;
-    db.update(s.seriesAcquisitionJobs)
-      .set({
-        status: "done",
-        error: partialError,
-        updatedAt: Date.now(),
-        autoRetries: 0,
-        frontAt: null,
-        searchOnly: 0,
-      })
-      .where(
-        and(
-          eq(s.seriesAcquisitionJobs.id, job.id),
-          eq(s.seriesAcquisitionJobs.status, "searching"),
-        ),
-      )
-      .run();
+    // A book that left the user's library since, by any route, is searched for no more (#965).
+    if (queue === "work" && !workInLibrary(job.userId, job.workId)) {
+      dropWorkSearches(job.userId, job.workId);
+      return;
+    }
+    if (job.kind !== "audio") partialError = await runEbookJob(queue, job);
+    else if (queue === "work") await runWorkAudioJob(job, acquire);
+    else await runAudioJob(job, acquire);
+    if (queueJobNow(queue, job.id)?.status !== "searching") return;
+    sqlite
+      .prepare(`UPDATE ${table} SET status='done', error=?, updated_at=?, auto_retries=0${settled} WHERE id=? AND status='searching'`)
+      .run(partialError, Date.now(), job.id);
   } catch (error) {
-    if (!seriesJobStillActive(job.id)) return;
+    if (!queueJobNow(queue, job.id)) return;
     const message = (error as Error).message;
     const now = (deps.now ?? Date.now)();
     // A source that could not be reached is tried again by itself, a bounded number of times (#717). The job waits
     // in the queue with the reason, and the owner's Retry is not needed for it.
     const tries = job.autoRetries ?? 0;
-    const again = isSourceReachFailure(message) && tries < SERIES_SOURCE_AUTO_RETRIES;
-    db.update(s.seriesAcquisitionJobs)
-      .set({
-        status: again ? "pending" : "failed",
-        error: message,
-        updatedAt: Date.now(),
-        ...(again ? {} : { frontAt: null, searchOnly: 0 }),
-        // A source that named when to try again (Library Genesis resting, #901) is not asked before then.
-        ...(again
-          ? { autoRetries: tries + 1, retryAt: Math.max(now + (tries + 1) * SERIES_SOURCE_RETRY_STEP_MS, Number((error as { retryAt?: unknown }).retryAt) || 0) }
-          : {}),
-      })
-      .where(
-        and(
-          eq(s.seriesAcquisitionJobs.id, job.id),
-          eq(s.seriesAcquisitionJobs.status, "searching"),
-        ),
-      )
-      .run();
+    if (isSourceReachFailure(message) && tries < SERIES_SOURCE_AUTO_RETRIES) {
+      // A source that named when to try again (Library Genesis resting, #901) is not asked before then.
+      const retryAt = Math.max(now + (tries + 1) * SERIES_SOURCE_RETRY_STEP_MS, Number((error as { retryAt?: unknown }).retryAt) || 0);
+      sqlite
+        .prepare(`UPDATE ${table} SET status='pending', error=?, updated_at=?, auto_retries=?, retry_at=? WHERE id=? AND status='searching'`)
+        .run(message, Date.now(), tries + 1, retryAt, job.id);
+    } else
+      sqlite
+        .prepare(`UPDATE ${table} SET status='failed', error=?, updated_at=?${settled} WHERE id=? AND status='searching'`)
+        .run(message, Date.now(), job.id);
   }
+}
+
+/**
+ * The audiobook search of a book added on its own (#965, `runWorkAudioSearch`), with the queue's sources and its
+ * acquisition path, for the user who added the book.
+ */
+async function runWorkAudioJob(job: WorkSearchJob, acquire: typeof defaultAcquire) {
+  if (!canAcquireMedia(job.userId)) throw new Error("no_permission");
+  if (seriesWorkAcquireInFlightFor(job.userId, job.workId)) return;
+  await runWorkAudioSearch(job, {
+    audioDeps: deps.seriesAudioDeps ?? defaultSeriesAudioDeps(),
+    stillSearching: () => workSearchStillSearching(job.id),
+    acquire: async (magnet, metadata) => {
+      if (!enterSeriesWorkAcquire(job.userId, job.workId)) throw new Error("cancelled");
+      try {
+        return await acquire(magnet, metadata);
+      } finally {
+        leaveSeriesWorkAcquire(job.userId, job.workId);
+      }
+    },
+  });
 }
 
 async function runAudioJob(
@@ -805,6 +912,9 @@ async function runAudioJob(
   }
   // A search asked again for a book with its audiobook (or one on its way) finds, and downloads nothing (#898).
   const searchOnly = !!active.searchOnly;
+  // The user's download for the book is on its way (their own Get, or the pick of the book's own search, which this
+  // job took over, #965): no second one is started, and the job ends here.
+  if (!searchOnly && workHasActiveQueuedAcquisition(job.userId, job.workId)) return;
   if (!searchOnly && workHasPlayableAudio(job.workId)) {
     db.update(s.seriesAcquisitionJobs)
       .set({ error: "has_audio", updatedAt: Date.now() })
@@ -981,18 +1091,15 @@ function factsRecordingDeps(base: SeriesAudioSearchDeps, facts: Map<string, Seri
   };
 }
 
+/** The ebook search of a book: a saved series', and the same for a book added on its own (#965). */
 async function runEbookJob(
-  job: typeof s.seriesAcquisitionJobs.$inferSelect,
+  queue: SearchQueueName,
+  job: Pick<SeriesJob, "id" | "userId" | "workId">,
 ): Promise<string | null> {
-  if (!seriesJobStillActive(job.id)) return null;
+  if (!queueJobNow(queue, job.id)) return null;
   if (!canAcquireMedia(job.userId)) throw new Error("no_permission");
-  if (workHasAppropriateEbook(job.workId)) {
-    db.update(s.seriesAcquisitionJobs)
-      .set({ error: "has_ebook", updatedAt: Date.now() })
-      .where(eq(s.seriesAcquisitionJobs.id, job.id))
-      .run();
-    return null;
-  }
+  // The work has its ebook by now: nothing to search, and the job ends done.
+  if (workHasAppropriateEbook(job.workId)) return null;
   const fetch = deps.fetchEbooks ?? fetchTopKIntoEbookSet;
   const work = db.select({ year: s.works.year }).from(s.works).where(eq(s.works.id, job.workId)).get();
   // Library Genesis, Prowlarr, then the public-domain sources for an old book (#901).
@@ -1107,17 +1214,24 @@ export async function retrySeriesWorkAcquisition(
 }
 
 /**
- * Activity's Retry on a failed series search (#717): the job goes back in the queue, as the Series page's Retry
- * does (`retrySeriesWorkAcquisition`), whichever user's series it is; the administrator asks. The answer does not
+ * Activity's Retry on a failed search of the queue (#717, #965): a series' job goes back in the queue, as the Series
+ * page's Retry does (`retrySeriesWorkAcquisition`), and so does the search of a book added on its own, whichever
+ * user's it is; the administrator asks. The answer does not
  * wait for the queue, which spaces its searches 30 s apart. A job that has not failed is refused (409), so an
  * Activity page older than the row cannot set a running search again.
  */
-export function retrySeriesAcquisitionJob(jobId: string, onQueueError: (error: unknown) => void) {
+export function retrySearchJob(jobId: string, onQueueError: (error: unknown) => void) {
   const job = db
     .select()
     .from(s.seriesAcquisitionJobs)
     .where(eq(s.seriesAcquisitionJobs.id, jobId))
     .get();
+  // A search Add to library queued (#965) is retried the same way.
+  const own = job ? undefined : workSearchJob(jobId);
+  if (own) {
+    requeueWorkSearch(own, onQueueError);
+    return { id: own.id, status: "pending" as const };
+  }
   if (!job)
     throw Object.assign(new Error("This series search could not be found."), { statusCode: 404 });
   if (

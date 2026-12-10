@@ -297,7 +297,7 @@ const NAMES_BEFORE_495: Array<[string, string]> = [
   ["Off: Sonder stops checking downloads, so finished ones do not join the library. They keep downloading in the torrent client.",
     "Sonder stops checking downloads, so finished torrents are not imported. The torrents keep downloading in the torrent client."],
   ["Off: no new copy to the server starts. One that is running finishes.", "No new copy to the server starts. A copy already running finishes."],
-  ["Off: no new search or download for a series starts.", "No new series search or download starts."],
+  ["Off: no new search starts, for a series or for a book added to the library. One that is running finishes.", "No new series search or download starts."],
   ["Off: your changes are still saved, but nothing is sent to Hardcover until it is on again. Sync now still works.",
     "Your changes keep being saved, but nothing is sent to Hardcover until you resume. Sync now still works."],
   ["Off: no new reading sync starts. One that is running finishes.", "No new alignment job starts. A job already running finishes."],

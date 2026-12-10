@@ -16,12 +16,14 @@ import {
   keepFailureLine,
   mediaStateLine,
   NOT_IN_LIBRARY_LINE,
+  seriesSearchLine,
   type DownloadFacts,
   type KeepFailureFacts,
   type ReadingSyncJobFacts,
 } from "../status-lines";
-import type { Download, DownloadPart, LibraryWork, ReadingSyncSummary, WorkRecording } from "../types";
+import type { Download, DownloadPart, LibraryWork, ReadingSyncSummary, WorkRecording, WorkSearch } from "../types";
 import { keptEdition, type KeptNeeds } from "../keep";
+import { searchWaitsOrRuns } from "../library-works-overlay";
 import { workProgress } from "../work-progress";
 import { audiobookRowLine, lengthLine } from "./audiobook-model";
 
@@ -113,7 +115,17 @@ function syncFacts(job: ReadingSyncSummary | undefined): ReadingSyncJobFacts | n
   return { status: job.status as ReadingSyncJobFacts["status"], outcome: job.outcome ?? null, coverage: job.coverage, progress: job.progress, wholeBook: false };
 }
 
-export type FileAction = "get" | "retry" | null;
+/** Get, Retry of a failed download, or Retry of a failed search Add to library queued (#965). */
+export type FileAction = "get" | "retry" | "retry-search" | null;
+
+/**
+ * A row's line while a search Add to library queued for the book concerns it (#965), in the series searches' words:
+ * "Waiting · 2nd in line", "Searching for the audiobook", "Audiobook search failed · <reason>". A search that waits
+ * always has its place, or the time it tries its source again.
+ */
+function searchLine(search: WorkSearch, file: "audiobook" | "ebook"): string | null {
+  return seriesSearchLine({ status: search.status, search: file, place: search.place, retrying: search.retrying, reason: search.reason, retryAt: search.retryAt });
+}
 
 export type BookModel = {
   inLibrary: boolean;
@@ -176,19 +188,27 @@ export function bookModel(work: LibraryWork, facts: { admin: boolean; mayGet: bo
     audiobook = { line, progress: moving ? Math.min(1, Math.max(0, acquisition!.progress!)) : null, opens: admin ? "activity" : null, action: null };
   } else {
     const failed = media?.state === "failed";
+    const search = work.searches?.audio;
+    // The search Add to library queued (#965): while it waits or runs the row says so and Get stays; once it failed
+    // (and no download of the book failed since) the row names the failure and offers Retry, which queues it again.
+    const searching = searchWaitsOrRuns(search) ? searchLine(search, "audiobook") : null;
+    const searchFailed = !failed && search?.status === "failed" ? searchLine(search, "audiobook") : null;
     audiobook = {
-      line: (media && mediaStateLine({ state: media.state, holdReason: media.holdReason })) ?? downloadLine({ status: null })!,
+      line: searching ?? searchFailed ?? (media && mediaStateLine({ state: media.state, holdReason: media.holdReason })) ?? downloadLine({ status: null })!,
       progress: null,
       opens: null,
-      action: mayGet ? (failed ? "retry" : "get") : null,
+      action: mayGet ? (searching ? "get" : searchFailed ? "retry-search" : failed ? "retry" : "get") : null,
     };
   }
 
   const hasEbook = work.ebooks.length > 0;
+  // The ebook search of Add to library (#965), for a book with no ebook yet: the same words and the same Retry.
+  const ebookSearch = hasEbook ? null : work.searches?.ebook;
+  const ebookSearchLine = ebookSearch ? searchLine(ebookSearch, "ebook") : null;
   const ebook: BookModel["ebook"] = {
-    line: ebookRowLine(work, facts.deviceChoice, facts.deviceEbookSize ?? null),
+    line: ebookSearchLine ?? ebookRowLine(work, facts.deviceChoice, facts.deviceEbookSize ?? null),
     opens: hasEbook,
-    action: !hasEbook && mayGet ? "get" : null,
+    action: !hasEbook && mayGet ? (ebookSearchLine && ebookSearch?.status === "failed" ? "retry-search" : "get") : null,
   };
 
   const hasEpub = work.ebooks.some((entry) => entry.format === "epub");

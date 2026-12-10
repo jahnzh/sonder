@@ -268,7 +268,8 @@ if (!(sqlite.prepare("PRAGMA table_info(user_work_library_origin)").all() as { n
   sqlite.exec("ALTER TABLE user_work_library_origin ADD COLUMN catalogue_series_id TEXT");
 // A series search that could not reach its source is tried again by itself (#717): how often it was, and not before when.
 // What the queue's audio search found and chose, as JSON (#898); when the owner moved the job to the front of the
-// queue (Search now); and a search asked again for a book that has its audiobook or one on its way (no download).
+// queue (Search now); a search asked again for a book that has its audiobook or one on its way (no download); and when
+// the row was made (#965: its age in the one order of the search queue; a row from before has none).
 {
   const seriesJobColumns = new Set((sqlite.prepare("PRAGMA table_info(series_acquisition_jobs)").all() as { name: string }[]).map((c) => c.name));
   for (const [column, type] of [
@@ -277,9 +278,18 @@ if (!(sqlite.prepare("PRAGMA table_info(user_work_library_origin)").all() as { n
     ["candidates", "TEXT"],
     ["front_at", "INTEGER"],
     ["search_only", "INTEGER NOT NULL DEFAULT 0"],
+    ["queued_at", "INTEGER"],
   ] as const)
     if (!seriesJobColumns.has(column)) sqlite.exec(`ALTER TABLE series_acquisition_jobs ADD COLUMN ${column} ${type}`);
 }
+// The searches Add to library queues for a book added on its own (#965): one for its audiobook, one for its ebook, per
+// user and work. The series queue's loop works through them with the series searches, in one order: a job the owner
+// moved to the front, then the oldest job of either table (`queued_at`; a series row from before #965 has none and
+// counts as older than every row with one). A row goes with its work and its user.
+sqlite.exec(`
+CREATE TABLE IF NOT EXISTS work_search_jobs(id TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,kind TEXT NOT NULL CHECK(kind IN ('audio','ebook')),status TEXT NOT NULL CHECK(status IN ('pending','searching','done','failed')),error TEXT,queued_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,auto_retries INTEGER NOT NULL DEFAULT 0,retry_at INTEGER);
+CREATE UNIQUE INDEX IF NOT EXISTS work_search_jobs_user_work_kind ON work_search_jobs(user_id,work_id,kind);
+`);
 // A series pack (ADR 0027, #899): one acquisition that serves several books. `acquisition_packs` holds the series, the
 // volumes the pack covers and, once known, its audio files; `acquisition_works` one row per book it serves, with the
 // files the split gave the book and the audio edition made from them.

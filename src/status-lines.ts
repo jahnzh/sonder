@@ -701,7 +701,7 @@ export function startsIn(ms: number): string {
 export type SeriesRunFacts = {
   /** The series' search running now: the book as the row numbers it ("book 3", or its title) and what it looks for. */
   searching: { book: string; search: "audiobook" | "ebook" } | null;
-  /** A search of another series runs now. */
+  /** Another search of the queue runs now: one of another series, or of a book added on its own (#965). */
   otherSearching: boolean;
   /** The series' searches that wait, those waiting to try their source again among them. */
   waiting: number;
@@ -725,7 +725,7 @@ export function seriesRunLine({ searching, otherSearching, waiting, retrying, st
   if (searching) return join(`Searching for ${searching.book}`, searching.search, paused ? null : waits);
   if (waiting > 0) {
     if (paused) return join(QUEUE_OFF_LINE, waits);
-    if (otherSearching) return join("Another series is being searched", waits);
+    if (otherSearching) return join("Another search is running", waits);
     if (retrying >= waiting) return `${waiting} waiting to try again`;
     if (nextIn !== null) return join(`Next search ${startsIn(nextIn)}`, waits);
     return waits;

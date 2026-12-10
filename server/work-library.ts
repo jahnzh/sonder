@@ -100,10 +100,11 @@ export function workInLibrary(userId: number, workId: string) {
  *
  * When the work joins the library (the user had no row of it before), its library origin becomes
  * "manual", once for the work. Adding a work that is already in the library keeps its origin and
- * its shelf status, so a repeated request changes nothing.
+ * its shelf status, so a repeated request changes nothing. Answers whether the work joined the library by
+ * this call (#965: only then does Add to library queue its searches).
  */
-export function addWorkToLibrary(userId: number, workId: string) {
-  sqlite.transaction(() => {
+export function addWorkToLibrary(userId: number, workId: string): boolean {
+  return sqlite.transaction(() => {
     if (!workEditions(workId).length) ensurePlaceholder(sqlite, workId);
     const editions = workEditions(workId);
     const real = editions.filter((edition) => !edition.placeholder);
@@ -128,6 +129,7 @@ export function addWorkToLibrary(userId: number, workId: string) {
         if (edition.placeholder && hasLibraryRow(userId, edition.id)) removeUserLibraryRow(userId, edition.id);
     if (wrote) shareWork(workId, addedAt);
     if (joins) setLibraryOrigin(userId, workId, "manual", { addedAt });
+    return joins;
   })();
 }
 

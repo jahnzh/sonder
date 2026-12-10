@@ -56,7 +56,7 @@ export const T = {
   downloadQueue: 'Off: Sonder stops checking downloads, so finished ones do not join the library. They keep downloading in the torrent client.',
   torrent: 'The program on your server that downloads what TorBox does not have.',
   copies: 'Off: no new copy to the server starts. One that is running finishes.',
-  seriesSearch: 'Off: no new search or download for a series starts.',
+  seriesSearch: 'Off: no new search starts, for a series or for a book added to the library. One that is running finishes.',
   ebookChecks: 'Off: no new check of an ebook against the narration starts. One that is running finishes. Turning the reading sync queue off holds these checks too.',
   backups: 'Off: no new daily backup starts. One that is running finishes. A deploy still makes its own backup.',
   guideQueue: 'Off: no new part of a Guide is prepared. The part that is running finishes, and preparing goes on from there when it is on again.',
