@@ -13,8 +13,8 @@ export const idList = (ids: Iterable<string>) => JSON.stringify([...new Set(ids)
 
 /** What a step of the rule may use besides the recordings: the user's stored choice for the work, if any. */
 type ChoiceContext = { stored: string | null };
-/** What the rule reads of a recording: its id and the user's place in it. */
-export type ChoiceRecording = { recordingId: string; progress: { updatedAt: number } | null };
+/** What the rule reads of a recording: its id, the user's place in it, and whether the recording is marked faulty (the mark on the recording itself, not on one copy). */
+export type ChoiceRecording = { recordingId: string; progress: { updatedAt: number } | null; faulty?: boolean };
 /** One step of the rule for the chosen recording: a recording id, or null to leave it to the next step. */
 type ChoiceStep = (recordings: ChoiceRecording[], context: ChoiceContext) => string | null;
 
@@ -33,8 +33,10 @@ const chosenRecordingSteps: ChoiceStep[] = [
         newest = recording;
     return newest?.recordingId ?? null;
   },
-  // Otherwise the one added first: recordings are listed in that order.
-  (recordings) => recordings[0]?.recordingId ?? null,
+  // Otherwise the one added first that is not marked faulty, and the one added first when each is marked: recordings
+  // are listed in that order. A mark is everyone's, so an account given a book by the one library (#968) starts on a
+  // recording that plays.
+  (recordings) => (recordings.find((recording) => !recording.faulty) ?? recordings[0])?.recordingId ?? null,
 ];
 
 export function chosenRecordingId(recordings: ChoiceRecording[], context: ChoiceContext) {
@@ -65,6 +67,8 @@ export type RecordingRow = {
   releaseTitle: string | null;
   sourceLabel: string;
   cover: string;
+  /** 1 when the recording is marked faulty (`media_faults`, scope "recording"). */
+  markedFaulty: number;
 };
 
 /** The user's recordings of `workIds`, the one added first first: audio editions in their library that are not placeholders. */
@@ -72,7 +76,8 @@ export function listedRecordings(database: Database, userId: number, workIds: st
   return database
     .prepare(
       `SELECT e.work_id AS workId,e.id AS editionId,r.id AS recordingId,e.narrator,e.language,
-         e.release_title AS releaseTitle,e.source_label AS sourceLabel,e.cover
+         e.release_title AS releaseTitle,e.source_label AS sourceLabel,e.cover,
+         EXISTS(SELECT 1 FROM media_faults f WHERE f.recording_id=r.id AND f.scope='recording') AS markedFaulty
        FROM user_library u
        JOIN audio_editions e ON e.id=u.book_id
        JOIN recordings r ON r.edition_id=e.id
@@ -167,7 +172,7 @@ export function workCovers(database: Database, userId: number, workIds: Iterable
   );
   const byWork = new Map<string, Array<RecordingRow & ChoiceRecording>>();
   for (const row of listed)
-    byWork.set(row.workId, [...(byWork.get(row.workId) ?? []), { ...row, progress: places.get(row.recordingId) ?? null }]);
+    byWork.set(row.workId, [...(byWork.get(row.workId) ?? []), { ...row, progress: places.get(row.recordingId) ?? null, faulty: row.markedFaulty === 1 }]);
   const choices = storedChoices(database, userId, ids);
   const fallbacks = fallbackCovers(database, userId, ids, hidden);
   const own = editionCovers(database, userId, ids, hidden);

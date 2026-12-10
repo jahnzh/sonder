@@ -75,6 +75,35 @@ test("without a stored choice: the newest place, otherwise the recording added f
   });
 });
 
+test("without a stored choice or a place: the recording added first that is not marked faulty", async () => {
+  const { workCovers } = await import("../server/work-cover.ts");
+  const mark = (recordingId: string, scope = "recording") =>
+    sqlite.prepare("INSERT INTO media_faults(recording_id,scope,reason,note,updated_at) VALUES(?,?,'wrong-language','',?)").run(recordingId, scope, T0);
+  const clear = () => sqlite.prepare("DELETE FROM media_faults WHERE recording_id IN ('rec-unplayed-a','rec-unplayed-b','rec-two-b')").run();
+  const second = { chosenRecordingId: "rec-unplayed-a", cover: "/covers/unplayed-a.jpg" };
+  const first = { chosenRecordingId: "rec-unplayed-b", cover: "/covers/unplayed-b.jpg" };
+  try {
+    // A mark on one copy leaves the recording playable from the other: it stays the choice.
+    mark("rec-unplayed-b", "original");
+    assert.deepEqual(chosen(await bothReads(OWNER_TOKEN, "w-unplayed")), first);
+    // The recording added first is marked faulty: the next one, in both reads and in the cover rule Activity reads.
+    mark("rec-unplayed-b");
+    const work = await bothReads(OWNER_TOKEN, "w-unplayed");
+    assert.deepEqual(chosen(work), second);
+    assert.deepEqual(work.recordings.map((r) => r.recordingId), ["rec-unplayed-b", "rec-unplayed-a"], "it is still listed, in the order added");
+    assert.deepEqual(workCovers(sqlite, 1, ["w-unplayed"]).get("w-unplayed"), { bookId: "ed-unplayed-a", cover: "/covers/unplayed-a.jpg" });
+    // Each is marked: the one added first.
+    mark("rec-unplayed-a");
+    assert.deepEqual(chosen(await bothReads(OWNER_TOKEN, "w-unplayed")), first);
+    // The user's own place still decides before the mark: the owner's newest place is in rec-two-b.
+    mark("rec-two-b");
+    assert.equal((await bothReads(OWNER_TOKEN, "w-two")).chosenRecordingId, "rec-two-b");
+  } finally {
+    clear();
+  }
+  assert.deepEqual(chosen(await bothReads(OWNER_TOKEN, "w-unplayed")), first);
+});
+
 test("after PUT both reads name the new recording and show its cover", async () => {
   const response = await choose("w-two", "rec-two-a");
   assert.equal(response.statusCode, 200, response.body);
