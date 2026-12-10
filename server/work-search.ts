@@ -156,8 +156,11 @@ export function workSearchesByWork(userId: number, workIds: readonly string[], r
 
 // ---- When a release is the book's (pure) ----
 
-/** The book a search looks for: its title and author as the work stores them, and its series and place in it where known. */
-export type SearchedBook = { title: string; author: string; position: number | null; series?: string | null };
+/**
+ * The book a search looks for: its title and author as the work stores them, its series and place in it where known,
+ * and the subtitle its catalogue entry names (a work stores the main title only).
+ */
+export type SearchedBook = { title: string; author: string; position: number | null; series?: string | null; subtitle?: string | null };
 /** A release as a source lists it: its title, and its authors where the source names them. */
 export type ListedRelease = { title: string; authors?: readonly string[] | null };
 
@@ -273,6 +276,11 @@ const PART_SEPARATOR = /\s[-–—|/]+(?=\s)|[:;](?=\s)/;
 const EMPTY_SUBTITLES = new Set(["a novel", "a memoir", "a novella"]);
 /** A series' name without the words it is written with or without ("The Dune Chronicles", "Dune"). */
 const seriesKey = (name: string) => wordsOf(name).filter((word) => !["the", "series", "saga", "cycle", "chronicles"].includes(word)).join(" ");
+/** The words a subtitle says nothing with, or names a series with: "A Novel", "A Dungeon Crawler Carl Novel", "The Expanse Series". */
+const SUBTITLE_FILLERS = new Set(["a", "an", "the", "of", "novel", "novella", "memoir", "book", "story", "series", "saga", "cycle", "chronicles"]);
+const withoutFillers = (text: string) => wordsOf(text).filter((word) => !SUBTITLE_FILLERS.has(word)).join(" ");
+/** A place written in words, which `PLACES` does not read: "Book One", "Volume II". */
+const PLACE_IN_WORDS = /\b(?:book|bk|vol|volume)\b\.?\s*(?:one|two|three|four|five|six|seven|eight|nine|ten|[ivx]+)\b/i;
 /** A language by its name of four letters or more, or "eng": shorter codes are words and names too ("Dan", "it"). */
 const isLanguageName = (word: string) => {
   const code = word === "eng" || word.length > 3 ? languageCode(word) : null;
@@ -309,6 +317,19 @@ function isNote(word: string, context: TitleContext, where: { bracket: boolean; 
   if (FORMAT_WORDS.has(word) || ASIN.test(word)) return true;
   if (where.loose && (YEAR.test(word) || LOOSE_WORDS.has(word) || isLanguageName(word))) return true;
   return where.bracket && titleLanguages(`[${word}]`, { strict: true }).length > 0;
+}
+
+/**
+ * The subtitle the catalogue names for the book, where it says which book it is and the work's title lacks it. One
+ * that says nothing is none: "A Novel", a place in a series ("Dungeon Crawler Carl, Book 1", "Book 2 of The Expanse"),
+ * or the series' name or the book's own title again ("A Dungeon Crawler Carl Novel").
+ */
+function ownSubtitle(book: SearchedBook) {
+  const subtitle = book.subtitle?.trim();
+  if (!subtitle || subtitle.match(PLACES) || PLACE_IN_WORDS.test(subtitle)) return null;
+  const key = withoutFillers(subtitle);
+  if (!key || key === withoutFillers(book.title) || (book.series && key === withoutFillers(book.series))) return null;
+  return ` ${wordsOf(book.title).join(" ")}`.endsWith(` ${wordsOf(subtitle).join(" ")}`) ? null : subtitle;
 }
 
 /** Whether a bracket's content says nothing about which book it is. */
@@ -407,10 +428,15 @@ function readTitle(title: string, context: TitleContext): TitleReading | null {
  * The title is sure when the whole titles agree and nothing is left over: with the author's whole name, the notes
  * that say nothing about which book it is (a year, a format, bitrate or size, "audiobook", "unabridged", a language,
  * an ASIN, "read by <name>") and the book's own series with the book's own place taken off, what remains is exactly
- * the book's title. Bracket content is read like any other text, never dropped: one that is no such note leaves the
- * title in doubt ("(Jim Dale)", "(Catching Fire)", "(Movie Tie-in)"), and so does a place the book's own is not known
- * to compare with. The title is also in doubt when the release is the book's main title without the book's subtitle
- * ("Sapiens" for "Sapiens: A Brief History of Humankind", "Mistborn" for "Mistborn: The Well of Ascension").
+ * the book's title, or that title with the subtitle its catalogue entry names (#976: a work stores the main title
+ * only), however the release parts the two ("Capitalist Realism: Is There No Alternative?", "We Have Been Harmonized
+ * Life in China's Surveillance State"). A catalogue subtitle that says nothing about which book it is adds nothing
+ * (`ownSubtitle`: "A Novel", "Dungeon Crawler Carl, Book 1"), and any other subtitle stays another title. Bracket
+ * content is read like any other text, never dropped: one that is no such note leaves the title in doubt ("(Jim
+ * Dale)", "(Catching Fire)", "(Movie Tie-in)", "(New Edition)"), and so does a place the book's own is not known to
+ * compare with. The title is also in doubt when the release is the main title of a work's title without that
+ * title's subtitle ("Sapiens" for "Sapiens: A Brief History of Humankind", "Mistborn" for "Mistborn: The Well of
+ * Ascension").
  *
  * The author is sure when the source names the book's author (MyAnonamouse's, the one AudioBookBay's "Title - Author"
  * names), or the title does as a part of its own ("Frank Herbert - Dune", "Dune - Frank Herbert", with nothing but
@@ -437,10 +463,14 @@ export function releaseIsBook(book: SearchedBook, release: ListedRelease): BookV
   const own = readTitle(book.title, context)?.forms.filter((form) => form.length) ?? [];
   if (!own.length) own.push([normaliseTitle(book.title)]);
   context.ownNames = new Set([...context.series, ...own.flatMap((form) => [seriesKey(form.join(" ")), seriesKey(form[0])])]);
+  // The title with the catalogue's subtitle is the book's whole title too, read as a release's is.
+  const subtitle = ownSubtitle(book);
+  const subtitled = subtitle ? (readTitle(`${book.title}: ${subtitle}`, context)?.forms ?? []) : [];
+  const wholeTitles = new Set([...own, ...subtitled].map((form) => form.join(" ")).filter(Boolean));
   const reading = readTitle(release.title, context);
   if (!reading) return false;
   const titles = reading.forms.map((form) => form.join(" ")).filter(Boolean);
-  const whole = titles.some((title) => own.some((form) => form.join(" ") === title));
+  const whole = titles.some((title) => wholeTitles.has(title));
   const main = titles.some((title) => own.some((form) => form.length > 1 && form[0] === title));
   if (!whole && !main) return false;
   const sureTitle = whole && !reading.leftOver;
@@ -482,6 +512,8 @@ export type WorkAudioFacts = {
   language: string | null;
   /** The book's (first) series and its place in it, as its entry names them. */
   series: { name: string; position: number | null } | null;
+  /** The subtitle its entry names: a work stores the main title only. */
+  subtitle: string | null;
 };
 
 /** The one language of several the catalogue names: English when it is one of them, else the first. */
@@ -493,19 +525,20 @@ const bookLanguage = (languages: readonly (string | null)[]) => {
 /**
  * What the pick needs of the work's AudiobookDB book (background priority, cached a week): whether it is out yet, its
  * language (the book's own, else its releases'), the narrators of its releases in that language with the length of
- * the first unabridged one that names a length, and its series with its place. A work with no AudiobookDB link, or one whose entry AudiobookDB no
- * longer has, has none of these: only a release whose source names English can then be picked, and one whose title
+ * the first unabridged one that names a length, its series with its place, and its subtitle. A work with no
+ * AudiobookDB link, or one whose entry AudiobookDB no longer has, has none of these: only a release whose source names English can then be picked, and one whose title
  * and author leave no doubt.
  */
 export async function workAudioFacts(workId: string): Promise<WorkAudioFacts> {
-  const none: WorkAudioFacts = { bookId: null, unreleased: false, expected: { narrators: [], lengthMs: null }, language: null, series: null };
+  const none: WorkAudioFacts = { bookId: null, unreleased: false, expected: { narrators: [], lengthMs: null }, language: null, series: null, subtitle: null };
   const link = workLink(workId);
   if (link?.provider !== "audiobookdb") return none;
   try {
     const book = await audiobookDbBook(link.id, { priority: "background" });
     const dates = await audiobookDbReleaseDates(link.id, { priority: "background" });
     const series = book.series[0] ? { name: book.series[0].name, position: book.series[0].sort } : null;
-    if (dates.length && dates.every((date) => releasedLater(date))) return { ...none, bookId: link.id, unreleased: true, language: bookLanguage(book.languages), series };
+    const subtitle = book.subtitle ?? null;
+    if (dates.length && dates.every((date) => releasedLater(date))) return { ...none, bookId: link.id, unreleased: true, language: bookLanguage(book.languages), series, subtitle };
     const releases = await workReleases(workId, "background");
     const language = bookLanguage(book.languages.length ? book.languages : releases.map((release) => release.language));
     const own = releases.filter((release) => (!language || language === "en" ? englishRelease(release) : namesLanguage(release.language, languageCode(language))));
@@ -516,6 +549,7 @@ export async function workAudioFacts(workId: string): Promise<WorkAudioFacts> {
       expected: { narrators: [...new Set(own.flatMap((release) => release.narrators))], lengthMs: timed?.lengthMs ?? null },
       language,
       series,
+      subtitle,
     };
   } catch (error) {
     if (error instanceof CatalogueError && error.kind === "not_found") return { ...none, bookId: link.id };
@@ -577,7 +611,13 @@ export async function runWorkAudioSearch(
   const link = workLink(workId);
   // The book's series and its place: as the work's link or a saved series has them, else as its catalogue entry names them.
   const series = link?.series?.name ?? facts.series?.name ?? null;
-  const book: SearchedBook = { title: work.title, author: work.author, position: workSeriesPosition(workId, work.title) ?? link?.series?.sort ?? facts.series?.position ?? null, series };
+  const book: SearchedBook = {
+    title: work.title,
+    author: work.author,
+    position: workSeriesPosition(workId, work.title) ?? link?.series?.sort ?? facts.series?.position ?? null,
+    series,
+    subtitle: facts.subtitle,
+  };
   const candidates = await searchWorkAudioCandidates(book, run.audioDeps);
   if (!run.stillSearching()) return;
   await acquireAutoPick(

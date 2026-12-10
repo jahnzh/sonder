@@ -26,9 +26,9 @@ const MINUTE = 60_000;
  * Books of the catalogue with what a pick's evidence reads: the narrators and the length of its unabridged English
  * release, and its place in a series where it has one.
  */
-const catalogueBook = (id: string, title: string, author: string, narrators: string | string[], lengthMs: number, place?: { series: string; position: number }) => {
+const catalogueBook = (id: string, title: string, author: string, narrators: string | string[], lengthMs: number, place?: { series: string; position: number } | null, subtitle?: string) => {
   const series = place ? [{ series: { id: `sr-${id}`, name: place.series }, position: { label: String(place.position), sortKey: place.position } }] : undefined;
-  control.books.set(`bk-${id}`, fixtureBook(`bk-${id}`, title, author, { releases: [{ id: `rl-${id}` }], ...(series ? { series } : {}) }));
+  control.books.set(`bk-${id}`, fixtureBook(`bk-${id}`, title, author, { releases: [{ id: `rl-${id}` }], ...(series ? { series } : {}), ...(subtitle ? { subtitle } : {}) }));
   const [first, ...others] = [narrators].flat();
   const release = fixtureRelease(`rl-${id}`, `bk-${id}`, first, lengthMs, "English", null, 10);
   control.releases.set(`rl-${id}`, { ...release, people: [...release.people, ...others.map((name) => ({ ...release.people[0], name }))] });
@@ -42,9 +42,13 @@ const STAND = catalogueBook("stand", "The Stand", "Stephen King", "Grover Gardne
 const HAIL_MARY = catalogueBook("hail-mary", "Project Hail Mary", "Andy Weir", "Ray Porter", 16 * HOUR + 10 * MINUTE);
 const MISTBORN = catalogueBook("mistborn", "Mistborn: The Final Empire", "Brandon Sanderson", "Michael Kramer", 24 * HOUR + 39 * MINUTE, { series: "Mistborn", position: 1 });
 // Books whose series is named after its first book, or that are named after their series.
-const CARL = catalogueBook("carl", "Dungeon Crawler Carl", "Matt Dinniman", "Jeff Hays", 13 * HOUR + 31 * MINUTE, { series: "Dungeon Crawler Carl", position: 1 });
+// The catalogue names this book's subtitle as production's does: its series and place, which says nothing (#976).
+const CARL = catalogueBook("carl", "Dungeon Crawler Carl", "Matt Dinniman", "Jeff Hays", 13 * HOUR + 31 * MINUTE, { series: "Dungeon Crawler Carl", position: 1 }, "Dungeon Crawler Carl, Book 1");
 const TWO_TOWERS = catalogueBook("two-towers", "The Lord of the Rings: The Two Towers", "J.R.R. Tolkien", "Rob Inglis", 16 * HOUR + 40 * MINUTE, { series: "The Lord of the Rings", position: 2 });
 const WELL = catalogueBook("well", "Mistborn: The Well of Ascension", "Brandon Sanderson", "Michael Kramer", 28 * HOUR + 57 * MINUTE, { series: "Mistborn", position: 2 });
+// Books whose work stores the main title only and whose subtitle the catalogue names (#976), as production's entries do.
+const REALISM = catalogueBook("realism", "Capitalist Realism", "Mark Fisher", ["Tom Lawrence", "Russell Brand"], 4 * HOUR + 11 * MINUTE, null, "Is There No Alternative?");
+const HARMONIZED = catalogueBook("harmonized", "We Have Been Harmonized", "Kai Strittmatter", "Matthew Waterson", 10 * HOUR + 31 * MINUTE, null, "Life in China's Surveillance State");
 /**
  * Book details in the shape production answers them (as the review of #965 recorded it): no date of the book's own,
  * and each of `releases` with its `releaseDate`. One whose releases all lie in the future, one with a release out.
@@ -317,7 +321,7 @@ async function pickOf(workId: string, sources: Sources): Promise<string | null> 
 // The catalogue's books of the pick tests are made works at once. An add by the administrator links a catalogue book to
 // an unlinked work of the same main title, and the tests below make such works of their own ("w-fellowship").
 pause();
-for (const workId of [HUNGER_GAMES, DUNE, SAPIENS, STAND, HAIL_MARY, MISTBORN, CARL, TWO_TOWERS, WELL]) assert.equal((await add(admin, workId)).workId, workId);
+for (const workId of [HUNGER_GAMES, DUNE, SAPIENS, STAND, HAIL_MARY, MISTBORN, CARL, TWO_TOWERS, WELL, REALISM, HARMONIZED]) assert.equal((await add(admin, workId)).workId, workId);
 
 test("Add to library queues the audiobook search and the ebook search; a second add and Want to read queue nothing", async () => {
   pause();
@@ -892,6 +896,61 @@ test("when a release is the book's: surely, with evidence of its edition, with s
   assert.equal(releaseIsBook(mistborn, { title: "Mistborn (Audiobook)" }), false);
 });
 
+test("the catalogue's subtitle: the title with it is the book's whole title too, any other subtitle is another title", () => {
+  const fisher = ["Mark Fisher"];
+  const realism = { title: "Capitalist Realism", author: "Mark Fisher", position: null, subtitle: "Is There No Alternative?" };
+  // However the release parts the two: a colon, a dash, or nothing.
+  for (const title of ["Capitalist Realism: Is There No Alternative?", "Capitalist Realism - Is There No Alternative?", "Capitalist Realism Is There No Alternative", "Capitalist Realism: Is There No Alternative? (read by Russell Brand)"])
+    assert.equal(releaseIsBook(realism, { title, authors: fisher }), "sure", title);
+  assert.equal(releaseIsBook(realism, { title: "Capitalist Realism: Is There No Alternative? - Mark Fisher, 2009 (Audiobook)" }), "sure", "the author as a part of its own");
+  assert.equal(releaseIsBook(realism, { title: "Capitalist Realism: Is There No Alternative?" }), "evidence", "no author named");
+  assert.equal(releaseIsBook(realism, { title: "Capitalist Realism: Is There No Alternative? Mark Fisher, 2009 (Audiobook)" }), false, "the author behind the subtitle with nothing between");
+  const harmonized = { title: "We Have Been Harmonized", author: "Kai Strittmatter", position: null, subtitle: "Life in China's Surveillance State" };
+  assert.equal(releaseIsBook(harmonized, { title: "We Have Been Harmonized Life in China's Surveillance State - Kai Strittmatter (2019) AudioBook" }), "sure");
+  assert.equal(releaseIsBook(harmonized, { title: "We Have Been Harmonized Life in China's Surveillance State Kai Strittmatter (2019) AudioBook" }), false);
+  // Nothing else moves: the main title alone, a bracket that is no note, the marks, the author.
+  assert.equal(releaseIsBook(realism, { title: "Capitalist Realism", authors: fisher }), "sure", "the work's own title");
+  assert.equal(releaseIsBook(realism, { title: "Capitalist Realism: Is There No Alternative? (New Edition)", authors: fisher }), "strong");
+  assert.equal(releaseIsBook(realism, { title: "Capitalist Realism: Is There No Alternative? (New Edition)" }), false);
+  for (const title of [
+    "Capitalist Realism: Is There an Alternative?",
+    "Capitalist Realism: Zero Books",
+    "Capitalist Realism: Is There No Alternative? Revisited",
+    "Capitalist Realism: Is There No Alternative?: Study Guide",
+    "Capitalist Realism: Is There No Alternative? (Summary)",
+    "Capitalist Realism: Is There No Alternative? Part 1",
+    "Capitalist Realism: Is There No Alternative? (Abridged)",
+    "Is There No Alternative?",
+  ])
+    assert.equal(releaseIsBook(realism, { title, authors: fisher }), false, title);
+  assert.equal(releaseIsBook(realism, { title: "Capitalist Realism: Is There No Alternative?", authors: ["Mark Fischer"] }), false, "another author");
+  assert.equal(releaseIsBook(realism, { title: "Capitalist Realism: Is There No Alternative? - Matt Colquhoun" }), false, "another author as a part of the title");
+  // Without the catalogue's subtitle the release's own subtitle is another title, as it was.
+  for (const subtitle of [null, undefined, "", "  "])
+    assert.equal(releaseIsBook({ ...realism, subtitle }, { title: "Capitalist Realism: Is There No Alternative?", authors: fisher }), false);
+  // A work that stores the subtitle already reads as it did.
+  const sapiens = { title: "Sapiens: A Brief History of Humankind", author: "Yuval Noah Harari", position: null, subtitle: "A Brief History of Humankind" };
+  assert.equal(releaseIsBook(sapiens, { title: "Sapiens: A Brief History of Humankind", authors: ["Yuval Noah Harari"] }), "sure");
+  assert.equal(releaseIsBook(sapiens, { title: "Sapiens", authors: ["Yuval Noah Harari"] }), "strong");
+
+  // A subtitle that is the book's series and place, or says nothing, adds nothing: no other book of the series passes.
+  const dinniman = ["Matt Dinniman"];
+  const carl = { title: "Dungeon Crawler Carl", author: "Matt Dinniman", position: 1, series: "Dungeon Crawler Carl" };
+  for (const subtitle of ["Dungeon Crawler Carl, Book 1", "Book 1", "Book One", "A Dungeon Crawler Carl Novel", "Dungeon Crawler Carl", "A Novel", "The Dungeon Crawler Carl Series"]) {
+    const book = { ...carl, subtitle };
+    assert.equal(releaseIsBook(book, { title: "Dungeon Crawler Carl", authors: dinniman }), "sure", subtitle);
+    for (const title of ["Dungeon Crawler Carl: Carl's Doomsday Scenario", "Dungeon Crawler Carl, Book 2", "Dungeon Crawler Carl: Dungeon Crawler Carl, Book 2", "Dungeon Crawler Carl 2", "Dungeon Crawler Carl: Book Two"])
+      assert.equal(releaseIsBook(book, { title, authors: dinniman }), releaseIsBook(carl, { title, authors: dinniman }), `${subtitle} / ${title}`);
+    assert.equal(releaseIsBook(book, { title: "Dungeon Crawler Carl: Carl's Doomsday Scenario", authors: dinniman }), false, subtitle);
+    assert.equal(releaseIsBook(book, { title: "Dungeon Crawler Carl, Book 2", authors: dinniman }), false, subtitle);
+  }
+  assert.equal(releaseIsBook({ ...carl, subtitle: "Dungeon Crawler Carl, Book 1" }, { title: "Dungeon Crawler Carl: Dungeon Crawler Carl, Book 1", authors: dinniman }), "sure", "the book's own series and place, as before");
+  const second = { title: "Caliban's War", author: "James S. A. Corey", position: 2, series: "The Expanse", subtitle: "Book 2 of The Expanse" };
+  assert.equal(releaseIsBook(second, { title: "Caliban's War", authors: ["James S. A. Corey"] }), "sure");
+  assert.equal(releaseIsBook(second, { title: "Leviathan Wakes: Book 2 of The Expanse", authors: ["James S. A. Corey"] }), false);
+  assert.equal(releaseIsBook(second, { title: "The Expanse, Book 3: Caliban's War", authors: ["James S. A. Corey"] }), false);
+});
+
 test("a release that is not the whole book alone is never the book's, unless the mark is in the book's own title", () => {
   const dune = { title: "Dune", author: "Frank Herbert", position: null };
   const herbert = ["Frank Herbert"];
@@ -1045,6 +1104,59 @@ test("a part, a set, another edition, a sequel under the series' name or an auth
   assert.equal(await pickOf(HUNGER_GAMES, { abb: [english("hg-own", "The Hunger Games (The Hunger Games, Book 1) - Suzanne Collins")] }), magnetOf("hg-own"));
   assert.equal(await pickOf(WELL, { mam: [mamRow(72, "Mistborn", ["Brandon Sanderson"], { ...kramer, lengthMs: 28 * HOUR + 50 * MINUTE })] }), "mam:72", "the main title at the book's own length");
   assert.equal(await pickOf(dune, prowlarr("dune-own", "Frank Herbert - Dune [Unabridged] [ENG] (2019) MP3 64k")), magnetOf("dune-own"));
+});
+
+test("the catalogue's subtitle through the queue: the book's own listings with it are downloaded, and it opens no other book", async () => {
+  const fisher = ["Mark Fisher"];
+  const prowlarr = (id: string, title: string) => ({ prowlarr: [{ id, title, infoHash: hashOf(id) }] });
+  const unread = { narrator: null };
+  // The subtitle is the catalogue entry's: a work stores the main title only, and one with no entry has none.
+  assert.equal(sqlite.prepare("SELECT title FROM works WHERE id=?").pluck().get(REALISM), "Capitalist Realism");
+  assert.equal((await workAudioFacts(REALISM)).subtitle, "Is There No Alternative?");
+  assert.equal((await workAudioFacts(DUNE)).subtitle, null);
+  assert.equal((await workAudioFacts(ownWork("w-no-entry", "No entry", "Ada Author"))).subtitle, null);
+  // The sources' listings for two books on 10 Dec 2026 (#976), each searched for alone, and what the search ends as.
+  const listings: [string, Sources, string | null][] = [
+    [REALISM, { mam: [mamRow(81, "Capitalist Realism: Is There No Alternative?", fisher, { narrator: "Russell Brand" })] }, "mam:81"],
+    [REALISM, { abb: [english("realism-new", "Capitalist Realism: Is There No Alternative? (New Edition) - Mark Fisher", unread)] }, null],
+    [REALISM, { abb: [english("realism-brand", "Capitalist Realism: Is There No Alternative? (read by Russell Brand) - Mark Fisher", unread)] }, magnetOf("realism-brand")],
+    [REALISM, prowlarr("realism-p1", "Capitalist Realism: Is There No Alternative? Mark Fisher, 2009 (Audiobook)"), null],
+    [REALISM, prowlarr("realism-p2", "Capitalist Realism: Is There No Alternative? - Mark Fisher, 2009 (Audiobook)"), null],
+    [HARMONIZED, prowlarr("harmonized-p1", "We Have Been Harmonized Life in China's Surveillance State Kai Strittmatter (2019) AudioBook"), null],
+    [HARMONIZED, prowlarr("harmonized-p2", "We Have Been Harmonized Life in China's Surveillance State - Kai Strittmatter (2019) AudioBook"), null],
+    [CARL, { mam: [mamRow(82, "Dungeon Crawler Carl", ["Matt Dinniman"], { narrator: "Jeff Hays", lengthMs: 13 * HOUR + 32 * MINUTE })] }, "mam:82"],
+  ];
+  for (const [workId, sources, ends] of listings) assert.equal(await pickOf(workId, sources), ends, JSON.stringify(sources));
+  // All of the book's listings at once, as a search answers them: MyAnonamouse's, which names the catalogue's narrator.
+  const together = listings.filter(([workId]) => workId === REALISM).map(([, sources]) => sources);
+  const all: Sources = { mam: together.flatMap((sources) => sources.mam ?? []), abb: together.flatMap((sources) => sources.abb ?? []), prowlarr: together.flatMap((sources) => sources.prowlarr ?? []) };
+  assert.equal(await pickOf(REALISM, all), "mam:81");
+  // "(New Edition)" leaves the title in doubt: it is downloaded with the length of the book's release, as any such title.
+  assert.equal(await pickOf(REALISM, { mam: [mamRow(83, "Capitalist Realism: Is There No Alternative? (New Edition)", fisher, { lengthMs: 4 * HOUR + 12 * MINUTE })] }), "mam:83");
+  // A Prowlarr title that names no language is downloaded with the catalogue's narrator as evidence, as any other.
+  assert.equal(await pickOf(REALISM, prowlarr("realism-p3", "Capitalist Realism: Is There No Alternative? - Mark Fisher [read by Russell Brand]")), magnetOf("realism-p3"));
+
+  const dinniman = ["Matt Dinniman"];
+  const hays = { narrator: "Jeff Hays" };
+  const never: [string, string, Sources][] = [
+    [REALISM, "another subtitle", { mam: [mamRow(84, "Capitalist Realism: Is There Still No Alternative?", fisher, { narrator: "Russell Brand" })] }],
+    [REALISM, "another subtitle, at the book's length", { mam: [mamRow(85, "Capitalist Realism: A Reader", fisher, { narrator: "Russell Brand", lengthMs: 4 * HOUR + 11 * MINUTE })] }],
+    [REALISM, "more behind the subtitle", { abb: [english("realism-more", "Capitalist Realism: Is There No Alternative? Ten Years On - Mark Fisher")] }],
+    [REALISM, "a study guide of it", { abb: [english("realism-guide", "Capitalist Realism: Is There No Alternative?: Study Guide - Mark Fisher")] }],
+    [REALISM, "a summary of it", { mam: [mamRow(86, "Capitalist Realism: Is There No Alternative? (Summary)", fisher, { narrator: "Russell Brand" })] }],
+    [REALISM, "a part of it", { mam: [mamRow(87, "Capitalist Realism: Is There No Alternative? Part 1", fisher, { narrator: "Russell Brand" })] }],
+    [REALISM, "a part of it after a dash", { abb: [english("realism-part", "Capitalist Realism: Is There No Alternative? - Part 1 - Mark Fisher")] }],
+    [REALISM, "the subtitle by another author", { mam: [mamRow(88, "Capitalist Realism: Is There No Alternative?", ["Matt Colquhoun"], { narrator: "Russell Brand" })] }],
+    [REALISM, "the subtitle by another author, on AudioBookBay", { abb: [english("realism-other", "Capitalist Realism: Is There No Alternative? - Matt Colquhoun")] }],
+    [REALISM, "the subtitle at twice the length", { mam: [mamRow(89, "Capitalist Realism: Is There No Alternative?", fisher, { lengthMs: 9 * HOUR })] }],
+    [HARMONIZED, "another subtitle with nothing between", prowlarr("harmonized-other", "We Have Been Harmonized Life in the Surveillance State - Kai Strittmatter [read by Matthew Waterson]")],
+    // The catalogue's subtitle of the series' first book is "<Series>, Book 1": book 2 stays another book.
+    [CARL, "book 2 as Series: Title", { mam: [mamRow(90, "Dungeon Crawler Carl: Carl's Doomsday Scenario", dinniman, { ...hays, lengthMs: 13 * HOUR + 31 * MINUTE })] }],
+    [CARL, "book 2 as Series, Book 2", { mam: [mamRow(91, "Dungeon Crawler Carl, Book 2", dinniman, { ...hays, lengthMs: 13 * HOUR + 31 * MINUTE })] }],
+    [CARL, "book 2 as Series: Series, Book 2", { abb: [english("carl-2", "Dungeon Crawler Carl: Dungeon Crawler Carl, Book 2 - Matt Dinniman", hays)] }],
+    [CARL, "book 2 as Series 2", { abb: [english("carl-2b", "Dungeon Crawler Carl 2 - Matt Dinniman", hays)] }],
+  ];
+  for (const [workId, label, sources] of never) assert.equal(await pickOf(workId, sources), null, label);
 });
 
 /** A real listing of a source (tests/fixtures/work-search-listings.json), as the app's own search routes gave it. */
