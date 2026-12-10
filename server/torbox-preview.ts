@@ -190,7 +190,7 @@ async function serveBytes(req: FastifyRequest, reply: FastifyReply, userId: numb
 
 /**
  * The preview's routes (Get's, by `/api/discover/` in the app's check: every account that may get media, spec #964):
- * start one for an AudioBookBay release (`abb/preview`, `{ slug }`) or a Prowlarr result (`prowlarr/preview`,
+ * start one for an AudioBookBay release (`abb/preview`, `{ slug }`) or a Prowlarr release (`prowlarr/preview`,
  * `{ id }`); its bytes; its end. The bodies are checked as the add routes check theirs. The bytes and the end are
  * the account's that started the preview.
  */

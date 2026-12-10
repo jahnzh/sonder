@@ -251,7 +251,7 @@ for (const route of ["abb", "prowlarr"] as const) {
     const own = await app.inject({ url: `/api/works/${job.workId}`, ...as(listener) });
     assert.equal(own.statusCode, 200, own.body);
     assert.deepEqual(own.json().mediaState, { state: "queued", holdReason: null, acquisition: { id: job.id, status: "preparing", progress: stored.progress, error: null } });
-    // A Prowlarr result carries its address for the administrator only: an indexer's link can carry his passkey.
+    // A Prowlarr release carries its address for the administrator only: an indexer's link can carry his passkey.
     if (route === "prowlarr") {
       const rowsOf = async (cookie: string) => (await app.inject({ url: "/api/discover/prowlarr/releases?q=quiet%20orchard", ...as(cookie) })).json().results as { url: string }[];
       assert.match((await rowsOf(admin))[0].url, /^https:\/\/tracker\.test\//);

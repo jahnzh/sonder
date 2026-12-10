@@ -116,7 +116,7 @@ test("an account that is not the administrator searches, picks and steers for it
   // Prowlarr is asked only when it is connected.
   assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", cookies: { sonder_session: adminCookie }, payload: { prowlarrUrl: "http://prowlarr.test:9696", prowlarr: "prowlarr-key" } })).statusCode, 200);
   const searchUrl = `/api/series/${SERIES}/works/${FIRST}/releases/search?q=First`;
-  // The administrator's own search, as before: each result with its address.
+  // The administrator's own search, as before: each release with its address.
   const adminSearch = await app.inject({ url: searchUrl, cookies: { sonder_session: adminCookie } });
   assert.equal(adminSearch.statusCode, 200, adminSearch.body);
   assert.deepEqual((adminSearch.json().results as { id: string; url?: string }[]).map((row) => [row.id, row.url]), [[release.id, undefined], [indexed.id, indexed.url]]);
@@ -128,7 +128,7 @@ test("an account that is not the administrator searches, picks and steers for it
   const search = await app.inject({ url: searchUrl, cookies: { sonder_session: reader.cookie } });
   assert.equal(search.statusCode, 200, search.body);
   assert.deepEqual(calls, ["abbReleaseSearch", "prowlarrReleaseSearch"]);
-  // A Prowlarr result's address is the administrator's: an indexer's link can carry his passkey.
+  // A Prowlarr release's address is the administrator's: an indexer's link can carry his passkey.
   assert.deepEqual((search.json().results as { id: string; url?: string }[]).map((row) => [row.id, row.url]), [[release.id, undefined], [indexed.id, ""]]);
   assert.doesNotMatch(search.body, /admin-passkey/);
 
