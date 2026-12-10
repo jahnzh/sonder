@@ -854,6 +854,9 @@ test("when a release is the book's: surely, with evidence of its edition, with s
   }
   assert.equal(releaseIsBook({ title: "The Patient", author: "Michael Ondaatje", position: null }, { title: "The English Patient", authors: ["Michael Ondaatje"] }), false, "a language beside the title is the title's");
   assert.equal(releaseIsBook(dune, { title: "Dune - English - 2019 - Frank Herbert" }), "sure", "a part of nothing but notes");
+  // The author's whole name with nothing but notes beside it is the author (#976); with any other word it is not.
+  for (const title of ["Dune - Frank Herbert, 2019", "Dune - Frank Herbert 2019 English", "Dune - by Frank Herbert, 1965 (Audiobook)"]) assert.equal(releaseIsBook(dune, { title }), "sure", title);
+  for (const title of ["Dune - Frank Herbert Messiah", "Dune - Brian Herbert, 2019", "Dune - Herbert, 2019", "Dune Frank Herbert, 2019"]) assert.equal(releaseIsBook(dune, { title }), false, title);
 
   // Bracket content is read: a note that says nothing about which book it is is taken off, any other leaves doubt.
   for (const title of ["Dune (2019) [MP3 64 kbps] (English)", "Dune [Audiobook] [B00B7NPRY8]", "Dune (Unabridged) {m4b, 400 MB}", "Dune [read by Scott Brick, Simon Vance and cast, 2007]", "Dune (Frank Herbert)"])

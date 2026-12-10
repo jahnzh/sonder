@@ -325,7 +325,7 @@ function bracketSaysNothing(content: string, context: TitleContext) {
 
 /**
  * A title as its parts, with what says nothing about which book it is taken off: the author's whole name (a part of
- * its own, or after "by"), the notes (a year, a format, bitrate or size, "audiobook", "unabridged", a language, an
+ * its own, with nothing but notes beside it, or after "by"), the notes (a year, a format, bitrate or size, "audiobook", "unabridged", a language, an
  * ASIN, "read by <name>"), a subtitle such as "A Novel", and the book's own place in its series with that series' name.
  * Bracket content is read like the rest. Null when the title names a place that is not the book's.
  */
@@ -353,7 +353,9 @@ function readTitle(title: string, context: TitleContext): TitleReading | null {
     const onlyNotes = kept.every((word) => wordsOf(word).every((key) => isNote(key, context, { bracket: false, loose: true })));
     let rest = (onlyNotes ? "" : kept.join(" ")).replace(/^by\s+/i, "");
     if (!normaliseTitle(rest)) continue;
-    if (context.names.length && namesAuthor(book, authorNames(rest))) {
+    // The author's whole name, alone or with nothing but notes beside it ("Mark Fisher, 2009").
+    const name = kept.filter((word) => !wordsOf(word).every((key) => isNote(key, context, { bracket: false, loose: true }))).join(" ");
+    if (context.names.length && [rest, name.replace(/^by\s+/i, "").replace(/[\s,;]+$/, "")].some((text) => namesAuthor(book, authorNames(text)))) {
       author = true;
       continue;
     }
@@ -411,9 +413,10 @@ function readTitle(title: string, context: TitleContext): TitleReading | null {
  * ("Sapiens" for "Sapiens: A Brief History of Humankind", "Mistborn" for "Mistborn: The Well of Ascension").
  *
  * The author is sure when the source names the book's author (MyAnonamouse's, the one AudioBookBay's "Title - Author"
- * names), or the title does as a part of its own ("Frank Herbert - Dune", "Dune - Frank Herbert") or after "by", by
- * the whole name. Otherwise it is weak: a release that names none, or names it in brackets only, and every release for
- * a work with no author. A last name alone counts for nothing, wherever it stands.
+ * names), or the title does as a part of its own ("Frank Herbert - Dune", "Dune - Frank Herbert", with nothing but
+ * notes beside the name: "Dune - Frank Herbert, 2019") or after "by", by the whole name. Otherwise it is weak: a
+ * release that names none, or names it in brackets only, and every release for a work with no author. A last name
+ * alone counts for nothing, wherever it stands.
  *
  * - Title sure, author sure: "sure", the pick asks nothing more.
  * - Title sure, author weak: "evidence" of the book's edition (its narrator, length or own ASIN).
