@@ -513,26 +513,47 @@ export async function searchVolumeAudioCandidates(
   allVolumes: SeriesVolumeRef[],
   deps: SeriesAudioSearchDeps = defaultDeps(),
 ): Promise<SeriesAudioCandidate[]> {
-  const log = deps.log ?? ((message: string) => console.warn(message));
   const queries = buildVolumeSearchQueries({
     seriesName,
     volumeTitle: volume.title,
     position: volume.position,
     author,
   });
+  return searchAudioCandidates(
+    queries,
+    {
+      // MAM's rows name their series and place in it (#911).
+      mam: (result) => mamVolume(result, allVolumes, seriesName, author) === volume.position,
+      titled: (title) => classifyVolumeFromTitle(title, allVolumes, seriesName) === volume.position,
+    },
+    deps,
+  );
+}
+
+/**
+ * The sources' releases of one book: what each query finds on MyAnonamouse (asked once, with the first query),
+ * AudioBookBay (three pages) and Prowlarr, kept when `isBook` says the release is the book's; then each one's info hash
+ * and whether TorBox has it. The series queue asks it for a volume, Add to library's search for a title (#965).
+ */
+export async function searchAudioCandidates(
+  queries: string[],
+  isBook: { mam: (result: SeriesMamResult) => boolean; titled: (title: string) => boolean },
+  deps: SeriesAudioSearchDeps = defaultDeps(),
+): Promise<SeriesAudioCandidate[]> {
+  const log = deps.log ?? ((message: string) => console.warn(message));
   const candidates = new Map<string, SeriesAudioCandidate>();
   const add = (candidate: SeriesAudioCandidate) => {
     const key = candidate.hash || `${candidate.source}:${candidate.id || candidate.title}`;
     if (!candidates.has(key)) candidates.set(key, candidate);
   };
 
-  // MyAnonamouse once per book (#911), with the book's own title: its rows name their series and place in it.
+  // MyAnonamouse once per book (#911), with the book's own title.
   if (deps.mamSearch && queries[0]) {
     const query = queries[0];
     await withProviderRetry(`MyAnonamouse "${query}"`, async () => {
       const response = await deps.mamSearch!(query);
       for (const result of response.results) {
-        if (mamVolume(result, allVolumes, seriesName, author) !== volume.position) continue;
+        if (!isBook.mam(result)) continue;
         add(mamCandidate(result, classifySeriesAudioKind(result.title), query));
       }
     }, log, 1);
@@ -544,8 +565,7 @@ export async function searchVolumeAudioCandidates(
         const response = await deps.abbSearch(query, page);
         next = response.nextPage;
         for (const result of response.results) {
-          if (classifyVolumeFromTitle(result.title, allVolumes, seriesName) !== volume.position)
-            continue;
+          if (!isBook.titled(result.title)) continue;
           add({
             source: "abb",
             id: result.id,
@@ -564,8 +584,7 @@ export async function searchVolumeAudioCandidates(
     await withProviderRetry(`Prowlarr "${query}"`, async () => {
       const response = await deps.prowlarrSearch(query);
       for (const result of response.results) {
-        if (classifyVolumeFromTitle(result.title, allVolumes, seriesName) !== volume.position)
-          continue;
+        if (!isBook.titled(result.title)) continue;
         add({
           source: "prowlarr",
           id: result.id,
@@ -658,10 +677,58 @@ export async function autoAcquireSeriesVolume(
     input.allVolumes,
     deps,
   );
-  const ownTitles = [input.title, input.volume.title, input.seriesName];
-  const seriesLanguage = input.seriesLanguage || DEFAULT_SERIES_LANGUAGE;
-  await resolveCandidateAsins(candidates, { language: seriesLanguage, bookId: input.bookId, ownTitles }, deps);
-  const chosen = pickAutoAcquireCandidate(candidates, input.expected, seriesLanguage, ownTitles);
+  return acquireAutoPick(
+    userId,
+    { ...input, pickLanguage: input.seriesLanguage, ownTitles: [input.title, input.volume.title, input.seriesName] },
+    candidates,
+    acquire,
+    deps,
+    mayAcquire,
+  );
+}
+
+/**
+ * The automatic pick among a book's candidates and its download (#897): the ASINs in their titles are looked up, the
+ * one `pickAutoAcquireCandidate` is sure of is downloaded for the user, and no sure pick holds the work `empty_search`.
+ * The one rule of the series queue and of Add to library's search (#965).
+ */
+export async function acquireAutoPick(
+  userId: number,
+  input: {
+    workId: string;
+    title: string;
+    author: string;
+    cover?: string;
+    narrator?: string | null;
+    language?: string | null;
+    expected?: SeriesAudioExpectation | null;
+    /** The language the pick takes; English when absent. */
+    pickLanguage?: string | null;
+    bookId?: string | null;
+    /** The book's and its series' own titles: a language word in one of them is no mark of a language. */
+    ownTitles: readonly string[];
+    onCandidates?: (candidates: SeriesAudioCandidate[], chosen: SeriesAudioCandidate | null) => void;
+  },
+  candidates: SeriesAudioCandidate[],
+  acquire: (
+    magnet: string,
+    metadata: {
+      title?: string;
+      author?: string;
+      cover?: string;
+      workId?: string;
+      language?: string | null;
+      narrator?: string | null;
+      userId?: number;
+    },
+  ) => Promise<unknown>,
+  deps: SeriesAudioSearchDeps = defaultDeps(),
+  mayAcquire?: () => boolean,
+) {
+  const { ownTitles } = input;
+  const pickLanguage = input.pickLanguage || DEFAULT_SERIES_LANGUAGE;
+  await resolveCandidateAsins(candidates, { language: pickLanguage, bookId: input.bookId, ownTitles }, deps);
+  const chosen = pickAutoAcquireCandidate(candidates, input.expected, pickLanguage, ownTitles);
   input.onCandidates?.(candidates, chosen && canBeGot(chosen) ? chosen : null);
   if (!chosen || !canBeGot(chosen)) {
     markWorkEmptySearch(userId, input.workId);
