@@ -23,12 +23,20 @@ _Avoid_: Unseen work
 A book of a series that AudiobookDB does not list because it has no audio release; Open Library lists it. Its ebook can be fetched, and its audiobook is searched for once AudiobookDB lists it.
 
 **Added with a series**:
-A work that came into a user's library when they saved a series or added a work from it, as opposed to one added on its own (or, before #721, from Hardcover's shelves). Only these are offered for removal together with the series.
+A work that came into a user's library when they saved a series or added a work from it, as opposed to one added on its own (or, before #721, from Hardcover's shelves). A work that is in the library because another account brought its file counts as added on its own (#968). Only these are offered for removal together with the series.
 _Avoid_: Introduced
 
 **Work**:
 A book as an abstract title, independent of any edition, recording or file. A user's library is made of works, whether a work has an audio edition, an ebook edition, both or neither yet.
 _Avoid_: Title, book (when the abstract work is meant)
+
+**Library**:
+The works an account has (#968): every work with a file on the server (a recording with a track, or an ebook edition) that the account has not removed, and each work without a file that the account added itself. Which works are in it follows the server's files; everything an account does with one (its shelf status, place, Finished, Want to read, bookmarks, chosen recording) is its own and is never copied to another account.
+_Avoid_: Shared library (for one account's library), catalogue (for the library)
+
+**Removed work**:
+A work an account took out of its library. It stays out when another file arrives for it, also from a download of the account's own that was still on its way; Add to library, Want to read or a Get by hand puts it back. The files and the account's place are kept.
+_Avoid_: Hidden (on screen), deleted
 
 **Audio edition**:
 A published audiobook of a work.
@@ -55,7 +63,7 @@ Where a recording's bytes come from on this play: device copy, server copy, or t
 _Avoid_: Source (alone), copy
 
 **Get**:
-The action of bringing a missing file to a work, open to every account (#966): a recording from AudioBookBay, Prowlarr, a magnet link or audio files from the device, or an ebook edition from Library Genesis or a file from the device. It always happens in the Get sheet of that work, and the file joins that work. The download is the account's that asked for it: besides the administrator, no other account reads it.
+The action of bringing a missing file to a work, open to every account (#966): a recording from AudioBookBay, Prowlarr, a magnet link or audio files from the device, or an ebook edition from Library Genesis or a file from the device. It always happens in the Get sheet of that work, and the file joins that work. The download is the account's that asked for it: besides the administrator, another account reads only that it is on its way, on a book it has in its library too (#968), where Get joins that download and starts no second one.
 _Avoid_: Find another release, Find ebook, acquire (on screen), download (for the action)
 
 **Preview**:
@@ -87,7 +95,7 @@ A work the user has completed: one of its recordings or ebook editions reached t
 _Avoid_: Done, read, completed
 
 **Media state**:
-Whether a user can listen to a work: missing, queued, failed or available. It is worked out from the work's tracks and the user's latest acquisition when it is read.
+Whether a user can listen to a work: missing, queued, failed or available. It is worked out from the work's tracks and the user's latest acquisition when it is read; a work in the user's library is queued too while another account's download for it is on its way (#968).
 _Avoid_: Download status, availability
 
 **Hold reason**:
