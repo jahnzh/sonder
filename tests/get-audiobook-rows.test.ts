@@ -53,6 +53,17 @@ test("the right edge: Plays now, N seeders, 1 seeder, No seeders or nothing", ()
   assert.equal(rowEdge({ seeders: null }), null);
 });
 
+test("a MyAnonamouse torrent for VIP members only reads VIP only, is off and comes after the rows that can be got (#973)", () => {
+  assert.deepEqual(rowEdge({ vipOnly: true, seeders: 16 }), { text: "VIP only", now: false });
+  const vip = release({ id: "mam-1", source: "mam", vipOnly: true, seeders: 16 });
+  const row = recordingRow(vip, "Frankenstein");
+  assert.equal(row.disabled, true);
+  assert.equal(recordingRow(release({}), "Frankenstein").disabled, false);
+  // The book's own title with the most seeders would be first: off, it is last.
+  const rows = recordingRows([vip, release({ id: "r2", seeders: 2 }), release({ id: "r3", title: "Frankenstein and other tales", seeders: 1 })], "Frankenstein");
+  assert.deepEqual(rows.map((entry) => [entry.id, entry.disabled]), [["r2", false], ["r3", false], ["mam-1", true]]);
+});
+
 test("copies of one torrent from both sources are one row with the highest seeders", () => {
   const abb = release({ id: "abb-1", source: "abb", infoHash: "ABC", seeders: null });
   const one = release({ id: "prowlarr-1", source: "prowlarr", indexer: "One", infoHash: "abc", seeders: 4, narrator: null });

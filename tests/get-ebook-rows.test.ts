@@ -81,6 +81,18 @@ test("an edition the work already has reads Already added and is off", () => {
   assert.equal(addedEditions(null).size, 0);
 });
 
+test("a MyAnonamouse torrent for VIP members only reads VIP only, is off and comes after the EPUBs that can be got (#973)", () => {
+  const vip = result(1, { source: "mam", vipOnly: true });
+  const row = editionRow(vip, new Set());
+  assert.deepEqual(row.edge, { text: "VIP only" });
+  assert.equal(row.disabled, true);
+  // An edition the work already has says that first.
+  assert.deepEqual(editionRow(vip, new Set([editionId(vip)])).edge, { text: ALREADY_ADDED });
+  // MyAnonamouse's rows come before the other sources'; the one that is off after them, still before the PDFs.
+  const rows = editionRows([vip, result(2, { source: "mam" }), result(3), result(4, { extension: "pdf" })], new Set());
+  assert.deepEqual(rows.map((entry) => entry.result.md5), [md5(2), md5(3), md5(1), md5(4)]);
+});
+
 test("EPUBs come before PDFs, each in the order given; a file listed twice is one row; one md5 at two sources is two rows", () => {
   const rows = editionRows(
     [result(1, { extension: "pdf" }), result(2), result(3, { extension: "pdf" }), result(4), result(2)],

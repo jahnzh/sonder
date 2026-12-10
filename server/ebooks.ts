@@ -80,6 +80,8 @@ export type EbookResult = {
   indexer?: string;
   seeders?: number | null;
   cached?: boolean;
+  /** A MyAnonamouse torrent for VIP members only, which the saved account is not (#973): listed, never got. */
+  vipOnly?: boolean;
 };
 const userAgent = LIBGEN_USER_AGENT;
 // The test suites ask fake mirrors many times in a row: no spacing, no waits, no rest.

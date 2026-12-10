@@ -2,9 +2,11 @@
 // board GetEbook.dc.html; #901). Pure: no React, no window. One row per edition a source lists: its first line the
 // title the source gives, its second line format in capitals, size, language, year and the source (a Prowlarr
 // release's indexer and seeders); "Already added", with the row off, when the work already has this file
-// (`<source>-<md5>` among its ebook editions). EPUBs first, then PDFs, each in the sources' order and then the source's.
+// (`<source>-<md5>` among its ebook editions); "VIP only", off too, for a MyAnonamouse torrent the account cannot
+// get (#973). EPUBs first, then PDFs, each in the sources' order and then the source's, the VIP-only ones of a format
+// after its others.
 import type { EbookResult, LibraryWork } from "../types";
-import { isWebAddress, type SourceLink } from "./get-source-link";
+import { isWebAddress, VIP_ONLY, type SourceLink } from "./get-source-link";
 
 const DOT = " · ";
 
@@ -37,7 +39,7 @@ export type EditionRow = {
   id: string;
   first: string;
   second: string;
-  /** "Already added" when the work has this file; the row is then off. */
+  /** "Already added" when the work has this file, "VIP only" for a MyAnonamouse torrent the account cannot get (#973); the row is then off. */
   edge: { text: string } | null;
   disabled: boolean;
   /** The result as Get this edition sends it. */
@@ -70,8 +72,8 @@ export function editionRow(result: EbookResult, added: ReadonlySet<string>): Edi
     id,
     first: result.title?.trim() || result.extension.toUpperCase(),
     second: facts.filter((fact): fact is string => !!fact).join(DOT),
-    edge: already ? { text: ALREADY_ADDED } : null,
-    disabled: already,
+    edge: already ? { text: ALREADY_ADDED } : result.vipOnly ? { text: VIP_ONLY } : null,
+    disabled: already || !!result.vipOnly,
     result,
   };
 }
@@ -84,6 +86,7 @@ export function addedEditions(work: Pick<LibraryWork, "ebooks"> | null | undefin
 /**
  * The rows for the sources' answers: EPUBs before PDFs (the reader opens an EPUB), each in the owner's order of
  * sources (#911): TorBox's cached torrents, then MyAnonamouse's, then the others in the order given; one row per file.
+ * A MyAnonamouse torrent for VIP members only (#973) comes after the editions of its format that can be got.
  */
 export function editionRows(results: EbookResult[], added: ReadonlySet<string>): EditionRow[] {
   const seen = new Set<string>();
@@ -94,7 +97,7 @@ export function editionRows(results: EbookResult[], added: ReadonlySet<string>):
     return true;
   });
   const rank = (result: EbookResult) => (result.extension === "epub" ? 0 : 1);
-  const tier = (result: EbookResult) => (result.cached ? 0 : sourceOf(result) === "mam" ? 1 : 2);
+  const tier = (result: EbookResult) => (result.vipOnly ? 3 : result.cached ? 0 : sourceOf(result) === "mam" ? 1 : 2);
   // Array.prototype.sort is stable: each format keeps the sources' order.
   return [...unique].sort((a, b) => rank(a) - rank(b) || tier(a) - tier(b)).map((result) => editionRow(result, added));
 }

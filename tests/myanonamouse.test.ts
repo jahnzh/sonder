@@ -11,6 +11,9 @@ process.env.NODE_ENV = "test";
 
 const {
   MAM_ENDPOINTS,
+  MAM_NO_LINK,
+  MAM_NO_TORRENT,
+  MAM_VIP_ONLY,
   MamRefusedError,
   createMamClient,
   mamAudiobookRelease,
@@ -20,6 +23,7 @@ const {
   mamIdOfEbookKey,
   mamLink,
   mamLinkId,
+  parseMamRow,
   parseMamSearch,
   renewedSession,
 } = await import("../server/sources/myanonamouse.ts");
@@ -174,6 +178,43 @@ test("a torrent no recent search listed is looked up by its id first (one search
   assert.equal(mam.asked.length, 2);
   assert.equal(mam.asked[0].url.searchParams.get("tor[id]"), "892986");
   assert.equal(mam.asked[0].url.searchParams.get("dlLink"), "true");
+});
+
+test("a row MAM marks VIP and answers no download link for is VIP only (#973); a VIP row with a link is not", () => {
+  const audio = parseMamSearch(fixtureText("audio-search.json")).results;
+  // As recorded: the two VIP rows came without `dl`, every other row with it.
+  assert.deepEqual(audio.filter((release) => release.vipOnly).map((release) => release.id), [1222742, 1274210]);
+  assert.equal(mamAudiobookRelease(audio.find((release) => release.id === 1222742)!).vipOnly, true);
+  assert.equal("vipOnly" in mamAudiobookRelease(audio[0]), false);
+  // A VIP member's search answers a link for the same row: it is got as any other.
+  const raw = (JSON.parse(fixtureText("audio-search.json")) as { data: Record<string, unknown>[] }).data.find((row) => row.id === 1222742)!;
+  assert.equal(parseMamRow(raw)!.vipOnly, true);
+  assert.equal(parseMamRow({ ...raw, dl: "DOWNLOAD-TOKEN?tid=1222742" })!.vipOnly, false);
+  // An ebook row carries it to the Get ebook sheet.
+  const epub = (JSON.parse(fixtureText("ebook-search.json")) as { data: Record<string, unknown>[] }).data.find((row) => row.id === 892986)!;
+  assert.equal(mamEbookResult(parseMamRow({ ...epub, vip: 1, dl: null })!)!.vipOnly, true);
+  assert.equal("vipOnly" in mamEbookResult(parseMamRow(epub)!)!, false);
+});
+
+test("a torrent without a download link says why (#973): VIP members only, no link given, or no longer listed; nothing is downloaded", async () => {
+  const answers = (body: string) => {
+    const mam = fakeMam((url) => {
+      if (url.href.startsWith(MAM_ENDPOINTS.search.url)) return new Response(body, { headers: { "content-type": "application/json" } });
+      throw new Error(`not asked for: ${url}`);
+    });
+    return { mam, client: createMamClient({ fetch: mam.fetch, session: () => "a-session-of-twenty-chars" }) };
+  };
+  const listed = answers(fixtureText("audio-search.json"));
+  await listed.client.search("Dungeon Crawler Carl", "audio");
+  await assert.rejects(listed.client.torrentFile(1222742), (error: Error & { statusCode?: number }) => error.message === MAM_VIP_ONLY && error.statusCode === 409);
+  // The search and one lookup by its id: never the download.
+  assert.equal(listed.mam.asked.length, 2);
+  // A row that is not VIP and has no link: MAM gave none.
+  const bare = JSON.parse(fixtureText("audio-search.json")) as { data: Record<string, unknown>[] };
+  for (const row of bare.data) if (row.id === 1097985) row.dl = null;
+  await assert.rejects(answers(JSON.stringify(bare)).client.torrentFile(1097985), (error: Error) => error.message === MAM_NO_LINK);
+  // A torrent MAM does not answer at all is gone.
+  await assert.rejects(answers('{"error":"Nothing returned, out of 0"}').client.torrentFile(1097985), (error: Error) => error.message === MAM_NO_TORRENT);
 });
 
 test("a refused session (the recorded 403) is said once, not retried, and noted for Settings; no session asks nothing", async () => {
