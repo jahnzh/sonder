@@ -97,12 +97,12 @@ async function until(condition: () => boolean, what: string) {
 }
 let generation = 0;
 /** A fresh copy of the module, as after a page load. */
-async function load(browser: FakeBrowser, admin = true) {
+async function load(browser: FakeBrowser, admin = true, mayGet = true) {
   // A page load drops the old document's listeners.
   browser.listeners.clear();
   browser.install();
   const module = (await import(`../src/navigation.ts?load=${generation++}`)) as typeof import("../src/navigation.ts");
-  module.startNavigation({ admin });
+  module.startNavigation({ admin, mayGet });
   return module;
 }
 

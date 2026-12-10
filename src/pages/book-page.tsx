@@ -40,6 +40,8 @@ type Running = Record<string, { progress: number; chapter: number; total: number
 type Props = {
   workId: string;
   admin: boolean;
+  /** The account may Get (src/access.ts): Get and Retry on the Audiobook and Ebook rows. */
+  mayGet: boolean;
   online: boolean;
   /** Every book of `GET /api/books` the app holds: the recordings as the player plays them, and the favourites' ids. */
   books: Book[];
@@ -114,7 +116,7 @@ function ExpandIcon() {
 }
 
 export function BookPage(props: Props) {
-  const { workId, admin, online, books, downloads, downloadParts, running, favorites, notify } = props;
+  const { workId, admin, mayGet, online, books, downloads, downloadParts, running, favorites, notify } = props;
   const address = useAddress();
   const p = usePlayer();
   const { work, status, reload } = useWork(workId);
@@ -137,12 +139,12 @@ export function BookPage(props: Props) {
   }, [workId]);
 
   const recording = work ? chosenRecording(work) : null;
-  const preModel = work ? bookModel(work, { admin, deviceChoice }) : null;
+  const preModel = work ? bookModel(work, { admin, mayGet, deviceChoice }) : null;
   const chosenEpub = preModel?.readEbookId ?? null;
   // Only a copy the user kept: the reader's own copy of a book it opened is a reading cache, not kept (#671), so it
   // neither turns Keep on nor stops Keep from saving the EPUB.
   const epubCopy = useEbookDeviceCopy(chosenEpub ?? work?.ebooks[0]?.id ?? null, { kept: true });
-  const model = work ? bookModel(work, { admin, deviceChoice, deviceEbookSize: epubCopy.size }) : null;
+  const model = work ? bookModel(work, { admin, mayGet, deviceChoice, deviceEbookSize: epubCopy.size }) : null;
   const entries = useMemo(() => books.filter((b) => b.workId === workId), [books, workId]);
   const favorite = favorites.includes(workId);
   const chosenBook = (recording && entries.find((b) => b.recordingId === recording.recordingId)) ?? null;
@@ -372,7 +374,8 @@ export function BookPage(props: Props) {
             }
           />
         ) : (
-          <FileRow kind="audiobook" name="Audiobook" status={model.audiobook.line} action={audiobookAction} />
+          // A download on its way moves here too for an account whose row does not open Activity.
+          <FileRow kind="audiobook" name="Audiobook" status={model.audiobook.line} progress={model.audiobook.progress} action={audiobookAction} />
         )}
         {model.ebook.opens ? (
           <FileRow kind="ebook" name="Ebook" status={model.ebook.line} onClick={() => address.navigate({ name: "book-page", workId, page: "ebook" })} />

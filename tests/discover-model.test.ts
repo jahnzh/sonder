@@ -1,6 +1,6 @@
 // Discover's merge of its answers (#575, spec #572 "Discover"; #721 part c2: the server, AudiobookDB and Open
 // Library), with plain data: library works first, a provider book on the server or already listed shown once, an
-// Open Library book AudiobookDB listed left out, the recording row only for the administrator, nothing found, a failed
+// Open Library book AudiobookDB listed left out, the recording row for an account that may Get, nothing found, a failed
 // group with its reason beside the others, no key, the start list, the series line and what the history entry keeps.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -70,7 +70,7 @@ const books = [ol("OL1W", "The Bridge"), ol("OL2W", "Excession", { authors: ["Ia
 const all = { server: done(server), audiobookdb: done(audiobooks), openlibrary: done(books) };
 
 test("a book search: the server's group with the library first, then AudiobookDB's and Open Library's books not on the server", () => {
-  const results = bookResults({ ...all, admin: true });
+  const results = bookResults({ ...all, mayGet: true });
   assert.deepEqual(results.server?.map((row) => [row.title, row.status]), [
     ["Matter", "Iain M. Banks · In your library"],
     ["Look to Windward", "Iain M. Banks · In your library"],
@@ -93,22 +93,22 @@ test("dedupe by workId: a hit whose work is listed above, or listed twice, is sh
   // workId is already listed, so it is left out.
   const stale = abdb("bk-matter", "Matter", { workId: "w-matter", onServer: false });
   const twice = [abdb("bk-excession", "Excession"), abdb("bk-excession", "Excession")];
-  const results = bookResults({ server: done(server), audiobookdb: done([stale, ...twice]), openlibrary: done([ol("OL9W", "Matter", { workId: "w-matter" })]), admin: false });
+  const results = bookResults({ server: done(server), audiobookdb: done([stale, ...twice]), openlibrary: done([ol("OL9W", "Matter", { workId: "w-matter" })]), mayGet: true });
   assert.deepEqual(results.audiobookdb?.map((row) => row.workId), ["work-abdb-bk-excession"]);
   assert.deepEqual(results.openlibrary, []);
   const ids = [...results.server!, ...results.audiobookdb!, ...results.openlibrary!].map((row) => row.workId);
   assert.equal(new Set(ids).size, ids.length);
   // A hit without a work to open is not a row.
-  assert.deepEqual(bookResults({ server: done([]), audiobookdb: done([abdb("x", "No id", { workId: "" })]), openlibrary: done([]), admin: false }).audiobookdb, []);
+  assert.deepEqual(bookResults({ server: done([]), audiobookdb: done([abdb("x", "No id", { workId: "" })]), openlibrary: done([]), mayGet: true }).audiobookdb, []);
 });
 
 test("a work on the server not matched yet: the provider's book of its title and author is not listed again", () => {
   const unmatched = abdb("bk-wasp", "The Wasp Factory", { authors: ["Iain Banks"] });
-  const results = bookResults({ server: done(server), audiobookdb: done([unmatched]), openlibrary: done([ol("OL7W", "The Wasp Factory")]), admin: true });
+  const results = bookResults({ server: done(server), audiobookdb: done([unmatched]), openlibrary: done([ol("OL7W", "The Wasp Factory")]), mayGet: true });
   assert.deepEqual(results.audiobookdb, []);
   assert.deepEqual(results.openlibrary, []);
   // Another author's book of the same title is another book.
-  assert.equal(bookResults({ server: done(server), audiobookdb: done([abdb("x", "The Wasp Factory", { authors: ["Someone Else"] })]), openlibrary: done([]), admin: true }).audiobookdb?.length, 1);
+  assert.equal(bookResults({ server: done(server), audiobookdb: done([abdb("x", "The Wasp Factory", { authors: ["Someone Else"] })]), openlibrary: done([]), mayGet: true }).audiobookdb?.length, 1);
 });
 
 test("the same book: the folded title and one author in common", () => {
@@ -118,51 +118,51 @@ test("the same book: the folded title and one author in common", () => {
   assert.equal(catalogueRow(abdb("a", "", { authors: [], year: null })).status, "Unknown author");
 });
 
-test("the recording row is the administrator's only", () => {
-  for (const admin of [true, false]) {
+test("the recording row is for an account that may Get", () => {
+  for (const mayGet of [true, false]) {
     for (const answers of [all, { server: done([]), audiobookdb: done([]), openlibrary: done([]) }])
-      assert.equal(bookResults({ ...answers, admin }).recording, admin);
+      assert.equal(bookResults({ ...answers, mayGet }).recording, mayGet);
   }
 });
 
 test("each group shows when its own answer arrives; a failed one says so with its reason beside the others", () => {
-  const serverFirst = bookResults({ server: done(server), audiobookdb: waiting, openlibrary: waiting, admin: true });
+  const serverFirst = bookResults({ server: done(server), audiobookdb: waiting, openlibrary: waiting, mayGet: true });
   assert.equal(serverFirst.server?.length, 3);
   assert.equal(serverFirst.audiobookdb, null);
   assert.equal(serverFirst.openlibrary, null);
   assert.equal(serverFirst.nothing, false);
-  const openLibraryFirst = bookResults({ server: waiting, audiobookdb: waiting, openlibrary: done(books), admin: true });
+  const openLibraryFirst = bookResults({ server: waiting, audiobookdb: waiting, openlibrary: done(books), mayGet: true });
   assert.equal(openLibraryFirst.server, null);
   // Until AudiobookDB answers, Open Library's Excession is listed; a book on the server never is.
   assert.deepEqual(openLibraryFirst.openlibrary?.map((row) => row.title), ["The Bridge", "Excession"]);
-  const audiobookdbFailed = bookResults({ server: done(server), audiobookdb: failed("AudiobookDB is not answering (503)."), openlibrary: done(books), admin: true });
+  const audiobookdbFailed = bookResults({ server: done(server), audiobookdb: failed("AudiobookDB is not answering (503)."), openlibrary: done(books), mayGet: true });
   assert.deepEqual(audiobookdbFailed.audiobookdbFailed, { reason: "AudiobookDB is not answering (503)." });
   assert.equal(audiobookdbFailed.server?.length, 3);
   assert.deepEqual(audiobookdbFailed.openlibrary?.map((row) => row.title), ["The Bridge", "Excession"]);
   assert.equal(audiobookdbFailed.nothing, false);
-  const openLibraryFailed = bookResults({ server: done([]), audiobookdb: done([]), openlibrary: failed(), admin: true });
+  const openLibraryFailed = bookResults({ server: done([]), audiobookdb: done([]), openlibrary: failed(), mayGet: true });
   assert.deepEqual(openLibraryFailed.openlibraryFailed, { reason: null });
   assert.equal(openLibraryFailed.nothing, false);
-  const serverFailed = bookResults({ server: { state: "failed" }, audiobookdb: done(audiobooks), openlibrary: done([]), admin: true });
+  const serverFailed = bookResults({ server: { state: "failed" }, audiobookdb: done(audiobooks), openlibrary: done([]), mayGet: true });
   assert.equal(serverFailed.serverFailed, true);
   // AudiobookDB's book on the server stays out: its work is the server's, not AudiobookDB's to list.
   assert.deepEqual(serverFailed.audiobookdb?.map((row) => row.title), ["Excession", "Inversions"]);
 });
 
 test("no AudiobookDB key: no failure, the line for it, and the other groups decide nothing found", () => {
-  const results = bookResults({ server: done([]), audiobookdb: noKey, openlibrary: done([]), admin: true });
+  const results = bookResults({ server: done([]), audiobookdb: noKey, openlibrary: done([]), mayGet: true });
   assert.equal(results.audiobookdbFailed, null);
   assert.equal(results.audiobookdbMissingKey, true);
   assert.equal(results.nothing, true);
-  assert.equal(bookResults({ server: done([]), audiobookdb: noKey, openlibrary: waiting, admin: true }).nothing, false);
+  assert.equal(bookResults({ server: done([]), audiobookdb: noKey, openlibrary: waiting, mayGet: true }).nothing, false);
 });
 
 test("nothing found: every answer empty", () => {
-  assert.equal(bookResults({ server: done([]), audiobookdb: done([]), openlibrary: done([]), admin: true }).nothing, true);
-  assert.equal(bookResults({ server: done([]), audiobookdb: waiting, openlibrary: done([]), admin: true }).nothing, false);
-  assert.equal(bookResults({ server: done([]), audiobookdb: failed(), openlibrary: done([]), admin: true }).nothing, false);
+  assert.equal(bookResults({ server: done([]), audiobookdb: done([]), openlibrary: done([]), mayGet: true }).nothing, true);
+  assert.equal(bookResults({ server: done([]), audiobookdb: waiting, openlibrary: done([]), mayGet: true }).nothing, false);
+  assert.equal(bookResults({ server: done([]), audiobookdb: failed(), openlibrary: done([]), mayGet: true }).nothing, false);
   // Only provider books that are on the server: the server lists them, so something was found.
-  assert.equal(bookResults({ server: done([server[0]]), audiobookdb: done([audiobooks[0]]), openlibrary: done([]), admin: true }).nothing, false);
+  assert.equal(bookResults({ server: done([server[0]]), audiobookdb: done([audiobooks[0]]), openlibrary: done([]), mayGet: true }).nothing, false);
 });
 
 test("before a search: the server's works outside the library, with what the server has", () => {

@@ -3,7 +3,7 @@
 // Add on a row opens it with that book chosen; Close and Back change nothing; on a reload it opens with the server's
 // choice, so the book AudiobookDB listed later is chosen and adding it adds it once (the book already in the library
 // stays single); the administrator's Get switches search for the chosen books and skip one that has audio; someone
-// who is not the administrator gets no switches, and a refusal shows the server's message and keeps the choice; the
+// who is not the administrator gets the switches too (#966), and a refusal shows the server's message and keeps the choice; the
 // preferred language picks the book at each number and keeps a number the user unticked; the measures at phone size
 // and on a desktop.
 import { test, expect, type Page } from "@playwright/test";
@@ -198,16 +198,11 @@ test("the administrator's Get switches search for the chosen books and skip one 
   await expect(page).toHaveURL(/#series\/701$/);
 });
 
-test("someone who is not the administrator gets no switches; a refusal shows the server's message and keeps the choice", async ({ page }) => {
+test("someone who is not the administrator gets the switches too (#966); a refusal shows the server's message and keeps the choice", async ({ page }) => {
   restore = await saveCrossing(page, ["503"]);
   await page.route("**/api/auth/status", (route) =>
     route.fulfill({ json: { required: true, authenticated: true, user: { id: 1, username: "reader", role: "user" } } }),
   );
-  // The switches as an administrator left them on this device: someone else's request asks for no search.
-  await page.addInitScript(() => {
-    localStorage.setItem("sonder-series-get-audio", "1");
-    localStorage.setItem("sonder-series-get-ebooks", "1");
-  });
   const bodies: unknown[] = [];
   let refuse = true;
   await page.route(/\/api\/series$/, async (route) => {
@@ -218,8 +213,9 @@ test("someone who is not the administrator gets no switches; a refusal shows the
   });
   await page.goto("/#series/701/add");
   await expect(choices(page)).toBeVisible();
-  await expect(sheet(page).getByRole("switch")).toHaveCount(0);
-  await expect(sheet(page).getByText("Get the audiobooks")).toHaveCount(0);
+  // Off the first time on a device: the request asks for no search.
+  await expect(sheet(page).getByRole("switch", { name: "Get the audiobooks", exact: true })).not.toBeChecked();
+  await expect(sheet(page).getByRole("switch", { name: "Get the ebooks", exact: true })).not.toBeChecked();
   await expect(sheet(page).getByLabel("Preferred language")).toBeVisible();
   await choice(page, "Crossing Companion", "Related work").click();
   await sheet(page).getByRole("button", { name: "Add 1 book", exact: true }).click();

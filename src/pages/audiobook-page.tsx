@@ -58,6 +58,8 @@ type Props = {
   /** The complete files on this device. */
   downloads: Download[];
   admin: boolean;
+  /** The account may Get (src/access.ts): Get another recording. */
+  mayGet: boolean;
   online: boolean;
   /** Get another recording: opens the Get audiobook sheet (#601). */
   onFindAudio: (book: Book) => void;
@@ -135,7 +137,7 @@ function OpensRow({ label, value, info, name, onOpen, disabled }: { label: strin
 type Offer = { target: Book; value: SourceSwitchOffer };
 type Open = { kind: "copy"; scope: CopyScope } | { kind: "plays" } | { kind: "report" } | null;
 
-export function AudiobookPage({ workId, books, downloads, admin, online, onFindAudio, onChanged }: Props) {
+export function AudiobookPage({ workId, books, downloads, admin, mayGet, online, onFindAudio, onChanged }: Props) {
   const address = useAddress();
   const p = usePlayer();
   const { work, status, reload } = useWork(workId);
@@ -375,7 +377,7 @@ export function AudiobookPage({ workId, books, downloads, admin, online, onFindA
           <InfoMark name="Recordings" text={tip("recordings")} />
         </div>
         <ChoiceGroup label="Recordings" options={choices} value={chosenId} onChange={(value) => void choose(value)} />
-        {admin && book && (
+        {mayGet && book && (
           <Group label="Get another recording">
             <Row label="Get another recording" opens onClick={() => onFindAudio(book)} />
           </Group>

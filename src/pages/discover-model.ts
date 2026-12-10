@@ -57,7 +57,7 @@ export type BookResults = {
   openlibraryFailed: { reason: string | null } | null;
   /** Every searched group answered and none has a book: "No books found". */
   nothing: boolean;
-  /** The last row, "Search for a recording" (the administrator's). */
+  /** The last row, "Search for a recording": for an account that may Get. */
   recording: boolean;
 };
 
@@ -140,18 +140,18 @@ export function libraryFirst(works: readonly WorkResult[]): WorkResult[] {
 /**
  * The three groups of a book search. "From AudiobookDB" leaves out a book on the server, a work already listed above
  * it and a book with the title and author of a work the server listed (one not matched to the catalogue yet); "From Open Library" leaves those out too, and a book AudiobookDB listed (it has an audiobook): every book
- * is listed once. The recording row is the administrator's.
+ * is listed once. The recording row is for an account that may Get (src/access.ts).
  */
 export function bookResults({
   server,
   audiobookdb,
   openlibrary,
-  admin,
+  mayGet,
 }: {
   server: Answer<readonly WorkResult[]>;
   audiobookdb: Answer<readonly CatalogueHit[]>;
   openlibrary: Answer<readonly CatalogueHit[]>;
-  admin: boolean;
+  mayGet: boolean;
 }): BookResults {
   const serverRows = server.state === "done" ? libraryFirst(server.value).map(serverRow) : null;
   const listed = new Set(serverRows?.map((row) => row.workId) ?? []);
@@ -187,7 +187,7 @@ export function bookResults({
     openlibrary: openLibraryRows,
     openlibraryFailed: failure(openlibrary),
     nothing,
-    recording: admin,
+    recording: mayGet,
   };
 }
 

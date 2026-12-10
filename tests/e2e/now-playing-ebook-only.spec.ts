@@ -3,8 +3,8 @@
 // without an EPUB"; board ReaderEbookOnly.dc.html), against the suite's own server at a phone's 390 by 844. An
 // ebook-only book (#555) opens from the Book page's Read on Now playing's Read face, has no mini player, and its foot
 // holds the place in the book and a position slider instead of the narration; reading it puts it under In progress
-// (#556). Listen of such a book leads to Get audiobook, and Read of a book without an EPUB to Get ebook, for the
-// administrator; for anyone else they are off.
+// (#556). Listen of such a book leads to Get audiobook, and Read of a book without an EPUB to Get ebook, for every
+// account (#966).
 import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -217,7 +217,7 @@ test("with another book in the player, an ebook-only book's foot still has no Pa
   await expect(dock.filter({ hasText: playing.title })).toBeVisible();
 });
 
-test("Listen of an ebook-only book leads to Get audiobook for the administrator and is off for anyone else", async ({ page }) => {
+test("Listen of an ebook-only book leads to Get audiobook, for the administrator and for anyone else (#966)", async ({ page }) => {
   const book = await ebookOnly(page, "Ebook get audio");
   await open(page, `#read/${encodeURIComponent(book.workId)}`);
   await expect(frame(page).getByText("Alice was beginning", { exact: false })).toBeVisible();
@@ -229,11 +229,12 @@ test("Listen of an ebook-only book leads to Get audiobook for the administrator 
   await open(page, `#read/${encodeURIComponent(book.workId)}`);
   await expect(frame(page).getByText("Alice was beginning", { exact: false })).toBeVisible();
   await showControls(page);
-  await expect(faces(page).getByRole("radio", { name: "Listen", exact: true })).toBeDisabled();
   await expect(faces(page).getByRole("radio", { name: "Read", exact: true })).toHaveAttribute("aria-checked", "true");
+  await faces(page).getByRole("radio", { name: "Listen", exact: true }).click();
+  await expect.poll(() => hashOf(page)).toBe(`#book/${encodeURIComponent(book.workId)}/get/audiobook`);
 });
 
-test("Read of a book without an EPUB, also with only a PDF, leads to Get ebook for the administrator and is off for anyone else", async ({ page }) => {
+test("Read of a book without an EPUB, also with only a PDF, leads to Get ebook, for the administrator and for anyone else (#966)", async ({ page }) => {
   for (const pdf of [false, true]) {
     const book = await audioOnly(page, pdf ? "Audio and PDF" : "Audio alone", { pdf });
     await open(page, `#listen/${encodeURIComponent(book.workId)}`);
@@ -245,5 +246,6 @@ test("Read of a book without an EPUB, also with only a PDF, leads to Get ebook f
   const book = await audioOnly(page, "Member PDF", { pdf: true });
   await open(page, `#listen/${encodeURIComponent(book.workId)}`);
   await expect(page.locator(".now-playing-listen").getByRole("heading", { name: book.title, exact: true })).toBeVisible();
-  await expect(faces(page).getByRole("radio", { name: "Read", exact: true })).toBeDisabled();
+  await faces(page).getByRole("radio", { name: "Read", exact: true }).click();
+  await expect.poll(() => hashOf(page)).toBe(`#book/${encodeURIComponent(book.workId)}/get/ebook`);
 });

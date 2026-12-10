@@ -17,6 +17,7 @@ import {
   sameRoute,
   step,
   writeAddress,
+  type Reader,
 } from "./routes";
 
 /**
@@ -63,7 +64,7 @@ export const LATE_BACK_MS = 3000;
 export const RESTORE_WAIT_MS = 5000;
 
 let current: Entry | null = null;
-let admin = false;
+let reader: Reader = { admin: false, mayGet: false };
 let listening = false;
 const listeners = new Set<() => void>();
 /** Scroll positions of entries left by Back or Forward, whose own state can no longer be written. */
@@ -105,7 +106,7 @@ function entryState(state: unknown): EntryState | null {
 }
 /** The route behind, as an entry's state names it; null when it names none. */
 function fromState(saved: EntryState | null): Route | null {
-  return typeof saved?.sonderFrom === "string" ? resolve(readAddress(saved.sonderFrom), { admin }) : null;
+  return typeof saved?.sonderFrom === "string" ? resolve(readAddress(saved.sonderFrom), reader) : null;
 }
 function rootAfter(from: Entry | null, to: Route, depth: number, kind: "push" | "replace"): number | null {
   if (isFirstPage(to)) return depth;
@@ -224,7 +225,7 @@ function onPopState(event: PopStateEvent) {
   // Scroll restoration is manual, so the page still stands where the entry being left had it.
   scrolls.set(current.key, window.scrollY);
   const read = readLink(location.hash);
-  const route = resolve(read.route, { admin });
+  const route = resolve(read.route, reader);
   const saved = entryState(event.state);
   // An entry without the app's state: one the browser added on top (a link, a typed address) makes the history
   // longer. Otherwise it is an old one reached by Back or Forward (an older build's, a typed one): what lies behind
@@ -269,10 +270,10 @@ function onPageHide() {
  * what it shows. A reload keeps its entry's depth, so the back button still knows what lies behind; a reload
  * with Now playing open shows the page without it, back on the page's own entry.
  */
-export function startNavigation(options: { admin: boolean }) {
-  admin = options.admin;
+export function startNavigation(options: Reader) {
+  reader = { admin: options.admin, mayGet: options.mayGet };
   const read = readLink(location.hash);
-  const route = resolve(read.route, { admin });
+  const route = resolve(read.route, reader);
   const saved = entryState(history.state);
   const depth = saved?.sonderDepth ?? 0;
   const entry: Entry = {
@@ -322,7 +323,7 @@ export function dropEditionLink(key: string) {
 }
 
 function ensure(): Entry {
-  if (!current) startNavigation({ admin });
+  if (!current) startNavigation(reader);
   return current!;
 }
 
@@ -330,7 +331,7 @@ function ensure(): Entry {
 export function navigate(to: Route, options: { replace?: boolean } = {}) {
   if (afterPending(() => navigate(to, options))) return;
   const from = ensure();
-  const route = resolve(to, { admin });
+  const route = resolve(to, reader);
   // Over a sheet, the page the sheet covers is already there: closing the sheet is the move.
   if (from.sheet && sameRoute(from.route, route) && !options.replace) return closeSheet(from.sheet);
   const kind = options.replace ? "replace" : step(from.route, route);

@@ -225,15 +225,17 @@ test("a book without a recording opens on Read; Listen leads to Get audiobook", 
   }
 });
 
-test("for someone who is not the administrator a face the book does not have is off", async ({ page }) => {
+test("for someone who is not the administrator a face the book does not have leads to its Get sheet too (#966)", async ({ page }) => {
   const { title, workId } = await book(page, "Member audio story", { epub: false });
   await page.route("**/api/auth/status", (route) =>
     route.fulfill({ json: { required: true, authenticated: true, user: { id: 1, username: "reader", role: "user" } } }),
   );
   await page.goto(`/#listen/${encodeURIComponent(workId)}`);
   await expect(listen(page).getByRole("heading", { name: title, exact: true })).toBeVisible();
-  await expect(faces(page).getByRole("radio", { name: "Read", exact: true })).toBeDisabled();
   await expect(faces(page).getByRole("radio", { name: "Listen", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(faces(page).getByRole("radio", { name: "Read", exact: true })).toBeEnabled();
+  await faces(page).getByRole("radio", { name: "Read", exact: true }).click();
+  await expect.poll(() => hashOf(page)).toBe(`#book/${encodeURIComponent(workId)}/get/ebook`);
 });
 
 test("Listen at 390 by 844: the rows in the board's order with their names and tooltips, and the transport's sizes", async ({ page }) => {

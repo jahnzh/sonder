@@ -12,8 +12,8 @@ test("the gallery and its child page read, write, resolve and name their parent"
   assert.deepEqual(parentOf({ name: "gallery-child" }), { name: "gallery" });
   assert.equal(parentOf({ name: "gallery" }), null);
   for (const admin of [true, false]) {
-    assert.deepEqual(resolve(readAddress("#gallery"), { admin }), { name: "gallery" });
-    assert.deepEqual(resolve(readAddress("#gallery/child"), { admin }), { name: "gallery-child" });
+    assert.deepEqual(resolve(readAddress("#gallery"), { admin, mayGet: true }), { name: "gallery" });
+    assert.deepEqual(resolve(readAddress("#gallery/child"), { admin, mayGet: true }), { name: "gallery-child" });
   }
   // It belongs to no tab of its own.
   assert.equal(placeOf({ name: "gallery" }), "library");
@@ -22,7 +22,7 @@ test("the gallery and its child page read, write, resolve and name their parent"
 test("an address under the gallery that names nothing shows the Library", () => {
   for (const address of ["#gallery/", "#gallery/other", "#gallery/child/x", "#Gallery"]) {
     assert.deepEqual(readAddress(address), { name: "unknown", place: "library" }, address);
-    assert.equal(writeAddress(resolve(readAddress(address), { admin: true })), "#library", address);
+    assert.equal(writeAddress(resolve(readAddress(address), { admin: true, mayGet: true })), "#library", address);
   }
 });
 

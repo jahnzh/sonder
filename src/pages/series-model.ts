@@ -1,7 +1,7 @@
 // The Series page's model (#562, spec #560 "The Series page"; boards Series.dc.html, SeriesMore.dc.html): what the
 // page shows for a saved series, as pure functions of `GET /api/series/<id>`, the user's library by work on this
-// device (#528, with this device's newer places laid over it), whether the user is the administrator and the
-// preferred language (`sonder-series-language`). No React, no `window`, no fetch. The server imports nothing from here.
+// device (#528, with this device's newer places laid over it), whether the user is the administrator, whether the
+// account may Get (src/access.ts) and the preferred language (`sonder-series-language`). No React, no `window`, no fetch. The server imports nothing from here.
 import { coverMarks } from "../cover-marks";
 import type { FileKind } from "../parts/icons";
 import { seriesBooks, type SeriesBookCandidate } from "../series-selection";
@@ -127,7 +127,7 @@ export type SeriesRow = {
   failed: boolean;
   /**
    * The row opens the book's search sheet (#898, `#series/<id>/book/<bookId>`): what its series search found and chose,
-   * and its steering. The administrator's, for a book a series search was asked for; the sheet opens the Book page.
+   * and its steering. For a book the account asked a series search for; the sheet opens the Book page.
    */
   searchSheet: boolean;
 };
@@ -166,7 +166,7 @@ export type SeriesPageModel = {
   /** The New card's Dismiss is off: without a connection it cannot reach the server. */
   dismissOff: boolean;
   /**
-   * The run line over the books (#898), the administrator's, while the queue has work for the series or some of its
+   * The run line over the books (#898), of the account's own searches, while the queue has work for the series or some of its
    * searches were stopped: the line, Stop searching while searches wait, Resume while only stopped ones are left.
    */
   run: { line: string; stop: boolean; resume: boolean } | null;
@@ -280,9 +280,9 @@ function outsideLine(work: SeriesPageWork, admin: boolean, saved: boolean): Line
   return { line, failed: false, action: saved ? { kind: "add" } : null, progress: null };
 }
 
-function rowOf(work: SeriesPageWork, number: number | null, library: ReadonlyMap<string, LibraryWork>, admin: boolean, saved: boolean): SeriesRow {
+function rowOf(work: SeriesPageWork, number: number | null, library: ReadonlyMap<string, LibraryWork>, who: { admin: boolean; mayGet: boolean }, saved: boolean): SeriesRow {
   const entry = libraryWorkOf(work, library);
-  const line = entry ? libraryLine(work, entry) : outsideLine(work, admin, saved);
+  const line = entry ? libraryLine(work, entry) : outsideLine(work, who.admin, saved);
   const marks = entry ? coverMarks(entry) : null;
   const isNew = saved && !!work.new;
   return {
@@ -301,7 +301,7 @@ function rowOf(work: SeriesPageWork, number: number | null, library: ReadonlyMap
     actionOff: false,
     chevron: !!entry && !line.action,
     failed: line.failed,
-    searchSheet: admin && saved && !!entry && !!(work.acquisition?.audio || work.acquisition?.ebook),
+    searchSheet: who.mayGet && saved && !!entry && !!(work.acquisition?.audio || work.acquisition?.ebook),
   };
 }
 
@@ -313,7 +313,7 @@ function bookName(rows: SeriesRow[], bookId: string): string {
 }
 
 /**
- * The run line (#898): the administrator's, on a saved series, from the queue's run; `elapsed` is the time since the
+ * The run line (#898): on a saved series, from the run of the account's own searches in the queue; `elapsed` is the time since the
  * answer was read, so the seconds to the next search count down between reads.
  */
 export function seriesRun(queue: SeriesQueueRun | null | undefined, rows: SeriesRow[], elapsed = 0): SeriesPageModel["run"] {
@@ -363,6 +363,8 @@ export function seriesPageModel(
   facts: {
     library: ReadonlyMap<string, LibraryWork>;
     admin: boolean;
+    /** The account may Get (src/access.ts): a book's search sheet and the run line of its own searches. */
+    mayGet: boolean;
     language: string;
     /** This account saved the series; false for a series that is not saved. Saved when not given. */
     saved?: boolean;
@@ -372,7 +374,8 @@ export function seriesPageModel(
     elapsed?: number;
   },
 ): SeriesPageModel {
-  const { library, admin, language } = facts;
+  const { library, admin, mayGet, language } = facts;
+  const who = { admin, mayGet };
   const saved = facts.saved ?? true;
   // A series that is not saved needs a connection (its address shows the Library without one): never offline here.
   const offline = saved && !!facts.offline;
@@ -383,8 +386,8 @@ export function seriesPageModel(
   });
   const inLibrary = new Set(candidates.filter((work) => libraryWorkOf(work, library)).map((work) => work.id));
   const { numbers, related, finished, total } = seriesBooks(candidates, inLibrary, language);
-  const books = numbers.map(({ position, book }) => rowOf(book, position, library, admin, saved));
-  const relatedRows = related.map((work) => rowOf(work, null, library, admin, saved));
+  const books = numbers.map(({ position, book }) => rowOf(book, position, library, who, saved));
+  const relatedRows = related.map((work) => rowOf(work, null, library, who, saved));
   const next = continueBook([...books, ...relatedRows], library);
   if (next) next.action = { kind: "play" };
   if (next) next.chevron = false;
@@ -411,7 +414,7 @@ export function seriesPageModel(
     removable: saved && !series.local,
     dismissOff: offline,
     newCard,
-    run: admin && saved && !offline ? seriesRun(series.queue, [...books, ...relatedRows], facts.elapsed ?? 0) : null,
+    run: mayGet && saved && !offline ? seriesRun(series.queue, [...books, ...relatedRows], facts.elapsed ?? 0) : null,
   };
 }
 

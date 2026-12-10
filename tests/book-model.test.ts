@@ -77,7 +77,7 @@ const sync = (recordingId: string, ebookId: string, status: string, extra: Parti
   ({ id: "job", ebookId, recordingId, status, progress: 1, engine: "book", error: null, warning: null, fingerprint: "", audioFingerprint: "", updatedAt: 1, createdAt: 1, coverage: 1, intervalCount: 10, ...extra }) as unknown as ReadingSyncSummary;
 
 test("the Guide row opens for an EPUB even when its file is temporarily unavailable", () => {
-  const model = bookModel(work({ ebooks: [{ ...ebook("e1"), available: false }] }), { admin: false });
+  const model = bookModel(work({ ebooks: [{ ...ebook("e1"), available: false }] }), { admin: false, mayGet: true });
   assert.equal(model.guide.editionId, "e1");
   assert.equal(model.guide.muted, false);
   assert.equal(model.readEbookId, null);
@@ -115,7 +115,7 @@ test("the series line: the work's first series, with its position", () => {
 test("a book with both files and a ready reading sync", () => {
   const model = bookModel(
     work({ chosenRecordingId: "r1", recordings: [recording("r1")], ebooks: [ebook("e1")], readingSync: [sync("r1", "e1", "ready")] }),
-    { admin: true },
+    { admin: true, mayGet: true },
   );
   assert.equal(model.main, "listen");
   assert.equal(model.listen, true);
@@ -125,22 +125,22 @@ test("a book with both files and a ready reading sync", () => {
   assert.deepEqual(model.sync, { line: "Ready · estimated timings", muted: false, opens: true });
   assert.equal(model.device, true);
   // Another pair's job is not the chosen pair's: the row says nothing was added for this one.
-  const other = bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("e1")], readingSync: [sync("r9", "e1", "ready")] }), { admin: true });
+  const other = bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("e1")], readingSync: [sync("r9", "e1", "ready")] }), { admin: true, mayGet: true });
   assert.equal(other.sync.line, "Not added");
-  const partial = bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("e1")], readingSync: [sync("r1", "e1", "partial", { coverage: 0.62 })] }), { admin: false });
+  const partial = bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("e1")], readingSync: [sync("r1", "e1", "partial", { coverage: 0.62 })] }), { admin: false, mayGet: true });
   assert.equal(partial.sync.line, "Partly ready · 62% of the text");
-  const stopped = bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("e1")], readingSync: [sync("r1", "e1", "error")] }), { admin: false });
+  const stopped = bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("e1")], readingSync: [sync("r1", "e1", "error")] }), { admin: false, mayGet: true });
   assert.equal(stopped.sync.line, "Stopped");
   // With both files the row opens the Reading sync page (#540), whatever its line, for everyone.
   for (const shown of [other, partial, stopped]) assert.equal(shown.sync.opens, true);
-  const ready97 = bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("e1")], readingSync: [sync("r1", "e1", "partial", { coverage: 0.97, progress: 1 })] }), { admin: false });
+  const ready97 = bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("e1")], readingSync: [sync("r1", "e1", "partial", { coverage: 0.97, progress: 1 })] }), { admin: false, mayGet: true });
   assert.equal(ready97.sync.line, "Ready · estimated timings", "the 95% rule");
 });
 
 test("a book whose audiobook is downloading: the download's line with its bar, opening Activity", () => {
   const model = bookModel(
     work({ mediaState: { state: "queued", holdReason: null, acquisition: { id: "a1", status: "downloading", progress: 0.43, error: null } } }),
-    { admin: true },
+    { admin: true, mayGet: true },
   );
   assert.deepEqual(model.audiobook, { line: "Downloading to server · 43%", progress: 0.43, opens: "activity", action: null });
   assert.equal(model.listen, false);
@@ -148,30 +148,47 @@ test("a book whose audiobook is downloading: the download's line with its bar, o
   assert.equal(model.main, null, "nothing to get while the audiobook is on its way");
   assert.equal(model.ebook.action, "get");
   assert.deepEqual(model.sync, { line: "Needs an ebook", muted: true, opens: false });
-  // Someone who is not the administrator gets the acquisition without its status.
-  const member = bookModel(work({ mediaState: { state: "queued", holdReason: null, acquisition: { id: "a1", status: null, progress: null, error: null } } }), { admin: false });
-  assert.deepEqual(member.audiobook, { line: "Finding a source", progress: null, opens: "activity", action: null });
-  assert.equal(member.ebook.action, null);
+  // An account that is not the administrator reads its own download the same (#966), and its row does not open
+  // Activity: Activity's downloads are the administrator's.
+  const member = bookModel(
+    work({ mediaState: { state: "queued", holdReason: null, acquisition: { id: "a1", status: "downloading", progress: 0.43, error: null } } }),
+    { admin: false, mayGet: true },
+  );
+  assert.deepEqual(member.audiobook, { line: "Downloading to server · 43%", progress: 0.43, opens: null, action: null });
+  assert.equal(member.main, null);
+  assert.equal(member.ebook.action, "get");
+  // An older server sends such an account the acquisition without its status.
+  const older = bookModel(work({ mediaState: { state: "queued", holdReason: null, acquisition: { id: "a1", status: null, progress: null, error: null } } }), { admin: false, mayGet: true });
+  assert.deepEqual(older.audiobook, { line: "Finding a source", progress: null, opens: null, action: null });
 });
 
-test("a book with nothing: the Audiobook row's Get is the main action, for the administrator only", () => {
-  const admin = bookModel(work(), { admin: true });
+test("a book with nothing: the Audiobook row's Get is the main action, for every account that may Get", () => {
+  const admin = bookModel(work(), { admin: true, mayGet: true });
   assert.equal(admin.main, "get-audiobook");
   assert.deepEqual(admin.audiobook, { line: "Not added", progress: null, opens: null, action: "get" });
   assert.deepEqual(admin.ebook, { line: "Not added", opens: false, action: "get" });
   assert.deepEqual(admin.sync, { line: "Needs an audiobook", muted: true, opens: false });
   assert.equal(admin.listen, false);
   assert.equal(admin.device, true, "This device shows for every book in the library, also with nothing to keep yet");
-  const member = bookModel(work(), { admin: false });
-  assert.equal(member.main, null);
-  assert.equal(member.audiobook.action, null);
-  assert.equal(member.ebook.action, null);
+  // An account that is not the administrator gets the same (#966); its failed download offers Retry.
+  assert.deepEqual(bookModel(work(), { admin: false, mayGet: true }), admin);
+  const failedOwn = bookModel(work({ mediaState: { state: "failed", holdReason: null, acquisition: { id: "a", status: "error", progress: 0.2, error: null } } }), { admin: false, mayGet: true });
+  assert.equal(failedOwn.audiobook.action, "retry");
+  // An account that may not Get: no Get and no Retry, whoever it is.
+  for (const who of [true, false]) {
+    const member = bookModel(work(), { admin: who, mayGet: false });
+    assert.equal(member.main, null);
+    assert.equal(member.audiobook.action, null);
+    assert.equal(member.ebook.action, null);
+    const failed = bookModel(work({ mediaState: { state: "failed", holdReason: null, acquisition: null } }), { admin: who, mayGet: false });
+    assert.equal(failed.audiobook.action, null);
+  }
 });
 
 test("the media state's forms: not released yet, an empty search, a failed download with Retry", () => {
-  assert.equal(bookModel(work({ mediaState: { state: "missing", holdReason: "unreleased", acquisition: null } }), { admin: true }).audiobook.line, "Not added · not released yet");
-  assert.equal(bookModel(work({ mediaState: { state: "missing", holdReason: "empty_search", acquisition: null } }), { admin: true }).audiobook.line, "Not added");
-  const failed = bookModel(work({ mediaState: { state: "failed", holdReason: null, acquisition: { id: "a", status: "error", progress: 0.2, error: "x" } } }), { admin: true });
+  assert.equal(bookModel(work({ mediaState: { state: "missing", holdReason: "unreleased", acquisition: null } }), { admin: true, mayGet: true }).audiobook.line, "Not added · not released yet");
+  assert.equal(bookModel(work({ mediaState: { state: "missing", holdReason: "empty_search", acquisition: null } }), { admin: true, mayGet: true }).audiobook.line, "Not added");
+  const failed = bookModel(work({ mediaState: { state: "failed", holdReason: null, acquisition: { id: "a", status: "error", progress: 0.2, error: "x" } } }), { admin: true, mayGet: true });
   assert.deepEqual(failed.audiobook, { line: "Download failed", progress: null, opens: null, action: "retry" });
   assert.equal(failed.main, null, "Retry is not the main action");
   assert.equal(mediaStateLine({ state: "queued", holdReason: null }), null);
@@ -180,20 +197,20 @@ test("the media state's forms: not released yet, an empty search, a failed downl
 
 test("a recording in another language than its series' says so on the Audiobook row, not as an ordinary download (#897)", () => {
   const held = work({ mediaState: { state: "available", holdReason: "another_language", acquisition: null } });
-  const line = bookModel(held, { admin: true }).audiobook.line;
+  const line = bookModel(held, { admin: true, mayGet: true }).audiobook.line;
   assert.match(line, /(^| · )Another language$/);
-  assert.doesNotMatch(bookModel(work({ mediaState: { state: "available", holdReason: null, acquisition: null } }), { admin: true }).audiobook.line, /Another language/);
+  assert.doesNotMatch(bookModel(work({ mediaState: { state: "available", holdReason: null, acquisition: null } }), { admin: true, mayGet: true }).audiobook.line, /Another language/);
   assert.equal(mediaStateLine({ state: "available", holdReason: "another_language" }), "Another language");
   assert.equal(mediaStateLine({ state: "missing", holdReason: "another_language" }), "Another language");
 });
 
 test("a PDF-only book: Read off, the PDF line, Needs an EPUB once there is a recording", () => {
-  const pdfOnly = bookModel(work({ ebooks: [ebook("p1", "pdf")] }), { admin: true });
+  const pdfOnly = bookModel(work({ ebooks: [ebook("p1", "pdf")] }), { admin: true, mayGet: true });
   assert.equal(pdfOnly.readEbookId, null);
   assert.deepEqual(pdfOnly.ebook, { line: "PDF · opens in another app", opens: true, action: null });
   assert.equal(pdfOnly.sync.line, "Needs an audiobook");
   assert.equal(pdfOnly.device, true);
-  const withAudio = bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("p1", "pdf")] }), { admin: true });
+  const withAudio = bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("p1", "pdf")] }), { admin: true, mayGet: true });
   assert.deepEqual(withAudio.sync, { line: NEEDS_EPUB_LINE, muted: true, opens: false });
   assert.equal(withAudio.listen, true);
   assert.equal(withAudio.readEbookId, null);
@@ -201,23 +218,23 @@ test("a PDF-only book: Read off, the PDF line, Needs an EPUB once there is a rec
 
 test("Read opens the chosen EPUB: the shared default, then this device's choice, then the first", () => {
   const two = work({ recordings: [recording("r1")], ebooks: [ebook("e1"), ebook("e2")] });
-  assert.equal(bookModel(two, { admin: false }).readEbookId, "e1");
-  assert.equal(bookModel(two, { admin: false, deviceChoice: "e2" }).readEbookId, "e2");
-  assert.equal(bookModel({ ...two, chosenEbookId: "e1" }, { admin: false, deviceChoice: "e2" }).readEbookId, "e1");
+  assert.equal(bookModel(two, { admin: false, mayGet: true }).readEbookId, "e1");
+  assert.equal(bookModel(two, { admin: false, mayGet: true, deviceChoice: "e2" }).readEbookId, "e2");
+  assert.equal(bookModel({ ...two, chosenEbookId: "e1" }, { admin: false, mayGet: true, deviceChoice: "e2" }).readEbookId, "e1");
   // A book with only an EPUB: Read on, Listen off, and This device shows (there is something to keep).
-  const epubOnly = bookModel(work({ ebooks: [ebook("e1")] }), { admin: false });
+  const epubOnly = bookModel(work({ ebooks: [ebook("e1")] }), { admin: false, mayGet: true });
   assert.equal(epubOnly.readEbookId, "e1");
   assert.equal(epubOnly.listen, false);
   assert.equal(epubOnly.device, true);
   // Its Read opens Now playing's Read face (#594); a book with a recording keeps the page's rule (the player).
   assert.equal(epubOnly.readFace, true);
-  assert.equal(bookModel(two, { admin: false }).readFace, false);
-  assert.equal(bookModel(work({ inLibrary: false, ebooks: [ebook("e1")] }), { admin: true }).readFace, false);
-  assert.equal(bookModel(work({ ebooks: [ebook("p1", "pdf")] }), { admin: true }).readFace, false, "a PDF-only book has no Read");
+  assert.equal(bookModel(two, { admin: false, mayGet: true }).readFace, false);
+  assert.equal(bookModel(work({ inLibrary: false, ebooks: [ebook("e1")] }), { admin: true, mayGet: true }).readFace, false);
+  assert.equal(bookModel(work({ ebooks: [ebook("p1", "pdf")] }), { admin: true, mayGet: true }).readFace, false, "a PDF-only book has no Read");
 });
 
 test("a work outside the library: Add to library is the one main action; no Listen, Read or This device", () => {
-  const model = bookModel(work({ inLibrary: false, recordings: [recording("r1")], ebooks: [ebook("e1")] }), { admin: true });
+  const model = bookModel(work({ inLibrary: false, recordings: [recording("r1")], ebooks: [ebook("e1")] }), { admin: true, mayGet: true });
   assert.equal(model.main, "add");
   assert.equal(model.place, "Not in your library");
   assert.equal(model.listen, false);
@@ -226,9 +243,9 @@ test("a work outside the library: Add to library is the one main action; no List
 });
 
 test("Mark as finished, and Mark as not finished when the work is finished", () => {
-  assert.equal(bookModel(work({ recordings: [recording("r1")] }), { admin: false }).finished, false);
-  assert.equal(bookModel(work({ recordings: [recording("r1")], finished: true }), { admin: false }).finished, true);
-  assert.equal(bookModel(work({ recordings: [recording("r1")], finished: true, completionOverride: "unread" }), { admin: false }).finished, false);
+  assert.equal(bookModel(work({ recordings: [recording("r1")] }), { admin: false, mayGet: true }).finished, false);
+  assert.equal(bookModel(work({ recordings: [recording("r1")], finished: true }), { admin: false, mayGet: true }).finished, true);
+  assert.equal(bookModel(work({ recordings: [recording("r1")], finished: true, completionOverride: "unread" }), { admin: false, mayGet: true }).finished, false);
 });
 
 test("the Reading sync line names the audiobook first unless one is on its way", () => {
@@ -354,7 +371,7 @@ const rows = (model: ReturnType<typeof bookModel>) => ({
 
 test("#533 not in the library, as the server answers it (no recordings of a work outside the library): Add, Get on both rows", () => {
   const outside = work({ inLibrary: false, addedAt: null as unknown as number });
-  assert.deepEqual(rows(bookModel(outside, { admin: true })), {
+  assert.deepEqual(rows(bookModel(outside, { admin: true, mayGet: true })), {
     place: "Not in your library",
     main: "add",
     listen: false,
@@ -365,17 +382,19 @@ test("#533 not in the library, as the server answers it (no recordings of a work
     device: false,
   });
   // A held work outside the library still reads its hold reason; Add stays the main action.
-  const held = bookModel(work({ inLibrary: false, mediaState: { state: "missing", holdReason: "unreleased", acquisition: null } }), { admin: true });
+  const held = bookModel(work({ inLibrary: false, mediaState: { state: "missing", holdReason: "unreleased", acquisition: null } }), { admin: true, mayGet: true });
   assert.equal(held.main, "add");
   assert.equal(held.audiobook.line, "Not added · not released yet");
   // An EPUB outside the library: the row opens the Ebook page, Read stays off, no This device.
-  const epub = bookModel(work({ inLibrary: false, ebooks: [ebook("e1")] }), { admin: false });
+  const epub = bookModel(work({ inLibrary: false, ebooks: [ebook("e1")] }), { admin: false, mayGet: true });
   assert.equal(epub.readEbookId, null);
   assert.equal(epub.ebook.opens, true);
   assert.equal(epub.device, false);
   assert.equal(epub.sync.line, "Needs an audiobook");
-  // Someone who is not the administrator: no Get, Add still the main action.
-  const member = bookModel(outside, { admin: false });
+  // An account that is not the administrator: the same rows (#966). One that may not Get: no Get, Add still the main
+  // action.
+  assert.deepEqual(rows(bookModel(outside, { admin: false, mayGet: true })), rows(bookModel(outside, { admin: true, mayGet: true })));
+  const member = bookModel(outside, { admin: false, mayGet: false });
   assert.equal(member.main, "add");
   assert.equal(member.audiobook.action, null);
   assert.equal(member.ebook.action, null);
@@ -389,7 +408,7 @@ test("#533 nothing yet: Listen and Read off; the Audiobook row's Get is the main
     [{ state: "missing", holdReason: "unreleased", acquisition: null }, "Not added · not released yet"],
   ] as const;
   for (const [mediaState, line] of states)
-    assert.deepEqual(rows(bookModel(work({ mediaState: mediaState as LibraryWork["mediaState"] }), { admin: true })), {
+    assert.deepEqual(rows(bookModel(work({ mediaState: mediaState as LibraryWork["mediaState"] }), { admin: true, mayGet: true })), {
       place: "Not started",
       main: "get-audiobook",
       listen: false,
@@ -401,10 +420,10 @@ test("#533 nothing yet: Listen and Read off; the Audiobook row's Get is the main
       device: true,
     });
   // A failed media state: "Download failed" with Retry, which is not the main action, and no Get.
-  const failed = bookModel(work({ mediaState: { state: "failed", holdReason: null, acquisition: null } }), { admin: true });
+  const failed = bookModel(work({ mediaState: { state: "failed", holdReason: null, acquisition: null } }), { admin: true, mayGet: true });
   assert.deepEqual([failed.audiobook.line, failed.audiobook.action, failed.main], ["Download failed", "retry", null]);
   // On its way: no Get and no main action.
-  const coming = bookModel(work({ mediaState: { state: "queued", holdReason: null, acquisition: null } }), { admin: true });
+  const coming = bookModel(work({ mediaState: { state: "queued", holdReason: null, acquisition: null } }), { admin: true, mayGet: true });
   assert.deepEqual([coming.audiobook.action, coming.main, coming.sync.line], [null, null, "Needs an ebook"]);
   // The hold-reason forms live in the status-line module.
   assert.equal(mediaStateLine({ state: "missing", holdReason: "unreleased" }), "Not added · not released yet");
@@ -414,7 +433,7 @@ test("#533 nothing yet: Listen and Read off; the Audiobook row's Get is the main
 });
 
 test("#533 only a PDF: Read off, the PDF line opening the Ebook page; the Reading sync line in its order", () => {
-  assert.deepEqual(rows(bookModel(work({ ebooks: [ebook("p1", "pdf")] }), { admin: true })), {
+  assert.deepEqual(rows(bookModel(work({ ebooks: [ebook("p1", "pdf")] }), { admin: true, mayGet: true })), {
     place: "Not started",
     main: "get-audiobook",
     listen: false,
@@ -425,9 +444,9 @@ test("#533 only a PDF: Read off, the PDF line opening the Ebook page; the Readin
     device: true,
   });
   // With a recording: "Needs an EPUB"; with a recording and no ebook: "Needs an ebook"; a PDF beside an EPUB is no PDF-only book.
-  assert.equal(bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("p1", "pdf")] }), { admin: true }).sync.line, "Needs an EPUB");
-  assert.equal(bookModel(work({ recordings: [recording("r1")] }), { admin: true }).sync.line, "Needs an ebook");
-  const both = bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("p1", "pdf"), ebook("e1")] }), { admin: true });
+  assert.equal(bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("p1", "pdf")] }), { admin: true, mayGet: true }).sync.line, "Needs an EPUB");
+  assert.equal(bookModel(work({ recordings: [recording("r1")] }), { admin: true, mayGet: true }).sync.line, "Needs an ebook");
+  const both = bookModel(work({ recordings: [recording("r1")], ebooks: [ebook("p1", "pdf"), ebook("e1")] }), { admin: true, mayGet: true });
   assert.equal(both.readEbookId, "e1");
   assert.notEqual(both.ebook.line, "PDF · opens in another app");
 });

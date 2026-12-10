@@ -46,6 +46,7 @@ import type {
   SavedEbook,
 } from "./types";
 import { SignIn, type Account } from "./components/SignIn";
+import { mayGetMedia } from "./access";
 import { Join } from "./components/Join";
 import { PlayerDock } from "./components/Player";
 import { publishCoverBooks } from "./cover-choice";
@@ -217,7 +218,7 @@ function useServerActivity(enabled: boolean, nowShown: boolean): ServerActivity 
  * administrator's address survives the sign-in. The parts gallery is shown in place of the shell.
  */
 function SignedIn(props: { user: Account; needsPassword: boolean; onLogout: () => void }) {
-  useState(() => startNavigation({ admin: props.user.role === "admin" }));
+  useState(() => startNavigation({ admin: props.user.role === "admin", mayGet: mayGetMedia(props.user) }));
   useEffect(() => startLibraryWorks(), []);
   const { route } = useAddress();
   if (isGalleryRoute(route.name)) return <Gallery />;
@@ -278,6 +279,8 @@ function LibraryApp({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const admin = user.role === "admin";
+  // Get is every account's (src/access.ts); `admin` decides what stays the administrator's.
+  const mayGet = mayGetMedia(user);
   // Now is shown: the Activity place on its first part (an address of Server is Now for someone else, #516).
   const nowShown = address.route.name === "activity" && (address.route.part === "now" || (!admin && address.route.part === "server"));
   const serverActivity = useServerActivity(admin, nowShown);
@@ -712,9 +715,9 @@ function LibraryApp({
     b.tracks.every((t) => downloads.some((d) => d.trackId === t.id));
   // The Library's On device chip (#552, #577): Keep on and complete, every needed file here.
   const keptComplete = new Set(keptWorks.filter((k) => k.needs.complete).map((k) => k.workId));
-  // Get ebook (#604): the sheet over the page it is opened from, the administrator's.
+  // Get ebook (#604): the sheet over the page it is opened from.
   const findEbook = (workId: string) => address.navigate({ name: "get", workId, kind: "ebook" });
-  // Get audiobook (#601): the sheet over the page it is opened from, the administrator's.
+  // Get audiobook (#601): the sheet over the page it is opened from.
   const findAudio = (b: Book) => address.navigate({ name: "get", workId: b.workId, kind: "audiobook" });
   // The Series page (#562), alone or beside the Library's list of saved series (a desktop, #567).
   const seriesPage = (id: string, beside: boolean) => (
@@ -722,6 +725,7 @@ function LibraryApp({
       key={id}
       id={id}
       admin={admin}
+      mayGet={mayGet}
       online={online}
       books={books}
       revision={seriesRevision}
@@ -758,7 +762,7 @@ function LibraryApp({
         <PlaceNav current={page} attention={attentionDot} onPlace={choosePlace} />
         <div className="main-shell">
           <main className={`main-content page-${page}`}>
-            {getSheet && admin && (
+            {getSheet && mayGet && (
               <GetAudiobookSheet
                 // Not the work's id alone: the Book page under it, a sibling, is keyed by that.
                 key={`get-audiobook:${getSheet}`}
@@ -773,7 +777,7 @@ function LibraryApp({
                 }}
               />
             )}
-            {recordingQuery !== null && admin && (
+            {recordingQuery !== null && mayGet && (
               // The Get sheet without a book (#576): the recording chosen makes the book.
               <GetAudiobookSheet
                 key={`recording:${recordingQuery}`}
@@ -789,7 +793,7 @@ function LibraryApp({
                 }}
               />
             )}
-            {magnetSheet && admin && (
+            {magnetSheet && mayGet && (
               <GetMagnetSheet
                 key={`get-magnet:${magnetSheet}`}
                 workId={magnetSheet}
@@ -801,7 +805,7 @@ function LibraryApp({
                 }}
               />
             )}
-            {getEbookSheet && admin && (
+            {getEbookSheet && mayGet && (
               <GetEbookSheet
                 // Not the work's id alone: the Book page under it, a sibling, is keyed by that.
                 key={`get-ebook:${getEbookSheet}`}
@@ -821,6 +825,7 @@ function LibraryApp({
                 books={books}
                 downloads={downloads}
                 admin={user.role === "admin"}
+                mayGet={mayGet}
                 online={online}
                 onFindAudio={findAudio}
                 onChanged={() => {
@@ -835,6 +840,7 @@ function LibraryApp({
                 key={bookWorkId}
                 workId={bookWorkId}
                 admin={admin}
+                mayGet={mayGet}
                 online={online}
                 books={books}
                 downloads={downloads}
@@ -867,6 +873,7 @@ function LibraryApp({
                 key={ebookPage}
                 workId={ebookPage}
                 admin={user.role === "admin"}
+                mayGet={mayGet}
                 onGetEdition={(work) => findEbook(work.workId)}
               />
             ) : <>
@@ -902,6 +909,7 @@ function LibraryApp({
                 // entry's search; Close mounts it again from its own entry, with its kept query and results.
                 key={recordingQuery !== null && !coveredPage() ? "under-sheet" : "discover"}
                 admin={user.role === "admin"}
+                mayGet={mayGet}
                 online={online}
                 settingsRead={!!settings}
                 onBook={openBook}
@@ -1037,7 +1045,7 @@ function LibraryApp({
           downloadParts={downloadParts}
           running={savesRunning}
           records={saveRecords}
-          admin={admin}
+          mayGet={mayGet}
           online={online}
           notify={notify}
           onSave={(book) => void startDownload(book)}

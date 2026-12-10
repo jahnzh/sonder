@@ -427,16 +427,15 @@ test("a failing source with its Retry, nothing found, fewer than two characters,
   await expect(sheet(page)).not.toContainText("Late Reader");
 });
 
-test("the address is the administrator's: someone else gets the Book page", async ({ page }) => {
+test("the address is every account's (#966): someone who is not the administrator gets the sheet", async ({ page }) => {
   await page.route("**/api/auth/status", (route) =>
     route.fulfill({ json: { required: true, authenticated: true, user: { id: 1, username: "reader", role: "user" } } }),
   );
   const asked = await sources(page);
   await page.goto(`/#book/${ALICE.workId}/get/audiobook`);
-  await expect(page).toHaveURL(new RegExp(`#book/${ALICE.workId}$`));
-  await expect(bookRegion(page).getByRole("heading", { level: 1 })).toHaveText(ALICE.title);
-  await expect(sheet(page)).toHaveCount(0);
-  expect(asked.abb).toEqual([]);
+  await expect(page).toHaveURL(new RegExp(`#book/${ALICE.workId}/get/audiobook$`));
+  await expect(sheet(page)).toBeVisible();
+  await expect.poll(() => asked.abb.length).toBeGreaterThan(0);
 });
 
 for (const size of [

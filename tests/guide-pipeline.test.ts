@@ -251,7 +251,7 @@ test("preparing runs forward one chunk at a time, prefix-only, and each chunk is
   assert.equal(row.icon, "ebook");
   assert.equal(row.progress, 0.25);
   assert.deepEqual(row.button, { action: "cancel", source: "server", itemId: `guide:${buildId}` });
-  let model = bookModel(await work("work-guide-a"), { admin: true });
+  let model = bookModel(await work("work-guide-a"), { admin: true, mayGet: true });
   assert.deepEqual(model.guide, { line: "Preparing · 25%", muted: false, editionId: editionA, prepare: false });
 
   // The pause switch holds the next chunk; switching it on again goes on from the committed one.
@@ -300,11 +300,11 @@ test("preparing runs forward one chunk at a time, prefix-only, and each chunk is
   const finished = buildNow({ activity: answerActivity, saves: [], books: [], admin: true, online: true, now: Date.now() })
     .groups.find((group) => group.id === "finished")!.rows.find((entry) => entry.workId === "work-guide-a")!;
   assert.equal(finished.line, `Guide ready · ${read.active.entries} entries`);
-  model = bookModel(await work("work-guide-a"), { admin: true });
+  model = bookModel(await work("work-guide-a"), { admin: true, mayGet: true });
   assert.deepEqual(model.guide, { line: `Ready · ${read.active.entries} entries`, muted: false, editionId: editionA, prepare: false });
-  assert.equal(bookModel(await work("work-guide-b"), { admin: true }).guide.line, "Not prepared");
-  assert.equal(bookModel(await work("work-guide-b"), { admin: true }).guide.prepare, true, "the administrator is offered Prepare");
-  assert.equal(bookModel(await work("work-guide-b"), { admin: false }).guide.prepare, false);
+  assert.equal(bookModel(await work("work-guide-b"), { admin: true, mayGet: true }).guide.line, "Not prepared");
+  assert.equal(bookModel(await work("work-guide-b"), { admin: true, mayGet: true }).guide.prepare, true, "the administrator is offered Prepare");
+  assert.equal(bookModel(await work("work-guide-b"), { admin: false, mayGet: true }).guide.prepare, false, "preparing the Guide stays the administrator's (#966)");
 });
 
 test("guard 1: a parenthesized acronym and its full name are one entry", () => {
@@ -376,7 +376,7 @@ test("the monthly spend cap stops preparing and keeps the committed chunks; Resu
     .groups.flatMap((group) => group.rows).find((entry) => entry.workId === "work-guide-b")!;
   assert.match(row.line, /^Guide · Stopped · The monthly spend cap/);
   assert.equal(row.button?.action, "resume");
-  assert.equal(bookModel(await work("work-guide-b"), { admin: true }).guide.line, "Stopped");
+  assert.equal(bookModel(await work("work-guide-b"), { admin: true, mayGet: true }).guide.line, "Stopped");
 
   // Resume with the cap still reached stops again without a call; with it raised, the build finishes.
   assert.equal((await call(admin, "POST", "/api/activity/items/resume", { id: `guide:${buildId}` })).statusCode, 200);
@@ -413,7 +413,7 @@ test("Prepare again keeps the ready Guide until the new build is ready; a cancel
   assert.equal(read.active.entries, firstEntries);
   assert.equal(read.rebuild.status, "preparing");
   assert.equal(read.rebuild.completedChunks, 1);
-  assert.equal(bookModel(await work("work-guide-a"), { admin: true }).guide.line, `Ready · ${firstEntries} entries`, "the row keeps the ready Guide");
+  assert.equal(bookModel(await work("work-guide-a"), { admin: true, mayGet: true }).guide.line, `Ready · ${firstEntries} entries`, "the row keeps the ready Guide");
   const answerActivity = await activity();
   assert.equal(answerActivity.items.find((entry: any) => entry.id === `guide:${cancelled}`).facts.rebuild, true);
   assert.equal((await call(reader, "POST", `/api/ebooks/${editionA}/guide/cancel`)).statusCode, 403);

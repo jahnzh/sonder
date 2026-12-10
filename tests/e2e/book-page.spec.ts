@@ -463,7 +463,7 @@ test("Back: from the Library to the page and back; a link straight to the page; 
   await expect(page.getByRole("button", { name: `About ${book.title}`, exact: true })).toBeVisible();
 });
 
-test("every row, switch and button has a role and a name; someone who is not the administrator sees no Get", async ({ page }) => {
+test("every row, switch and button has a role and a name; Get for the missing ebook opens its sheet", async ({ page }) => {
   const book = await importBook(page, unique("Named book"), false);
   await page.goto(address(book.workId));
   await expect(files(page)).toBeVisible();
@@ -473,7 +473,7 @@ test("every row, switch and button has a role and a name; someone who is not the
       .map((el) => el.outerHTML.slice(0, 80)),
   );
   expect(unnamed).toEqual([]);
-  // The administrator: Get for the missing ebook.
+  // Get for the missing ebook (every account's since #966).
   await expect(files(page).getByRole("button", { name: "Get an ebook", exact: true })).toBeVisible();
   await files(page).getByRole("button", { name: "Get an ebook", exact: true }).click();
   // The Get ebook sheet for the book (#604).

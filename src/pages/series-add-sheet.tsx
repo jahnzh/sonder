@@ -1,7 +1,7 @@
 // The Add sheet of a saved series (#563, spec #560 "The Add sheet"; board SeriesAdd.dc.html), and the Save series sheet
 // of one that is not saved (#564, board SeriesSave.dc.html): `#series/<id>/add`, a full-screen Sheet over the Series
 // page. Close and "Add to library" (or "Save series"); the stacked cover, the name and the author; Not
-// in your library · N as choice rows; For the books you add: the administrator's Get switches, then Preferred
+// in your library · N as choice rows; For the books you add: the Get switches, then Preferred
 // language; the button "Add N books" with its note. The words and rules are in series-add-model.ts.
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib";
@@ -19,7 +19,7 @@ import { tip } from "../tooltip-texts";
 import { ADD_SHEET_TITLE, SAVE_SHEET_TITLE, seriesAddModel, type SeriesAddManual, type SeriesAddOpening, type SeriesAddSeries } from "./series-add-model";
 import "./series-add-sheet.css";
 
-/** The Get switches as the administrator last set them on this device; off the first time. */
+/** The Get switches as they were last set on this device; off the first time. */
 export const SERIES_GET_AUDIO_KEY = "sonder-series-get-audio";
 export const SERIES_GET_EBOOKS_KEY = "sonder-series-get-ebooks";
 function stored(key: string): boolean {
@@ -102,7 +102,8 @@ type Props = {
   series: SeriesAddSeries | null;
   /** The series is saved; false for the Save series sheet of a series that is not saved. */
   saved: boolean;
-  admin: boolean;
+  /** The account may Get (src/access.ts): the two Get switches. */
+  mayGet: boolean;
   online: boolean;
   /** The preferred language; the sheet changes it for the page too. */
   language: string;
@@ -111,7 +112,7 @@ type Props = {
   onAdded: () => void;
 };
 
-export function SeriesAddSheet({ seriesId, series, saved, admin, online, language, onLanguage, onAdded }: Props) {
+export function SeriesAddSheet({ seriesId, series, saved, mayGet, online, language, onLanguage, onAdded }: Props) {
   const library = useStoredWorksWithPlaces();
   const [opening] = useState(() => openingOf(seriesId));
   useEffect(() => () => void askedFor.delete(seriesId), [seriesId]);
@@ -124,9 +125,9 @@ export function SeriesAddSheet({ seriesId, series, saved, admin, online, languag
   const model = useMemo(
     () =>
       series
-        ? seriesAddModel(series, { saved, library, admin, language, deviceLanguage: deviceLanguage(), opening, manual, getAudio, getEbooks })
+        ? seriesAddModel(series, { saved, library, mayGet, language, deviceLanguage: deviceLanguage(), opening, manual, getAudio, getEbooks })
         : null,
-    [series, saved, library, admin, language, opening, manual, getAudio, getEbooks],
+    [series, saved, library, mayGet, language, opening, manual, getAudio, getEbooks],
   );
 
   const add = async () => {

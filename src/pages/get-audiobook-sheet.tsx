@@ -1,5 +1,5 @@
 // The Get audiobook sheet (#601, spec #600 "The sheet"; boards GetAudiobook.dc.html, BookGetting.dc.html):
-// `#book/<workId>/get/audiobook`, the administrator's. Close, the caption "Get audiobook", the book (cover, title as
+// `#book/<workId>/get/audiobook`, every account's (#966). Close, the caption "Get audiobook", the book (cover, title as
 // the one heading, author), the search field (the title and author, searched on open and on Enter or the search
 // key), Recordings with one choice row per recording found, the Group of the other ways to get one (the
 // magnet link opening its own sheet over this one, get-magnet-sheet.tsx (#606); the import, get-import-row.tsx) and Get this recording with its line. The rows are get-audiobook-rows.ts, the search's

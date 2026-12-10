@@ -522,17 +522,16 @@ test("every source's editions in one list, each naming its source; a limiting Li
   await expect(page).toHaveURL(new RegExp(`#book/${book.workId}$`));
 });
 
-test("the address is the administrator's: someone else gets the Book page", async ({ page }) => {
+test("the address is every account's (#966): someone who is not the administrator gets the sheet", async ({ page }) => {
   const book = await bookWithRecording(page, unique("Not yours"));
   await page.route("**/api/auth/status", (route) =>
     route.fulfill({ json: { required: true, authenticated: true, user: { id: 1, username: "reader", role: "user" } } }),
   );
   const asked = await libgen(page);
   await page.goto(`/#book/${book.workId}/get/ebook`);
-  await expect(page).toHaveURL(new RegExp(`#book/${book.workId}$`));
-  await expect(sheet(page)).toHaveCount(0);
-  await expect(files(page).getByRole("button", { name: "Get an ebook", exact: true })).toHaveCount(0);
-  expect(asked.searches).toEqual([]);
+  await expect(page).toHaveURL(new RegExp(`#book/${book.workId}/get/ebook$`));
+  await expect(sheet(page)).toBeVisible();
+  await expect.poll(() => asked.searches.length).toBeGreaterThan(0);
 });
 
 for (const size of [

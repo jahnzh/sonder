@@ -91,7 +91,7 @@ const series = (works: SeriesPageWork[], parts: Partial<SeriesPageSeries> = {}):
   ...parts,
 });
 const libraryOf = (...works: LibraryWork[]) => new Map(works.map((work) => [work.workId, work]));
-const facts = (library: Map<string, LibraryWork>, admin = false) => ({ library, admin, language: "en" });
+const facts = (library: Map<string, LibraryWork>, admin = false, mayGet = true) => ({ library, admin, mayGet, language: "en" });
 const failed = (kind: "audio" | "ebook", error: string | null = null): SeriesWorkAcquisition =>
   ({ kind, status: "failed", error }) as SeriesWorkAcquisition;
 
@@ -496,19 +496,22 @@ test("each row names its search's state: waiting with its place, skipped, stoppe
     "Streams from TorBox",
     "Audiobook search failed · AudioBookBay could not be reached",
   ]);
-  // The administrator's rows of books a series search was asked for open the book's search sheet.
+  // The rows of books a series search was asked for open the book's search sheet, for every account (#966): the
+  // searches are the account's own. Not for an account that may not Get.
   assert.ok(rows.every((row) => row.searchSheet));
   const member = seriesPageModel(series(works), facts(library, false)).books;
-  assert.ok(member.every((row) => !row.searchSheet));
+  assert.deepEqual(member.map((row) => row.line), rows.map((row) => row.line));
+  assert.ok(member.every((row) => row.searchSheet));
+  assert.ok(seriesPageModel(series(works), facts(library, true, false)).books.every((row) => !row.searchSheet));
 });
 
 test("the run line: the search running now, how many wait, when the next starts; Stop searching and Resume", () => {
   const works = [book("1", 1, { positionLabel: "1" }), book("3", 3), book("x", null, { title: "A Companion" })];
   const library = libraryOf(libraryWork("work-1"), libraryWork("work-3"), libraryWork("work-x"));
-  const run = (queue: Partial<NonNullable<SeriesPageSeries["queue"]>>, elapsed = 0, admin = true) =>
+  const run = (queue: Partial<NonNullable<SeriesPageSeries["queue"]>>, elapsed = 0, admin = true, mayGet = true) =>
     seriesPageModel(
       series(works, { queue: { searching: null, otherSearching: false, waiting: 0, retrying: 0, stopped: 0, nextAt: null, paused: false, now: 1000, ...queue } }),
-      { ...facts(library, admin), elapsed },
+      { ...facts(library, admin, mayGet), elapsed },
     ).run;
   assert.deepEqual(run({ searching: { bookId: "3", kind: "audio" }, waiting: 5 }), { line: "Searching for book 3 · audiobook · 5 waiting", stop: true, resume: false });
   assert.equal(run({ searching: { bookId: "x", kind: "ebook" }, waiting: 0 })?.line, "Searching for A Companion · ebook");
@@ -520,7 +523,9 @@ test("the run line: the search running now, how many wait, when the next starts;
   assert.equal(run({ waiting: 1, retrying: 1 })?.line, "1 waiting to try again");
   assert.deepEqual(run({ stopped: 4 }), { line: "Search stopped · 4 not searched", stop: false, resume: true });
   assert.equal(run({}), null);
-  // A member has none; nor has an older server's answer.
-  assert.equal(run({ waiting: 2 }, 0, false), null);
+  // An account that is not the administrator reads the run of its own searches (#966); one that may not Get has no
+  // run line, nor has an older server's answer.
+  assert.equal(run({ waiting: 2, nextAt: 26_000 }, 0, false)?.line, "Next search in 25 s · 2 waiting");
+  assert.equal(run({ waiting: 2 }, 0, true, false), null);
   assert.equal(seriesPageModel(series(works), facts(library, true)).run, null);
 });
