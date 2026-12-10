@@ -5,7 +5,7 @@
 // AudioBookBay's answers go through the real listing parser, so a release reaches the rule as the source gives it.
 import { test, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { tempDir } from "./temp-dir.ts";
@@ -20,14 +20,31 @@ process.env.AUDIOBOOKDB_API_KEY = "env-key";
 
 const { createControl, fixtureFetch, fixtureBook, fixtureRelease, seriesMember } = await import("./audiobookdb-fixture.ts");
 const control = createControl();
-// Books of the catalogue with what a pick's evidence reads: a release's narrator and its length.
-const catalogueBook = (id: string, title: string, author: string, narrator: string, lengthMs: number, language = "English") => {
-  control.books.set(`bk-${id}`, fixtureBook(`bk-${id}`, title, author, { releases: [{ id: `rl-${id}` }] }));
-  control.releases.set(`rl-${id}`, fixtureRelease(`rl-${id}`, `bk-${id}`, narrator, lengthMs, language, null, 10));
+const HOUR = 3_600_000;
+const MINUTE = 60_000;
+/**
+ * Books of the catalogue with what a pick's evidence reads: the narrators and the length of its unabridged English
+ * release, and its place in a series where it has one.
+ */
+const catalogueBook = (id: string, title: string, author: string, narrators: string | string[], lengthMs: number, place?: { series: string; position: number }) => {
+  const series = place ? [{ series: { id: `sr-${id}`, name: place.series }, position: { label: String(place.position), sortKey: place.position } }] : undefined;
+  control.books.set(`bk-${id}`, fixtureBook(`bk-${id}`, title, author, { releases: [{ id: `rl-${id}` }], ...(series ? { series } : {}) }));
+  const [first, ...others] = [narrators].flat();
+  const release = fixtureRelease(`rl-${id}`, `bk-${id}`, first, lengthMs, "English", null, 10);
+  control.releases.set(`rl-${id}`, { ...release, people: [...release.people, ...others.map((name) => ({ ...release.people[0], name }))] });
   return `work-abdb-bk-${id}`;
 };
-const SAPIENS = catalogueBook("sapiens", "Sapiens: A Brief History of Humankind", "Yuval Noah Harari", "Derek Perkins", 54_780_000);
-const HAIL_MARY = catalogueBook("hail-mary", "Project Hail Mary", "Andy Weir", "Ray Porter", 58_200_000);
+// The six books of the corpus (tests/fixtures/work-search-listings.json), each with its real unabridged English release.
+const HUNGER_GAMES = catalogueBook("hunger-games", "The Hunger Games", "Suzanne Collins", "Carolyn McCormick", 11 * HOUR + 11 * MINUTE, { series: "The Hunger Games", position: 1 });
+const DUNE = catalogueBook("dune", "Dune", "Frank Herbert", ["Scott Brick", "Orlagh Cassidy", "Euan Morton", "Simon Vance", "Ilyana Kadushin"], 21 * HOUR + 2 * MINUTE, { series: "Dune", position: 1 });
+const SAPIENS = catalogueBook("sapiens", "Sapiens: A Brief History of Humankind", "Yuval Noah Harari", "Derek Perkins", 15 * HOUR + 17 * MINUTE);
+const STAND = catalogueBook("stand", "The Stand", "Stephen King", "Grover Gardner", 47 * HOUR + 47 * MINUTE);
+const HAIL_MARY = catalogueBook("hail-mary", "Project Hail Mary", "Andy Weir", "Ray Porter", 16 * HOUR + 10 * MINUTE);
+const MISTBORN = catalogueBook("mistborn", "Mistborn: The Final Empire", "Brandon Sanderson", "Michael Kramer", 24 * HOUR + 39 * MINUTE, { series: "Mistborn", position: 1 });
+// Books whose series is named after its first book, or that are named after their series.
+const CARL = catalogueBook("carl", "Dungeon Crawler Carl", "Matt Dinniman", "Jeff Hays", 13 * HOUR + 31 * MINUTE, { series: "Dungeon Crawler Carl", position: 1 });
+const TWO_TOWERS = catalogueBook("two-towers", "The Lord of the Rings: The Two Towers", "J.R.R. Tolkien", "Rob Inglis", 16 * HOUR + 40 * MINUTE, { series: "The Lord of the Rings", position: 2 });
+const WELL = catalogueBook("well", "Mistborn: The Well of Ascension", "Brandon Sanderson", "Michael Kramer", 28 * HOUR + 57 * MINUTE, { series: "Mistborn", position: 2 });
 /**
  * Book details in the shape production answers them (as the review of #965 recorded it): no date of the book's own,
  * and each of `releases` with its `releaseDate`. One whose releases all lie in the future, one with a release out.
@@ -91,7 +108,7 @@ const { setPaused } = await import("../server/activity-pause.ts");
 const { magnetHash } = await import("../server/acquisitions.ts");
 const { getWorkMediaState } = await import("../server/work-media-state.ts");
 const { searchQueuePlaces } = await import("../server/search-queue.ts");
-const { isPlainReading, queueWorkSearch, releaseIsBook, workSearchQueries } = await import("../server/work-search.ts");
+const { isBookAlone, queueWorkSearch, releaseIsBook, workAudioFacts, workSearchQueries } = await import("../server/work-search.ts");
 const { seriesAcquisitionSource } = await import("../server/series-acquisition-activity.ts");
 const { collectActivity } = await import("../server/activity.ts");
 
@@ -272,7 +289,7 @@ type Sources = { abb?: Release[]; mam?: SeriesMamResult[]; prowlarr?: { id: stri
 async function pickOf(workId: string, sources: Sources): Promise<string | null> {
   if (!(await workOf(admin, workId).catch(() => null))?.inLibrary) {
     pause();
-    await add(admin, workId);
+    assert.equal((await add(admin, workId)).workId, workId);
     resume();
   }
   for (const table of ["work_search_jobs", "work_media_states", "user_acquisitions", "acquisitions"]) sqlite.exec(`DELETE FROM ${table}`);
@@ -288,6 +305,11 @@ async function pickOf(workId: string, sources: Sources): Promise<string | null> 
   assert.equal(getWorkMediaState(ADMIN_ID, workId)?.holdReason, "empty_search", "no pick holds the work");
   return null;
 }
+
+// The catalogue's books of the pick tests are made works at once. An add by the administrator links a catalogue book to
+// an unlinked work of the same main title, and the tests below make such works of their own ("w-fellowship").
+pause();
+for (const workId of [HUNGER_GAMES, DUNE, SAPIENS, STAND, HAIL_MARY, MISTBORN, CARL, TWO_TOWERS, WELL]) assert.equal((await add(admin, workId)).workId, workId);
 
 test("Add to library queues the audiobook search and the ebook search; a second add and Want to read queue nothing", async () => {
   pause();
@@ -692,28 +714,38 @@ test("a series search for a book whose download is on its way starts no second o
   assert.equal(sqlite.prepare("SELECT count(*) FROM acquisitions").pluck().get(), 1);
 });
 
-test("when a release is the book's: surely, only with evidence of its edition, or not", () => {
+test("when a release is the book's: surely, with evidence of its edition, with strong evidence, or not", () => {
   const dune = { title: "Dune", author: "Frank Herbert", position: null };
+  const herbert = ["Frank Herbert"];
   // A source that names authors: one of them is the book's by the whole name, in any order of its words.
-  assert.equal(releaseIsBook(dune, { title: "Dune", authors: ["Frank Herbert"] }), true);
-  assert.equal(releaseIsBook(dune, { title: "Dune (Unabridged)", authors: ["Herbert, Frank"] }), true);
+  assert.equal(releaseIsBook(dune, { title: "Dune", authors: herbert }), "sure");
+  assert.equal(releaseIsBook(dune, { title: "Dune (Unabridged)", authors: ["Herbert, Frank"] }), "sure");
   assert.equal(releaseIsBook(dune, { title: "Dune", authors: ["Someone Else"] }), false);
   assert.equal(releaseIsBook(dune, { title: "Dune", authors: ["Brian Herbert"] }), false, "a last name alone is no one's");
   assert.equal(releaseIsBook({ ...dune, author: "Iain M. Banks", title: "Excession" }, { title: "Excession", authors: ["Russell Banks"] }), false);
-  // Initials are one name however they are written.
+  // Initials are one name however they are written; a name that only spells like initials is another's.
   const fellowship = { title: "The Lord of the Rings: The Fellowship of the Ring", author: "J.R.R. Tolkien", position: null };
-  assert.equal(releaseIsBook(fellowship, { title: "The Lord of the Rings: The Fellowship of the Ring", authors: ["J. R. R. Tolkien"] }), true);
-  assert.equal(releaseIsBook({ title: "Leviathan Wakes", author: "James S. A. Corey", position: 1 }, { title: "Leviathan Wakes", authors: ["James S A Corey"] }), true);
+  assert.equal(releaseIsBook(fellowship, { title: "The Lord of the Rings: The Fellowship of the Ring", authors: ["J. R. R. Tolkien"] }), "sure");
+  assert.equal(releaseIsBook(fellowship, { title: "The Lord of the Rings: The Fellowship of the Ring", authors: ["JRR Tolkien"] }), "sure");
+  assert.equal(releaseIsBook({ title: "Leviathan Wakes", author: "James S. A. Corey", position: 1 }, { title: "Leviathan Wakes", authors: ["James S A Corey"] }), "sure");
+  const legacy = { title: "Legacy", author: "A. L. Smith", position: null };
+  assert.equal(releaseIsBook(legacy, { title: "Legacy", authors: ["Al Smith"] }), false, "Al is a name, not A. L.");
+  assert.equal(releaseIsBook(legacy, { title: "Legacy", authors: ["AL Smith"] }), "sure");
 
-  // A source that names none: the author written into the title, else the author is in doubt.
-  assert.equal(releaseIsBook(dune, { title: "Dune - Frank Herbert" }), true);
-  assert.equal(releaseIsBook(dune, { title: "Frank Herbert - Dune" }), true);
-  assert.equal(releaseIsBook(dune, { title: "Dune by Frank Herbert (Unabridged)" }), true);
+  // A source that names none: the author's whole name as a part of the title, or after "by"; else the author is weak.
+  assert.equal(releaseIsBook(dune, { title: "Dune - Frank Herbert" }), "sure");
+  assert.equal(releaseIsBook(dune, { title: "Frank Herbert - Dune" }), "sure");
+  assert.equal(releaseIsBook(dune, { title: "Dune by Frank Herbert (Unabridged)" }), "sure");
   assert.equal(releaseIsBook(dune, { title: "Dune" }), "evidence");
   assert.equal(releaseIsBook(dune, { title: "Dune (Unabridged)" }), "evidence");
+  assert.equal(releaseIsBook(dune, { title: "Dune (Frank Herbert)" }), "evidence", "a name in brackets is taken off, and names no author surely");
   assert.equal(releaseIsBook(dune, { title: "Dune - Some Other" }), false, "more than the title, and not the author's name");
   assert.equal(releaseIsBook(dune, { title: "Dune - Brian Herbert" }), false, "another person of the last name");
   assert.equal(releaseIsBook(dune, { title: "Dune: House Atreides - Brian Herbert" }), false);
+  // A last name alone counts for nothing, wherever it stands: in brackets, in another person's name, in "read by".
+  assert.equal(releaseIsBook(dune, { title: "Dune Herbert" }), false);
+  assert.equal(releaseIsBook(dune, { title: "Dune (Brian Herbert) [ENG]" }), false);
+  assert.equal(releaseIsBook({ title: "Alive", author: "Piers Paul Read", position: null }, { title: "Alive (read by Emma Galvin) [ENG]" }), "evidence");
   // A work with no author is the book's only with evidence, whatever the release names.
   for (const author of ["Unknown author", ""]) {
     const beowulf = { title: "Beowulf", author, position: null };
@@ -722,49 +754,106 @@ test("when a release is the book's: surely, only with evidence of its edition, o
     assert.equal(releaseIsBook(beowulf, { title: "Beowulf: A New Translation" }), false);
   }
 
-  // The title: both whole titles agree. A subtitle only one of them has leaves it in doubt; two subtitles are two books.
+  // The title is sure when the whole titles agree, however the release parts them.
   const sapiens = { title: "Sapiens: A Brief History of Humankind", author: "Yuval Noah Harari", position: null };
-  assert.equal(releaseIsBook(sapiens, { title: "Sapiens: A Brief History of Humankind", authors: ["Yuval Noah Harari"] }), true);
-  assert.equal(releaseIsBook(sapiens, { title: "Sapiens", authors: ["Yuval Noah Harari"] }), "evidence");
-  assert.equal(releaseIsBook(sapiens, { title: "Sapiens: A Graphic History", authors: ["Yuval Noah Harari"] }), false);
-  assert.equal(releaseIsBook({ title: "Project Hail Mary", author: "Andy Weir", position: null }, { title: "Project Hail Mary: A Novel", authors: ["Andy Weir"] }), "evidence");
-  assert.equal(releaseIsBook(dune, { title: "Dune: House Atreides", authors: ["Frank Herbert"] }), "evidence");
-  assert.equal(releaseIsBook(dune, { title: "Dune: House Atreides" }), false, "the title and the author in doubt");
+  const harari = ["Yuval Noah Harari"];
+  assert.equal(releaseIsBook(sapiens, { title: "Sapiens: A Brief History of Humankind", authors: harari }), "sure");
+  assert.equal(releaseIsBook(sapiens, { title: "Sapiens - A Brief History of Humankind - Yuval Noah Harari" }), "sure");
+  // The book's main title without its subtitle is in doubt: strong evidence with the author, nothing without.
+  assert.equal(releaseIsBook(sapiens, { title: "Sapiens", authors: harari }), "strong");
+  assert.equal(releaseIsBook(sapiens, { title: "Sapiens - Yuval Noah Harari - Audiobook - Unabridged mp3" }), "strong");
+  assert.equal(releaseIsBook(sapiens, { title: "Sapiens" }), false, "the title and the author in doubt");
+  // Two different subtitles, or a subtitle of the release's own, are another book; "A Novel" says nothing.
+  assert.equal(releaseIsBook(sapiens, { title: "Sapiens: A Graphic History", authors: harari }), false);
+  assert.equal(releaseIsBook(dune, { title: "Dune: House Atreides", authors: herbert }), false);
+  const games = { title: "The Hunger Games", author: "Suzanne Collins", position: 1 };
+  for (const title of ["The Hunger Games: Catching Fire", "The Hunger Games - Catching Fire", "The Hunger Games: Special Edition"])
+    assert.equal(releaseIsBook(games, { title, authors: ["Suzanne Collins"] }), false, title);
+  const hailMary = { title: "Project Hail Mary", author: "Andy Weir", position: null };
+  assert.equal(releaseIsBook(hailMary, { title: "Project Hail Mary: A Novel", authors: ["Andy Weir"] }), "sure");
+  assert.equal(releaseIsBook({ ...hailMary, title: "Project Hail Mary: A Novel" }, { title: "Project Hail Mary", authors: ["Andy Weir"] }), "sure");
   const zahn = ["Timothy Zahn"];
   assert.equal(releaseIsBook({ title: "Star Wars: Heir to the Empire", author: zahn[0], position: null }, { title: "Star Wars: Dark Force Rising", authors: zahn }), false);
   assert.equal(releaseIsBook({ title: "Star Wars: Thrawn", author: zahn[0], position: null }, { title: "Star Wars: Heir to the Empire", authors: zahn }), false);
-  assert.equal(releaseIsBook({ title: "Mistborn: The Final Empire", author: "Brandon Sanderson", position: 1 }, { title: "Mistborn: The Well of Ascension", authors: ["Brandon Sanderson"] }), false);
   assert.equal(releaseIsBook(fellowship, { title: "The Lord of the Rings: The Two Towers", authors: ["J. R. R. Tolkien"] }), false);
-  assert.equal(releaseIsBook(dune, { title: "Dune Messiah", authors: ["Frank Herbert"] }), false, "another title");
+  assert.equal(releaseIsBook(dune, { title: "Dune Messiah", authors: herbert }), false, "another title");
   assert.equal(releaseIsBook({ title: "It", author: "Stephen King", position: null }, { title: "It Ends with Us", authors: ["Colleen Hoover"] }), false);
+  assert.equal(releaseIsBook({ title: "Blade Runner", author: "Philip K. Dick", position: null }, { title: "Blade Runner 2049", authors: ["Philip K. Dick"] }), false, "a year beside the title is the title's");
+  // A word of the book's own title is no note: a year, a number, a language.
+  for (const [title, author] of [["1984", "George Orwell"], ["300", "Frank Miller"], ["The English Patient", "Michael Ondaatje"], ["2001: A Space Odyssey", "Arthur C. Clarke"]]) {
+    assert.equal(releaseIsBook({ title, author, position: null }, { title, authors: [author] }), "sure", title);
+    assert.equal(releaseIsBook({ title, author, position: null }, { title: `${author} - ${title} (Unabridged) [ENG]` }), "sure", title);
+  }
+  assert.equal(releaseIsBook({ title: "The Patient", author: "Michael Ondaatje", position: null }, { title: "The English Patient", authors: ["Michael Ondaatje"] }), false, "a language beside the title is the title's");
+  assert.equal(releaseIsBook(dune, { title: "Dune - English - 2019 - Frank Herbert" }), "sure", "a part of nothing but notes");
 
-  // A place in a series: a release at another place is another book.
-  const second = { title: "Caliban's War", author: "James S. A. Corey", position: 2 };
-  assert.equal(releaseIsBook(second, { title: "The Expanse, Book 2: Caliban's War", authors: ["James S. A. Corey"] }), true);
-  assert.equal(releaseIsBook(second, { title: "The Expanse, Book 3: Caliban's War", authors: ["James S. A. Corey"] }), false);
+  // Bracket content is read: a note that says nothing about which book it is is taken off, any other leaves doubt.
+  for (const title of ["Dune (2019) [MP3 64 kbps] (English)", "Dune [Audiobook] [B00B7NPRY8]", "Dune (Unabridged) {m4b, 400 MB}", "Dune [read by Scott Brick, Simon Vance and cast, 2007]", "Dune (Frank Herbert)"])
+    assert.equal(releaseIsBook(dune, { title, authors: herbert }), "sure", title);
+  for (const title of ["Dune (Movie Tie-in)", "Dune (Scott Brick)", "Dune (Catching Fire)", "Dune [2007 recording]", "Dune (Oxford Bookworms Level 2)"]) {
+    assert.equal(releaseIsBook(dune, { title, authors: herbert }), "strong", title);
+    assert.equal(releaseIsBook(dune, { title }), false, title);
+  }
+
+  // A place in a series: the book's own with its series says nothing, another is another book, one that cannot be
+  // compared leaves doubt.
+  const second = { title: "Caliban's War", author: "James S. A. Corey", position: 2, series: "The Expanse" };
+  const corey = ["James S. A. Corey"];
+  assert.equal(releaseIsBook(second, { title: "The Expanse, Book 2: Caliban's War", authors: corey }), "sure");
+  assert.equal(releaseIsBook(second, { title: "The Expanse 2 - Caliban's War", authors: corey }), "sure");
+  assert.equal(releaseIsBook(second, { title: "Caliban's War, Book 2 of The Expanse", authors: corey }), "sure");
   assert.equal(releaseIsBook(second, { title: "Caliban's War (The Expanse #2)" }), "evidence");
-  assert.equal(releaseIsBook(dune, { title: "Dune - Book 2 - Dune Messiah", authors: ["Frank Herbert"] }), false, "another book of the series");
-  assert.equal(releaseIsBook(dune, { title: "Dune (Dune Chronicles, Book 1)", authors: ["Frank Herbert"] }), true);
+  assert.equal(releaseIsBook(second, { title: "The Expanse, Book 3: Caliban's War", authors: corey }), false);
+  assert.equal(releaseIsBook(second, { title: "Caliban's War (The Expanse, Vol. 3)", authors: corey }), false);
+  assert.equal(releaseIsBook({ ...second, series: null }, { title: "The Expanse, Book 2: Caliban's War", authors: corey }), false, "a head that is not known as the book's series");
+  assert.equal(releaseIsBook({ ...second, series: null }, { title: "Caliban's War (The Expanse #2)", authors: corey }), "strong");
+  assert.equal(releaseIsBook(dune, { title: "Dune - Book 2 - Dune Messiah", authors: herbert }), false, "another book of the series");
+  assert.equal(releaseIsBook(dune, { title: "Dune (Dune Chronicles, Book 1)", authors: herbert }), "strong", "the book's place is not known");
+  assert.equal(releaseIsBook({ ...dune, position: 1 }, { title: "Dune (Dune Chronicles, Book 1)", authors: herbert }), "sure");
+  assert.equal(releaseIsBook({ ...dune, position: 1 }, { title: "Dune (Dune Chronicles #2)", authors: herbert }), false);
+  assert.equal(releaseIsBook({ ...dune, position: 1 }, { title: "Frank Herbert - 01 - Dune" }), "sure");
+  assert.equal(releaseIsBook(dune, { title: "Frank Herbert - 01 - Dune" }), false);
+  const mistborn = { title: "Mistborn: The Final Empire", author: "Brandon Sanderson", position: 1, series: "Mistborn" };
+  assert.equal(releaseIsBook(mistborn, { title: "Brandon Sanderson - Mistborn Book 1 - The Final Empire" }), "sure");
+  assert.equal(releaseIsBook(mistborn, { title: "Mistborn: The Final Empire (Mistborn #1)", authors: ["Brandon Sanderson"] }), "sure");
+  assert.equal(releaseIsBook(mistborn, { title: "Mistborn", authors: ["Brandon Sanderson"] }), "strong");
+  assert.equal(releaseIsBook(mistborn, { title: "Mistborn: The Well of Ascension", authors: ["Brandon Sanderson"] }), false);
+  assert.equal(releaseIsBook(mistborn, { title: "Mistborn (Audiobook)" }), false);
 });
 
-test("a release that is not a plain reading of the book is never the book's, unless the mark is in the book's own title", () => {
+test("a release that is not the whole book alone is never the book's, unless the mark is in the book's own title", () => {
   const dune = { title: "Dune", author: "Frank Herbert", position: null };
   const herbert = ["Frank Herbert"];
   for (const title of [
-    "Dune (Abridged)", "Dune [BBC Radio Dramatisation]", "Dune (Dramatized)", "Dune: The Dramatization", "Dune (Radio Play)", "Dune - An Audio Drama",
-    "Dune: A Study Guide", "Dune (Summary)", "Dune: Analysis", "Dune Workbook", "Dune: A Companion", "Dune (Sample)", "Dune (Excerpt)", "Dune: The Graphic Novel",
+    // A shortened or reworked edition.
+    "Dune (Abridged)", "Dune (Abr.)", "Dune (Abridgement)", "Dune (Abridgment)", "Dune (Condensed)", "Dune (Retold)", "Dune (Young Readers Edition)", "Dune (Adapted for Young Readers)",
+    // An acted one.
+    "Dune [BBC Radio Dramatisation]", "Dune (Dramatized)", "Dune: The Dramatization", "Dune (Radio Play)", "Dune - An Audio Drama", "Dune (Radio Theatre)", "Dune (Radio Theater)", "Dune (BBC Radio 4)",
+    "Dune [GraphicAudio]", "Dune (Graphic Audio)", "Dune (Full Cast)",
+    // A book about the book, or a taste of it.
+    "Dune: A Study Guide", "Dune (Summary)", "Dune: Analysis", "Dune Workbook", "Dune: A Companion", "Dune (Sample)", "Dune (Excerpt)", "Dune (Preview)", "Dune: The Graphic Novel", "Dune (Blinkist)",
+    "Dune (CliffsNotes)", "Dune (Book Review)",
+    // A part of the book.
+    "Dune (Part 2)", "Dune - Part 2", "Dune (Part 1 of 2)", "Dune (2 of 2)", "Dune (1 of 5)", "Dune [Disc 1]", "Dune Disc 14", "Dune CD 2", "Dune (6-Part Download)", "Dune (Chapter 1)", "Dune (chapters)",
+    // More than the book.
+    "Dune (Trilogy)", "Dune Trilogie", "Dune Duology", "Dune Quartet", "Dune Tetralogy", "Dune (Books 1-6)", "Dune (1-3)", "Dune [Books 1, 2 & 3]", "Dune Collection", "The Complete Dune", "Dune Box Set",
+    "Dune Omnibus", "Dune (Intégrale)", "Dune [Scott Brick, 2008-2016]",
   ])
     assert.equal(releaseIsBook(dune, { title, authors: herbert }), false, title);
   assert.equal(releaseIsBook(dune, { title: "Dune: A Study Guide", authors: ["Frank Herbert", "SparkNotes"] }), false);
-  assert.equal(releaseIsBook(dune, { title: "Dune (Unabridged)", authors: herbert }), true, "unabridged is no mark");
-  assert.equal(releaseIsBook(dune, { title: "Dune (Un-abridged)", authors: herbert }), true);
+  assert.equal(releaseIsBook(dune, { title: "Dune", authors: ["Frank Herbert", "GraphicAudio"] }), false, "a mark among the names");
+  assert.equal(releaseIsBook(dune, { title: "Dune (Unabridged)", authors: herbert }), "sure", "unabridged is no mark");
+  assert.equal(releaseIsBook(dune, { title: "Dune (Un-abridged)", authors: herbert }), "sure");
   // The book's own word is no mark.
-  assert.equal(releaseIsBook({ title: "The Companion", author: "Katie Alender", position: null }, { title: "The Companion", authors: ["Katie Alender"] }), true);
-  assert.equal(isPlainReading("A Summary of Everything", "A Summary of Everything (Abridged)"), false);
-  // A set and an acted release pass the title rule; the pick's own rule leaves them out (the queue test below).
-  assert.equal(releaseIsBook(dune, { title: "Dune (Books 1-6)", authors: herbert }), true);
-  assert.equal(releaseIsBook(dune, { title: "Dune (Full Cast)", authors: herbert }), true);
-  assert.deepEqual(["Dune (Books 1-6)", "Dune (Full Cast)", "Dune (BBC Radio Dramatisation)", "Dune: The Dramatization"].map(classifySeriesAudioKind), ["compilation", "episodic", "episodic", "episodic"]);
+  assert.equal(releaseIsBook({ title: "The Companion", author: "Katie Alender", position: null }, { title: "The Companion", authors: ["Katie Alender"] }), "sure");
+  const holmes = { title: "The Complete Sherlock Holmes", author: "Arthur Conan Doyle", position: null };
+  assert.equal(releaseIsBook(holmes, { title: "The Complete Sherlock Holmes", authors: ["Arthur Conan Doyle"] }), "sure");
+  assert.equal(releaseIsBook(holmes, { title: "The Complete Sherlock Holmes (Abridged)", authors: ["Arthur Conan Doyle"] }), false);
+  const henry = { title: "Henry IV, Part 1", author: "William Shakespeare", position: null };
+  assert.equal(releaseIsBook(henry, { title: "Henry IV, Part 1", authors: ["William Shakespeare"] }), "sure");
+  assert.equal(releaseIsBook(henry, { title: "Henry IV, Part 2", authors: ["William Shakespeare"] }), false);
+  assert.equal(isBookAlone("A Summary of Everything", "A Summary of Everything (Abridged)"), false);
+  assert.equal(isBookAlone("A Summary of Everything", "A Summary of Everything"), true);
 });
 
 test("a release of another book, or one that is no plain reading, is never downloaded", async () => {
@@ -805,16 +894,158 @@ test("the book's own release is downloaded: the whole title with the author's wh
   assert.equal(await pickOf(ownWork("w-fellowship", "The Lord of the Rings: The Fellowship of the Ring", "J.R.R. Tolkien"), { mam: [mamRow(23, "The Lord of the Rings: The Fellowship of the Ring", ["J. R. R. Tolkien"])] }), "mam:23");
 });
 
-test("a title in doubt is downloaded only with evidence of the book's edition: its length, its narrator", async () => {
-  // "Sapiens" for "Sapiens: A Brief History of Humankind": as long as the catalogue's release, or not.
-  assert.equal(await pickOf(SAPIENS, { mam: [mamRow(31, "Sapiens", ["Yuval Noah Harari"], { lengthMs: 54_800_000 })] }), "mam:31");
-  assert.equal(await pickOf(SAPIENS, { mam: [mamRow(32, "Sapiens", ["Yuval Noah Harari"], { lengthMs: 20_000_000 })] }), null);
-  assert.equal(await pickOf(SAPIENS, { mam: [mamRow(33, "Sapiens", ["Yuval Noah Harari"])] }), null);
-  // "Project Hail Mary: A Novel" for "Project Hail Mary": read by the catalogue's narrator, or not.
-  assert.equal(await pickOf(HAIL_MARY, { abb: [english("phm-porter", "Project Hail Mary: A Novel - Andy Weir", { narrator: "Ray Porter" })] }), magnetOf("phm-porter"));
-  assert.equal(await pickOf(HAIL_MARY, { abb: [english("phm-other", "Project Hail Mary: A Novel - Andy Weir")] }), null);
-  // The whole title needs none.
+test("a title in doubt is downloaded only with strong evidence: the length of the book's release, never its narrator alone", async () => {
+  // "Sapiens" for "Sapiens: A Brief History of Humankind" (15 h 17 min): as long as the catalogue's release, or not.
+  const perkins = { narrator: "Derek Perkins" };
+  assert.equal(await pickOf(SAPIENS, { mam: [mamRow(31, "Sapiens", ["Yuval Noah Harari"], { lengthMs: 15 * HOUR + 20 * MINUTE })] }), "mam:31");
+  assert.equal(await pickOf(SAPIENS, { mam: [mamRow(32, "Sapiens", ["Yuval Noah Harari"], { ...perkins, lengthMs: 5 * HOUR })] }), null);
+  assert.equal(await pickOf(SAPIENS, { mam: [mamRow(33, "Sapiens", ["Yuval Noah Harari"], perkins)] }), null, "the narrator alone");
+  assert.equal(await pickOf(SAPIENS, { mam: [mamRow(34, "Sapiens", ["Yuval Noah Harari"])] }), null);
+  // A note in brackets that says nothing about which book it is leaves no doubt; any other does.
+  assert.equal(await pickOf(HAIL_MARY, { abb: [english("phm-note", "Project Hail Mary (Unabridged) [2021] - Andy Weir")] }), magnetOf("phm-note"));
+  assert.equal(await pickOf(HAIL_MARY, { abb: [english("phm-porter", "Project Hail Mary (Movie Tie-in) - Andy Weir", { narrator: "Ray Porter" })] }), null);
+  // "A Novel" says nothing, and the whole title needs nothing more.
+  assert.equal(await pickOf(HAIL_MARY, { abb: [english("phm-novel", "Project Hail Mary: A Novel - Andy Weir")] }), magnetOf("phm-novel"));
   assert.equal(await pickOf(HAIL_MARY, { abb: [english("phm-whole", "Project Hail Mary - Andy Weir")] }), magnetOf("phm-whole"));
+});
+
+test("a length that contradicts the catalogue's is never downloaded, whatever else agrees", async () => {
+  // "Project Hail Mary" by Andy Weir, read by Ray Porter: 16 h 10 min on the catalogue.
+  const porter = { narrator: "Ray Porter" };
+  const weir = ["Andy Weir"];
+  assert.equal(await pickOf(HAIL_MARY, { mam: [mamRow(41, "Project Hail Mary", weir, { ...porter, lengthMs: 16 * HOUR + 11 * MINUTE })] }), "mam:41");
+  assert.equal(await pickOf(HAIL_MARY, { mam: [mamRow(42, "Project Hail Mary", weir, { ...porter, lengthMs: 17 * HOUR + 30 * MINUTE })] }), "mam:42", "within a tenth");
+  for (const lengthMs of [62_000, 10 * MINUTE, 8 * HOUR, 14 * HOUR, 18 * HOUR, 48 * HOUR])
+    assert.equal(await pickOf(HAIL_MARY, { mam: [mamRow(43, "Project Hail Mary", weir, { ...porter, lengthMs })] }), null, `${lengthMs} ms`);
+  // A release with no length is not contradicted.
+  assert.equal(await pickOf(HAIL_MARY, { mam: [mamRow(44, "Project Hail Mary", weir)] }), "mam:44");
+});
+
+test("a part, a set, another edition, a sequel under the series' name or an author read from a last name is never downloaded", async () => {
+  const collins = ["Suzanne Collins"];
+  const king = ["Stephen King"];
+  const mccormick = { narrator: "Carolyn McCormick" };
+  const gardner = { narrator: "Grover Gardner" };
+  const kramer = { narrator: "Michael Kramer" };
+  const dune = ownWork("w-dune", "Dune", "Frank Herbert");
+  const prowlarr = (id: string, title: string) => ({ prowlarr: [{ id, title, infoHash: hashOf(id) }] });
+  const cases: [string, string, Sources][] = [
+    // A part of the book, or more than the book, behind brackets or a dash.
+    [STAND, "half the book", { mam: [mamRow(51, "The Stand (Part 1 of 2)", king, { ...gardner, lengthMs: 24 * HOUR })] }],
+    [STAND, "half the book, with no length", { mam: [mamRow(52, "The Stand (Part 1 of 2)", king, gardner)] }],
+    [ownWork("w-shogun", "Shogun", "James Clavell"), "half the book as (2 of 2)", { abb: [english("shogun-2", "Shogun (2 of 2) - James Clavell")] }],
+    [STAND, "(Part 2)", { abb: [english("stand-part", "The Stand (Part 2) - Stephen King", gardner)] }],
+    [STAND, "[Disc 1]", { abb: [english("stand-disc", "The Stand [Disc 1] - Stephen King", gardner)] }],
+    [STAND, "half the book after a dash, same narrator", { mam: [mamRow(53, "The Stand - Part 2", king, { ...gardner, lengthMs: 23 * HOUR })] }],
+    [STAND, "the whole title, at half the length", { mam: [mamRow(54, "The Stand", king, { ...gardner, lengthMs: 23 * HOUR })] }],
+    [HUNGER_GAMES, "the trilogy in brackets", { abb: [english("hg-trilogy", "The Hunger Games (Trilogy) - Suzanne Collins", mccormick)] }],
+    [HUNGER_GAMES, "the trilogy as (1-3)", { abb: [english("hg-range", "The Hunger Games (1-3) - Suzanne Collins", mccormick)] }],
+    [HUNGER_GAMES, "the trilogy as [Books 1, 2 & 3]", { abb: [english("hg-books", "The Hunger Games [Books 1, 2 & 3] - Suzanne Collins", mccormick)] }],
+    [HUNGER_GAMES, "the sequel named in brackets", { abb: [english("hg-fire", "The Hunger Games (Catching Fire) - Suzanne Collins", mccormick)] }],
+    [HUNGER_GAMES, "the sequel as (Book 2: Catching Fire)", { abb: [english("hg-fire-2", "The Hunger Games (Book 2: Catching Fire) - Suzanne Collins", mccormick)] }],
+    [HUNGER_GAMES, "the sequel as (Book 2)", { abb: [english("hg-2", "The Hunger Games (Book 2) - Suzanne Collins", mccormick)] }],
+    // The series is named as its first book: a sequel or the whole series, with the series' narrator.
+    [HUNGER_GAMES, "the sequel as Series: Title, same narrator", { mam: [mamRow(55, "The Hunger Games: Catching Fire", collins, { ...mccormick, lengthMs: 11 * HOUR + 37 * MINUTE })] }],
+    [HUNGER_GAMES, "the sequel as Series - Title", { abb: [english("hg-dash", "The Hunger Games - Catching Fire - Suzanne Collins", mccormick)] }],
+    [HUNGER_GAMES, "the sequel at nearly the book's length", { mam: [mamRow(56, "The Hunger Games: Catching Fire", collins, { narrator: "Tatiana Maslany", lengthMs: 11 * HOUR + 27 * MINUTE })] }],
+    [CARL, "the next book under the series' name", { mam: [mamRow(57, "Dungeon Crawler Carl: Carl's Doomsday Scenario", ["Matt Dinniman"], { narrator: "Jeff Hays", lengthMs: 11 * HOUR + 27 * MINUTE })] }],
+    [TWO_TOWERS, "the whole trilogy under the series' name", { mam: [mamRow(58, "The Lord of the Rings", ["J. R. R. Tolkien"], { narrator: "Rob Inglis", lengthMs: 54 * HOUR })] }],
+    [TWO_TOWERS, "the series' name, read by its narrator, with no length", { mam: [mamRow(59, "The Lord of the Rings", ["J. R. R. Tolkien"], { narrator: "Rob Inglis" })] }],
+    [WELL, "book 1 under the series' name, for book 2", { mam: [mamRow(60, "Mistborn", ["Brandon Sanderson"], { ...kramer, lengthMs: 24 * HOUR + 39 * MINUTE })] }],
+    [WELL, "the series' name, read by its narrator, with no length", { mam: [mamRow(61, "Mistborn", ["Brandon Sanderson"], kramer)] }],
+    // Another edition, or an adaptation.
+    [ownWork("w-malala", "I Am Malala", "Malala Yousafzai"), "young readers edition", { abb: [english("malala", "I Am Malala (Young Readers Edition) - Malala Yousafzai")] }],
+    [ownWork("w-lion", "The Lion, the Witch and the Wardrobe", "C. S. Lewis"), "radio theatre", { mam: [mamRow(62, "The Lion, the Witch and the Wardrobe (Radio Theatre)", ["C.S. Lewis"])] }],
+    [ownWork("w-hobbit", "The Hobbit", "J.R.R. Tolkien"), "BBC Radio 4", { abb: [english("hobbit", "The Hobbit (BBC Radio 4) - J.R.R. Tolkien")] }],
+    [ownWork("w-kings", "The Way of Kings", "Brandon Sanderson"), "GraphicAudio, a part", { abb: [english("kings", "The Way of Kings (1 of 5) [GraphicAudio] - Brandon Sanderson")] }],
+    [ownWork("w-dracula", "Dracula", "Bram Stoker"), "a graded reader", { abb: [english("dracula", "Dracula (Oxford Bookworms Level 2) - Bram Stoker")] }],
+    ...["Abr.", "Abridgement", "Condensed", "Adapted for Young Readers", "Retold", "Blinkist", "CliffsNotes", "Book Review", "Preview", "Chapter 1", "Full Cast", "Audio Drama", "Sample", "German Edition"].map(
+      (note, index): [string, string, Sources] => [dune, `the note (${note})`, { abb: [english(`dune-note-${index}`, `Dune (${note}) - Frank Herbert`)] }],
+    ),
+    // The author.
+    [ownWork("w-legacy-al", "Legacy", "A. L. Smith"), "Al Smith is not A. L. Smith", { abb: [english("legacy-al", "Legacy - Al Smith")] }],
+    [ownWork("w-alive", "Alive", "Piers Paul Read"), "the last name is a word of read by", prowlarr("alive", "Alive (read by Emma Galvin) [ENG]")],
+    [dune, "the last name in brackets, another Herbert", prowlarr("dune-brian", "Dune (Brian Herbert) [ENG]")],
+    [dune, "the last name behind the title", prowlarr("dune-last", "Dune Herbert [ENG]")],
+  ];
+  for (const [workId, label, sources] of cases) assert.equal(await pickOf(workId, sources), null, label);
+  // The same books are downloaded from their own listing.
+  assert.equal(await pickOf(STAND, { mam: [mamRow(71, "The Stand", king, { ...gardner, lengthMs: 47 * HOUR + 47 * MINUTE })] }), "mam:71");
+  assert.equal(await pickOf(HUNGER_GAMES, { abb: [english("hg-own", "The Hunger Games (The Hunger Games, Book 1) - Suzanne Collins")] }), magnetOf("hg-own"));
+  assert.equal(await pickOf(WELL, { mam: [mamRow(72, "Mistborn", ["Brandon Sanderson"], { ...kramer, lengthMs: 28 * HOUR + 50 * MINUTE })] }), "mam:72", "the main title at the book's own length");
+  assert.equal(await pickOf(dune, prowlarr("dune-own", "Frank Herbert - Dune [Unabridged] [ENG] (2019) MP3 64k")), magnetOf("dune-own"));
+});
+
+/** A real listing of a source (tests/fixtures/work-search-listings.json), as the app's own search routes gave it. */
+type Listing = { book: string; source: "abb" | "mam" | "prowlarr"; title: string; author: string | null; narrator: string | null; language: string | null; lengthMs: number | null };
+const LISTINGS = JSON.parse(readFileSync(new URL("./fixtures/work-search-listings.json", import.meta.url), "utf8")) as Listing[];
+const lengthOf = (ms: number | null) => (ms ? `${Math.floor(ms / HOUR)} h ${Math.round((ms % HOUR) / MINUTE)} min` : "no length");
+const listed = (listing: Listing) => [listing.source, listing.title, listing.author ?? "-", listing.narrator ?? "-", listing.language ?? "-", lengthOf(listing.lengthMs)].join(" | ");
+
+test("the corpus: of the sources' real listings for six books, exactly these are downloaded", async () => {
+  // Each listing is searched for alone, through the queue: the pick takes it, or the work is held "Not added".
+  const accepted = async (book: string, workId: string) => {
+    const lines: string[] = [];
+    const listings = LISTINGS.filter((listing) => listing.book === book);
+    assert.ok(listings.length > 5, `${book} has its listings`);
+    for (const [index, listing] of listings.entries()) {
+      const id = `${book}-${index}`;
+      const { title, narrator, language, lengthMs } = listing;
+      const sources: Sources =
+        listing.source === "abb"
+          ? { abb: [{ id, title: `${title} - ${listing.author}`.replace(/&/g, "&amp;").replace(/</g, "&lt;"), narrator, language }] }
+          : listing.source === "mam"
+            ? { mam: [mamRow(1000 + index, title, listing.author?.split(/,\s*/) ?? [], { narrator, language, lengthMs })] }
+            : { prowlarr: [{ id, title, infoHash: hashOf(id) }] };
+      if (await pickOf(workId, sources)) lines.push(listed(listing));
+    }
+    return [...new Set(lines)];
+  };
+  assert.equal(LISTINGS.length, 197);
+  // Read one by one: each is that book, whole, in English. Every other listing of the fixture is left: the sequels and
+  // prequels, the sets and series, the parts, the acted and special editions, the translations, another author's book
+  // of the title, and a listing that names neither language nor anything of the book's edition.
+  const cast = "Oliver Wyman, Orlagh Cassidy, Scott Brick, Scott Sowers, Simon Vance, Jason Culp, Euan Morton, Patricia Kilgarriff, Ilyana Kadushin, Byron Jennings";
+  // "The Hunger Games" by Suzanne Collins, place 1: Carolyn McCormick, 11 h 11 min.
+  assert.deepEqual(await accepted("hunger-games", HUNGER_GAMES), [
+    "mam | The Hunger Games | Suzanne Collins | Tatiana Maslany | English | 10 h 36 min",
+    "mam | The Hunger Games | Suzanne Collins | Carolyn McCormick | English | 11 h 11 min",
+    "mam | The Hunger Games | Suzanne Collins | Carolyn McCormick | English | no length",
+    "mam | The Hunger Games | Suzanne Collins | Tatiana Maslany | English | 10 h 35 min",
+  ]);
+  // "Dune" by Frank Herbert, place 1: Scott Brick and others, 21 h 2 min.
+  assert.deepEqual(await accepted("dune", DUNE), [
+    "mam | Dune | Frank Herbert | George Guidall | English | no length",
+    `mam | Dune | Frank Herbert | ${cast}, Kent Broadhurst, David R Gordon | English | no length`,
+    `mam | Dune | Frank Herbert | ${cast}, John Ahlin, Kent Broadhurst, Allan Burroughs, David R Gordon, Jamie Heinlein | English | no length`,
+    "mam | Dune | Frank Herbert | Orlagh Cassidy, Scott Brick, Simon Vance, Euan Morton | English | no length",
+    "prowlarr | Frank Herbert - Dune [read by Scott Brick, Orlagh Cassidy, Euan Morton, Simon Vance and cast, 2007] | - | - | - | no length",
+  ]);
+  // "Sapiens: A Brief History of Humankind" by Yuval Noah Harari: Derek Perkins, 15 h 17 min.
+  assert.deepEqual(await accepted("sapiens", SAPIENS), [
+    "mam | Sapiens: A Brief History Of Humankind | Yuval Noah Harari | Derek Perkins | English | no length",
+    "mam | Sapiens: A Brief History of Humankind | Yuval Noah Harari | Derek Perkins | English | no length",
+    "mam | Sapiens: A Brief History of Humankind | Yuval Noah Harari | Derek Perkins | English | 15 h 18 min",
+  ]);
+  // "The Stand" by Stephen King: Grover Gardner, 47 h 47 min.
+  assert.deepEqual(await accepted("stand", STAND), [
+    "abb | The Stand | Stephen King | - | English | no length",
+    "abb | The Stand  | Stephen King | - | English | no length",
+    "mam | The Stand | Stephen King | Grover Gardner | English | no length",
+    "mam | The Stand | Stephen King | Garrick Hagon | English | no length",
+    "mam | The Stand | Stephen King | Grover Gardner | English | 47 h 48 min",
+  ]);
+  // "Project Hail Mary" by Andy Weir: Ray Porter, 16 h 10 min.
+  assert.deepEqual(await accepted("hail-mary", HAIL_MARY), [
+    "abb | Project Hail Mary | Andy Weir | - | English | no length",
+    "mam | Project Hail Mary | Andy Weir | Ray Porter | English | 16 h 11 min",
+    "mam | Project Hail Mary | Andy Weir | Ray Porter | English | no length",
+  ]);
+  // "Mistborn: The Final Empire" by Brandon Sanderson, place 1: Michael Kramer, 24 h 39 min. Its listings are the
+  // series, the acted edition and the other books; the one of book 1 alone names neither language nor edition.
+  assert.deepEqual(await accepted("mistborn", MISTBORN), []);
+  // The place and the series come from the book's catalogue entry.
+  assert.deepEqual((await workAudioFacts(MISTBORN)).series, { name: "Mistborn", position: 1 });
 });
 
 test("an ASIN in a title: another book's is never the pick, the book's own is the evidence of its edition", async () => {

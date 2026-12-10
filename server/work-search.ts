@@ -4,8 +4,8 @@
 // same retries and the same pause. This file holds what is these searches' own and imports nothing of that loop:
 //
 // - which searches an add queues (`workSearchKinds`) and their rows;
-// - when a release is the book's (`releaseIsBook`: surely, only with evidence of its edition, or not), the facts of the
-//   book's catalogue entry that the pick needs (`workAudioFacts`), and the audiobook search itself
+// - when a release is the book's (`releaseIsBook`: surely, with evidence of its edition, with strong evidence, or not),
+//   the facts of the book's catalogue entry that the pick needs (`workAudioFacts`), and the audiobook search itself
 //   (`runWorkAudioSearch`), which downloads only a pick it is sure of (`acquireAutoPick`: the series queue's rule, and
 //   this file's stricter one before it) and joins a download already running for the work;
 // - what the Book page reads of them (`workSearchesByWork`).
@@ -22,18 +22,19 @@ import {
   englishRelease,
   normaliseTitle,
   searchTitle,
-  titleAgreement,
   titlePosition,
   workLink,
   workReleases,
   workSeriesPosition,
 } from "./catalogue-links.ts";
-import { languageCode, namesLanguage } from "./release-language.ts";
+import { languageCode, languageDisplayName, namesLanguage, titleLanguages } from "./release-language.ts";
 import {
   acquireAutoPick,
+  COMPILATION_TITLE,
+  EPISODIC_TITLE,
   searchAudioCandidates,
   type AcquireRelease,
-  type IsBook,
+  type BookVerdict,
   type SeriesAudioCandidate,
   type SeriesAudioExpectation,
   type SeriesAudioSearchDeps,
@@ -153,11 +154,12 @@ export function workSearchesByWork(userId: number, workIds: readonly string[], n
 
 // ---- When a release is the book's (pure) ----
 
-/** The book a search looks for: its title and author as the work stores them, and its place in a series where known. */
-export type SearchedBook = { title: string; author: string; position: number | null };
+/** The book a search looks for: its title and author as the work stores them, and its series and place in it where known. */
+export type SearchedBook = { title: string; author: string; position: number | null; series?: string | null };
 /** A release as a source lists it: its title, and its authors where the source names them. */
 export type ListedRelease = { title: string; authors?: readonly string[] | null };
 
+const wordsOf = (text: string) => normaliseTitle(text).split(" ").filter(Boolean);
 /** The author's names the work stores, without the words it is stored with when its source named none. */
 function knownAuthors(author: string) {
   return authorNames(author).filter((name) => normaliseTitle(name) && normaliseTitle(name) !== "unknown author");
@@ -167,89 +169,279 @@ function lastName(name: string) {
   const comma = name.indexOf(",");
   return (comma > 0 ? name.slice(0, comma) : name).trim().split(/\s+/).pop() ?? "";
 }
-/** A whole name, its words in any order and its initials as one word however they are written ("S. A.", "S.A.", "SA"). */
+/**
+ * A whole name, its words in any order and its initials as one word however they are written ("S. A.", "S.A.", "SA").
+ * An initial is one letter, or two or three capitals written as one word: "Al Smith" is not "A. L. Smith".
+ */
 function personKey(name: string) {
-  const words: string[] = [];
+  const keys: string[] = [];
   let initials = "";
-  for (const word of [...normaliseTitle(name.replace(/\./g, " ")).split(" "), ""]) {
-    if (word.length === 1) initials += word;
-    else {
-      if (initials) words.push(initials);
-      initials = "";
-      if (word) words.push(word);
+  for (const written of [...name.replace(/\./g, " ").split(/\s+/), ""]) {
+    const letters = written.replace(/[^\p{L}]/gu, "");
+    if (letters.length === 1 || (letters.length > 1 && letters.length <= 3 && letters === letters.toUpperCase() && letters !== letters.toLowerCase())) {
+      initials += normaliseTitle(letters);
+      continue;
     }
+    if (initials) keys.push(`.${initials}`);
+    initials = "";
+    keys.push(...wordsOf(written));
   }
-  return words.sort().join(" ");
+  return keys.sort().join(" ");
 }
 /** One of `names` is one of the book's authors by the whole name; a last name alone is no one's. */
 function namesAuthor(book: SearchedBook, names: readonly string[]) {
   const own = new Set(knownAuthors(book.author).map(personKey));
   return authorMatches(book.author, [...names]) || names.some((name) => own.has(personKey(name)));
 }
-const BRACKETED = /[([{][^)\]}]*[)\]}]/g;
-/** "<Title> - <Author>" and "<Title> by <Author>", as a source that names no authors writes them into the title. */
-const AUTHOR_TAIL = /^(.*\S)\s+(?:[-–—]|by)\s+(\S.*)$/i;
 
 /**
- * What says a release is not a plain reading of the whole book (spec #964 decision 5), read from its whole title with
- * its brackets: a shortened or acted one, or a book about the book. A mark that is in the book's own title is none
- * ("The Companion", "Summary of a Life").
+ * What says a release is not the whole book and nothing else, read from its whole title, brackets and tails included:
+ * a shortened or reworked edition, an acted one, a book about the book, a part of it, or a set. A mark that is in the
+ * book's own title is none ("The Companion", "The Complete Sherlock Holmes", "Henry IV, Part 1").
  */
-const NOT_A_PLAIN_READING: readonly RegExp[] = [
+const NOT_THE_BOOK_ALONE: readonly RegExp[] = [
+  // Shortened or reworked.
   /(?<!\bun[\s-]?)\babridged\b/i,
+  /\babr\b/i,
+  /\babridge?ments?\b/i,
+  /\bcondensed\b/i,
+  /\bretold\b/i,
+  /\byoung\s+readers?\b/i,
+  /\badapted\s+(?:for|by|from)\b/i,
+  /\badaptation\b/i,
+  // Acted.
   /dramati[sz]/i,
-  /\b(?:radio|audio)\s+(?:play|drama)s?\b/i,
+  /\b(?:radio|audio)\s+(?:play|drama|theat(?:re|er))s?\b/i,
+  /\bbbc\s+radio\b/i,
+  /\bgraphic\s*audio\b/i,
+  EPISODIC_TITLE,
+  // A book about the book, or a taste of it.
   /\bstudy\s+guide\b/i,
   /\bsummar(?:y|ies)\b/i,
   /\banalysis\b/i,
   /\bworkbook\b/i,
   /\bcompanion\b/i,
+  /\bbook\s+review\b/i,
+  /\bblinkist\b/i,
+  /\b(?:cliffs?|spark)\s*notes\b/i,
   /\bsampler?\b/i,
   /\bexcerpts?\b/i,
+  /\bpreview\b/i,
   /\bgraphic\s+novel\b/i,
+  // A part of the book.
+  /\bpart\s*(?:\d+|one|two|three|four|five|six|[ivx]+)\b/i,
+  /\b\d+\s*of\s*\d+\b/i,
+  /\b(?:dis[ck]|cd)\s*\d+\b/i,
+  /\b\d+[\s-]*parts?\b/i,
+  /\bchapters?\b/i,
+  // More than the book.
+  /\btrilog(?:y|ie)\b/i,
+  /\b(?:duology|quartet|tetralogy)\b/i,
+  /\bbooks?\s*\d+\s*(?:[-–,&]|to|and)\s*\d+/i,
+  /(?<![\d-])\d{1,2}[-–]\d{1,2}(?![\d-])/,
+  /\b(?:19|20)\d\d\s*[-–]\s*(?:19|20)\d\d\b/,
+  /\bint[eé]grale?\b/i,
+  COMPILATION_TITLE,
 ];
-export function isPlainReading(bookTitle: string, releaseTitle: string) {
-  return !NOT_A_PLAIN_READING.some((mark) => mark.test(releaseTitle) && !mark.test(bookTitle));
+export function isBookAlone(bookTitle: string, releaseTitle: string) {
+  return !NOT_THE_BOOK_ALONE.some((mark) => mark.test(releaseTitle) && !mark.test(bookTitle));
+}
+
+// The notes of a release title that say nothing about which book it is.
+/** A bitrate, a sample rate or a size: "64 kbps", "64k", "400 MBs", "44.1 kHz". */
+const TECHNICAL = /\b\d+(?:\.\d+)?\s*(?:kbps|kbit\/s|kb\/s|kbit|kb|k|mbs?|gbs?|mib|gib|khz|hz|bit)\b/gi;
+/** Words no title is made of: a note wherever they stand. */
+const FORMAT_WORDS = new Set(["audiobook", "audiobooks", "abook", "unabridged", "mp3", "m4b", "m4a", "mp4", "aac", "aax", "flac", "ogg", "opus", "vbr", "cbr", "kbps"]);
+/** Notes that are words of titles too, with a year and a language: a note in brackets or in a part of nothing else. */
+const LOOSE_WORDS = new Set(["audible", "retail", "stereo", "mono"]);
+const YEAR = /^(?:19|20)\d\d$/;
+const ASIN = /^b0[0-9a-z]{8}$/;
+const READ_BY = /\b(?:read|narrated|performed)\s+by\b/i;
+/** A place in a series as a title writes it: "Book 2", "Bk. 2", "#2". */
+const PLACE = String.raw`(?:book|bk\.?|#)\s*#?\s*(\d+(?:\.\d+)?)`;
+/** Every place a title names, "Vol. 2" too: one that is not the book's is another book. */
+const PLACES = /\b(?:book|bk|vol|volume)\b\.?\s*#?\s*(\d+(?:\.\d+)?)|#\s*(\d+(?:\.\d+)?)/gi;
+const PLACE_NOTE = new RegExp(String.raw`^(?:(.*?)[\s,:–—-]+)?${PLACE}$`, "i");
+const PLACE_IN_PART = new RegExp(String.raw`^(?:(.*?)[\s,]+)?${PLACE}(?:\s+of\s+(\S.*))?$`, "i");
+const BRACKET = /[([{]([^)\]}]*)(?:[)\]}]|$)/g;
+const BRACKETED = /[([{][^)\]}]*[)\]}]/g;
+/** What parts a title: a dash, bar or slash with spaces around it, a colon or a semicolon. */
+const PART_SEPARATOR = /\s[-–—|/]+(?=\s)|[:;](?=\s)/;
+/** A subtitle that says nothing about which book it is. */
+const EMPTY_SUBTITLES = new Set(["a novel", "a memoir", "a novella"]);
+/** A series' name without the words it is written with or without ("The Dune Chronicles", "Dune"). */
+const seriesKey = (name: string) => wordsOf(name).filter((word) => !["the", "series", "saga", "cycle", "chronicles"].includes(word)).join(" ");
+/** A language by its name of four letters or more, or "eng": shorter codes are words and names too ("Dan", "it"). */
+const isLanguageName = (word: string) => {
+  const code = word === "eng" || word.length > 3 ? languageCode(word) : null;
+  return !!code && languageDisplayName(code) !== code;
+};
+
+type TitleContext = {
+  book: SearchedBook;
+  /** The book's authors by name. */
+  names: string[];
+  /** The words of the book's own title: none of them is a note. */
+  ownWords: Set<string>;
+  /** The book's series by name (`seriesKey`). */
+  series: Set<string>;
+  /** What a bracketed place may be written after: the series, and the book's own title or main title. */
+  ownNames: Set<string>;
+};
+type TitleReading = {
+  /** The title's parts outside brackets (folded), notes and author off; several where a head may be the book's series. */
+  forms: string[][];
+  /** The author's whole name stands as a part of its own, or after "by". */
+  author: boolean;
+  /** Something is left over that is no such note: bracket content, or a place the book's own cannot be checked against. */
+  leftOver: boolean;
+};
+
+/**
+ * A word of a release title that says nothing about which book it is. `loose` lets the notes count that are words of
+ * titles too (a year, a language's name, "stereo"): beside a title they may be the title's ("Blade Runner 2049", "The
+ * English Patient"). A language's code is a note only as a tag in brackets ("[EN]", "[FRA]").
+ */
+function isNote(word: string, context: TitleContext, where: { bracket: boolean; loose: boolean }) {
+  if (context.ownWords.has(word)) return false;
+  if (FORMAT_WORDS.has(word) || ASIN.test(word)) return true;
+  if (where.loose && (YEAR.test(word) || LOOSE_WORDS.has(word) || isLanguageName(word))) return true;
+  return where.bracket && titleLanguages(`[${word}]`, { strict: true }).length > 0;
+}
+
+/** Whether a bracket's content says nothing about which book it is. */
+function bracketSaysNothing(content: string, context: TitleContext) {
+  if (!normaliseTitle(content) || READ_BY.test(content) || /^\s*narrat(?:or|ed)s?\b/i.test(content)) return true;
+  // The book's own series with a place (the place itself is checked for the whole title).
+  const place = content.trim().match(PLACE_NOTE);
+  if (place) return !normaliseTitle(place[1] ?? "") || context.ownNames.has(seriesKey(place[1]));
+  return content.split(/[,;|]|\s[-–—]\s/).every((part) => {
+    const words = wordsOf(part);
+    return words.every((word) => isNote(word, context, { bracket: true, loose: true })) || (context.names.length > 0 && namesAuthor(context.book, authorNames(part.trim())));
+  });
 }
 
 /**
- * Whether a release is the book's (spec #964 part A, decision 5: a search downloads only a pick it is sure of, so a
- * release in doubt is rather left than taken). True: its title and its author say so. "evidence": one of the two is in
- * doubt, and the release is the book's only with evidence of the book's edition (the narrator, length or ASIN of its
- * catalogue release, `hasEditionEvidence`). False: not the book's.
- *
- * - A release that is not a plain reading (`isPlainReading`) is never the book's.
- * - The title: the book's when both whole titles agree (an author's name, a series prefix or a note off, as the
- *   catalogue matcher reads them). In doubt when one of the two has a subtitle the other lacks ("Sapiens" for "Sapiens:
- *   A Brief History of Humankind", "Dune: House Atreides" for "Dune"). Two different subtitles are another book's.
- * - A release that names a place in a series ("Book 2", "#2") is at the book's place; where the book's place is not
- *   known, the title after that series prefix is the book's ("Dune - Book 2 - Dune Messiah" is not "Dune").
- * - The author: where the release names authors (MyAnonamouse's, the one AudioBookBay's "Title - Author" names), one of
- *   them is the book's by the whole name, never by the last name alone. Where it names none, the title carries the
- *   author's last name as a word, else the author is in doubt; so is the author of a work that has none.
- * - A release with both in doubt is not the book's, and a last name in the title says nothing beside a title in doubt
- *   ("Dune: House Atreides - Brian Herbert" carries Frank Herbert's).
+ * A title as its parts, with what says nothing about which book it is taken off: the author's whole name (a part of
+ * its own, or after "by"), the notes (a year, a format, bitrate or size, "audiobook", "unabridged", a language, an
+ * ASIN, "read by <name>"), a subtitle such as "A Novel", and the book's own place in its series with that series' name.
+ * Bracket content is read like the rest. Null when the title names a place that is not the book's.
  */
-export function releaseIsBook(book: SearchedBook, release: ListedRelease): IsBook {
-  const written = [release.title, ...(release.authors ?? [])].join(" ");
-  if (!isPlainReading(book.title, written)) return false;
+function readTitle(title: string, context: TitleContext): TitleReading | null {
+  const { book } = context;
+  let leftOver = false;
+  let author = false;
+  for (const match of title.matchAll(PLACES)) {
+    if (book.position === null) leftOver = true;
+    else if (Number(match[1] ?? match[2]) !== book.position) return null;
+  }
+  const text = title.replace(TECHNICAL, " ").replace(/\baudio[\s-]+books?\b/gi, "audiobook").replace(/\bun[\s-]abridged\b/gi, "unabridged");
+  const outside = text.replace(BRACKET, (_whole, content: string) => {
+    if (!bracketSaysNothing(content, context)) leftOver = true;
+    return " ";
+  });
+  let forms: string[][] = [[]];
+  const push = (...ways: (string | null)[]) => {
+    forms = forms.flatMap((form) => [...new Set(ways)].map((way) => (way ? [...form, way] : form)));
+  };
+  for (const part of ` ${outside.replace(/\s+/g, " ")} `.split(PART_SEPARATOR)) {
+    const spoken = READ_BY.test(book.title) ? part : part.replace(new RegExp(`${READ_BY.source}.*$`, "i"), " ");
+    const kept = spoken.split(/\s+/).filter((word) => word && !wordsOf(word).every((key) => isNote(key, context, { bracket: false, loose: false })));
+    // A part of nothing but notes ("- 2021 -", "- English -") says nothing.
+    const onlyNotes = kept.every((word) => wordsOf(word).every((key) => isNote(key, context, { bracket: false, loose: true })));
+    let rest = (onlyNotes ? "" : kept.join(" ")).replace(/^by\s+/i, "");
+    if (!normaliseTitle(rest)) continue;
+    if (context.names.length && namesAuthor(book, authorNames(rest))) {
+      author = true;
+      continue;
+    }
+    const by = rest.match(/^(.*\S)\s+by\s+(\S.*)$/i);
+    if (by && context.names.length && namesAuthor(book, authorNames(by[2]))) {
+      author = true;
+      rest = by[1];
+    }
+    // A number alone ("01") is a place: the book's own says nothing, any other is not the book's.
+    if (/^\d{1,3}(?:\.\d+)?$/.test(rest.trim()) && !context.ownWords.has(rest.trim())) {
+      if (book.position === null || Number(rest) !== book.position) return null;
+      continue;
+    }
+    const placed = rest.trim().match(PLACE_IN_PART);
+    if (placed) {
+      // "<Series>, Book 1" says nothing; "<Title>, Book 1" and "<Title>, Book 1 of <Series>" are the title.
+      const head = normaliseTitle(placed[1] ?? "");
+      if (placed[3] && !context.series.has(seriesKey(placed[3]))) leftOver = true;
+      if (!head) continue;
+      push(head, context.series.has(seriesKey(head)) ? null : head);
+      continue;
+    }
+    const numbered = rest.trim().match(/^(.*\S)\s+(\d{1,3})$/);
+    if (numbered && book.position !== null && Number(numbered[2]) === book.position && context.series.has(seriesKey(numbered[1]))) continue;
+    const key = normaliseTitle(rest);
+    if (EMPTY_SUBTITLES.has(key) && forms.some((form) => form.length)) continue;
+    push(key);
+  }
+  return { forms, author, leftOver };
+}
+
+/**
+ * Whether a release is the book's by its title and its author (spec #964 part A, decision 5: a search downloads only a
+ * pick it is sure of, so a release in doubt is rather left than taken), and what the pick then asks of it besides
+ * (`mayBePicked` in `server/series-audio.ts`). A wrong rejection only leaves the book "Not added".
+ *
+ * Never, whatever else agrees:
+ * - a release that is not the whole book alone (`isBookAlone`, read from the whole title, brackets and tails included):
+ *   a part ("Part 2", "2 of 2", "Disc 1", "6-Part"), a set ("Trilogy", "Books 1-3", "1-3", "Collection", "Complete"),
+ *   a shortened or reworked edition ("Abridged", "Abr.", "Condensed", "Retold", "Young Readers", "Adapted for"), an
+ *   acted one ("Dramatized", "Radio Theatre", "BBC Radio", "GraphicAudio", "Full Cast") or a book about the book
+ *   ("Summary", "Study Guide"). A mark that is in the book's own title is none;
+ * - another title: two different subtitles, or a subtitle of the release's own that the book lacks, unless it says
+ *   nothing ("A Novel", "A Memoir", "A Novella"). "The Hunger Games: Catching Fire" and "The Hunger Games: Special
+ *   Edition" are never "The Hunger Games", "Dune: House Atreides" never "Dune";
+ * - a place in a series that is not the book's ("Book 2", "#2", "Vol. 2", a number alone);
+ * - an author the release names who is not the book's by the whole name. A last name alone is no one's.
+ *
+ * The title is sure when the whole titles agree and nothing is left over: with the author's whole name, the notes
+ * that say nothing about which book it is (a year, a format, bitrate or size, "audiobook", "unabridged", a language,
+ * an ASIN, "read by <name>") and the book's own series with the book's own place taken off, what remains is exactly
+ * the book's title. Bracket content is read like any other text, never dropped: one that is no such note leaves the
+ * title in doubt ("(Jim Dale)", "(Catching Fire)", "(Movie Tie-in)"), and so does a place the book's own is not known
+ * to compare with. The title is also in doubt when the release is the book's main title without the book's subtitle
+ * ("Sapiens" for "Sapiens: A Brief History of Humankind", "Mistborn" for "Mistborn: The Well of Ascension").
+ *
+ * The author is sure when the source names the book's author (MyAnonamouse's, the one AudioBookBay's "Title - Author"
+ * names), or the title does as a part of its own ("Frank Herbert - Dune", "Dune - Frank Herbert") or after "by", by
+ * the whole name. Otherwise it is weak: a release that names none, or names it in brackets only, and every release for
+ * a work with no author. A last name alone counts for nothing, wherever it stands.
+ *
+ * - Title sure, author sure: "sure", the pick asks nothing more.
+ * - Title sure, author weak: "evidence" of the book's edition (its narrator, length or own ASIN).
+ * - Title in doubt, author sure: "strong" evidence, the length within the tolerance or the book's own ASIN.
+ * - Title in doubt, author weak: not the book's.
+ */
+export function releaseIsBook(book: SearchedBook, release: ListedRelease): BookVerdict | false {
+  if (!isBookAlone(book.title, [release.title, ...(release.authors ?? [])].join(" "))) return false;
   const names = knownAuthors(book.author);
   const named = (release.authors ?? []).flatMap((name) => knownAuthors(name.replace(BRACKETED, " ")));
-  // A source that names no authors may write one behind the title: that tail is the author, not a subtitle.
-  const tail = named.length ? null : release.title.match(AUTHOR_TAIL);
-  const title = tail && names.length && namesAuthor(book, authorNames(tail[2].replace(BRACKETED, " "))) ? tail[1] : release.title;
-  const agreement = titleAgreement(book.title, title, names);
-  if (!agreement) return false;
-  const own = new Set([normaliseTitle(book.title), normaliseTitle(book.title.replace(BRACKETED, " ")), normaliseTitle(searchTitle(book.title, names))]);
-  const place = titlePosition(release.title);
-  if (place !== null && (book.position !== null ? place !== book.position : !own.has(normaliseTitle(searchTitle(title, names))))) return false;
   if (named.length && names.length && !namesAuthor(book, named)) return false;
-  const words = normaliseTitle(release.title).split(" ");
-  // By the whole name: a source's own author, or the tail taken off above. By the last name: a word of the title.
-  const byName = names.length > 0 && (named.length > 0 || title !== release.title);
-  const byLastName = names.some((name) => words.includes(normaliseTitle(lastName(name))));
-  if (agreement === "whole") return byName || byLastName ? true : "evidence";
-  return byName ? "evidence" : false;
+  const place = titlePosition(release.title);
+  if (place !== null && book.position !== null && place !== book.position) return false;
+
+  const context: TitleContext = { book, names, ownWords: new Set(wordsOf(book.title)), series: new Set(book.series ? [seriesKey(book.series)] : []), ownNames: new Set() };
+  context.series.delete("");
+  // The book's own title is read as a release's is: its author in front, its notes and its own place say nothing.
+  const own = readTitle(book.title, context)?.forms.filter((form) => form.length) ?? [];
+  if (!own.length) own.push([normaliseTitle(book.title)]);
+  context.ownNames = new Set([...context.series, ...own.flatMap((form) => [seriesKey(form.join(" ")), seriesKey(form[0])])]);
+  const reading = readTitle(release.title, context);
+  if (!reading) return false;
+  const titles = reading.forms.map((form) => form.join(" ")).filter(Boolean);
+  const whole = titles.some((title) => own.some((form) => form.join(" ") === title));
+  const main = titles.some((title) => own.some((form) => form.length > 1 && form[0] === title));
+  if (!whole && !main) return false;
+  const sureTitle = whole && !reading.leftOver;
+  const sureAuthor = names.length > 0 && (named.length > 0 || reading.author);
+  if (sureTitle) return sureAuthor ? "sure" : "evidence";
+  return sureAuthor ? "strong" : false;
 }
 
 /** The search's queries: the title (without a series prefix, subtitle or note), and with the author's last name. */
@@ -283,6 +475,8 @@ export type WorkAudioFacts = {
   expected: SeriesAudioExpectation;
   /** The language the catalogue names for the book ("en" when English is one of them); null when it names none. */
   language: string | null;
+  /** The book's (first) series and its place in it, as its entry names them. */
+  series: { name: string; position: number | null } | null;
 };
 
 /** The one language of several the catalogue names: English when it is one of them, else the first. */
@@ -293,19 +487,20 @@ const bookLanguage = (languages: readonly (string | null)[]) => {
 
 /**
  * What the pick needs of the work's AudiobookDB book (background priority, cached a week): whether it is out yet, its
- * language (the book's own, else its releases'), and the narrators of its releases in that language with the length
- * of the first unabridged one that names a length. A work with no AudiobookDB link, or one whose entry AudiobookDB no
+ * language (the book's own, else its releases'), the narrators of its releases in that language with the length of
+ * the first unabridged one that names a length, and its series with its place. A work with no AudiobookDB link, or one whose entry AudiobookDB no
  * longer has, has none of these: only a release whose source names English can then be picked, and one whose title
  * and author leave no doubt.
  */
 export async function workAudioFacts(workId: string): Promise<WorkAudioFacts> {
-  const none: WorkAudioFacts = { bookId: null, unreleased: false, expected: { narrators: [], lengthMs: null }, language: null };
+  const none: WorkAudioFacts = { bookId: null, unreleased: false, expected: { narrators: [], lengthMs: null }, language: null, series: null };
   const link = workLink(workId);
   if (link?.provider !== "audiobookdb") return none;
   try {
     const book = await audiobookDbBook(link.id, { priority: "background" });
     const dates = await audiobookDbReleaseDates(link.id, { priority: "background" });
-    if (dates.length && dates.every((date) => releasedLater(date))) return { ...none, bookId: link.id, unreleased: true, language: bookLanguage(book.languages) };
+    const series = book.series[0] ? { name: book.series[0].name, position: book.series[0].sort } : null;
+    if (dates.length && dates.every((date) => releasedLater(date))) return { ...none, bookId: link.id, unreleased: true, language: bookLanguage(book.languages), series };
     const releases = await workReleases(workId, "background");
     const language = bookLanguage(book.languages.length ? book.languages : releases.map((release) => release.language));
     const own = releases.filter((release) => (!language || language === "en" ? englishRelease(release) : namesLanguage(release.language, languageCode(language))));
@@ -315,6 +510,7 @@ export async function workAudioFacts(workId: string): Promise<WorkAudioFacts> {
       unreleased: false,
       expected: { narrators: [...new Set(own.flatMap((release) => release.narrators))], lengthMs: timed?.lengthMs ?? null },
       language,
+      series,
     };
   } catch (error) {
     if (error instanceof CatalogueError && error.kind === "not_found") return { ...none, bookId: link.id };
@@ -374,7 +570,9 @@ export async function runWorkAudioSearch(
     return;
   }
   const link = workLink(workId);
-  const book: SearchedBook = { title: work.title, author: work.author, position: workSeriesPosition(workId, work.title) ?? link?.series?.sort ?? null };
+  // The book's series and its place: as the work's link or a saved series has them, else as its catalogue entry names them.
+  const series = link?.series?.name ?? facts.series?.name ?? null;
+  const book: SearchedBook = { title: work.title, author: work.author, position: workSeriesPosition(workId, work.title) ?? link?.series?.sort ?? facts.series?.position ?? null, series };
   const candidates = await searchWorkAudioCandidates(book, run.audioDeps);
   if (!run.stillSearching()) return;
   await acquireAutoPick(
@@ -384,7 +582,7 @@ export async function runWorkAudioSearch(
       expected: facts.expected,
       pickLanguage: languageCode(facts.language),
       bookId: facts.bookId,
-      ownTitles: [work.title, ...(link?.series?.name ? [link.series.name] : [])],
+      ownTitles: [work.title, ...(series ? [series] : [])],
     },
     candidates,
     // A download that started while the sources were asked (the user's own Get) is joined instead of the pick.

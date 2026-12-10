@@ -46,10 +46,10 @@ export type SeriesAudioCandidate = {
   asin?: string | null;
   asinCheck?: AsinCheck;
   /**
-   * Add to library's search only (#965): the release's title or author alone does not say it is the book's, so it is
-   * picked only with evidence of the book's edition (`hasEditionEvidence`). A series candidate never carries it.
+   * Add to library's search only (#965): how surely the release is the book's by its title and author, which says
+   * what the pick asks of it besides (`mayBePicked`). A series candidate carries none.
    */
-  needsEvidence?: true;
+  ofBook?: BookVerdict;
 };
 
 /** What a download is started with: the book it is for and the user it is for. */
@@ -241,6 +241,29 @@ export function candidateIsWantedEdition(candidate: SeriesAudioCandidate, expect
  */
 export function hasEditionEvidence(candidate: SeriesAudioCandidate, expected: SeriesAudioExpectation | null | undefined, asinOfBook: boolean) {
   return asinOfBook || candidateIsWantedEdition({ ...candidate, asinCheck: undefined }, expected);
+}
+/**
+ * Whether the pick may take a candidate of Add to library's search (#965), by what its verdict asks (`ofBook`):
+ *
+ * - a length that contradicts: never. Where the candidate's length and the catalogue release's are both known and
+ *   more than a tenth apart, it is a set, a part, a sample, an abridgement or another book, whatever else agrees;
+ * - "sure": nothing more;
+ * - "evidence": evidence of the book's edition (`hasEditionEvidence`: narrator, length or the book's own ASIN);
+ * - "strong": the length within the tolerance, or the book's own ASIN. The narrator alone does not count: a series
+ *   shares its narrator, and is often named after its first book.
+ *
+ * A series candidate (no verdict) is not asked.
+ */
+export function mayBePicked(candidate: SeriesAudioCandidate, expected: SeriesAudioExpectation | null | undefined, asinOfBook: boolean) {
+  if (!candidate.ofBook) return true;
+  if (lengthContradicts(candidate.lengthMs, expected?.lengthMs)) return false;
+  if (candidate.ofBook === "sure") return true;
+  if (candidate.ofBook === "strong") return asinOfBook || lengthMatches(candidate.lengthMs, expected?.lengthMs);
+  return hasEditionEvidence(candidate, expected, asinOfBook);
+}
+/** Both lengths are known and more than a tenth apart. */
+export function lengthContradicts(candidateMs: number | null | undefined, expectedMs: number | null | undefined) {
+  return !!candidateMs && !!expectedMs && Math.abs(candidateMs - expectedMs) > expectedMs * 0.1;
 }
 /** A candidate's length is the release's within the tolerance the ranking has always used. */
 export function lengthMatches(candidateMs: number | null | undefined, expectedMs: number | null | undefined) {
@@ -563,16 +586,21 @@ export async function searchVolumeAudioCandidates(
   );
 }
 
-/** Whether a release is the book's: "evidence" when only with evidence of the book's edition. */
-export type IsBook = boolean | "evidence";
+/**
+ * How surely a release is the book's by its title and author (#965, `releaseIsBook`), which is what the pick asks of it
+ * besides (`mayBePicked`): "sure" nothing, "evidence" evidence of the book's edition, "strong" its length or its ASIN.
+ */
+export type BookVerdict = "sure" | "evidence" | "strong";
+/** Whether a release is the book's: yes or no (the series queue), or how surely (Add to library's search). */
+export type IsBook = boolean | BookVerdict;
 
 /**
  * The sources' releases of one book: what each query finds on MyAnonamouse (asked once, with the first query),
  * AudioBookBay (three pages) and Prowlarr, kept when `isBook` says the release is the book's; then each one's info hash
  * and whether TorBox has it. The series queue asks it for a volume, Add to library's search for a book added on its
- * own (#965). `isBook` answers "evidence" for a release that is the book's only with evidence of its edition
- * (`needsEvidence`); `titled` reads a source that names no authors of its own: AudioBookBay's listing, with the author
- * its "Title - Author" names, and Prowlarr's, with its title alone.
+ * own (#965), whose `isBook` answers how surely the release is the book's (kept on the candidate as `ofBook`).
+ * `titled` reads a source that names no authors of its own: AudioBookBay's listing, with the author its
+ * "Title - Author" names, and Prowlarr's, with its title alone.
  */
 export async function searchAudioCandidates(
   queries: string[],
@@ -584,7 +612,7 @@ export async function searchAudioCandidates(
   const add = (candidate: SeriesAudioCandidate, verdict: IsBook) => {
     if (!verdict) return;
     const key = candidate.hash || `${candidate.source}:${candidate.id || candidate.title}`;
-    if (!candidates.has(key)) candidates.set(key, verdict === "evidence" ? { ...candidate, needsEvidence: true } : candidate);
+    if (!candidates.has(key)) candidates.set(key, typeof verdict === "string" ? { ...candidate, ofBook: verdict } : candidate);
   };
 
   // MyAnonamouse once per book (#911), with the book's own title.
@@ -722,8 +750,8 @@ export async function autoAcquireSeriesVolume(
 /**
  * The automatic pick among a book's candidates and its download (#897): the ASINs in their titles are looked up, the
  * one `pickAutoAcquireCandidate` is sure of is downloaded for the user, and no sure pick holds the work `empty_search`.
- * The one rule of the series queue and of Add to library's search (#965), whose candidates may ask for more: one that
- * `needsEvidence` is left out unless it has evidence of the book's edition (`hasEditionEvidence`).
+ * The one rule of the series queue and of Add to library's search (#965), whose candidates ask for more first: each
+ * is left out unless it has what its verdict asks (`mayBePicked`).
  */
 export async function acquireAutoPick(
   userId: number,
@@ -751,7 +779,7 @@ export async function acquireAutoPick(
   const pickLanguage = input.pickLanguage || DEFAULT_SERIES_LANGUAGE;
   const asinOfBook = await resolveCandidateAsins(candidates, { language: pickLanguage, bookId: input.bookId, ownTitles }, deps);
   const chosen = pickAutoAcquireCandidate(
-    candidates.filter((candidate) => !candidate.needsEvidence || hasEditionEvidence(candidate, input.expected, asinOfBook.has(candidate))),
+    candidates.filter((candidate) => mayBePicked(candidate, input.expected, asinOfBook.has(candidate))),
     input.expected,
     pickLanguage,
     ownTitles,
