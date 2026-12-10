@@ -9,7 +9,8 @@
  * there shares it like any arrival), and so does a stored recording that no account has. The rule is applied at three
  * moments, each by writing library rows:
  *   - a file arrives (a finished download, an upload, an import), or an account adds a work that has a file:
- *     `shareWork`, called after the rows of the account that brought or added it;
+ *     `shareWork`, called once the row of the account that brought or added it is written (see there for the ebook
+ *     imports, which call it before that row and are completed by the add that follows);
  *   - an account is made: `startLibraryOf`;
  *   - once, at the first start with this change, for what is stored: `shareStoredWorksOnce`.
  * A work without a file stays with the accounts that added it, through its placeholder, until its first file arrives.
@@ -17,8 +18,9 @@
  * What the rule writes is the account's own row, as any library row: its shelf status, and from then on its place,
  * Finished, Want to read and chosen recording. Nothing is copied from another account. The row is marked `shared`,
  * so it never counts as the account's own act: the administrator removes a book's files whoever received it
- * (`series-removal.ts`). The work's library origin for a receiver is "manual" (added on its own), so removing a
- * series never offers it.
+ * (`series-removal.ts`). A recording given in place of an account's placeholder row keeps that row's mark instead:
+ * a book the account put on its shelf itself stays its own. The work's library origin for a receiver is "manual"
+ * (added on its own), so removing a series never offers it.
  *
  * An account removed a work when it has no library row of any of the work's audio editions and a hidden entry of at
  * least one (`accountRemovedWork`). Such a work stays removed: no moment above writes a row for it, and a finished
@@ -128,10 +130,10 @@ function insertRow(userId: number, editionId: string, status: string, addedAt: n
  *
  * - A work no account has in its library, and a work the account removed: nothing.
  * - A work some account has a recording of: a row of each such recording that the account neither has nor removed,
- *   with the shelf status of its placeholder row when it has one (else "unread"); its placeholder rows go when it
- *   is given a row of real audio, as when audio arrives for a book on a shelf (`claimWorkAudio`). A stored recording that is
- *   in no library is not handed out; the recording that just arrived (`arrivedEdition`) is, also when the account
- *   that brought it had removed the work meanwhile.
+ *   with the shelf status and the mark of its placeholder row when it has one (else "unread" and `shared`); its
+ *   placeholder rows go when it is given a row of real audio, as when audio arrives for a book on a shelf
+ *   (`claimWorkAudio`). A stored recording that is in no library is not handed out; the recording that just arrived
+ *   (`arrivedEdition`) is, also when the account that brought it had removed the work meanwhile.
  * - A work nobody has a recording of, with an ebook: its placeholder's row, when the work is not in the account's
  *   library.
  *
@@ -170,9 +172,24 @@ function receive(userId: number, workId: string, arrived: number | null, now: nu
 /**
  * A file arrived for the work, an account added a work that has one, or its files changed: every account that has
  * not removed it gets it (the rule above), with `at` as its added time. A work without a file, and a work no account
- * has in its library (nobody added it, or every account removed it), change nothing. Called inside the transaction
- * that wrote the rows, after the rows of the account that brought or added it. `arrivedEdition` is the recording a
- * download just made: the accounts that have the work get it whoever brought it. Answers the rows written.
+ * has in its library (nobody added it, or every account removed it), change nothing.
+ *
+ * What a caller has done before: stored the file (the recording with its tracks, or the ebook edition under the
+ * work), and written the library row of the account that brought or added the work, where it writes one. That row is
+ * what makes a work nobody had a work an account has, so a call before it gives such a work to nobody. The two ebook
+ * imports (`downloadEbook`, `importEbook` in `ebooks.ts`, and `linkEbook` for an edition they find stored) call it
+ * so, before the row of the account that brought the ebook: a work some account has is shared at once, and for a
+ * work nobody had the add that follows (`joinLibraryWithEbook`, through `addWorkToLibrary`) writes that row and
+ * calls this again, which completes it. The reader's link (`POST /api/reader/:id/link`) only moves an ebook to a
+ * work and writes no row at all: its work is shared when an account has it.
+ *
+ * It runs in a transaction of its own and reads what is stored then. The imports, `addWorkToLibrary` and a series'
+ * add call it inside the transaction that wrote their rows. `POST /api/library`, `acquire` (a recording on the
+ * server that an account gets) and `settleJoinedBooks` call it outside one, after the account's row is written: that
+ * row stands whether or not the sharing after it does.
+ *
+ * `arrivedEdition` is the recording a download just made: the accounts that have the work get it whoever brought it.
+ * Answers the rows written.
  */
 export function shareWork(workId: string, at = Date.now(), arrivedEdition?: string) {
   return sqlite.transaction(() => {
@@ -205,10 +222,13 @@ export function startLibraryOf(userId: number) {
 /**
  * Once, at the first start with this change (`migration:one-library` in `settings`): every account gets every work
  * with a file that some account has in its library and that it has not removed. The works are read before anything
- * is written, so a work nobody has stays out of every library. It only adds library rows (and the library origin of a
- * work that joins); it changes no row an account has, no place, no Want to read and no hidden entry. Every row it
- * writes is marked `shared`, so `DELETE FROM user_library WHERE shared=1` takes them back. Answers the rows written,
- * or null when it ran before.
+ * is written, so a work nobody has stays out of every library. It changes no place, no Want to read and no hidden
+ * entry. It adds library rows (and the library origin of a work that joins), each marked `shared`, and changes no row
+ * an account has, with one exception: an account that has a work through its own placeholder row, while another
+ * account has a recording of it, gets that recording with the placeholder row's shelf status and mark (its own,
+ * `shared = 0`) and loses the placeholder row, as when audio arrives for a book on a shelf (`claimWorkAudio`). So
+ * `DELETE FROM user_library WHERE shared=1` takes back the rows it wrote but those, and does not bring such a
+ * placeholder row back. Answers the rows written, or null when it ran before.
  */
 export function shareStoredWorksOnce() {
   return sqlite.transaction((): number | null => {
