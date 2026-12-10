@@ -38,6 +38,8 @@ import { getWorkMediaStates } from "./work-media-state.ts";
 import { addWorkToLibrary, removeWorkFromLibrary, workVisibleByRule, workVisibleTo } from "./work-library.ts";
 import { keepOffOnEveryDevice } from "./device-keep.ts";
 import { catalogueWorkOrLook, catalogueWorkToAdd } from "./discover-catalogue.ts";
+import { enqueueTitleSearches, retryTitleSearch } from "./series-acquisition.ts";
+import { dropTitleSearches, titleSearchesByWork } from "./title-search.ts";
 import { addToWantToRead, copyHardcoverWantToRead, hardcoverCopyResult, removeFromWantToRead, wantToReadWorks } from "./want-to-read.ts";
 import type {
   Book,
@@ -407,6 +409,7 @@ function buildStoredWorks(userId: number, workIds: string[], hidden: Set<string>
   const series = workSeriesByWork(userId, workIds);
   const hardcoverBlocks = hardcoverForWorks(userId, workIds);
   const wanted = wantToReadWorks(userId, workIds);
+  const searches = titleSearchesByWork(userId, workIds);
   return workIds.flatMap((workId) => {
     const work = works.get(workId);
     if (!work) return [];
@@ -437,6 +440,8 @@ function buildStoredWorks(userId: number, workIds: string[], hidden: Set<string>
         mediaState: states.get(workId) ?? null,
         hardcover,
         wantToRead: wanted.has(workId),
+        // The searches Add to library queued for the user (#965); the field is left out when there is none.
+        ...(searches.has(workId) ? { searches: searches.get(workId) } : {}),
       },
     ];
   });
@@ -713,13 +718,18 @@ export function registerLibraryWorks(app: FastifyInstance) {
    * added: for a catalogue id of a book not on the server, the work Add made or linked for it first
    * (ADR 0022, `workToAdd`), which differs when the administrator's add linked the book to an existing
    * work with the same title and author.
+   *
+   * A work that joins the library by this `PUT`, for an account that may get media, has its searches queued
+   * (#965, `enqueueTitleSearches`): the audiobook's when it has no playable audio, the ebook's when it has no ebook
+   * the reader opens. A work already in the library queues nothing, and neither does Want to read. `DELETE` drops
+   * the user's waiting searches for the work.
    */
   app.put("/api/works/:workId/library", async (req, reply) => {
     const userId = currentUserId(req);
     const { workId } = req.params as { workId: string };
     const added = await workToAdd(userId, workId);
     if (!added) return reply.code(404).send({ error: "This book could not be found." });
-    addWorkToLibrary(userId, added);
+    if (addWorkToLibrary(userId, added)) enqueueTitleSearches(userId, added);
     return { ok: true, workId: added };
   });
   app.delete("/api/works/:workId/library", async (req, reply) => {
@@ -727,8 +737,18 @@ export function registerLibraryWorks(app: FastifyInstance) {
     const { workId } = req.params as { workId: string };
     if (!workVisibleTo(userId, workId)) return reply.code(404).send({ error: "This book could not be found." });
     removeWorkFromLibrary(userId, workId);
+    dropTitleSearches(userId, workId);
     // Keep on this device goes off for the work on every device of the user (#549).
     keepOffOnEveryDevice(userId, workId);
+    return { ok: true };
+  });
+  /**
+   * Retry on the Book page's Audiobook or Ebook row (#965): the user's failed search for the work waits in the
+   * queue again (`retryTitleSearch`). No body is needed; a search that has not failed answers 409.
+   */
+  app.post("/api/works/:workId/searches/:kind/retry", async (req) => {
+    const { workId, kind } = z.object({ workId: z.string().min(1), kind: z.enum(["audio", "ebook"]) }).parse(req.params);
+    retryTitleSearch(currentUserId(req), workId, kind);
     return { ok: true };
   });
   /**

@@ -20,7 +20,8 @@ delete process.env.ALIGNMENT_WORKER_URL;
 delete process.env.ALIGNMENT_WORKER_TOKEN;
 const { createApp } = await import("../server/app.ts");
 const { sqlite } = await import("../server/db.ts");
-const app = await createApp();
+// Adding a book queues its searches (#965): the queue's loop is not run here, so none reaches a source.
+const app = await createApp({ background: { manual: ["series-acquisition"] } });
 after(async () => {
   await app.close();
 });
@@ -97,6 +98,8 @@ test("adding the book back makes a failure younger than seven days call for atte
     const added = await app.inject({ method: "PUT", url: `/api/works/w-${work}/library`, cookies });
     assert.equal(added.statusCode, 200, added.body);
   }
+  // The adds queued the books' searches (#965): with the queue's loop not run, they wait and no source is asked.
+  assert.deepEqual(sqlite.prepare("SELECT DISTINCT status FROM title_search_jobs").pluck().all(), ["pending"]);
   const { items, calling } = await read();
   assert.deepEqual(calling, ["alignment:job-gone", "alignment:job-never"]);
   assert.equal(items.get("alignment:job-old").attention, false, "an old failure stays quiet");

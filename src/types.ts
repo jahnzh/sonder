@@ -116,6 +116,23 @@ export type LibraryWork = {
   catalogue?: { provider: "audiobookdb" | "openlibrary"; id: string };
   /** On the user's own Want to read (#721 part c1); absent from a server before it and from works stored by an older build. */
   wantToRead?: boolean;
+  /**
+   * The searches Add to library queued for the work (#965) that wait, run or failed, the user's own; absent when there
+   * is none (and from a server before it).
+   */
+  searches?: { audio: WorkSearch | null; ebook: WorkSearch | null };
+};
+/** A search for one of a work's files in the search queue (#965), as the Book page's row reads it. */
+export type WorkSearch = {
+  status: "pending" | "searching" | "failed";
+  /** A waiting search's place in the queue (1 is the search running now); null for one that runs, failed, or waits to try again. */
+  place: number | null;
+  /** A waiting search the queue put back by itself, after a source could not be reached. */
+  retrying: boolean;
+  /** When such a search tries again. */
+  retryAt: number | null;
+  /** The reason of a failure, or of the last try of a search that waits to try again. */
+  reason: string | null;
 };
 export type WorkEbook = {
   id: string;
