@@ -424,6 +424,8 @@ export type AudiobookRelease = {
   sizeBytes?: number | null;
   infoHash?: string | null;
   cached?: boolean;
+  /** A MyAnonamouse torrent for its VIP members only, which the saved account is not (#973): listed, never got. */
+  vipOnly?: boolean;
 };
 export type ReleaseSourceStatus = {
   source: "abb" | "prowlarr" | "mam";
@@ -447,6 +449,8 @@ export type EbookResult = {
   year: string | null;
   coverUrl: string | null;
   url: string;
+  /** A MyAnonamouse torrent for its VIP members only, which the saved account is not (#973): listed, never got. */
+  vipOnly?: boolean;
 };
 export type SavedEbook = {
   id: string;

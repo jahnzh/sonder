@@ -916,6 +916,8 @@ export async function fetchTopKIntoEbookSet(
       const filtered = files.filter(
         (f) =>
           f.extension === "epub" &&
+          // A MyAnonamouse torrent for VIP members only cannot be got (#973).
+          !f.vipOnly &&
           // A torrent's title names its author (Prowlarr gives no author of its own).
           cheapTitleAuthorMatch(work, { title: f.title, authors: f.authors.length ? f.authors : from === "prowlarr" ? [f.title] : [] }),
       );

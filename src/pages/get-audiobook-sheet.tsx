@@ -267,7 +267,8 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
     // The choice stays while its row is still shown in the new language.
     if (chosen && !recordingRows(loaded, title, next, newBook).some((row) => row.id === chosen)) setChosen(null);
   };
-  const chosenRow = view.rows.find((row) => row.id === chosen) ?? null;
+  // A row that is off (VIP only, #973) is never the chosen one, even when an earlier build kept it as the choice.
+  const chosenRow = view.rows.find((row) => row.id === chosen && !row.disabled) ?? null;
   const chosenPack = chosenRow ? packs[chosenRow.release.title] ?? null : null;
   // Another book's sheet starts with none described.
   const describedFor = useRef(workId);
@@ -507,14 +508,14 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
         {view.rows.length > 0 && (
           <ChoiceGroup
             label="Recordings"
-            value={chosen}
+            value={chosenRow?.id ?? null}
             onChange={(value) => {
               setChosen(value);
               setRefusal("");
             }}
             options={view.rows.map((row) => {
               const pack = packs[row.release.title];
-              return { value: row.id, label: row.first, detail: pack ? [packLabel(pack), row.second].filter(Boolean).join(" · ") : row.second, edge: row.edge };
+              return { value: row.id, label: row.first, detail: pack ? [packLabel(pack), row.second].filter(Boolean).join(" · ") : row.second, edge: row.edge, disabled: row.disabled };
             })}
           />
         )}
