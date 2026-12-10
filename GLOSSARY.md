@@ -55,7 +55,7 @@ Where a recording's bytes come from on this play: device copy, server copy, or t
 _Avoid_: Source (alone), copy
 
 **Get**:
-The administrator's action of bringing a missing file to a work: a recording from AudioBookBay, Prowlarr, a magnet link or audio files from the device, or an ebook edition from Library Genesis or a file from the device. It always happens in the Get sheet of that work, and the file joins that work.
+The action of bringing a missing file to a work, open to every account (#966): a recording from AudioBookBay, Prowlarr, a magnet link or audio files from the device, or an ebook edition from Library Genesis or a file from the device. It always happens in the Get sheet of that work, and the file joins that work. The download is the account's that asked for it: besides the administrator, no other account reads it.
 _Avoid_: Find another release, Find ebook, acquire (on screen), download (for the action)
 
 **Preview**:
