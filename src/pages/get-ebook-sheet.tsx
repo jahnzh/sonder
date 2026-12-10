@@ -209,8 +209,8 @@ export function GetEbookSheet({ workId, online, libgenUrl, prowlarrConfigured, m
     setRefusal("");
     setGetAgain(null);
     try {
-      // A book not in the library is added first (#527's PUT).
-      if (!work.inLibrary) await api(`/works/${encodeURIComponent(workId)}/library`, { method: "PUT" });
+      // A book not in the library is added first (#527's PUT); the add queues no search for the ebook got here (#965).
+      if (!work.inLibrary) await api(`/works/${encodeURIComponent(workId)}/library`, { method: "PUT", body: JSON.stringify({ getting: "ebook" }) });
       // A Prowlarr release answers with its download (#901): Activity shows it, and the edition joins the book when done.
       await api("/ebooks", { method: "POST", body: JSON.stringify({ ...chosenRow.result, workId }) });
       await refreshLibraryWorks().catch(() => {});

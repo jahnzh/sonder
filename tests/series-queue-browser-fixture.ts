@@ -1,6 +1,7 @@
 // Test-only answers for the series queue's audio searches of The Lantern Keeper (704, tests/series-browser-fixture.ts),
-// for the spec of the series queue on the Series page (#898). Every other search goes where it went before. Never
-// bundled into the production server.
+// for the spec of the series queue on the Series page (#898). AudioBookBay answers nothing for any other book the queue
+// searches for: Add to library queues a search for every book a spec adds (#965), and none of them may reach the
+// network or start a download. Never bundled into the production server.
 //
 // AudioBookBay finds three releases of each book: the English single book TorBox has (the queue chooses it), a French
 // one and a box set. Choosing one adds nothing: the "download" is noted, so no torrent client is needed.
@@ -54,7 +55,7 @@ export function installSeriesQueueFixture(app: FastifyInstance) {
   setSeriesAcquisitionDeps({
     seriesAudioDeps: {
       abbSearch: async (query, page) => {
-        if (!ours(query)) return base().abbSearch(query, page);
+        if (!ours(query)) return { results: [], page: page ?? 1, nextPage: null };
         if (hold) await hold.opened;
         const title = bookOf(query);
         return { results: title && (page ?? 1) === 1 ? releases(title) : [], page: page ?? 1, nextPage: null };

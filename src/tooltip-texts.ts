@@ -81,7 +81,7 @@ export const TIPS = {
   copies:
     "Off: no new copy to the server starts. One that is running finishes.",
   seriesSearch:
-    "Off: no new search or download for a series starts.",
+    "Off: no new search starts, for a series or for a book added to the library. One that is running finishes.",
   ebookChecks:
     "Off: no new check of an ebook against the narration starts. One that is running finishes. Turning the reading sync queue off holds these checks too.",
   backups:

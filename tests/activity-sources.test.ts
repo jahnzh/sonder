@@ -393,7 +393,7 @@ test("the pause switches import no feature, and the Activity modules do not open
     "series-acquisition-activity.ts", "alignment-activity.ts", "ebook-set-activity.ts", "backups-activity.ts"]) {
     const imports = runtimeImports(source(file));
     assert.ok(imports.every((path) => path === "./activity-source.ts" || path === "./activity-pause-model.ts" || path === "./activity-sources.ts"
-      || /^\.\/[a-z-]+-activity\.ts$/.test(path) || path === "fastify" || path === "./backup-schedule.ts" || path === "./work-cover.ts" || path === "./work-files.ts" || path === "./series-queue-order.ts" || path === "./ebook-chosen.ts" || path === "../src/reading-types.ts" || path === "../src/types.ts"),
+      || /^\.\/[a-z-]+-activity\.ts$/.test(path) || path === "fastify" || path === "./backup-schedule.ts" || path === "./work-cover.ts" || path === "./work-files.ts" || path === "./search-queue.ts" || path === "./ebook-chosen.ts" || path === "../src/reading-types.ts" || path === "../src/types.ts"),
       `${file} imports ${imports.join(", ")}`);
   }
   assert.deepEqual(runtimeImports(source("backup-schedule.ts")), [], "the backup rules are pure");
@@ -408,7 +408,7 @@ test("the pause switches import no feature, and the Activity modules do not open
   // The read-editions rule (#718) takes the database it is given as well.
   assert.deepEqual(runtimeImports(source("ebook-chosen.ts")), []);
   // The series queue's order (#898) is pure as well.
-  assert.deepEqual(runtimeImports(source("series-queue-order.ts")), []);
+  assert.deepEqual(runtimeImports(source("search-queue.ts")), []);
 });
 
 // Series acquisition reads its vocabulary from the CHECK constraint of a real database built here.

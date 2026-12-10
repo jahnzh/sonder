@@ -13,7 +13,7 @@ import {
   tickSeriesAcquisition,
   type SeriesAcquisitionKind,
 } from "./series-acquisition.ts";
-import { seriesQueueOrder } from "./series-queue-order.ts";
+import { searchQueuePlaces, searchQueueRows, seriesQueueOrder } from "./search-queue.ts";
 import { markOwnerChoice, parseSeriesChoice, type StoredSeriesChoice } from "./series-queue-store.ts";
 import { rememberAbbSlugs, savedSeriesWork, selectSeriesWorkRelease } from "./series-release-search.ts";
 import { prowlarrRelease, prowlarrReleaseSearch } from "./services.ts";
@@ -49,25 +49,14 @@ function bookJob(userId: number, seriesId: string, bookId: string, workId: strin
       .get(userId, seriesId, bookId, kind)) as JobRow | undefined;
 }
 
-/**
- * Every place in the queue: the search running now is 1st, the waiting jobs that may run follow in the queue's order
- * (as Activity counts them); a job waiting to try its source again has none until its time.
- */
-function queuePlaces(now: number) {
-  const rows = sqlite
-    .prepare(`SELECT id, status, retry_at AS retryAt FROM series_acquisition_jobs WHERE status IN ('pending','searching') ORDER BY ${seriesQueueOrder()}`)
-    .all() as { id: string; status: string; retryAt: number | null }[];
-  let place = rows.filter((row) => row.status === "searching").length;
-  const places = new Map<string, number>();
-  for (const row of rows) if (row.status === "pending" && !(row.retryAt && row.retryAt > now)) places.set(row.id, ++place);
-  return places;
-}
+/** Every place in the one search queue: the series' searches and those of books added on their own (#965, `searchQueuePlaces`). */
+const queuePlaces = (now: number) => searchQueuePlaces(sqlite, now);
 
 /** The run of the series' searches, for the line above its books. */
 export type SeriesQueueOverview = {
   /** The series' search running now; null when none of the series' runs. */
   searching: { bookId: string; kind: SeriesAcquisitionKind } | null;
-  /** A search of another series runs now: the series' searches wait behind it. */
+  /** A search that is not this series' runs now (another series', or a book's added on its own): the series' searches wait behind it. */
   otherSearching: boolean;
   /** The series' searches that wait, those waiting to try a source again among them. */
   waiting: number;
@@ -87,7 +76,8 @@ export function seriesQueueOverview(userId: number, seriesId: string, now = Date
     .prepare(`SELECT ${JOB_COLUMNS} FROM series_acquisition_jobs WHERE user_id=? AND series_id=? ORDER BY ${seriesQueueOrder()}`)
     .all(userId, seriesId) as JobRow[];
   const searching = jobs.find((job) => job.status === "searching");
-  const anySearching = !!sqlite.prepare("SELECT 1 FROM series_acquisition_jobs WHERE status='searching' LIMIT 1").get();
+  // Any search of the queue, that of a book added on its own included (#965).
+  const anySearching = !!sqlite.prepare(`SELECT 1 FROM (${searchQueueRows()}) WHERE status='searching' LIMIT 1`).get();
   const pending = jobs.filter((job) => job.status === "pending");
   const timing = seriesQueueTiming();
   const paused = !seriesAcquisitionTickerEnabled();

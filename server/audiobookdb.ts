@@ -358,6 +358,22 @@ function releaseDateOf(entry: Json): string | null {
   const year = yearOf(entry);
   return year === null ? null : String(year);
 }
+/** A date after today, or a year after this one: the book is not out yet. */
+export const releasedLater = (date: string | null, now = new Date().toISOString().slice(0, 10)) => !!date && (date.length === 4 ? date > now.slice(0, 4) : date > now);
+/**
+ * The release dates a book's detail names (#965): those of the releases it lists, else the book's own; none when it
+ * names no date. A book whose dates all lie in the future is not out yet.
+ */
+export function readReleaseDates(value: unknown): string[] {
+  const entry = isObject(value) && isObject(value.book) ? value.book : value;
+  if (!isObject(entry)) return [];
+  const dated = (item: Json) => {
+    const date = releaseDateOf(item);
+    return date ? [date] : [];
+  };
+  const releases = arrayOf(entry.releases ?? entry.releasesExternal ?? entry.editions).filter(isObject).flatMap(dated);
+  return releases.length ? releases : dated(entry);
+}
 /** A series from a search result or the head of a detail answer. */
 export function readSeriesSummary(value: unknown): CatalogueSeriesSummary | null {
   const entry = isObject(value) && isObject(value.series) && !Array.isArray(value.series) ? value.series : value;
@@ -453,8 +469,8 @@ export async function audiobookDbSeries(id: string, options: CallOptions = {}): 
  * 10 Dec 2026, #962).
  */
 const BOOK_INCLUDE = "releasesExternal,people,series";
-/** `GET /books/{id}?include=releasesExternal,people,series`, cached a week. The description is there only on a live answer. */
-export async function audiobookDbBook(id: string, options: CallOptions = {}): Promise<CatalogueBook> {
+/** `GET /books/{id}?include=releasesExternal,people,series`, cached a week: the answer as AudiobookDB gave it. */
+async function bookDetail(id: string, options: CallOptions): Promise<unknown> {
   const { data } = await cached({
     provider: "audiobookdb",
     kind: "book",
@@ -464,7 +480,11 @@ export async function audiobookDbBook(id: string, options: CallOptions = {}): Pr
     fresh: options.fresh,
     live: () => request(`/books/${encodeURIComponent(id)}?include=${BOOK_INCLUDE}`, { method: "GET", units: UNITS.detail, purpose: "detail", priority: options.priority ?? "interactive" }),
   });
-  const book = readBook(data);
+  return data;
+}
+/** A book's detail (`bookDetail`). The description is there only on a live answer. */
+export async function audiobookDbBook(id: string, options: CallOptions = {}): Promise<CatalogueBook> {
+  const book = readBook(await bookDetail(id, options));
   if (!book) throw fail("unexpected", "AudiobookDB returned an unexpected response.");
   return book;
 }
@@ -483,6 +503,11 @@ export async function audiobookDbRelease(id: string, options: CallOptions & { bo
   const release = readRelease(data, options.bookId ?? null);
   if (!release) throw fail("unexpected", "AudiobookDB returned an unexpected response.");
   return release;
+}
+
+/** The release dates of a book (`readReleaseDates`), from the same detail answer `audiobookDbBook` reads. */
+export async function audiobookDbReleaseDates(bookId: string, options: CallOptions = {}): Promise<string[]> {
+  return readReleaseDates(await bookDetail(bookId, options));
 }
 
 /** A book's releases, each read in full. */

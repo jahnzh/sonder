@@ -60,7 +60,8 @@ export function GetMagnetSheet({ workId, online, torboxConfigured, onChanged }: 
     setGetting(true);
     setRefusal("");
     try {
-      if (!work.inLibrary) await api(`/works/${encodeURIComponent(workId)}/library`, { method: "PUT" });
+      // The add queues no search for the audiobook got here (#965).
+      if (!work.inLibrary) await api(`/works/${encodeURIComponent(workId)}/library`, { method: "PUT", body: JSON.stringify({ getting: "audio" }) });
       const job = await api<Acquisition>("/acquire", {
         method: "POST",
         body: JSON.stringify({ magnet: text.trim(), workId, ...(shown?.replaceActive ? { replaceActive: true } : {}) }),

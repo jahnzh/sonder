@@ -18,6 +18,13 @@ export type FixtureControl = {
   gone: Set<string>;
   /** Series AudiobookDB lists (`GET /series/{id}`, `POST /search` type series), by id; a test may add or change one. */
   series: Map<string, FixtureSeries>;
+  /**
+   * Books (`GET /books/{id}`), releases (`GET /releases/{id}`) and Audible ASINs a test adds beside the recorded
+   * ones, by id; `fixtureBook` and `fixtureRelease` make them in the recorded fields.
+   */
+  books: Map<string, Record<string, unknown>>;
+  releases: Map<string, Record<string, unknown>>;
+  asins: Map<string, { bookId: string; releaseId: string }>;
   /** Open Library's answer to `series:"<name>"`, by the lower-case name. */
   openLibrarySeries: Map<string, OpenLibrarySeriesDoc[]>;
   /** The next Google Books / iTunes answers: a status (with headers and body) instead of the recorded one. */
@@ -54,6 +61,10 @@ const book = (id: string, title: string, author: string, extra: Record<string, u
   description: `The description of ${title}.`,
   ...extra,
 });
+
+/** A book and a release in the recorded fields, for a test's own entries (`FixtureControl.books`, `.releases`). */
+export const fixtureBook = book;
+export const fixtureRelease = release;
 
 /** A member of a series answer: the book with its language, runtime and narrators, at its structured position. */
 export function seriesMember(id: string, title: string, author: string, label: string, sortKey: number, extra: Record<string, unknown> = {}): FixtureMember {
@@ -289,6 +300,9 @@ export function createControl(): FixtureControl {
     remaining: 39,
     gone: new Set(),
     series: new Map([["sr-expanse", EXPANSE_SERIES()]]),
+    books: new Map(),
+    releases: new Map(),
+    asins: new Map(),
     openLibrarySeries: new Map([["the expanse", EXPANSE_OPEN_LIBRARY]]),
     failGoogle: [],
     failItunes: [],
@@ -338,13 +352,14 @@ export function fixtureFetch(control: FixtureControl, passThrough: typeof fetch 
         const id = decodeURIComponent(bookMatch[1]);
         // A series member is a book too.
         const member = [...control.series.values()].flatMap((entry) => entry.books).find((entry) => entry.book.id === id)?.book;
-        const found = BOOKS[id] ?? member;
+        const found = control.books.get(id) ?? BOOKS[id] ?? member;
         return found && !control.gone.has(id) ? json(withIncluded(found, url.searchParams.get("include")), 200, limits) : json({ error: "Not found" }, 404, limits);
       }
       const releaseMatch = path.match(/^\/releases\/([^/]+)$/);
       if (releaseMatch) {
         const id = decodeURIComponent(releaseMatch[1]);
-        return RELEASES[id] && !control.gone.has(id) ? json(RELEASES[id], 200, limits) : json({ error: "Not found" }, 404, limits);
+        const found = control.releases.get(id) ?? RELEASES[id];
+        return found && !control.gone.has(id) ? json(found, 200, limits) : json({ error: "Not found" }, 404, limits);
       }
       const seriesMatch = path.match(/^\/series\/([^/]+)$/);
       if (seriesMatch) {
@@ -354,7 +369,7 @@ export function fixtureFetch(control: FixtureControl, passThrough: typeof fetch 
       }
       const asinMatch = path.match(/^\/audiobooks\/external\/audible\/([^/]+)$/);
       if (asinMatch) {
-        const hit = ASINS[asinMatch[1]];
+        const hit = control.asins.get(asinMatch[1]) ?? ASINS[asinMatch[1]];
         return hit ? json({ book: { id: hit.bookId }, release: { id: hit.releaseId } }, 200, limits) : json({ error: "Not found" }, 404, limits);
       }
       return json({ error: "Not found" }, 404, limits);

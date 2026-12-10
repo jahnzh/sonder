@@ -161,6 +161,25 @@ test("each row's line: a failure first, then a place, then a book on its way, el
   assert.equal(rows[1].failed, false);
 });
 
+test("a series search that ended because the user's download is on its way: the row shows the download's own line, paused or waiting too", () => {
+  // The search ended without a pick of its own (#965: the user's Get, or the book's own search, got there first).
+  const done = { kind: "audio", status: "done" } as SeriesWorkAcquisition;
+  const works = [1, 2, 3].map((n) => book(String(n), n, { acquisition: { audio: done, ebook: null } }));
+  const onItsWay = (status: string, progress: number, holdReason: "empty_search" | null = null): Partial<LibraryWork> => ({
+    recordings: [],
+    mediaState: { state: "queued", holdReason, acquisition: { id: `a-${status}`, status, progress, error: null } },
+  });
+  const library = libraryOf(
+    libraryWork("work-1", onItsWay("paused", 0.4)),
+    // A download that has not moved yet, with the hold an earlier empty search left.
+    libraryWork("work-2", onItsWay("downloading", 0, "empty_search")),
+    libraryWork("work-3", onItsWay("checking", 0)),
+  );
+  const rows = seriesPageModel(series(works), facts(library)).books;
+  assert.deepEqual(rows.map((row) => row.line), ["Paused · 40%", "Downloading to server · 0%", "Finding a source"]);
+  assert.deepEqual(rows.map((row) => row.failed), [false, false, false]);
+});
+
 test("a series search on its way names itself", () => {
   const searching = { kind: "ebook", status: "searching" } as SeriesWorkAcquisition;
   const pending = { kind: "audio", status: "pending" } as SeriesWorkAcquisition;
@@ -518,7 +537,7 @@ test("the run line: the search running now, how many wait, when the next starts;
   assert.equal(run({ waiting: 2, nextAt: 26_000 })?.line, "Next search in 25 s · 2 waiting");
   // The count goes on between reads of the series.
   assert.equal(run({ waiting: 2, nextAt: 26_000 }, 20_000)?.line, "Next search in 5 s · 2 waiting");
-  assert.equal(run({ waiting: 2, otherSearching: true })?.line, "Another series is being searched · 2 waiting");
+  assert.equal(run({ waiting: 2, otherSearching: true })?.line, "Another search is running · 2 waiting");
   assert.equal(run({ waiting: 2, paused: true })?.line, "Paused · 2 waiting");
   assert.equal(run({ waiting: 1, retrying: 1 })?.line, "1 waiting to try again");
   assert.deepEqual(run({ stopped: 4 }), { line: "Search stopped · 4 not searched", stop: false, resume: true });
