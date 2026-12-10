@@ -87,10 +87,11 @@ for (const url of ["/api/acquire", "/api/torbox/magnet"]) {
     // No new book named after the torrent.
     assert.equal(db.select().from(s.works).where(eq(s.works.title, name)).all().length, 0);
     assert.equal(db.select().from(s.works).where(eq(s.works.id, WORK)).get()?.title, "The Pasted Book");
-    // In the administrator's library, not in the other account's; the other account's view of the book is unchanged.
+    // In the administrator's library by his Get, and in the other account's because the book has a file now (#968):
+    // that row is the rule's, unread, and the other account has no download of its own for the book.
     assert.equal(getWorkMediaState(2, WORK), null);
     const rows = db.select().from(s.userLibrary).where(eq(s.userLibrary.bookId, edition.id)).all();
-    assert.deepEqual(rows.map((row) => row.userId), [1]);
+    assert.deepEqual(rows.map((row) => [row.userId, row.status, row.shared]), [[1, "unread", 0], [2, "unread", 1]]);
     const library = await app.inject({ method: "GET", url: "/api/works/" + WORK });
     assert.equal(library.statusCode, 200, library.body);
     assert.ok(JSON.stringify(library.json()).includes(recording.id), "the book lists the new recording");

@@ -60,6 +60,13 @@ const run = (sql: string, ...args: unknown[]) => sqlite.prepare(sql).run(...args
   for (const workId of ["w-one", "w-two", "w-other"]) shelf(1, workId);
   shelf(2, "w-one");
   shelf(3, "w-other");
+  // One library (#968): every book with a file is in every account's library unless the account removed it. Kim and
+  // Sam removed the books they do not have here.
+  for (const userId of [2, 3])
+    run(
+      "INSERT INTO user_hidden_library(user_id,book_id) SELECT ?,e.id FROM audio_editions e WHERE NOT EXISTS(SELECT 1 FROM user_library u WHERE u.user_id=? AND u.book_id=e.id)",
+      userId, userId,
+    );
   // An AudiobookDB series the owner saved, read a moment ago (no provider request), listing one other book.
   run("INSERT INTO series_catalogue(id,name,author,book_count) VALUES('abdb-expanse','The Expanse','James S. A. Corey',1)");
   run("INSERT INTO series_catalogue_works(series_id,book_id,work_id,title,position,position_label) VALUES('abdb-expanse','abdb-b9',NULL,'Abaddons Gate',3,'3')");

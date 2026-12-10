@@ -44,7 +44,7 @@ INSERT INTO works VALUES('w-lw','Leviathan Wakes','James S. A. Corey','','Fictio
 INSERT INTO audio_editions VALUES('ed-lw','w-lw','/covers/lw.jpg','Jefferson Mays',0,'Test'),('hc-501','w-cw','/covers/cw.jpg','Audio not added',0,'Hardcover library'),('ed-other','w-other','/covers/o.jpg','N',0,'Test');
 INSERT INTO recordings VALUES('rec-lw','ed-lw'),('recording-hc-501','hc-501'),('rec-other','ed-other');
 INSERT INTO tracks(id,recording_id,title,track_index,duration,source,source_type) VALUES('tr-lw','rec-lw','Part 1',0,72000,'/media/lw.mp3','local'),('tr-o','rec-other','Part 1',0,100,'/media/o.mp3','local');
-INSERT INTO user_library VALUES(1,'ed-lw','listening',1),(1,'hc-501','unread',2),(1,'ed-other','unread',3);
+INSERT INTO user_library(user_id,book_id,status,added_at) VALUES(1,'ed-lw','listening',1),(1,'hc-501','unread',2),(1,'ed-other','unread',3);
 INSERT INTO user_progress VALUES(1,'rec-lw','tr-lw',4321,72000,9);
 INSERT INTO series_catalogue VALUES(11,'The Expanse','James S. A. Corey',9),(12,'The Lost Saga','Nobody Known',3);
 INSERT INTO series_catalogue_works VALUES(11,501,'w-cw','Caliban''s War',2,NULL,0),(11,500,'w-lw','Leviathan Wakes',1,NULL,0),(12,900,'w-other','Elsewhere',1,NULL,0);

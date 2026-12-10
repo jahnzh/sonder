@@ -138,6 +138,10 @@ sqlite.prepare("INSERT INTO user_settings(user_id,key,value) VALUES(1,'shelfEboo
 // The switch from Hardcover (#721 part d) would run the copy for every user at startup; marked done here, so these
 // tests run the copy themselves through its route (tests/hardcover-removed.test.ts covers the switch).
 sqlite.prepare("INSERT INTO settings(key,value) VALUES('migration:hardcover-removed','0')").run();
+// The one library's pass (#968) would put every book with a file in every account's library. It is marked done, so the
+// books outside a library here stay outside it, as a book the account removed is: this file is about each account's
+// own list (tests/one-library.test.ts covers the pass and two accounts' lists of one book they both have).
+sqlite.prepare("INSERT INTO settings(key,value) VALUES('migration:one-library','fixture')").run();
 const { createApp } = await import("../server/app.ts");
 const app = await createApp({ background: { manual: true } });
 

@@ -221,7 +221,8 @@ test("reading many works' media states takes the same number of queries as one",
   const one = count(() => void getWorkMediaStates(1, ids.slice(0, 1)));
   const all = count(() => void (many = getWorkMediaStates(1, ids)));
   assert.equal(all, one);
-  assert.ok(all <= 3, `expected at most 3 queries, got ${all}`);
+  // The tracking rows, the user's own downloads, the downloads other accounts started (#968), the playable works.
+  assert.ok(all <= 4, `expected at most 4 queries, got ${all}`);
   assert.equal(many.size, 25);
   const states = getWorkMediaStates(1, ids);
   assert.equal(states.get("bulk-1")?.state, "available");

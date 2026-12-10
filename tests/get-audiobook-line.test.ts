@@ -62,6 +62,22 @@ test("a download on its way: the line says it is replaced, with its status line,
   assert.equal(text({ mediaState: queued(null) }), "Replaces the download on its way (Finding a source).");
 });
 
+test("a download another account started: the line says the add joins it, and nothing is replaced (#968)", () => {
+  const theirs = (status: string | null, progress: number | null = null): WorkMediaState => {
+    const state = queued(status, progress);
+    return { ...state, acquisition: { ...state.acquisition!, shared: true } };
+  };
+  assert.deepEqual(line({ mediaState: theirs("downloading", 0.43) }), {
+    text: "Joins the download on its way (Downloading to server · 43%).",
+    failed: false,
+    replaceActive: false,
+  });
+  assert.equal(text({ mediaState: theirs("checking") }), "Joins the download on its way (Finding a source).");
+  // It comes first too: before a cached row, TorBox not connected, a broken torrent client and a magnet link.
+  for (const over of [{ chosen: cachedProwlarr }, { chosen: "magnet" as const }, { torboxConnected: false }, { health: down }])
+    assert.match(text({ ...over, mediaState: theirs("downloading", 0.43) })!, /^Joins the download on its way \(.+\)\.$/);
+});
+
 test("the replace line comes first: before a cached row, TorBox not connected, a broken torrent client and a magnet link", () => {
   const onItsWay = queued("downloading", 0.43);
   for (const over of [

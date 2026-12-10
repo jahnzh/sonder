@@ -2,9 +2,12 @@ import { sqlite } from "./db.ts";
 import {
   acquire as defaultAcquire,
   activeWorkAcquisition,
+  joinWorkDownload,
   replacePreviousAcquisition,
   type ReplacePreviousResult,
 } from "./acquisitions.ts";
+import { accountRemovedWork } from "./one-library.ts";
+import { addWorkToLibrary } from "./work-library.ts";
 import {
   abbMagnet,
   abbRelease,
@@ -203,6 +206,17 @@ export async function selectSeriesWorkRelease(
       ),
       { statusCode: 409, code: "active_download" },
     );
+  // A release chosen by hand (#968): a book the user removed is in their library again, and a download another
+  // account started for it is joined, so no second one starts (`joinWorkDownload`).
+  if (accountRemovedWork(userId, work.workId)) addWorkToLibrary(userId, work.workId);
+  const joined = previous ? null : joinWorkDownload(userId, work.workId);
+  if (joined)
+    return {
+      acquisition: joined,
+      mediaState: getWorkMediaState(userId, work.workId) as WorkMediaState,
+      seriesAcquisition: seriesWorkAcquisitions(userId, seriesId, bookId, work.workId, false),
+      replaceResult: null,
+    };
   if (workHasPlayableAudio(work.workId) && !input.confirmExistingAudio)
     throw Object.assign(
       new Error(

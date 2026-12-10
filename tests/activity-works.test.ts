@@ -263,7 +263,9 @@ test("the covers are read for the administrator who asks: a second administrator
   await app.inject({ method: "POST", url: "/api/users", cookies: { sonder_session: admin }, payload: { username: "second-admin", password: "password2" } });
   const second = (sqlite.prepare("SELECT id FROM users WHERE username='second-admin'").get() as { id: number }).id;
   run("UPDATE users SET role='admin' WHERE id=?", second);
-  shelf(second, "ed-two-a", now - DAY);
+  // The account started with both recordings of the work (#968) and removed the second.
+  run("DELETE FROM user_library WHERE user_id=? AND book_id='ed-two-b'", second);
+  run("INSERT INTO user_hidden_library(user_id,book_id) VALUES(?,'ed-two-b')", second);
   const cookie = await login("203.0.113.192", { username: "second-admin", password: "password2" });
   const mine = (await getActivity(cookie)).items.find((candidate) => candidate.id === "acquisition:acq-edition")!;
   const theirs = (await getActivity(admin)).items.find((candidate) => candidate.id === "acquisition:acq-edition")!;

@@ -130,6 +130,7 @@ import {
 import type { Book } from "../src/types.ts";
 import { ownCover } from "../src/types.ts";
 import { getWorkMediaStates } from "./work-media-state.ts";
+import { shareStoredWorksOnce, shareWork } from "./one-library.ts";
 const uploadDir = importedDir;
 export function listBooks(userId = 1): Book[] {
   const allTracks = db.select().from(s.tracks).all();
@@ -221,6 +222,9 @@ export async function createApp(options?: {
   seed();
   // Once: the shelf ebooks outside the administrator's library join it through their placeholders (#555).
   joinShelfEbooksOnce();
+  // Once: every account gets every book with a file that it has not removed (one library for every account, #968).
+  const sharedRows = shareStoredWorksOnce();
+  if (sharedRows) console.log(`One library: ${sharedRows} library rows written for the books already on the server.`);
   sqlite
     .prepare("UPDATE tracks SET source=? WHERE id=? AND source=?")
     .run(
@@ -873,6 +877,8 @@ export async function createApp(options?: {
       db.insert(s.userLibrary)
         .values({ userId: currentUserId(req), bookId: id, status: "unread", addedAt: Date.now() })
         .run();
+      // The book has a file: it is in every account's library (#968).
+      shareWork(`work-${id}`);
     })();
     return { id };
   });
@@ -1347,6 +1353,8 @@ export async function createApp(options?: {
           .values({ userId: currentUserId(req), bookId: id, status: "unread", addedAt: Date.now() })
           .run();
         claimWorkAudio(workId, id);
+        // The book has a file: it is in every account's library (#968).
+        shareWork(workId);
       })();
       await autoQueueAlignmentsForWork(workId, { recordingId: `recording-${id}` }, req.log);
       await reevaluateEbookSetForWork(workId);

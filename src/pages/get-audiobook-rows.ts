@@ -153,15 +153,19 @@ function onItsWay(acquisition: NonNullable<WorkMediaState["acquisition"]>): stri
 
 /**
  * The line under Get this recording (spec #600 "What the line under the button says"), the first that holds:
- * nothing chosen, no line; a download for the book on its way, "Replaces the download on its way (<its line>)." and
- * the add replaces it; a copy TorBox has, "Plays from TorBox right away."; TorBox not connected, or the row checked
- * against TorBox and not there (an info hash: a Prowlarr row), "Downloads to your server first.", or the torrent
- * client's own message in the failed colour while it is neither ok nor unconfigured; otherwise (an AudioBookBay row
- * or a magnet link with TorBox connected) "Plays at once if TorBox has it, else downloads to your server."
+ * nothing chosen, no line; a download another account started for the book on its way, "Joins the download on its
+ * way (<its line>)." and the add joins it, starting nothing (#968); a download of the user's own for the book on its
+ * way, "Replaces the download on its way (<its line>)." and the add replaces it; a copy TorBox has, "Plays from
+ * TorBox right away."; TorBox not connected, or the row checked against TorBox and not there (an info hash: a
+ * Prowlarr row), "Downloads to your server first.", or the torrent client's own message in the failed colour while
+ * it is neither ok nor unconfigured; otherwise (an AudioBookBay row or a magnet link with TorBox connected) "Plays
+ * at once if TorBox has it, else downloads to your server."
  */
 export function getLine({ chosen, mediaState, torboxConnected, health }: GetLineFacts): GetLine | null {
   if (!chosen) return null;
   const line = (text: string, failed = false, replaceActive = false): GetLine => ({ text, failed, replaceActive });
+  if (mediaState?.state === "queued" && mediaState.acquisition?.shared)
+    return line(`Joins the download on its way (${onItsWay(mediaState.acquisition)}).`);
   if (mediaState?.state === "queued" && mediaState.acquisition)
     return line(`Replaces the download on its way (${onItsWay(mediaState.acquisition)}).`, false, true);
   const release = chosen === "magnet" ? null : chosen;

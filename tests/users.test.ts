@@ -12,7 +12,7 @@ const { createApp }=await import("../server/app.ts");
 const { sqlite }=await import("../server/db.ts");
 const app=await createApp();
 after(async()=>{ await app.close(); sqlite.close(); rmSync(temp,{recursive:true,force:true}); });
-test("users have isolated libraries and progress and cannot access administration",async()=>{
+test("each account's library rows and progress are its own, and a user cannot access administration",async()=>{
  const login=async(username:string|undefined,password:string)=>{const r=await app.inject({method:"POST",url:"/api/auth/login",payload:{username,password}}); assert.equal(r.statusCode,200,r.body); return r.cookies[0].value;};
  const admin=await login(undefined,"admin-password");
  for(const username of ["first","second"]){ const r=await app.inject({method:"POST",url:"/api/users",cookies:{sonder_session:admin},payload:{username,password:"password1"}}); assert.equal(r.statusCode,200,r.body); }
@@ -28,7 +28,9 @@ test("users have isolated libraries and progress and cannot access administratio
  assert.equal((await request(first,"PUT","/api/appearance",changed)).statusCode,200);
  assert.notDeepEqual((await request(first,"GET","/api/appearance")).json(),(await request(second,"GET","/api/appearance")).json());
  const a=(await request(first,"GET","/api/books")).json().find((x:any)=>x.id===book.id); const b=(await request(second,"GET","/api/books")).json().find((x:any)=>x.id===book.id);
- assert.equal(a.status,"finished"); assert.equal(a.progress.position,12); assert.equal(b.inLibrary,false); assert.equal(b.progress,undefined);
+ assert.equal(a.status,"finished"); assert.equal(a.progress.position,12);
+ // The second account has the book too (it has a file, #968), with a row of its own: unread, and no place.
+ assert.equal(b.inLibrary,true); assert.equal(b.status,"unread"); assert.equal(b.progress,undefined);
  for(const [method,url,payload] of [["PATCH","/api/settings",{torbox:"x"}],["POST","/api/alignments",{}]] as const) assert.equal((await request(first,method,url,payload)).statusCode,403,url);
  // Get is every account's (#966): the same routes answer what they answer the administrator for an empty request.
  for(const [method,url,payload] of [["POST","/api/acquire",{}],["POST","/api/import",{}]] as const) assert.equal((await request(first,method,url,payload)).statusCode,(await request(admin,method,url,payload)).statusCode,url);

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db, sqlite } from "./db.ts";
 import * as s from "./schema.ts";
 import { decrypt, encrypt, hashToken } from "./security.ts";
+import { startLibraryOf } from "./one-library.ts";
 
 export const ADMIN_USER_ID = 1;
 export const USER_DATA_TABLES = [
@@ -104,11 +105,13 @@ export const passwordSchema=z.string().min(8).max(512);
 // Ids are never reused and the high water mark moves up in the same statement
 // batch as the insert, so callers wrap this in their own transaction when it
 // must stand or fall with other writes (POST /api/users, invite claims).
+// The account starts with every book that has a file (one library for every account, #968).
 export function createUser(username: string, password: string): number {
   const max=(sqlite.prepare("SELECT COALESCE(MAX(id), 1) AS id FROM users").get() as {id:number}).id;
   const next=Math.max(max,userIdHighWater())+1;
   sqlite.prepare("INSERT INTO users(id,username,password_hash,role,created_at) VALUES(?,?,?,?,?)").run(next,username,hashPassword(password),"user",Date.now());
   setUserIdHighWater(next);
+  startLibraryOf(next);
   return next;
 }
 /** 32-byte hex cookie, hashed row, 30-day expiry — shared by login and invite claim. */

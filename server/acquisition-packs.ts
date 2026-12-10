@@ -10,6 +10,7 @@ import { db, sqlite } from "./db.ts";
 import * as s from "./schema.ts";
 import { ownCover } from "../src/types.ts";
 import { claimWorkAudio } from "./work-library.ts";
+import { accountRemovedWork, shareWork } from "./one-library.ts";
 import { bareVolumeTitle } from "./series-audio.ts";
 import { packUnits, splitPack, type PackFile, type PackUnit, type PackVolume } from "./series-pack.ts";
 import { autoLinkWorkRecordings } from "./catalogue-links.ts";
@@ -177,10 +178,14 @@ export async function makePackBook(job: Acquisition, workId: string, files: Stor
       );
     }
     for (const { userId } of db.select().from(s.userAcquisitions).where(eq(s.userAcquisitions.acquisitionId, job.id)).all()) {
+      // A book the account removed stays removed (#968), as for a plain download (`createBook`).
+      if (accountRemovedWork(userId, workId)) continue;
       db.delete(s.userHiddenLibrary).where(and(eq(s.userHiddenLibrary.userId, userId), eq(s.userHiddenLibrary.bookId, id))).run();
       db.insert(s.userLibrary).values({ userId, bookId: id, status: "unread", addedAt: Date.now() }).onConflictDoNothing().run();
     }
     claimWorkAudio(workId, id);
+    // The book has a file: it is in every account's library (#968).
+    shareWork(workId);
     db.update(s.acquisitionWorks)
       .set({ status: "ready", files: JSON.stringify(files.map((file) => file.key)), bookId: id, updatedAt: Date.now() })
       .where(and(eq(s.acquisitionWorks.acquisitionId, job.id), eq(s.acquisitionWorks.workId, workId)))
@@ -323,13 +328,16 @@ export async function joinPack(acquisitionId: string, userId: number, book: Pack
 
 /**
  * After books joined a pack: a done pack makes the recordings of the books still waiting, and a book whose recording
- * the pack made already is put (back) in the user's library, out of its hidden list, as a plain download's is.
+ * the pack made already is put (back) in the user's library, out of its hidden list, as a plain download's is. A book
+ * the user removed from their library stays removed (#968).
  */
 export async function settleJoinedBooks(acquisitionId: string, userId: number, workIds: string[]) {
   const job = db.select().from(s.acquisitions).where(eq(s.acquisitions.id, acquisitionId)).get();
   if (job?.status === "ready") await assignWaitingPackWorks(acquisitionId);
   for (const row of packWorks(acquisitionId)) {
     if (!row.bookId || !workIds.includes(row.workId)) continue;
+    // A book the account removed stays removed (#968): a Get by hand has put it back before it came here.
+    if (accountRemovedWork(userId, row.workId)) continue;
     db.delete(s.userHiddenLibrary).where(and(eq(s.userHiddenLibrary.userId, userId), eq(s.userHiddenLibrary.bookId, row.bookId))).run();
     db.insert(s.userLibrary).values({ userId, bookId: row.bookId, status: "unread", addedAt: Date.now() }).onConflictDoNothing().run();
   }

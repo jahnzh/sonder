@@ -186,7 +186,8 @@ for (const route of ["abb", "prowlarr"] as const) {
     assert.ok(real, "the real edition is the work's");
     assert.equal(isPlaceholderEdition(sqlite, real.id), false);
     assert.deepEqual(libraryRows(1, job.workId), [{ bookId: real.id, status: "unread" }]);
-    assert.deepEqual(libraryRows(listenerId, job.workId), []);
+    // With its first file the book is in the other account's library too, unread (#968).
+    assert.deepEqual(libraryRows(listenerId, job.workId), [{ bookId: real.id, status: "unread" }]);
     // No second work was made by the import.
     assert.equal(works().length, before + 1);
   });

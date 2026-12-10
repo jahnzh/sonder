@@ -538,7 +538,8 @@ test.describe("two accounts on one device", () => {
     await Promise.all([page.waitForEvent("load"), page.getByRole("button", { name: "Sign out" }).click()]);
   }
 
-  test("the chip and the favourites are each account's own; the second account sees only its own books", async ({ page }) => {
+  // One library for every account (#968): the second account starts with every book that has a file.
+  test("the chip and the favourites are each account's own; the second account has the books, and none of the first's marks", async ({ page }) => {
     await page.goto(base);
     await signIn(page, null, "admin-password");
     const created = await page.request.post(`${base}/api/users`, { data: { username: "shelf-reader", password: "reader-password" } });
@@ -556,12 +557,13 @@ test.describe("two accounts on one device", () => {
     await expect(page.locator(".library-tile")).toHaveCount(1);
     await signOut(page);
 
-    // The reader has Frankenstein in their own library and nothing else.
+    // The reader has Frankenstein in their own library, with every other book that has a file.
     await signIn(page, "shelf-reader", "reader-password");
-    expect((await page.request.put(`${base}/api/works/${encodeURIComponent(frankenstein.workId)}/library`)).ok()).toBe(true);
-    await page.reload();
+    const readerWorks = (await (await page.request.get(`${base}/api/library`)).json()) as { workId: string }[];
+    expect(readerWorks.map((work) => work.workId)).toContain(frankenstein.workId);
+    expect(readerWorks.length).toBeGreaterThan(1);
     await expect(chip(page, "All")).toHaveAttribute("aria-pressed", "true");
-    await expect(page.locator(".library-tile")).toHaveCount(1);
+    await expect(page.locator(".library-tile")).toHaveCount(readerWorks.length);
     await expect(tile(page, "Frankenstein")).toHaveCount(1);
     // The administrator's favourite is not the reader's.
     await choose(page, "Favorites");

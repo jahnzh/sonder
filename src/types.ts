@@ -272,10 +272,11 @@ export type WorkMediaState = {
   state: "missing" | "queued" | "failed" | "available";
   holdReason: "unreleased" | "empty_search" | "another_language" | null;
   /**
-   * The account's own acquisition behind a queued or failed state, with its status and progress (#966). Its error
-   * is the administrator's; for anyone else it is null, and an older server sends them the status and progress null.
+   * The acquisition behind a queued or failed state, with its status and progress (#966): the account's own, or for a
+   * queued book in its library the download another account started (`shared`, #968), which Get joins. Its error is
+   * the administrator's; for anyone else it is null, and an older server sends them the status and progress null.
    */
-  acquisition: { id: string; status: string | null; progress: number | null; error: string | null } | null;
+  acquisition: { id: string; status: string | null; progress: number | null; error: string | null; shared?: boolean } | null;
 };
 export type WorkRecording = {
   recordingId: string;
