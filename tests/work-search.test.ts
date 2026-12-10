@@ -105,7 +105,7 @@ const { classifySeriesAudioKind } = await import("../server/series-audio.ts");
 const { parseAbbListings } = await import("../server/services.ts");
 type SeriesAcquisitionDeps = import("../server/series-acquisition.ts").SeriesAcquisitionDeps;
 const { setPaused } = await import("../server/activity-pause.ts");
-const { magnetHash } = await import("../server/acquisitions.ts");
+const { magnetHash, RELEASE_TAKEN } = await import("../server/acquisitions.ts");
 const { getWorkMediaState } = await import("../server/work-media-state.ts");
 const { searchQueuePlaces } = await import("../server/search-queue.ts");
 const { isBookAlone, queueWorkSearch, releaseIsBook, workAudioFacts, workSearchQueries } = await import("../server/work-search.ts");
@@ -171,11 +171,19 @@ const hashOf = (id: string) => {
 };
 const magnetOf = (id: string) => `magnet:?xt=urn:btih:${hashOf(id)}&dn=${id}`;
 
-/** As the real acquire: a link already downloading is that download again, for this user too. */
+/**
+ * As the real acquire: a link already downloading is that download again, for this user too; one that downloads for
+ * another book is refused (409) to an account with no part in it (#966: not the administrator, not one of its accounts).
+ */
 const fakeAcquire = (async (magnet: string, metadata?: { workId?: string; userId?: number; title?: string }) => {
+  // A MyAnonamouse link (`mam:<id>`) has no hash until its torrent is fetched.
+  const hash = magnet.startsWith("magnet:") ? magnetHash(magnet) : randomUUID();
+  const user = metadata?.userId ?? ADMIN_ID;
+  const taken = sqlite.prepare("SELECT id, work_id AS workId FROM acquisitions WHERE hash=?").get(hash) as { id: string; workId: string | null } | undefined;
+  if (taken && taken.workId !== (metadata?.workId ?? null) && user !== ADMIN_ID && !sqlite.prepare("SELECT 1 FROM user_acquisitions WHERE user_id=? AND acquisition_id=?").get(user, taken.id))
+    throw Object.assign(new Error(RELEASE_TAKEN), { statusCode: 409 });
   acquired.push({ magnet, workId: metadata?.workId, userId: metadata?.userId });
-  const hash = magnetHash(magnet) ?? randomUUID();
-  const existing = sqlite.prepare("SELECT id FROM acquisitions WHERE hash=?").pluck().get(hash) as string | undefined;
+  const existing = taken?.id;
   const id = existing ?? randomUUID();
   if (!existing)
     db.insert(schema.acquisitions)
@@ -532,13 +540,73 @@ test("Remove from library drops the account's waiting searches; a search running
   assert.deepEqual(asked("ebook"), [], "the ebook search left the queue too");
 });
 
+test("every account that may get media queues its own searches, and its pick is downloaded for it", async () => {
+  releases = [english("exc-en", "Excession - Iain M. Banks")];
+  assert.deepEqual(await add(reader, EXCESSION), { ok: true, workId: EXCESSION });
+  assert.deepEqual(jobs().map((job) => [job.userId, job.kind]), [[READER_ID, "audio"], [READER_ID, "ebook"]]);
+  await tickSeriesAcquisition();
+  assert.deepEqual(acquired, [{ magnet: magnetOf("exc-en"), workId: EXCESSION, userId: READER_ID }]);
+  assert.equal((await workOf(reader, EXCESSION)).mediaState?.state, "queued");
+});
+
 test("an account that may not get media queues nothing, and may not retry", async () => {
+  // The one rule of Get lets every account (`userMayGetMedia`); a rule that refuses one is asked here as the queue asks it.
+  setSeriesAcquisitionDeps({ acquire: fakeAcquire, seriesAudioDeps: audioDeps, canAcquireMedia: (userId) => userId === ADMIN_ID });
   assert.deepEqual(await add(reader, EXCESSION), { ok: true, workId: EXCESSION });
   assert.equal((await workOf(reader, EXCESSION)).inLibrary, true);
   assert.deepEqual(jobs(), []);
   assert.equal((await call(reader, "POST", `/api/works/${EXCESSION}/searches/audio/retry`)).statusCode, 403);
+  assert.equal((await app.inject({ method: "POST", url: `/api/works/${EXCESSION}/searches/audio/retry` })).statusCode, 401, "no session");
   await tickSeriesAcquisition();
   assert.deepEqual([asked("audio"), asked("ebook")], [[], []]);
+});
+
+test("an account reads and retries only its own searches, and reads a search's error as an account does", async () => {
+  // The source's own words, which name an address on the server: the administrator's to read.
+  const raw = "connect ECONNREFUSED 127.0.0.1:9696 while asking http://prowlarr.internal:9696/api";
+  const client = "spawn /usr/bin/transmission-remote ENOENT";
+  ebookSearch = async () => {
+    throw new Error(client);
+  };
+  await add(admin, BRIDGE);
+  await tickSeriesAcquisition();
+  assert.deepEqual(jobs().map((job) => [job.userId, job.kind, job.status, job.error]), [[ADMIN_ID, "ebook", "failed", client]]);
+  assert.equal((await workOf(admin, BRIDGE)).searches?.ebook?.reason, client);
+  // The other account has the book too, and no search of its own yet: it reads none, and has none to retry.
+  pause();
+  await add(reader, BRIDGE);
+  sqlite.prepare("DELETE FROM work_search_jobs WHERE user_id=?").run(READER_ID);
+  assert.equal((await workOf(reader, BRIDGE)).searches, undefined);
+  assert.equal((await call(reader, "POST", `/api/works/${BRIDGE}/searches/ebook/retry`)).statusCode, 404);
+  assert.deepEqual(jobs().map((job) => [job.userId, job.status]), [[ADMIN_ID, "failed"]], "the administrator's search is untouched");
+  // Its own failed search: a source out of reach is one plain line, any other failure has no reason.
+  const own = queueWorkSearch(READER_ID, BRIDGE, "ebook");
+  const fail = (error: string) => sqlite.prepare("UPDATE work_search_jobs SET status='failed', error=? WHERE id=?").run(error, own);
+  fail(raw);
+  assert.deepEqual((await workOf(reader, BRIDGE)).searches?.ebook, { status: "failed", place: null, retrying: false, retryAt: null, reason: "A source could not be reached." });
+  assert.doesNotMatch((await call(reader, "GET", "/api/library")).body, /9696|prowlarr\.internal/);
+  fail(client);
+  assert.equal((await workOf(reader, BRIDGE)).searches?.ebook?.reason, null);
+  fail("Library Genesis is limiting requests.");
+  assert.equal((await workOf(reader, BRIDGE)).searches?.ebook?.reason, "Library Genesis is limiting requests.");
+  // Retry queues the caller's own search only.
+  assert.deepEqual((await call(reader, "POST", `/api/works/${BRIDGE}/searches/ebook/retry`)).json(), { ok: true });
+  assert.deepEqual(jobs().map((job) => [job.userId, job.status]), [[ADMIN_ID, "failed"], [READER_ID, "pending"]]);
+});
+
+test("a pick that already downloads for another book of another account is refused: the search ends Not added, not failed", async () => {
+  // The administrator's download of the release is on its way, for another book.
+  const other = ownWork("w-other-book", "Another Book", "Ada Author");
+  await fakeAcquire(magnetOf("exc-en"), { workId: other, userId: ADMIN_ID, title: "Another Book" });
+  acquired = [];
+  releases = [english("exc-en", "Excession - Iain M. Banks")];
+  await add(reader, EXCESSION);
+  await tickSeriesAcquisition();
+  assert.deepEqual(acquired, [], "no download for the account");
+  assert.deepEqual(jobs(EXCESSION).map((job) => [job.userId, job.kind, job.status, job.error]), [[READER_ID, "audio", "done", null], [READER_ID, "ebook", "done", null]]);
+  assert.equal(getWorkMediaState(READER_ID, EXCESSION)?.holdReason, "empty_search");
+  assert.deepEqual((await workOf(reader, EXCESSION)).mediaState, { state: "missing", holdReason: "empty_search", acquisition: null });
+  assert.equal(sqlite.prepare("SELECT count(*) FROM user_acquisitions WHERE user_id=?").pluck().get(READER_ID), 0);
 });
 
 test("a failed search says why and Retry queues it again; a source out of reach is tried again by itself", async () => {

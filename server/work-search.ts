@@ -121,11 +121,13 @@ export function workSearchStillSearching(id: string) {
 }
 
 /**
- * The user's searches for `workIds` as the Book page's rows read them (`LibraryWork.searches`): the ones that wait,
- * run or failed, each waiting one with its place in the one queue. A search that is done has no line (the media state
- * and the download say the rest), nor has a failed one whose work has the file by now, by any route.
+ * The user's own searches for `workIds` as the Book page's rows read them (`LibraryWork.searches`), never another
+ * account's: the ones that wait, run or failed, each waiting one with its place in the one queue. A search that is done
+ * has no line (the media state and the download say the rest), nor has a failed one whose work has the file by now, by
+ * any route. `reasonFor` is what the account reads of a search's stored error (`searchErrorFor` in the loop's file: the
+ * text as stored for the administrator, a plain line or none for anyone else).
  */
-export function workSearchesByWork(userId: number, workIds: readonly string[], now = Date.now()) {
+export function workSearchesByWork(userId: number, workIds: readonly string[], reasonFor: (error: string | null) => string | null, now = Date.now()) {
   const byWork = new Map<string, { audio: WorkSearch | null; ebook: WorkSearch | null }>();
   if (!workIds.length) return byWork;
   const rows = sqlite
@@ -145,7 +147,7 @@ export function workSearchesByWork(userId: number, workIds: readonly string[], n
       place: places.get(row.id) ?? null,
       retrying,
       retryAt: retrying ? row.retryAt : null,
-      reason: row.status === "failed" || retrying ? row.error : null,
+      reason: row.status === "failed" || retrying ? reasonFor(row.error) : null,
     };
     byWork.set(row.workId, { audio: null, ebook: null, ...byWork.get(row.workId), [row.kind]: search });
   }

@@ -808,9 +808,12 @@ export async function acquireAutoPick(
       userId,
     });
   } catch (error) {
-    // An acquire that threw before recording an acquisition still tracks the work.
     logCaught(deps.log, "acquire", error);
-    trackWorkMediaState(userId, input.workId);
+    // A release `acquire` refuses to this account (409: it downloads for another book, or it is in the library as an
+    // audiobook, #966) is no pick: the work is held as with none. Any other acquire that threw before recording an
+    // acquisition still tracks the work.
+    if ((error as { statusCode?: number } | undefined)?.statusCode === 409) markWorkEmptySearch(userId, input.workId);
+    else trackWorkMediaState(userId, input.workId);
   }
   return getWorkMediaState(userId, input.workId);
 }

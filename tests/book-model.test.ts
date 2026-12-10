@@ -200,41 +200,43 @@ test("the searches Add to library queued (#965): where they wait, that they run,
     status, place: null, retrying: false, retryAt: null, reason: null, ...parts,
   });
   // Waiting: each row says its place in line. Get stays: the user's own choice is never held up by the queue.
-  const waiting = bookModel(work({ searches: { audio: search("pending", { place: 2 }), ebook: search("pending", { place: 3 }) } }), { admin: true });
+  const waiting = bookModel(work({ searches: { audio: search("pending", { place: 2 }), ebook: search("pending", { place: 3 }) } }), { admin: true, mayGet: true });
   assert.deepEqual(waiting.audiobook, { line: "Waiting · 2nd in line", progress: null, opens: null, action: "get" });
   assert.deepEqual(waiting.ebook, { line: "Waiting · 3rd in line", opens: false, action: "get" });
   assert.equal(waiting.main, "get-audiobook");
   // Running.
-  const running = bookModel(work({ searches: { audio: search("searching"), ebook: search("searching") } }), { admin: true });
+  const running = bookModel(work({ searches: { audio: search("searching"), ebook: search("searching") } }), { admin: true, mayGet: true });
   assert.deepEqual([running.audiobook.line, running.ebook.line], ["Searching for the audiobook", "Searching for the ebook"]);
   // A source out of reach: the search waits to try again, with the reason.
-  const again = bookModel(work({ searches: { audio: null, ebook: search("pending", { retrying: true, retryAt: 5, reason: "Anna's Archive could not be reached. Try later." }) } }), { admin: true });
+  const again = bookModel(work({ searches: { audio: null, ebook: search("pending", { retrying: true, retryAt: 5, reason: "Anna's Archive could not be reached. Try later." }) } }), { admin: true, mayGet: true });
   assert.deepEqual([again.audiobook.line, again.ebook.line], ["Not added", "Waiting to try again · Anna's Archive could not be reached"]);
   // Failed: the search and its reason, with Retry (which queues it again) in place of Get.
-  const failed = bookModel(work({ searches: { audio: search("failed", { reason: "AudioBookBay said no." }), ebook: search("failed") } }), { admin: true });
+  const failed = bookModel(work({ searches: { audio: search("failed", { reason: "AudioBookBay said no." }), ebook: search("failed") } }), { admin: true, mayGet: true });
   assert.deepEqual(failed.audiobook, { line: "Audiobook search failed · AudioBookBay said no", progress: null, opens: null, action: "retry-search" });
   assert.deepEqual(failed.ebook, { line: "Ebook search failed", opens: false, action: "retry-search" });
   assert.equal(failed.main, null);
-  // Someone who may not get media reads the lines and has no button.
-  const reader = bookModel(work({ searches: { audio: search("failed"), ebook: search("pending", { place: 1 }) } }), { admin: false });
+  // Every account that may get media has the same buttons, the administrator or not; one that may not has none.
+  const account = bookModel(work({ searches: { audio: search("failed"), ebook: search("pending", { place: 1 }) } }), { admin: false, mayGet: true });
+  assert.deepEqual([account.audiobook.action, account.ebook.action], ["retry-search", "get"]);
+  const reader = bookModel(work({ searches: { audio: search("failed"), ebook: search("pending", { place: 1 }) } }), { admin: false, mayGet: false });
   assert.deepEqual([reader.audiobook.action, reader.ebook.action], [null, null]);
 
   // The download the search started takes over the row; so does the file once it is there.
   const queued = { state: "queued" as const, holdReason: null, acquisition: null };
-  const coming = bookModel(work({ mediaState: queued, searches: { audio: search("pending", { place: 1 }), ebook: null } }), { admin: true });
+  const coming = bookModel(work({ mediaState: queued, searches: { audio: search("pending", { place: 1 }), ebook: null } }), { admin: true, mayGet: true });
   assert.equal(coming.audiobook.opens, "activity");
   assert.notEqual(coming.audiobook.line, "Waiting · 1st in line");
-  const has = bookModel(work({ recordings: [recording("rec-a")], ebooks: [ebook("e-1")], searches: { audio: search("failed"), ebook: search("failed") } }), { admin: true });
+  const has = bookModel(work({ recordings: [recording("rec-a")], ebooks: [ebook("e-1")], searches: { audio: search("failed"), ebook: search("failed") } }), { admin: true, mayGet: true });
   assert.deepEqual([has.audiobook.action, has.ebook.action, has.ebook.opens], [null, null, true]);
   assert.ok(!/search failed/.test(`${has.audiobook.line} ${has.ebook.line}`));
   // A download that failed after the search is the download's failure, with its own Retry.
-  const downloadFailed = bookModel(work({ mediaState: { state: "failed", holdReason: null, acquisition: null }, searches: { audio: search("failed"), ebook: null } }), { admin: true });
+  const downloadFailed = bookModel(work({ mediaState: { state: "failed", holdReason: null, acquisition: null }, searches: { audio: search("failed"), ebook: null } }), { admin: true, mayGet: true });
   assert.deepEqual([downloadFailed.audiobook.line, downloadFailed.audiobook.action], ["Download failed", "retry"]);
   // A search waiting again after that comes first: it is what happens now.
-  const retried = bookModel(work({ mediaState: { state: "failed", holdReason: null, acquisition: null }, searches: { audio: search("pending", { place: 1 }), ebook: null } }), { admin: true });
+  const retried = bookModel(work({ mediaState: { state: "failed", holdReason: null, acquisition: null }, searches: { audio: search("pending", { place: 1 }), ebook: null } }), { admin: true, mayGet: true });
   assert.deepEqual([retried.audiobook.line, retried.audiobook.action], ["Waiting · 1st in line", "get"]);
   // No search: the rows as before.
-  assert.deepEqual(bookModel(work(), { admin: true }).audiobook, { line: "Not added", progress: null, opens: null, action: "get" });
+  assert.deepEqual(bookModel(work(), { admin: true, mayGet: true }).audiobook, { line: "Not added", progress: null, opens: null, action: "get" });
 });
 
 test("a recording in another language than its series' says so on the Audiobook row, not as an ordinary download (#897)", () => {

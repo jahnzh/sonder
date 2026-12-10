@@ -23,7 +23,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { db, sqlite } from "./db.ts";
 import * as s from "./schema.ts";
 import { z } from "zod";
-import { currentUserId, listUserIds, requireAdmin, setUserSetting, userIsAdmin } from "./users.ts";
+import { currentUserId, listUserIds, requireAdmin, requireGetMedia, setUserSetting, userIsAdmin } from "./users.ts";
 import { hardcoverForWorks, hiddenHardcoverPlaceholders } from "./hardcover.ts";
 import { deliveredTracks } from "./media-library.ts";
 import { chapterOverrides } from "./recording-chapters.ts";
@@ -38,7 +38,7 @@ import { getWorkMediaStates } from "./work-media-state.ts";
 import { addWorkToLibrary, removeWorkFromLibrary, workVisibleByRule, workVisibleTo } from "./work-library.ts";
 import { keepOffOnEveryDevice } from "./device-keep.ts";
 import { catalogueWorkOrLook, catalogueWorkToAdd } from "./discover-catalogue.ts";
-import { enqueueWorkSearches, retryWorkSearch } from "./series-acquisition.ts";
+import { enqueueWorkSearches, retryWorkSearch, searchErrorFor } from "./series-acquisition.ts";
 import { dropWorkSearches, workSearchesByWork } from "./work-search.ts";
 import { addToWantToRead, copyHardcoverWantToRead, hardcoverCopyResult, removeFromWantToRead, wantToReadWorks } from "./want-to-read.ts";
 import type {
@@ -409,7 +409,7 @@ function buildStoredWorks(userId: number, workIds: string[], hidden: Set<string>
   const series = workSeriesByWork(userId, workIds);
   const hardcoverBlocks = hardcoverForWorks(userId, workIds);
   const wanted = wantToReadWorks(userId, workIds);
-  const searches = workSearchesByWork(userId, workIds);
+  const searches = workSearchesByWork(userId, workIds, (error) => searchErrorFor(userId, error));
   return workIds.flatMap((workId) => {
     const work = works.get(workId);
     if (!work) return [];
@@ -746,10 +746,12 @@ export function registerLibraryWorks(app: FastifyInstance) {
     return { ok: true };
   });
   /**
-   * Retry on the Book page's Audiobook or Ebook row (#965): the user's failed search for the work waits in the
-   * queue again (`retryWorkSearch`). No body is needed; a search that has not failed answers 409.
+   * Retry on the Book page's Audiobook or Ebook row (#965): the caller's own failed search for the work waits in the
+   * queue again (`retryWorkSearch`), for every account that may get media (spec #964). No body is needed; a search
+   * that has not failed answers 409, and another account's search reads as none (404).
    */
   app.post("/api/works/:workId/searches/:kind/retry", async (req) => {
+    requireGetMedia(req);
     const { workId, kind } = z.object({ workId: z.string().min(1), kind: z.enum(["audio", "ebook"]) }).parse(req.params);
     retryWorkSearch(currentUserId(req), workId, kind);
     return { ok: true };
