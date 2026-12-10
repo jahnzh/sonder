@@ -452,7 +452,7 @@ export async function audiobookDbSeries(id: string, options: CallOptions = {}): 
  * does not name is left out: `include=releasesExternal` alone answered no `people` (the authors) and no `series` (seen
  * 10 Dec 2026, #962).
  */
-export const BOOK_INCLUDE = "releasesExternal,people,series";
+const BOOK_INCLUDE = "releasesExternal,people,series";
 /** `GET /books/{id}?include=releasesExternal,people,series`, cached a week. The description is there only on a live answer. */
 export async function audiobookDbBook(id: string, options: CallOptions = {}): Promise<CatalogueBook> {
   const { data } = await cached({

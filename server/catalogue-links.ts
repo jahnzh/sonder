@@ -615,21 +615,26 @@ async function sameWorkEntries(book: CatalogueBook, priority: Priority): Promise
 
 /** A work stored without an author: none, or the words it is stored with when its source named none. */
 const UNKNOWN_AUTHOR = "Unknown author";
-const authorMissing = (column: string) => `(trim(${column})='' OR ${column}='${UNKNOWN_AUTHOR}')`;
+const authorMissingSql = (column: string) => `(trim(${column})='' OR ${column}='${UNKNOWN_AUTHOR}')`;
+/** An author as the works and the links store it, or null when the provider named none. */
+const storedAuthor = (author: string): string | null => {
+  const name = author.trim().slice(0, 300);
+  return name && name !== UNKNOWN_AUTHOR ? name : null;
+};
 /** A link fills a missing author (#962): the work's when it names none. An author a file or a person gave stays. */
 function fillMissingAuthor(workId: string, author: string): boolean {
-  const name = author.trim().slice(0, 300);
-  if (!name || name === UNKNOWN_AUTHOR) return false;
-  return sqlite.prepare(`UPDATE works SET author=? WHERE id=? AND ${authorMissing("author")}`).run(name, workId).changes > 0;
+  const name = storedAuthor(author);
+  return !!name && sqlite.prepare(`UPDATE works SET author=? WHERE id=? AND ${authorMissingSql("author")}`).run(name, workId).changes > 0;
 }
 
 const BOOK_PEOPLE_REFETCH_KEY = "migration:audiobookdb-book-people-refetched";
 
 /**
  * The authors the book detail did not carry before #962. Once: the cached book answers without `people` are marked
- * expired, so their next read (or the hourly refresh) fetches them again. Then, at startup and daily: each work
- * without an author that is linked to an AudiobookDB book takes the book's, and its link with it. A provider out of
- * key or units stops the round (the next one tries again). Returns the works filled.
+ * expired, so their next read (or the hourly refresh) fetches them again. Then, in every round (startup and daily, so
+ * a round AudiobookDB did not answer is made up for): each work without an author whose catalogue book is on
+ * AudiobookDB takes the book's, and its link with it. A work AudiobookDB does not answer for stays for the next
+ * round. Returns the works filled.
  */
 export async function backfillMissingAuthors(log: (message: string) => void = () => {}): Promise<number> {
   if (!sqlite.prepare("SELECT 1 FROM settings WHERE key=?").get(BOOK_PEOPLE_REFETCH_KEY)) {
@@ -641,24 +646,25 @@ export async function backfillMissingAuthors(log: (message: string) => void = ()
   const works = sqlite
     .prepare(
       `SELECT w.id AS workId,l.external_id AS bookId FROM works w JOIN work_catalogue_links l ON l.work_id=w.id
-       WHERE l.provider='audiobookdb' AND ${authorMissing("w.author")} ORDER BY w.rowid`,
+       WHERE l.provider='audiobookdb' AND ${authorMissingSql("w.author")} ORDER BY w.rowid`,
     )
     .all() as { workId: string; bookId: string }[];
   let filled = 0;
   for (const work of works) {
     try {
-      const author = (await audiobookDbBook(work.bookId, { priority: "background" })).authors.join(", ");
-      if (!fillMissingAuthor(work.workId, author)) continue;
+      const author = storedAuthor((await audiobookDbBook(work.bookId, { priority: "background" })).authors.join(", "));
+      if (!author || !fillMissingAuthor(work.workId, author)) continue;
       sqlite
-        .prepare(`UPDATE work_catalogue_links SET author=? WHERE work_id=? AND provider='audiobookdb' AND external_id=? AND ${authorMissing("author")}`)
-        .run(author.trim().slice(0, 300), work.workId, work.bookId);
+        .prepare(`UPDATE work_catalogue_links SET author=? WHERE work_id=? AND provider='audiobookdb' AND external_id=? AND ${authorMissingSql("author")}`)
+        .run(author, work.workId, work.bookId);
       filled++;
     } catch (error) {
       if (!(error instanceof CatalogueError)) throw error;
+      // Without a key, or refused: no other book would answer either.
       if (["missing_key", "rejected", "daily_limit", "rate_limited", "unreachable"].includes(error.kind)) break;
     }
   }
-  if (filled) log(`AudiobookDB authors: ${filled} work(s) without an author took the linked book's`);
+  if (filled) log(`AudiobookDB authors: ${filled} work(s) without an author took their catalogue book's`);
   return filled;
 }
 
@@ -949,7 +955,7 @@ export function catalogueRefreshLoop(log: (message: string) => void): Background
 /**
  * The catalogue's covers for what has none (#900): at startup, then daily, the placeholders of linked works and the
  * series rows without a cover take the cached answers' covers. A round with nothing to fill reads nothing. The works
- * without an author take their linked book's in the same round (#962).
+ * without an author take their catalogue book's in the same round (#962).
  */
 export function catalogueCoverLoop(log: (message: string) => void): BackgroundProcess {
   return {

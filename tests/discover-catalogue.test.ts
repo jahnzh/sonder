@@ -165,9 +165,10 @@ test("Add to library makes the work, its link and its placeholder; a second acco
     year: 1996,
     description: "The description of Excession.",
   });
-  assert.deepEqual(sqlite.prepare("SELECT provider,external_id AS id,matched_by AS by FROM work_catalogue_links WHERE work_id='work-abdb-bk-excession'").get(), {
+  assert.deepEqual(sqlite.prepare("SELECT provider,external_id AS id,author,matched_by AS by FROM work_catalogue_links WHERE work_id='work-abdb-bk-excession'").get(), {
     provider: "audiobookdb",
     id: "bk-excession",
+    author: "Iain M. Banks",
     by: "manual",
   });
   // The detail is asked with its people and series: AudiobookDB leaves out a relation the request does not name (#962).
@@ -317,4 +318,28 @@ test("a work stored without an author takes its AudiobookDB book's: once for the
   for (const id of ["w-link-fills", "w-link-keeps"])
     assert.equal((await call(admin, "PUT", `/api/works/${id}/catalogue`, { provider: "audiobookdb", id: "bk-excession" })).statusCode, 200);
   assert.deepEqual([author("w-link-fills"), author("w-link-keeps")], ["Iain M. Banks", "I. M. Banks"]);
+  // An Open Library link fills it with the author of the result chosen.
+  sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-link-ol','The Bridge','','Kept.','',0)").run();
+  assert.equal((await call(admin, "PUT", "/api/works/w-link-ol/catalogue", { provider: "openlibrary", id: "OL3000W", author: "Iain Banks" })).statusCode, 200);
+  assert.equal(author("w-link-ol"), "Iain Banks");
+});
+
+test("a book detail's people and series are read in the shape AudiobookDB answers them (recorded 10 Dec 2026, #962)", () => {
+  const book = abdb.readBook({
+    id: "967YEWWzRTUN",
+    title: "Dungeon Crawler Carl",
+    copyright: 2020,
+    people: [{ role: { name: "Author" }, person: { id: "riBfiHbFikdJ", name: "Matt Dinniman" } }],
+    series: [
+      {
+        ordinal: "1",
+        position: { value: "1", label: "1", sortKey: 1, kind: "point", status: "complete", spans: [{ start: 1, end: 1 }] },
+        series: { id: "z46nXft3TJ4j", title: "Dungeon Crawler Carl", bookCount: 8, authors: [{ id: "riBfiHbFikdJ", name: "Matt Dinniman" }] },
+      },
+    ],
+    releases: [{ id: "rel-1", language: { name: "English" }, people: [{ role: { name: "Narrator" }, person: { id: "Y4p4aDqnQ9Pz", name: "Jeff Hays" } }] }],
+  })!;
+  assert.deepEqual(book.authors, ["Matt Dinniman"]);
+  assert.deepEqual(book.series, [{ id: "z46nXft3TJ4j", name: "Dungeon Crawler Carl", position: "1", sort: 1 }]);
+  assert.deepEqual(book.releaseIds, ["rel-1"]);
 });
