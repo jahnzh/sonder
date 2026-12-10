@@ -79,7 +79,7 @@ test("the Get audiobook sheet's search lists such a row with the fact; its add a
   assert.equal(asked.length, 1);
 });
 
-test("the series search never reads such a row: it is no candidate, so no search picks it", async () => {
+test("the series queue's search of MyAnonamouse leaves such rows out", async () => {
   const ids = (await mamSeriesSearch("Dungeon Crawler Carl")).results.map((row) => row.id);
   assert.equal(ids.length, 6);
   for (const id of VIP) assert.equal(ids.includes(`mam-${id}`), false);

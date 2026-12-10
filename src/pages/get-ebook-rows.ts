@@ -2,7 +2,9 @@
 // board GetEbook.dc.html; #901). Pure: no React, no window. One row per edition a source lists: its first line the
 // title the source gives, its second line format in capitals, size, language, year and the source (a Prowlarr
 // release's indexer and seeders); "Already added", with the row off, when the work already has this file
-// (`<source>-<md5>` among its ebook editions). EPUBs first, then PDFs, each in the sources' order and then the source's.
+// (`<source>-<md5>` among its ebook editions); "VIP only", off too, for a MyAnonamouse torrent the account cannot
+// get (#973). EPUBs first, then PDFs, each in the sources' order and then the source's, the VIP-only ones of a format
+// after its others.
 import type { EbookResult, LibraryWork } from "../types";
 import { isWebAddress, VIP_ONLY, type SourceLink } from "./get-source-link";
 

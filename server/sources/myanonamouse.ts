@@ -100,8 +100,9 @@ export type MamRelease = {
   bitrate: string | null;
   /**
    * MAM marks the torrent VIP (`vip: 1`) and answered no download link for it (#973): the saved account is not a VIP
-   * member, so the torrent cannot be got. As recorded on 10 Dec 2026: of one search's 50 rows the 17 VIP ones came
-   * without `dl` and the 33 others with it. A VIP row that does carry a link (a VIP member's search) is got as any other.
+   * member, so the torrent cannot be got. The recorded answers show it (`audio-search.json`: 1222742 and 1274210),
+   * and a search of 10 Dec 2026 did again: of its 50 rows the 17 VIP ones came without `dl`, the 33 others with it.
+   * A VIP row that does carry a link (a VIP member's search) is got as any other.
    */
   vipOnly: boolean;
   url: string;
@@ -363,7 +364,7 @@ export function createMamClient(deps: MamClientDeps) {
     if (!token || token.expires <= now()) {
       const release = await torrent(id);
       token = tokens.get(id);
-      if (!token) throw mamNotGettable(release);
+      if (!token) throw mamNoLinkError(release);
     }
     // The token is a path segment of the download endpoint, as the search answers it ("<token>?tid=<id>"), nothing else.
     if (!/^[A-Za-z0-9_-]{8,400}(\?tid=\d{1,12})?$/.test(token.dl)) throw new Error(`${MAM_NAME} answered an unknown download link.`);
@@ -381,8 +382,8 @@ export function createMamClient(deps: MamClientDeps) {
   return { search, torrent, torrentFile, restingUntil: source.restingUntil };
 }
 
-/** Why a torrent without a download link cannot be got (409): MAM does not list it, keeps it for VIP members, or gave no link. */
-export function mamNotGettable(release: { vipOnly?: boolean } | null) {
+/** The error for a torrent without a download link (409), saying why: MAM does not list it, keeps it for VIP members, or gave no link. */
+export function mamNoLinkError(release: { vipOnly?: boolean } | null) {
   return Object.assign(new Error(!release ? MAM_NO_TORRENT : release.vipOnly ? MAM_VIP_ONLY : MAM_NO_LINK), { statusCode: 409 });
 }
 

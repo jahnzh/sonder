@@ -2,6 +2,7 @@
 // window. One row per recording found: its first line names it (the narrator, or the release's title when the
 // source names none), its second line says what it is (format, bitrate, size; the release's title first when it is
 // not the book's), and its right edge how soon it plays ("Plays now" for a copy TorBox has, otherwise the seeders).
+// A MyAnonamouse torrent for VIP members only (#973) says "VIP only" there instead: its row is off and comes last.
 // The language (#602) narrows the rows: English the first time, then the one stored on this device; with All
 // languages each row's second line starts with its language.
 import { matchesLanguage, mergeReleases, normalizeTitle, sortReleases } from "../releases";
