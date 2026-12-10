@@ -54,6 +54,9 @@ export const MAM_REFUSED =
   "MyAnonamouse refused the session. Make a new session in MyAnonamouse’s preferences (Security) and paste its mam_id in Settings.";
 export const MAM_UNCONFIGURED = "Enter the MyAnonamouse session in Settings first.";
 export const MAM_NO_TORRENT = "MyAnonamouse no longer lists this torrent.";
+/** A torrent MAM gives to its VIP members only, asked for by an account that is not one (#973). */
+export const MAM_VIP_ONLY = "MyAnonamouse gives this torrent to VIP members only.";
+export const MAM_NO_LINK = "MyAnonamouse gave no download link for this torrent.";
 
 /** MAM answered that the session is not signed in (403, "Invalid/missing cookie"): not retried, said in Settings. */
 export class MamRefusedError extends Error {
@@ -95,6 +98,12 @@ export type MamRelease = {
   lengthMs: number | null;
   /** A bitrate the tags name ("128 kbps"). */
   bitrate: string | null;
+  /**
+   * MAM marks the torrent VIP (`vip: 1`) and answered no download link for it (#973): the saved account is not a VIP
+   * member, so the torrent cannot be got. As recorded on 10 Dec 2026: of one search's 50 rows the 17 VIP ones came
+   * without `dl` and the 33 others with it. A VIP row that does carry a link (a VIP member's search) is got as any other.
+   */
+  vipOnly: boolean;
   url: string;
 };
 
@@ -167,6 +176,7 @@ export function parseMamRow(row: unknown): (MamRelease & { dl: string | null }) 
   const langCode = text(value.lang_code);
   const tags = text(value.tags);
   const kbps = /(\d{2,3})\s*kbps/i.exec(tags ?? "");
+  const dl = text(value.dl);
   return {
     id,
     title,
@@ -189,8 +199,9 @@ export function parseMamRow(row: unknown): (MamRelease & { dl: string | null }) 
     freeleech: value.free === 1 || value.personal_freeleech === 1,
     lengthMs: lengthOf(value.mediainfo),
     bitrate: kbps ? `${kbps[1]} kbps` : null,
+    vipOnly: count(value.vip) === 1 && !dl,
     url: mamTorrentPage(id),
-    dl: text(value.dl),
+    dl,
   };
 }
 
@@ -343,14 +354,17 @@ export function createMamClient(deps: MamClientDeps) {
     return results.find((release) => release.id === id) ?? null;
   }
 
-  /** A torrent's `.torrent` file: by the token of a recent search, else the torrent is looked up by its id first. */
+  /**
+   * A torrent's `.torrent` file: by the token of a recent search, else the torrent is looked up by its id first. One
+   * MAM lists without a link says why (#973): VIP members only, or no link given; one it does not list is gone.
+   */
   async function torrentFile(id: number): Promise<Buffer> {
     let token = tokens.get(id);
     if (!token || token.expires <= now()) {
-      await torrent(id);
+      const release = await torrent(id);
       token = tokens.get(id);
+      if (!token) throw mamNotGettable(release);
     }
-    if (!token) throw new Error(MAM_NO_TORRENT);
     // The token is a path segment of the download endpoint, as the search answers it ("<token>?tid=<id>"), nothing else.
     if (!/^[A-Za-z0-9_-]{8,400}(\?tid=\d{1,12})?$/.test(token.dl)) throw new Error(`${MAM_NAME} answered an unknown download link.`);
     // MAM's API list: the hash goes after download.php/ with "?tid=<id>" appended.
@@ -365,6 +379,11 @@ export function createMamClient(deps: MamClientDeps) {
   }
 
   return { search, torrent, torrentFile, restingUntil: source.restingUntil };
+}
+
+/** Why a torrent without a download link cannot be got (409): MAM does not list it, keeps it for VIP members, or gave no link. */
+export function mamNotGettable(release: { vipOnly?: boolean } | null) {
+  return Object.assign(new Error(!release ? MAM_NO_TORRENT : release.vipOnly ? MAM_VIP_ONLY : MAM_NO_LINK), { statusCode: 409 });
 }
 
 const SESSION_KEY = "mam";
@@ -454,6 +473,7 @@ export function mamAudiobookRelease(release: MamRelease): AudiobookRelease & { l
     // A private torrent is never sent to TorBox, so it is never "Plays now".
     cached: false,
     lengthMs: release.lengthMs,
+    ...(release.vipOnly ? { vipOnly: true } : {}),
   };
 }
 
@@ -484,5 +504,6 @@ export function mamEbookResult(release: MamRelease): EbookResult | null {
     year: null,
     coverUrl: null,
     url: release.url,
+    ...(release.vipOnly ? { vipOnly: true } : {}),
   };
 }

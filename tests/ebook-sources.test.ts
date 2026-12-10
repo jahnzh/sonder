@@ -423,6 +423,28 @@ test("the series search tries a book's Prowlarr download once: a finished one se
   assert.deepEqual(order, ["prowlarr", "libgen", "standardebooks"]);
 });
 
+test("the series ebook search never starts a MyAnonamouse torrent for VIP members only (#973): the next source is asked", async () => {
+  const { parseMamSearch, mamEbookResult } = await import("../server/sources/myanonamouse.ts");
+  const mamFiles = parseMamSearch(fixture("myanonamouse/ebook-search.json")).results.flatMap((release) => mamEbookResult(release) ?? []);
+  addWork("work-mam-vip-only", "Dungeon Crawler Carl", "Matt Dinniman", 2020);
+  const order: string[] = [];
+  const started: string[] = [];
+  setEbookSetDeps({
+    search: async (source) => {
+      order.push(source);
+      return { files: source === "mam" ? mamFiles.map((file) => ({ ...file, vipOnly: true })) : [], website: "" };
+    },
+    startTorrent: async (file) => {
+      started.push(file.source);
+      return { id: "acquisition-work-mam-vip-only" };
+    },
+  });
+  const result = await fetchTopKIntoEbookSet("work-mam-vip-only", "libgen", { sources: ["mam", "libgen"] });
+  assert.deepEqual(order, ["mam", "libgen"]);
+  assert.deepEqual(started, []);
+  assert.equal(result.started ?? null, null);
+});
+
 test("the series ebook order (#911): a release TorBox has cached first, then MyAnonamouse's EPUB torrent, then the rest", async () => {
   const { parseMamSearch, mamEbookResult } = await import("../server/sources/myanonamouse.ts");
   const mamFiles = parseMamSearch(fixture("myanonamouse/ebook-search.json")).results.flatMap((release) => mamEbookResult(release) ?? []);

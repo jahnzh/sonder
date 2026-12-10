@@ -14,7 +14,7 @@ import { packRequestFor } from "./series-pack-step.ts";
 import { getSeedingStates, type SeedingState } from "./transmission.ts";
 import { currentUser, currentUserId } from "./users.ts";
 import { requireVisibleWork } from "./work-library.ts";
-import { mam, mamAudiobookRelease, mamConfigured, mamIdOf, mamLink, MAM_UNCONFIGURED } from "./sources/myanonamouse.ts";
+import { mam, mamAudiobookRelease, mamConfigured, mamIdOf, mamLink, mamNotGettable, MAM_UNCONFIGURED } from "./sources/myanonamouse.ts";
 
 type Row = ReturnType<typeof mamAudiobookRelease>;
 /** The rows of recent searches, for the Get of one: its title, author, narrator and language (6 hours, not over a restart). */
@@ -87,6 +87,8 @@ export function registerMamRoutes(app: FastifyInstance) {
     if (input.workId) requireVisibleWork(userId, input.workId);
     const torrentId = mamIdOf(input.id)!;
     const row = await rowOf(torrentId);
+    // A torrent for VIP members only (#973) is refused here, with its reason: nothing is started for it.
+    if (row.vipOnly) throw mamNotGettable(row);
     const link = mamLink(torrentId);
     if (input.makeWork && !input.workId)
       return acquisitionFor(currentUser(req), await acquireForNewBook(link, { title: row.title, author: row.author || null, language: row.language, narrator: row.narrator }, userId));

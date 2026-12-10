@@ -7,7 +7,7 @@
 import { matchesLanguage, mergeReleases, normalizeTitle, sortReleases } from "../releases";
 import { downloadLine, type DownloadFacts } from "../status-lines";
 import type { AudiobookRelease, TorrentHealth, WorkMediaState } from "../types";
-import { isWebAddress, type SourceLink } from "./get-source-link";
+import { isWebAddress, VIP_ONLY, type SourceLink } from "./get-source-link";
 
 /** The language the sheet starts with the first time, before one is stored on this device. */
 export const GET_LANGUAGE = "English";
@@ -55,6 +55,8 @@ export type RecordingRow = {
   first: string;
   second: string;
   edge: RowEdge;
+  /** Off: a MyAnonamouse torrent for VIP members only (#973), shown but not chosen. */
+  disabled: boolean;
   /** The release the row stands for, as Get this recording sends it. */
   release: AudiobookRelease;
 };
@@ -81,8 +83,12 @@ export function isBooksTitle(releaseTitle: string, bookTitle: string): boolean {
   return !!release && !!book && release === book;
 }
 
-/** The right edge: "Plays now" for a copy TorBox has, the seeders when the source counts them, nothing otherwise. */
-export function rowEdge(release: Pick<AudiobookRelease, "cached" | "seeders">): RowEdge {
+/**
+ * The right edge: "VIP only" for a MyAnonamouse torrent the account cannot get (#973), "Plays now" for a copy TorBox
+ * has, the seeders when the source counts them, nothing otherwise.
+ */
+export function rowEdge(release: Pick<AudiobookRelease, "cached" | "seeders" | "vipOnly">): RowEdge {
+  if (release.vipOnly) return { text: VIP_ONLY, now: false };
   if (release.cached) return { text: "Plays now", now: true };
   const seeders = release.seeders;
   if (typeof seeders !== "number" || !Number.isFinite(seeders)) return null;
@@ -100,7 +106,7 @@ export function recordingRow(release: AudiobookRelease, bookTitle: string, langu
   if (titleFirst) {
     const named = language === ALL_LANGUAGES ? [release.language?.trim() || UNKNOWN_LANGUAGE] : [];
     const second = [...named, ...(narrator ? [narrator] : []), ...rowFacts(release)].join(" · ");
-    return { id: release.id, first: release.title, second, edge: rowEdge(release), release };
+    return { id: release.id, first: release.title, second, edge: rowEdge(release), disabled: !!release.vipOnly, release };
   }
   const first = narrator || release.title;
   const facts = rowFacts(release);
@@ -109,20 +115,21 @@ export function recordingRow(release: AudiobookRelease, bookTitle: string, langu
   // With All languages the row says its language first.
   const named = language === ALL_LANGUAGES ? [release.language?.trim() || UNKNOWN_LANGUAGE] : [];
   const second = [...named, ...(titleSecond ? [release.title] : []), ...facts].join(" · ");
-  return { id: release.id, first, second, edge: rowEdge(release), release };
+  return { id: release.id, first, second, edge: rowEdge(release), disabled: !!release.vipOnly, release };
 }
 
 /**
  * The rows shown for the releases loaded so far: copies of one torrent merged into one row (with the highest
  * seeders), only the ones in the language (and those whose source names none; every row with All languages),
- * the book's own title and TorBox's copies first, then by seeders.
+ * the book's own title and TorBox's copies first, then by seeders; the rows that are off (VIP only, #973) last.
  */
 export function recordingRows(releases: AudiobookRelease[], bookTitle: string, language = GET_LANGUAGE, titleFirst = false): RecordingRow[] {
   const merged = mergeReleases(releases);
-  return sortReleases(
+  const rows = sortReleases(
     merged.filter((release) => inLanguage(release, language)),
     bookTitle,
   ).map((release) => recordingRow(release, bookTitle, language, titleFirst));
+  return [...rows.filter((row) => !row.disabled), ...rows.filter((row) => row.disabled)];
 }
 
 /** What the line under Get this recording says, and whether the add is sent with `replaceActive: true`. */

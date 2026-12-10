@@ -387,9 +387,9 @@ export type SeriesMamResult = {
   series: { name: string; position: string | null }[];
 };
 
-/** MAM's search, as the series search reads it. */
+/** MAM's search, as the series search reads it: never a torrent for VIP members only, which no search could get (#973). */
 export async function mamSeriesSearch(q: string): Promise<{ results: SeriesMamResult[] }> {
-  return { results: mamSeriesRows((await mam().search(q, "audio")).results) };
+  return { results: mamSeriesRows((await mam().search(q, "audio")).results.filter((release) => !release.vipOnly)) };
 }
 
 /** MAM's rows as the series search reads them. */
