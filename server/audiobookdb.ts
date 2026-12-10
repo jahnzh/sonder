@@ -162,7 +162,8 @@ function peopleWithRole(entry: Json, role: "author" | "narrator"): string[] {
 /**
  * A book's or series' cover (#900). AudiobookDB names it as an `images` array (`{ id, url, sourceUrl, width, height,
  * blurdata }`): the first image with an https address, its `url` before its `sourceUrl`. The single-address shapes
- * (`cover`, `coverUrl`, `image`, `imageUrl`, `thumbnail`) are kept and read first.
+ * (`cover`, `coverUrl`, `image`, `imageUrl`, `thumbnail`) are kept and read first: a search answer names the cover as
+ * one `image` (`{ url, width, height, blurdata }`, seen 10 Dec 2026) whose `url` is the same folder address.
  */
 export function coverOf(entry: Json): string | null {
   const https = (value: unknown) => {
@@ -171,7 +172,7 @@ export function coverOf(entry: Json): string | null {
   };
   for (const value of [entry.cover, entry.coverUrl, entry.image, entry.imageUrl, entry.thumbnail]) {
     const url = https(value);
-    if (url) return url;
+    if (url) return audiobookDbImage(url);
   }
   for (const image of arrayOf(entry.images)) {
     const url = https(isObject(image) ? image.url : image);
