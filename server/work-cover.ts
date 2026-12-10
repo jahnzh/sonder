@@ -112,12 +112,14 @@ export function fallbackCovers(database: Database, userId: number, workIds: stri
 }
 
 /**
- * The work's cover (#763): the first own cover among its audio editions the user may see (the work's placeholders,
- * which keep the catalogue link's cover, and the user's own editions; never one only another account added), the
- * placeholder's first, then in the order they were added. A sample book's cover stored for another edition is no
- * cover. A work with none has no entry.
+ * The work's cover (#763): the first own cover among the work's placeholders, which keep the catalogue link's cover,
+ * and the user's own editions (never an edition only another account added), the placeholder's first, then in the
+ * order they were added. A placeholder lends its cover to every account that is shown the work, also an account the
+ * placeholder is hidden from as an edition (`hiddenHardcoverPlaceholders`): the cover is the catalogue's, so a book
+ * the one library gave an account (#968) has the cover the account that got it sees (#983). A sample book's cover
+ * stored for another edition is no cover. A work with none has no entry.
  */
-export function editionCovers(database: Database, userId: number, workIds: string[], hidden: Set<string>) {
+export function editionCovers(database: Database, userId: number, workIds: string[]) {
   const rows = database
     .prepare(
       `SELECT e.work_id AS workId,e.id,e.cover FROM audio_editions e
@@ -129,7 +131,7 @@ export function editionCovers(database: Database, userId: number, workIds: strin
   const covers = new Map<string, string>();
   for (const row of rows) {
     const cover = ownCover(row.cover, row.id);
-    if (cover && !hidden.has(row.id) && !covers.has(row.workId)) covers.set(row.workId, cover);
+    if (cover && !covers.has(row.workId)) covers.set(row.workId, cover);
   }
   return covers;
 }
@@ -175,7 +177,7 @@ export function workCovers(database: Database, userId: number, workIds: Iterable
     byWork.set(row.workId, [...(byWork.get(row.workId) ?? []), { ...row, progress: places.get(row.recordingId) ?? null, faulty: row.markedFaulty === 1 }]);
   const choices = storedChoices(database, userId, ids);
   const fallbacks = fallbackCovers(database, userId, ids, hidden);
-  const own = editionCovers(database, userId, ids, hidden);
+  const own = editionCovers(database, userId, ids);
   const existing = new Set(
     (database.prepare("SELECT id FROM works WHERE id IN (SELECT value FROM json_each(?))").all(idList(ids)) as { id: string }[]).map((row) => row.id),
   );

@@ -411,7 +411,7 @@ function buildStoredWorks(userId: number, workIds: string[], hidden: Set<string>
   const recordings = recordingsByWork(userId, workIds, files);
   const choices = storedChoices(sqlite, userId, workIds);
   const covers = fallbackCovers(sqlite, userId, workIds, hidden);
-  const ownCovers = editionCovers(sqlite, userId, workIds, hidden);
+  const ownCovers = editionCovers(sqlite, userId, workIds);
   const completions = workCompletions(userId, workIds);
   const ebooks = ebooksByWork(userId, workIds, files);
   const readingSync = readingSyncByWork(recordings, ebooks.byWork);

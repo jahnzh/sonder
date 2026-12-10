@@ -104,6 +104,15 @@ run(
   SAM, SAM,
 );
 
+// A book the one library gave Sam (#983): the catalogue's placeholder holds the cover and is in nobody's library, so it
+// is hidden from Sam as an edition; the recording both accounts have has no cover of its own.
+const GIVEN_COVER = "https://covers.example/given-catalogue.jpg";
+work("w-given", "A Given Book", "Ada North");
+edition("placeholder-work-abdb-given", "w-given", GIVEN_COVER, false, "AudiobookDB");
+edition("torbox-given", "w-given", "", true);
+shelf(OWNER, "torbox-given", T0 + 11);
+shelf(SAM, "torbox-given", T0 + 11);
+
 const { createApp } = await import("../server/app.ts");
 const app = await createApp({ background: { manual: true } });
 after(async () => {
@@ -159,8 +168,16 @@ test("GET /api/library: the work's cover by the one choice, for each account", a
   assert.equal(cover("w-order"), "https://covers.example/catalogue.jpg", "the catalogue link's cover before another edition's");
 
   const sam = await libraryWorks(SAM_TOKEN);
-  assert.deepEqual(sam.works.map((entry) => [entry.workId, entry.cover]), [["w-shared", ""]], "never the owner's edition's cover");
+  // A book both accounts have shows the catalogue's cover to both (#983), though the placeholder that holds it is
+  // hidden from Sam as an edition: its id is in no answer.
+  assert.equal(cover("w-given"), GIVEN_COVER);
+  assert.deepEqual(
+    sam.works.map((entry) => [entry.workId, entry.cover]),
+    [["w-shared", ""], ["w-given", GIVEN_COVER]],
+    "never the owner's edition's cover; the catalogue's cover of a book Sam has",
+  );
   assert.ok(!sam.body.includes(OWNER_COVER) && !sam.body.includes(HC_COVER) && !sam.body.includes("/covers/time.svg"));
+  assert.ok(!sam.body.includes("placeholder-work-abdb-given"));
 });
 
 test("GET /api/works (Discover's server rows): the same choice, and the second account learns nothing of the owner's", async () => {
@@ -172,6 +189,9 @@ test("GET /api/works (Discover's server rows): the same choice, and the second a
   const sam = await get<{ works: WorkResult[] }>("/api/works?q=Shared", SAM_TOKEN);
   for (const row of sam.json.works) assert.notEqual(row.cover, OWNER_COVER);
   assert.ok(!sam.body.includes(OWNER_COVER));
+  const given = await get<{ works: WorkResult[] }>("/api/works?q=Given", SAM_TOKEN);
+  assert.deepEqual(given.json.works.map((row) => [row.workId, row.cover]), [["w-given", GIVEN_COVER]]);
+  assert.ok(!given.body.includes("placeholder-work-abdb-given"));
 });
 
 test("the writers store no cover rather than a sample book's", () => {
