@@ -2,7 +2,7 @@
 // with plain data: no browser, no database.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { overlayDevicePlaces, workIsMoving, type DevicePlaces } from "../src/library-works-overlay.ts";
+import { overlayDevicePlaces, recordingArrived, workIsMoving, type DevicePlaces } from "../src/library-works-overlay.ts";
 import type { LibraryWork, Progress, ReadingSyncSummary, WorkEbook, WorkRecording } from "../src/types.ts";
 
 const progress = (recordingId: string, position: number, updatedAt: number): Progress => ({
@@ -187,4 +187,23 @@ test("the server imports none of the device store's modules, and the image copie
     assert.equal(imported.has(module), false, `the server imports ${module}`);
     assert.equal(copied.includes(`${module}.ts`), false, `the image copies ${module}`);
   }
+});
+
+test("a recording arrived: a download that finished between two reads of the library (#966)", () => {
+  const library = (...works: LibraryWork[]) => new Map(works.map((entry) => [entry.workId, entry]));
+  const queued = work({ workId: "w-get", recordings: [], mediaState: { state: "queued", holdReason: null, acquisition: { id: "a", status: "downloading", progress: 0.9, error: null } } });
+  const done = work({ workId: "w-get", recordings: [recording("rec-new", null)], mediaState: { state: "available", holdReason: null, acquisition: null } });
+  const other = work({ workId: "w-other" });
+  // The account's own download finished: its book has a recording it had not.
+  assert.equal(recordingArrived(library(queued, other), library(done, other)), true);
+  // Nothing arrived: the same recordings, a download still on its way, a download that failed, a work that left.
+  assert.equal(recordingArrived(library(done, other), library(done, other)), false);
+  assert.equal(recordingArrived(library(queued, other), library({ ...queued, mediaState: { ...queued.mediaState!, acquisition: { id: "a", status: "downloading", progress: 0.95, error: null } } }, other)), false);
+  assert.equal(recordingArrived(library(queued, other), library({ ...queued, mediaState: { state: "failed", holdReason: null, acquisition: null } }, other)), false);
+  assert.equal(recordingArrived(library(done, other), library(other)), false);
+  // A second recording of a book that had one (Get another recording), and a book new to the library with one.
+  assert.equal(recordingArrived(library(done), library({ ...done, recordings: [...done.recordings, recording("rec-second", null)] })), true);
+  assert.equal(recordingArrived(library(other), library(other, done)), true);
+  // The first read of the library is no arrival.
+  assert.equal(recordingArrived(new Map(), library(done, other)), false);
 });

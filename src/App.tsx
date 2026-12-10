@@ -77,6 +77,7 @@ import { GetEbookSheet } from "./pages/get-ebook-sheet";
 import { deviceImports } from "./device-import";
 import { Gallery, isGalleryRoute } from "./gallery/Gallery";
 import { refreshLibraryWorks, startLibraryWorks, useLibraryDecided, useStoredWorksWithPlaces } from "./library-works-store";
+import { recordingArrived } from "./library-works-overlay";
 import { toggleFavoriteWork, WORK_FAVORITES_KEY } from "./favorites-by-work";
 import { ALL_CHIP, readChip, readShelf, readSort, readView, type LibraryChip, type LibraryView, type ShelfFilter, type SortOrder } from "./pages/library-filter";
 
@@ -466,6 +467,14 @@ function LibraryApp({
       }),
     [notify],
   );
+  // A recording that arrives in the library by work (#966: an account's own download that finished, read at the
+  // pace of a moving work) reads the books again, so Listen is on at once for an account without Activity's answer.
+  const worksBefore = useRef(deviceWorks);
+  useEffect(() => {
+    const before = worksBefore.current;
+    worksBefore.current = deviceWorks;
+    if (recordingArrived(before, deviceWorks)) void refresh();
+  }, [deviceWorks, refresh]);
   // A download or a copy to the server that finishes joins the library: read it again, as the Downloads page did.
   const finishedOnServer = useRef<Set<string> | null>(null);
   useEffect(() => {

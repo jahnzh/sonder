@@ -64,5 +64,20 @@ export function workIsMoving(work: LibraryWork): boolean {
   return work.readingSync.some((job) => alignmentJobActive(job.status) || alignmentJobActive(job.rebuild?.status));
 }
 
+/**
+ * Whether a recording arrived between two reads of the library by work (#966): a work has a recording it had not, or
+ * a work with a recording is new to a library that was read before. The books of `GET /api/books` are then read
+ * again, so a download of the account's own that finishes turns Listen on without the app being hidden and shown;
+ * the administrator's Activity does the same for him. The first read (nothing before it) is no arrival.
+ */
+export function recordingArrived(before: ReadonlyMap<string, LibraryWork>, after: ReadonlyMap<string, LibraryWork>): boolean {
+  if (!before.size) return false;
+  for (const [workId, work] of after) {
+    const had = new Set(before.get(workId)?.recordings.map((recording) => recording.recordingId));
+    if (work.recordings.some((recording) => !had.has(recording.recordingId))) return true;
+  }
+  return false;
+}
+
 /** The pace the old Downloads page read the server queue at: every six seconds. */
 export const MOVING_REFRESH_MS = 6000;
