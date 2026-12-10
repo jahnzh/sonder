@@ -165,11 +165,17 @@ test("Add to library makes the work, its link and its placeholder; a second acco
     year: 1996,
     description: "The description of Excession.",
   });
-  assert.deepEqual(sqlite.prepare("SELECT provider,external_id AS id,matched_by AS by FROM work_catalogue_links WHERE work_id='work-abdb-bk-excession'").get(), {
+  assert.deepEqual(sqlite.prepare("SELECT provider,external_id AS id,author,matched_by AS by FROM work_catalogue_links WHERE work_id='work-abdb-bk-excession'").get(), {
     provider: "audiobookdb",
     id: "bk-excession",
+    author: "Iain M. Banks",
     by: "manual",
   });
+  // The detail is asked with its people and series: AudiobookDB leaves out a relation the request does not name (#962).
+  assert.deepEqual(
+    control.calls.filter((entry) => entry.url.includes("/books/bk-excession")).map((entry) => new URL(entry.url).search),
+    ["?include=releasesExternal,people,series"],
+  );
   // The placeholder path: an audio edition without a track, with the provider's cover address.
   assert.deepEqual(sqlite.prepare("SELECT id,cover,narrator,source_label AS label FROM audio_editions WHERE work_id='work-abdb-bk-excession'").all(), [
     { id: "placeholder-work-abdb-bk-excession", cover: "https://images.audiobookdb.org/bk-excession.jpg", narrator: "Audio not added", label: "AudiobookDB" },
@@ -273,4 +279,67 @@ test("the administrator's Want to read on a provider book links the work on the 
   assert.equal((await call(admin, "DELETE", "/api/works/w-harbour/want-to-read")).statusCode, 200);
   assert.equal((await call(admin, "GET", "/api/works/w-harbour")).json().wantToRead, false);
   assert.equal((await call(reader, "GET", "/api/works/w-harbour")).json().wantToRead, false);
+});
+
+test("a work stored without an author takes its AudiobookDB book's: once for the works stored so far, and at a link (#962)", async () => {
+  const links = await import("../server/catalogue-links.ts");
+  const stored = (id: string, bookId: string, title: string, author: string) => {
+    sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES(?,?,?,'Kept.','',0)").run(id, title, author);
+    sqlite
+      .prepare("INSERT INTO work_catalogue_links(work_id,provider,external_id,title,author,matched_by,linked_at) VALUES(?,'audiobookdb',?,?,?,'manual',1)")
+      .run(id, bookId, title, author);
+  };
+  const author = (id: string) => sqlite.prepare("SELECT author FROM works WHERE id=?").pluck().get(id);
+  const linkAuthor = (id: string) => sqlite.prepare("SELECT author FROM work_catalogue_links WHERE work_id=?").pluck().get(id);
+  // As production stored them before #962: the work and its link "Unknown author", the cached answer without people.
+  stored("w-no-author", "bk-wasp", "The Wasp Factory", "Unknown author");
+  stored("w-named-author", "bk-wasp", "The Wasp Factory", "I. Banks");
+  sqlite.prepare("DELETE FROM settings WHERE key='migration:audiobookdb-book-people-refetched'").run();
+  sqlite
+    .prepare("INSERT OR REPLACE INTO catalogue_cache(provider,kind,key,data,fetched_at,expires_at) VALUES('audiobookdb','book','bk-wasp',?,?,?)")
+    .run(JSON.stringify({ id: "bk-wasp", title: "The Wasp Factory", releases: [] }), now, now + 86_400_000);
+  control.calls.length = 0;
+  assert.equal(await links.backfillMissingAuthors(), 1);
+  assert.deepEqual([author("w-no-author"), linkAuthor("w-no-author")], ["Iain Banks", "Iain Banks"]);
+  // An author a file or a person gave stays.
+  assert.deepEqual([author("w-named-author"), linkAuthor("w-named-author")], ["I. Banks", "I. Banks"]);
+  // The cached answer without people was fetched again, once.
+  assert.deepEqual(control.calls.map((entry) => new URL(entry.url).pathname + new URL(entry.url).search), ["/api/books/bk-wasp?include=releasesExternal,people,series"]);
+  const cachedBook = JSON.parse(sqlite.prepare("SELECT data FROM catalogue_cache WHERE kind='book' AND key='bk-wasp'").pluck().get() as string);
+  assert.deepEqual(cachedBook.people.map((entry: { name: string }) => entry.name), ["Iain Banks"]);
+  // A later round has nothing to fill and asks nothing.
+  control.calls.length = 0;
+  assert.equal(await links.backfillMissingAuthors(), 0);
+  assert.equal(control.calls.length, 0);
+
+  // A link made by hand fills it too, and leaves a named author alone.
+  sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-link-fills','Excession','Unknown author','Kept.','',0)").run();
+  sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-link-keeps','Excession','I. M. Banks','Kept.','',0)").run();
+  for (const id of ["w-link-fills", "w-link-keeps"])
+    assert.equal((await call(admin, "PUT", `/api/works/${id}/catalogue`, { provider: "audiobookdb", id: "bk-excession" })).statusCode, 200);
+  assert.deepEqual([author("w-link-fills"), author("w-link-keeps")], ["Iain M. Banks", "I. M. Banks"]);
+  // An Open Library link fills it with the author of the result chosen.
+  sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-link-ol','The Bridge','','Kept.','',0)").run();
+  assert.equal((await call(admin, "PUT", "/api/works/w-link-ol/catalogue", { provider: "openlibrary", id: "OL3000W", author: "Iain Banks" })).statusCode, 200);
+  assert.equal(author("w-link-ol"), "Iain Banks");
+});
+
+test("a book detail's people and series are read in the shape AudiobookDB answers them (recorded 10 Dec 2026, #962)", () => {
+  const book = abdb.readBook({
+    id: "967YEWWzRTUN",
+    title: "Dungeon Crawler Carl",
+    copyright: 2020,
+    people: [{ role: { name: "Author" }, person: { id: "riBfiHbFikdJ", name: "Matt Dinniman" } }],
+    series: [
+      {
+        ordinal: "1",
+        position: { value: "1", label: "1", sortKey: 1, kind: "point", status: "complete", spans: [{ start: 1, end: 1 }] },
+        series: { id: "z46nXft3TJ4j", title: "Dungeon Crawler Carl", bookCount: 8, authors: [{ id: "riBfiHbFikdJ", name: "Matt Dinniman" }] },
+      },
+    ],
+    releases: [{ id: "rel-1", language: { name: "English" }, people: [{ role: { name: "Narrator" }, person: { id: "Y4p4aDqnQ9Pz", name: "Jeff Hays" } }] }],
+  })!;
+  assert.deepEqual(book.authors, ["Matt Dinniman"]);
+  assert.deepEqual(book.series, [{ id: "z46nXft3TJ4j", name: "Dungeon Crawler Carl", position: "1", sort: 1 }]);
+  assert.deepEqual(book.releaseIds, ["rel-1"]);
 });

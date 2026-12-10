@@ -447,7 +447,13 @@ export async function audiobookDbSeries(id: string, options: CallOptions = {}): 
   return series;
 }
 
-/** `GET /books/{id}?include=releasesExternal`, cached a week. The description is there only on a live answer. */
+/**
+ * The relations a book detail is asked with. AudiobookDB's `include` names the relations to answer with, and one it
+ * does not name is left out: `include=releasesExternal` alone answered no `people` (the authors) and no `series` (seen
+ * 10 Dec 2026, #962).
+ */
+const BOOK_INCLUDE = "releasesExternal,people,series";
+/** `GET /books/{id}?include=releasesExternal,people,series`, cached a week. The description is there only on a live answer. */
 export async function audiobookDbBook(id: string, options: CallOptions = {}): Promise<CatalogueBook> {
   const { data } = await cached({
     provider: "audiobookdb",
@@ -456,7 +462,7 @@ export async function audiobookDbBook(id: string, options: CallOptions = {}): Pr
     ttlMs: DETAIL_TTL_MS,
     now: config.clock.now(),
     fresh: options.fresh,
-    live: () => request(`/books/${encodeURIComponent(id)}?include=releasesExternal`, { method: "GET", units: UNITS.detail, purpose: "detail", priority: options.priority ?? "interactive" }),
+    live: () => request(`/books/${encodeURIComponent(id)}?include=${BOOK_INCLUDE}`, { method: "GET", units: UNITS.detail, purpose: "detail", priority: options.priority ?? "interactive" }),
   });
   const book = readBook(data);
   if (!book) throw fail("unexpected", "AudiobookDB returned an unexpected response.");
