@@ -10,14 +10,14 @@
  *
  * The loop is also what re-examines a member held `awaiting_worker`: once a worker is configured and the hold is
  * older than `AWAITING_WORKER_RETRY_MS`, the member becomes pending again and is evaluated in the same round. And a
- * member held `awaiting_audio`, once its book has audio on the server (#978): however the audio arrived (a finished
- * download, a book of a pack, a finished copy to the server, an import), nothing else looks at the hold again.
+ * member held `awaiting_audio`, once its book's audio is wholly on the server (#978): however the audio arrived (a
+ * finished download, a book of a pack, a finished copy to the server, an import), nothing else looks at the hold again.
  */
 import { and, eq, lte } from "drizzle-orm";
 import { db } from "./db.ts";
 import * as s from "./schema.ts";
 import { isHeld, isPaused } from "./activity-pause.ts";
-import { firstRecordingWithLocalAudio } from "./alignment.ts";
+import { firstRecordingWithLocalAudio, recordingAudioOnServer } from "./alignment.ts";
 import type { BackgroundProcess } from "./background-runner.ts";
 import {
   ebookSetWorkerConfigured,
@@ -47,11 +47,25 @@ function requeueAwaitingWorker(now: number) {
     .run();
 }
 
+/** The EPUB has a reading sync job with a recording of its book already: someone started it with Prepare. */
+function syncStarted(workId: string, ebookId: string) {
+  return !!db
+    .select({ id: s.alignmentJobs.id })
+    .from(s.alignmentJobs)
+    .innerJoin(s.recordings, eq(s.recordings.id, s.alignmentJobs.recordingId))
+    .innerJoin(s.editions, eq(s.editions.id, s.recordings.editionId))
+    .where(and(eq(s.alignmentJobs.ebookId, ebookId), eq(s.editions.workId, workId)))
+    .get();
+}
+
 /**
- * Members held for want of audio whose book has a recording with audio on the server by now become pending (#978).
- * The test is the check's own (`evaluateEbookSetMember`), so a member is never made pending to be held for want of
- * audio again; a book without server audio is left as it is. A member whose ebook is linked to another work by now
- * keeps its hold: pending, the round would remove it.
+ * Members held for want of audio whose book has its audio on the server by now become pending (#978). The recording
+ * is the one the check takes (`evaluateEbookSetMember`), and all of it must be there: a copy to the server arrives
+ * track by track, and a check of the first tracks alone could end rejected for good. So a member is never made
+ * pending to be held for want of audio again, and a book that only plays from a stream is left as it is. Left too:
+ * a member whose EPUB has a reading sync job with the book already (started with Prepare, which copied the audio:
+ * there is nothing to start by itself, and its check would only sync a finished book once more), and one whose
+ * ebook is linked to another work by now (pending, the round would remove it).
  */
 function requeueAwaitingAudio(now: number) {
   if (!ebookSetWorkerConfigured()) return;
@@ -64,10 +78,13 @@ function requeueAwaitingAudio(now: number) {
     )
     .where(and(eq(s.workEbookSetMembers.status, "held"), eq(s.workEbookSetMembers.holdReason, "awaiting_audio")))
     .all();
-  const withAudio = new Map<string, boolean>();
+  const audioOnServer = new Map<string, boolean>();
   for (const { workId, ebookId } of held) {
-    if (!withAudio.has(workId)) withAudio.set(workId, !!firstRecordingWithLocalAudio(workId));
-    if (!withAudio.get(workId)) continue;
+    if (!audioOnServer.has(workId)) {
+      const recordingId = firstRecordingWithLocalAudio(workId);
+      audioOnServer.set(workId, !!recordingId && recordingAudioOnServer(recordingId));
+    }
+    if (!audioOnServer.get(workId) || syncStarted(workId, ebookId)) continue;
     db.update(s.workEbookSetMembers)
       .set({ status: "pending", holdReason: null, updatedAt: now })
       .where(
