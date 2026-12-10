@@ -450,7 +450,8 @@ function buildStoredWorks(userId: number, workIds: string[], hidden: Set<string>
         mediaState: states.get(workId) ?? null,
         hardcover,
         wantToRead: wanted.has(workId),
-        // The searches Add to library queued for the user (#965); the field is left out when there is none.
+        // The searches Add to library queued for the user (#965), and another account's that waits or runs for a work in
+        // the library (#968); the field is left out when there is none.
         ...(searches.has(workId) ? { searches: searches.get(workId) } : {}),
       },
     ];

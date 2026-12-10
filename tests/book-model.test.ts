@@ -239,6 +239,18 @@ test("the searches Add to library queued (#965): where they wait, that they run,
   assert.deepEqual(bookModel(work(), { admin: true, mayGet: true }).audiobook, { line: "Not added", progress: null, opens: null, action: "get" });
 });
 
+test("another account's search for a book both have (#968): the same lines, with Get and never Retry", () => {
+  const shared = (status: "pending" | "searching", parts: Partial<NonNullable<NonNullable<LibraryWork["searches"]>["audio"]>> = {}) => ({
+    status, place: null, retrying: false, retryAt: null, reason: null, shared: true as const, ...parts,
+  });
+  const waiting = bookModel(work({ searches: { audio: shared("pending", { place: 1 }), ebook: shared("pending", { retrying: true, retryAt: 5 }) } }), { admin: false, mayGet: true });
+  assert.deepEqual(waiting.audiobook, { line: "Waiting · 1st in line", progress: null, opens: null, action: "get" });
+  // The server gives no reason of another account's search: the line says only that it waits to try again.
+  assert.deepEqual(waiting.ebook, { line: "Waiting to try again", opens: false, action: "get" });
+  const running = bookModel(work({ searches: { audio: shared("searching"), ebook: shared("searching") } }), { admin: false, mayGet: true });
+  assert.deepEqual([running.audiobook.line, running.audiobook.action, running.ebook.line, running.ebook.action], ["Searching for the audiobook", "get", "Searching for the ebook", "get"]);
+});
+
 test("a recording in another language than its series' says so on the Audiobook row, not as an ordinary download (#897)", () => {
   const held = work({ mediaState: { state: "available", holdReason: "another_language", acquisition: null } });
   const line = bookModel(held, { admin: true, mayGet: true }).audiobook.line;

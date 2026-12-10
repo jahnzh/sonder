@@ -8,7 +8,8 @@
 //   the facts of the book's catalogue entry that the pick needs (`workAudioFacts`), and the audiobook search itself
 //   (`runWorkAudioSearch`), which downloads only a pick it is sure of (`acquireAutoPick`: the series queue's rule, and
 //   this file's stricter one before it) and joins a download already running for the work;
-// - what the Book page reads of them (`workSearchesByWork`).
+// - what the Book page reads of them (`workSearchesByWork`): the account's own, and, for a work in its library, another
+//   account's search that waits or runs (one library for every account, #968).
 //
 // The ebook search is a series book's (`runEbookJob` in the loop's file).
 import { randomUUID } from "node:crypto";
@@ -121,35 +122,60 @@ export function workSearchStillSearching(id: string) {
 }
 
 /**
- * The user's own searches for `workIds` as the Book page's rows read them (`LibraryWork.searches`), never another
- * account's: the ones that wait, run or failed, each waiting one with its place in the one queue. A search that is done
- * has no line (the media state and the download say the rest), nor has a failed one whose work has the file by now, by
- * any route. `reasonFor` is what the account reads of a search's stored error (`searchErrorFor` in the loop's file: the
- * text as stored for the administrator, a plain line or none for anyone else).
+ * The searches for `workIds` as the Book page's rows read them (`LibraryWork.searches`): the user's own that wait, run
+ * or failed, each waiting one with its place in the one queue. A search that is done has no line (the media state and
+ * the download say the rest), nor has a failed one whose work has the file by now, by any route. `reasonFor` is what
+ * the account reads of a search's stored error (`searchErrorFor` in the loop's file: the text as stored for the
+ * administrator, a plain line or none for anyone else).
+ *
+ * For a work in the user's library, another account's search that waits or runs shows too (one library for every
+ * account, #968; spec #964 part C), marked `shared`, where the user has no search of that file waiting or running
+ * itself: that it runs or waits, its place in the queue and when it tries again, never its stored error. It stands
+ * before the user's own failed search, whose Retry would start the same search a second time. Another account's failed
+ * search, and its search for a work the user does not have, read as none.
  */
 export function workSearchesByWork(userId: number, workIds: readonly string[], reasonFor: (error: string | null) => string | null, now = Date.now()) {
   const byWork = new Map<string, { audio: WorkSearch | null; ebook: WorkSearch | null }>();
   if (!workIds.length) return byWork;
+  const ids = JSON.stringify(workIds);
   const rows = sqlite
     .prepare(
       `SELECT ${COLUMNS} FROM work_search_jobs
        WHERE user_id=? AND status IN ('pending','searching','failed') AND work_id IN (SELECT value FROM json_each(?))`,
     )
-    .all(userId, JSON.stringify(workIds)) as WorkSearchJob[];
-  if (!rows.length) return byWork;
+    .all(userId, ids) as WorkSearchJob[];
+  const others = sqlite
+    .prepare(
+      `SELECT ${COLUMNS} FROM work_search_jobs
+       WHERE user_id<>? AND status IN ('pending','searching') AND work_id IN (SELECT value FROM json_each(?))
+         AND EXISTS(SELECT 1 FROM user_library u JOIN audio_editions e ON e.id=u.book_id WHERE u.user_id=? AND e.work_id=work_search_jobs.work_id)
+       ORDER BY status='searching' DESC, queued_at, rowid`,
+    )
+    .all(userId, ids, userId) as WorkSearchJob[];
+  if (!rows.length && !others.length) return byWork;
   const places = searchQueuePlaces(sqlite, now);
+  const set = (row: WorkSearchJob, search: WorkSearch) => byWork.set(row.workId, { audio: null, ebook: null, ...byWork.get(row.workId), [row.kind]: search });
+  const waitsToRetry = (row: WorkSearchJob) => row.status === "pending" && !!row.retryAt && row.retryAt > now;
   for (const row of rows) {
     if (row.status === "done") continue;
     if (row.status === "failed" && (row.error === "no_permission" || worksWithFile(sqlite, row.kind, [row.workId]).has(row.workId))) continue;
-    const retrying = row.status === "pending" && !!row.retryAt && row.retryAt > now;
-    const search: WorkSearch = {
+    const retrying = waitsToRetry(row);
+    set(row, {
       status: row.status,
       place: places.get(row.id) ?? null,
       retrying,
       retryAt: retrying ? row.retryAt : null,
       reason: row.status === "failed" || retrying ? reasonFor(row.error) : null,
-    };
-    byWork.set(row.workId, { audio: null, ebook: null, ...byWork.get(row.workId), [row.kind]: search });
+    });
+  }
+  const shown = new Set<string>();
+  for (const row of others) {
+    const key = `${row.workId}\n${row.kind}`;
+    const own = byWork.get(row.workId)?.[row.kind];
+    if (shown.has(key) || (own && own.status !== "failed")) continue;
+    shown.add(key);
+    const retrying = waitsToRetry(row);
+    set(row, { status: row.status as "pending" | "searching", place: places.get(row.id) ?? null, retrying, retryAt: retrying ? row.retryAt : null, reason: null, shared: true });
   }
   return byWork;
 }

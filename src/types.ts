@@ -117,8 +117,9 @@ export type LibraryWork = {
   /** On the user's own Want to read (#721 part c1); absent from a server before it and from works stored by an older build. */
   wantToRead?: boolean;
   /**
-   * The searches Add to library queued for the work (#965) that wait, run or failed, the user's own; absent when there
-   * is none (and from a server before it).
+   * The searches Add to library queued for the work (#965) that wait, run or failed, the user's own; and, for a work
+   * in the library, another account's search that waits or runs (`shared`, #968). Absent when there is none (and from
+   * a server before it).
    */
   searches?: { audio: WorkSearch | null; ebook: WorkSearch | null };
 };
@@ -133,6 +134,11 @@ export type WorkSearch = {
   retryAt: number | null;
   /** The reason of a failure, or of the last try of a search that waits to try again. */
   reason: string | null;
+  /**
+   * Another account's search for a work both have in their library (one library for every account, #968): it waits or
+   * runs, never failed and with no reason, and Retry is not this account's. Absent on the user's own search.
+   */
+  shared?: true;
 };
 export type WorkEbook = {
   id: string;
