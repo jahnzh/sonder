@@ -297,6 +297,16 @@ export function createControl(): FixtureControl {
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 
+/**
+ * A book detail as AudiobookDB answers it (#962): `include` names the relations to answer with, and `people` and
+ * `series` are left out unless it names them; a request without `include` gets them.
+ */
+function withIncluded(book: Record<string, unknown>, include: string | null): Record<string, unknown> {
+  if (include === null) return book;
+  const named = new Set(include.split(","));
+  return Object.fromEntries(Object.entries(book).filter(([key]) => (key !== "people" && key !== "series") || named.has(key)));
+}
+
 /** A fetch that answers api.audiobookdb.org and openlibrary.org from the recorded answers, and passes the rest on. */
 export function fixtureFetch(control: FixtureControl, passThrough: typeof fetch = globalThis.fetch): typeof fetch {
   return async (input, init) => {
@@ -329,7 +339,7 @@ export function fixtureFetch(control: FixtureControl, passThrough: typeof fetch 
         // A series member is a book too.
         const member = [...control.series.values()].flatMap((entry) => entry.books).find((entry) => entry.book.id === id)?.book;
         const found = BOOKS[id] ?? member;
-        return found && !control.gone.has(id) ? json(found, 200, limits) : json({ error: "Not found" }, 404, limits);
+        return found && !control.gone.has(id) ? json(withIncluded(found, url.searchParams.get("include")), 200, limits) : json({ error: "Not found" }, 404, limits);
       }
       const releaseMatch = path.match(/^\/releases\/([^/]+)$/);
       if (releaseMatch) {
