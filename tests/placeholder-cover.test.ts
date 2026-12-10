@@ -69,6 +69,9 @@ test("coverOf reads the images array: the first https url, url before sourceUrl;
   assert.equal(book({ images: [{ url: "ftp://x" }] }), null);
   assert.equal(book({ cover: { url: "https://example.org/cover.jpg" }, images: IMAGES("d938") }), "https://example.org/cover.jpg");
   assert.equal(book({ thumbnail: "https://example.org/t.jpg" }), "https://example.org/t.jpg");
+  // A search answer's one `image`: the same folder address, which answers 404 as it is.
+  assert.equal(book({ image: { url: "https://cdn.audiobookdb.org/0417c7", width: 1400, height: 1400, blurdata: "UQJPL[" } }), "https://cdn.audiobookdb.org/0417c7/medium.webp");
+  assert.equal(book({ image: "https://cdn.audiobookdb.org/0417c7/" }), "https://cdn.audiobookdb.org/0417c7/medium.webp");
   const series = abdb.readSeries(SERIES(withImages))!;
   assert.deepEqual(series.members.map((member) => member.book.cover), ["bk-dcc1", "bk-dcc2", "bk-dcc3"].map((id) => `https://cdn.audiobookdb.org/${id}/medium.webp`));
   // The Discover list's summary takes the series' own images, else its first book's.
