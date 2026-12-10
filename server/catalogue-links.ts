@@ -132,6 +132,18 @@ export function titleMatch(workTitle: string, candidate: string, authors: string
   if (meets(a.whole, b.whole) || meets(a.whole, b.main) || meets(a.main, b.whole)) return "whole";
   return meets(a.main, b.main) ? "main" : null;
 }
+/**
+ * How two titles agree, for a pick that must be sure (#965): "whole" when both whole titles (prefixes off) are the
+ * same; "subtitle" when one's whole title is the other's main title, so one of them has a subtitle the other lacks
+ * ("Sapiens" and "Sapiens: A Brief History of Humankind", "Dune" and "Dune: House Atreides"). Two titles whose
+ * subtitles differ do not agree, as `titleMatch`'s "main" lets them.
+ */
+export function titleAgreement(workTitle: string, candidate: string, authors: string[] = []): "whole" | "subtitle" | null {
+  const a = titleKeys(workTitle, authors);
+  const b = titleKeys(candidate, authors);
+  if (meets(a.whole, b.whole)) return "whole";
+  return meets(a.whole, b.main) || meets(a.main, b.whole) ? "subtitle" : null;
+}
 /** The words to search for: the title without an author's name, omnibus label or series prefix, subtitle or note. */
 export function searchTitle(title: string, authors: string[] = []): string {
   const plain = titleCores(title, authors).at(-1)!.text.split(SUBTITLE)[0].replace(/\s+/g, " ").trim();

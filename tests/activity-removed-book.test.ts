@@ -99,7 +99,7 @@ test("adding the book back makes a failure younger than seven days call for atte
     assert.equal(added.statusCode, 200, added.body);
   }
   // The adds queued the books' searches (#965): with the queue's loop not run, they wait and no source is asked.
-  assert.deepEqual(sqlite.prepare("SELECT DISTINCT status FROM title_search_jobs").pluck().all(), ["pending"]);
+  assert.deepEqual(sqlite.prepare("SELECT DISTINCT status FROM work_search_jobs").pluck().all(), ["pending"]);
   const { items, calling } = await read();
   assert.deepEqual(calling, ["alignment:job-gone", "alignment:job-never"]);
   assert.equal(items.get("alignment:job-old").attention, false, "an old failure stays quiet");

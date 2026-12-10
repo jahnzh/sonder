@@ -13,7 +13,7 @@ import {
   tickSeriesAcquisition,
   type SeriesAcquisitionKind,
 } from "./series-acquisition.ts";
-import { searchQueuePlaces, searchQueueRows, seriesQueueOrder } from "./series-queue-order.ts";
+import { searchQueuePlaces, searchQueueRows, seriesQueueOrder } from "./search-queue.ts";
 import { markOwnerChoice, parseSeriesChoice, type StoredSeriesChoice } from "./series-queue-store.ts";
 import { rememberAbbSlugs, savedSeriesWork, selectSeriesWorkRelease } from "./series-release-search.ts";
 import { prowlarrRelease, prowlarrReleaseSearch } from "./services.ts";
@@ -49,7 +49,7 @@ function bookJob(userId: number, seriesId: string, bookId: string, workId: strin
       .get(userId, seriesId, bookId, kind)) as JobRow | undefined;
 }
 
-/** Every place in the one queue of series and title searches (#965, `searchQueuePlaces`). */
+/** Every place in the one search queue: the series' searches and those of books added on their own (#965, `searchQueuePlaces`). */
 const queuePlaces = (now: number) => searchQueuePlaces(sqlite, now);
 
 /** The run of the series' searches, for the line above its books. */
@@ -76,7 +76,7 @@ export function seriesQueueOverview(userId: number, seriesId: string, now = Date
     .prepare(`SELECT ${JOB_COLUMNS} FROM series_acquisition_jobs WHERE user_id=? AND series_id=? ORDER BY ${seriesQueueOrder()}`)
     .all(userId, seriesId) as JobRow[];
   const searching = jobs.find((job) => job.status === "searching");
-  // Any search of the queue, a title search included (#965).
+  // Any search of the queue, that of a book added on its own included (#965).
   const anySearching = !!sqlite.prepare(`SELECT 1 FROM (${searchQueueRows()}) WHERE status='searching' LIMIT 1`).get();
   const pending = jobs.filter((job) => job.status === "pending");
   const timing = seriesQueueTiming();

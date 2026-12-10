@@ -1,6 +1,6 @@
 /**
  * Activity source of series acquisition (`series_acquisition_jobs`, ADR 0010), and of the searches Add to library
- * queues for a book on its own (`title_search_jobs`, #965), which wait in the same queue. The vocabulary is
+ * queues for a book on its own (`work_search_jobs`, #965), which wait in the same queue. The vocabulary is
  * `SeriesAcquisitionJobStatus` in `server/series-acquisition.ts`, the same four values the table's CHECK
  * constraint allows in `server/db.ts`. A failed job is failed, with its error text (#397), except the two
  * outcomes the feature itself presents as skipped or done, and a failure whose work has the file by now (#717).
@@ -12,7 +12,7 @@
 import type { ActivityState } from "../src/types.ts";
 import type { SeriesAcquisitionJobStatus } from "./series-acquisition.ts";
 import { activityFailure, defineSource, itemWork, stateFrom, withWorks, type ActivityAction, type ItemWork } from "./activity-source.ts";
-import { SEARCH_QUEUE_ORDER, queuePlacesOf, searchQueueRows } from "./series-queue-order.ts";
+import { SEARCH_QUEUE_ORDER, queuePlacesOf, searchQueueRows } from "./search-queue.ts";
 import { worksWithFile } from "./work-files.ts";
 
 const MINUTE = 60_000;
@@ -61,8 +61,8 @@ export type SeriesJobRow = {
   /** The series and its book the search is for (#898): the row opens that series' page at the book. */
   series_id?: string | null;
   book_id?: string | null;
-  /** A search Add to library queued for the book on its own (#965, `title_search_jobs`): it has no series. */
-  title_search?: true;
+  /** A search Add to library queued for the book on its own (#965, `work_search_jobs`): it has no series. */
+  work_search?: true;
 };
 
 /** The reset's rows Activity lists: a series not found or not saved yet, and one saved without some of its books. */
@@ -108,7 +108,7 @@ export const parseResaveId = (id: string) => {
 const expectedOutcome = (row: Pick<SeriesJobRow, "status" | "error">) =>
   row.status === "failed" && row.error ? SERIES_EXPECTED_OUTCOMES[row.error] : undefined;
 
-/** The administrator's Retry on a failed search: the feature puts the job back in its queue (`retrySeriesAcquisitionJob`). */
+/** The administrator's Retry on a failed search: the feature puts the job back in its queue (`retrySearchJob`). */
 const retry: ActivityAction = async (id, { deps, log }) => {
   const matchWorkId = parseMatchId(id);
   if (matchWorkId) {
@@ -141,20 +141,20 @@ export const seriesAcquisitionSource = defineSource<SeriesJobRow[]>({
     withWorks(
       sqlite, userId,
       sqlite.prepare(
-        // The one order of series and title searches (`SEARCH_QUEUE_ORDER`): the places in line follow it. A title
-        // search (#965) has no series: its row is named by its book and opens it.
+        // The one order of the search queue (`SEARCH_QUEUE_ORDER`): the places in line follow it. The search of a
+        // book added on its own (#965) has no series: its row is named by its book and opens it.
         `SELECT j.id, u.username AS user, j.kind, w.title, j.status, j.error, j.updated_at, j.retry_at, w.id AS work_id,
                 j.series_id, j.book_id, j.owner_id, j.queue
            FROM (${searchQueueRows({
              series: "s.kind, s.error, s.updated_at, s.work_id, s.series_id, s.book_id, s.user_id AS owner_id",
-             title: "t.kind, t.error, t.updated_at, t.work_id, NULL AS series_id, NULL AS book_id, t.user_id AS owner_id",
+             work: "t.kind, t.error, t.updated_at, t.work_id, NULL AS series_id, NULL AS book_id, t.user_id AS owner_id",
            })}) j LEFT JOIN users u ON u.id = j.owner_id LEFT JOIN works w ON w.id = j.work_id
           ORDER BY ${SEARCH_QUEUE_ORDER}`,
-      ).all() as Array<Omit<SeriesJobRow, "work"> & { work_id: string | null; owner_id: number; queue: "series" | "title" }>,
+      ).all() as Array<Omit<SeriesJobRow, "work"> & { work_id: string | null; owner_id: number; queue: "series" | "work" }>,
       (row) => row.work_id,
     )
       // The Series page is the saved series of the one reading (#898): another user's search opens its book as before.
-      .map(({ owner_id, queue, ...row }) => ({ ...(owner_id === userId ? row : { ...row, series_id: null, book_id: null }), ...(queue === "title" ? { title_search: true as const } : {}) })).filter((row) => !failedButHasFile(sqlite, row)).map((row): SeriesJobRow => row).concat(resaveRows(sqlite), metadataMatchRows(sqlite, userId)),
+      .map(({ owner_id, queue, ...row }) => ({ ...(owner_id === userId ? row : { ...row, series_id: null, book_id: null }), ...(queue === "work" ? { work_search: true as const } : {}) })).filter((row) => !failedButHasFile(sqlite, row)).map((row): SeriesJobRow => row).concat(resaveRows(sqlite), metadataMatchRows(sqlite, userId)),
   report(rows, _probe, context) {
     const now = context?.now ?? Date.now();
     // The search running now is first in line; the waiting jobs that may run follow in the queue's order.
@@ -167,7 +167,7 @@ export const seriesAcquisitionSource = defineSource<SeriesJobRow[]>({
       const state = expected ? "done" : mapped.state;
       const retryAt = row.status === "pending" && row.retry_at && row.retry_at > now ? row.retry_at : null;
       // A search for a book added on its own is named by the book, not by a series.
-      const what = `${row.title_search ? "Book" : "Series"} ${row.kind}`;
+      const what = `${row.work_search ? "Book" : "Series"} ${row.kind}`;
       return {
         id: `series-acquisition:${row.id}`, kind: "series-acquisition" as const, processId: "series-acquisition",
         title: row.title || what, detail: expected ? `${what}: ${expected}` : what,

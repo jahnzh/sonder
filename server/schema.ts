@@ -351,14 +351,14 @@ export const seriesAcquisitionJobs = sqliteTable("series_acquisition_jobs", {
   frontAt: integer("front_at"),
   /** 1: a search asked again for a book with its audiobook (or one on its way): it finds, and downloads nothing. */
   searchOnly: integer("search_only").notNull().default(0),
-  /** When the row was made (#965): its age in the one order of series and title searches. Null on a row from before. */
+  /** When the row was made (#965): its age in the one order of the search queue. Null on a row from before. */
   queuedAt: integer("queued_at"),
 });
 /**
- * The searches Add to library queues for a book added on its own (#965, `server/title-search.ts`): the series queue's
+ * The searches Add to library queues for a book added on its own (#965, `server/work-search.ts`): the series queue's
  * loop works through them with `series_acquisition_jobs`, oldest `queued_at` first.
  */
-export const titleSearchJobs = sqliteTable("title_search_jobs", {
+export const workSearchJobs = sqliteTable("work_search_jobs", {
   id: text("id").primaryKey(),
   userId: integer("user_id").notNull(),
   workId: text("work_id").notNull(),
@@ -369,7 +369,7 @@ export const titleSearchJobs = sqliteTable("title_search_jobs", {
   updatedAt: integer("updated_at").notNull(),
   autoRetries: integer("auto_retries").notNull().default(0),
   retryAt: integer("retry_at"),
-}, t => [uniqueIndex("title_search_jobs_user_work_kind").on(t.userId, t.workId, t.kind)]);
+}, t => [uniqueIndex("work_search_jobs_user_work_kind").on(t.userId, t.workId, t.kind)]);
 export const userWorkCompletion = sqliteTable("user_work_completion", { userId: integer("user_id").notNull(), workId: text("work_id").notNull(), status: text("status").notNull() }, t => [primaryKey({ columns: [t.userId, t.workId] })]);
 export const userWorkLibraryOrigin = sqliteTable(
   "user_work_library_origin",

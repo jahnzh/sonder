@@ -17,7 +17,6 @@ import {
   createLimiter,
   jsonBody,
   normaliseQuery,
-  readCache,
   realClock,
   unitsUsed,
   type CatalogueBook,
@@ -470,8 +469,8 @@ export async function audiobookDbSeries(id: string, options: CallOptions = {}): 
  * 10 Dec 2026, #962).
  */
 const BOOK_INCLUDE = "releasesExternal,people,series";
-/** `GET /books/{id}?include=releasesExternal,people,series`, cached a week. The description is there only on a live answer. */
-export async function audiobookDbBook(id: string, options: CallOptions = {}): Promise<CatalogueBook> {
+/** `GET /books/{id}?include=releasesExternal,people,series`, cached a week: the answer as AudiobookDB gave it. */
+async function bookDetail(id: string, options: CallOptions): Promise<unknown> {
   const { data } = await cached({
     provider: "audiobookdb",
     kind: "book",
@@ -481,7 +480,11 @@ export async function audiobookDbBook(id: string, options: CallOptions = {}): Pr
     fresh: options.fresh,
     live: () => request(`/books/${encodeURIComponent(id)}?include=${BOOK_INCLUDE}`, { method: "GET", units: UNITS.detail, purpose: "detail", priority: options.priority ?? "interactive" }),
   });
-  const book = readBook(data);
+  return data;
+}
+/** A book's detail (`bookDetail`). The description is there only on a live answer. */
+export async function audiobookDbBook(id: string, options: CallOptions = {}): Promise<CatalogueBook> {
+  const book = readBook(await bookDetail(id, options));
   if (!book) throw fail("unexpected", "AudiobookDB returned an unexpected response.");
   return book;
 }
@@ -502,10 +505,9 @@ export async function audiobookDbRelease(id: string, options: CallOptions & { bo
   return release;
 }
 
-/** The release dates of a book (`readReleaseDates`), from its detail as `audiobookDbBook` asks and caches it. */
+/** The release dates of a book (`readReleaseDates`), from the same detail answer `audiobookDbBook` reads. */
 export async function audiobookDbReleaseDates(bookId: string, options: CallOptions = {}): Promise<string[]> {
-  await audiobookDbBook(bookId, options);
-  return readReleaseDates(readCache("audiobookdb", "book", bookId)?.data);
+  return readReleaseDates(await bookDetail(bookId, options));
 }
 
 /** A book's releases, each read in full. */

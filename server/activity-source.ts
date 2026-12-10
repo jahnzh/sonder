@@ -34,7 +34,7 @@ export type ActivityDeps = {
    */
   controlAcquisition: (id: string, action: "retry" | "resume", userId: number) => Promise<unknown>;
   /**
-   * Put a failed series search back in its queue (`retrySeriesAcquisitionJob`, #717); answers at once, and the queue's
+   * Put a failed series search back in its queue (`retrySearchJob`, #717); answers at once, and the queue's
    * own failure goes to `onQueueError`. Absent where a test does not need it.
    */
   retrySeriesSearch?: (jobId: string, onQueueError: (error: unknown) => void) => Record<string, unknown>;

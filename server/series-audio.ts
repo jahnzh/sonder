@@ -45,7 +45,25 @@ export type SeriesAudioCandidate = {
   /** An Audible ASIN in the title, and what AudiobookDB says of it (`resolveCandidateAsins`). */
   asin?: string | null;
   asinCheck?: AsinCheck;
+  /**
+   * Add to library's search only (#965): the release's title or author alone does not say it is the book's, so it is
+   * picked only with evidence of the book's edition (`hasEditionEvidence`). A series candidate never carries it.
+   */
+  needsEvidence?: true;
 };
+
+/** What a download is started with: the book it is for and the user it is for. */
+export type AcquireMetadata = {
+  title?: string;
+  author?: string;
+  cover?: string;
+  workId?: string;
+  language?: string | null;
+  narrator?: string | null;
+  userId?: number;
+};
+/** The acquisition path as the searches call it: `acquire` of `server/acquisitions.ts`, or a test's fake. */
+export type AcquireRelease = (magnet: string, metadata: AcquireMetadata) => Promise<unknown>;
 
 /**
  * What AudiobookDB says of the ASIN in a candidate's title (#897): "same" is the wanted book in the series' language,
@@ -73,7 +91,7 @@ export const COMPILATION_TITLE =
   /\bbooks?\s*\d+\s*[-–to]+\s*\d+|collection|complete|box ?set|omnibus|bundle|\ball \d/i;
 
 export const EPISODIC_TITLE =
-  /\bepisodes?\b|\bseason\s*\d|\bimmersion\b|dramati[sz]ed|full[- ]cast|graphic audio/i;
+  /\bepisodes?\b|\bseason\s*\d|\bimmersion\b|dramati[sz]|full[- ]cast|graphic audio/i;
 
 export function stripApostrophes(text: string) {
   return text.replace(APOSTROPHE, "");
@@ -216,6 +234,14 @@ export function candidateIsWantedEdition(candidate: SeriesAudioCandidate, expect
   if (expected.narrators.some((name) => { const key = normalizeSeriesAudioTitle(name); return key.length > 4 && title.includes(` ${key} `); })) return true;
   return lengthMatches(candidate.lengthMs, expected.lengthMs);
 }
+/**
+ * The evidence that a candidate is an edition of the wanted book itself (#965), for a release whose title or author
+ * does not say so: the narrator or the length of the book's catalogue releases, or an ASIN that AudiobookDB files
+ * under the book (`asinOfBook`; an ASIN's "same" alone may say only the language, where no book id was compared).
+ */
+export function hasEditionEvidence(candidate: SeriesAudioCandidate, expected: SeriesAudioExpectation | null | undefined, asinOfBook: boolean) {
+  return asinOfBook || candidateIsWantedEdition({ ...candidate, asinCheck: undefined }, expected);
+}
 /** A candidate's length is the release's within the tolerance the ranking has always used. */
 export function lengthMatches(candidateMs: number | null | undefined, expectedMs: number | null | undefined) {
   return !!candidateMs && !!expectedMs && Math.abs(candidateMs - expectedMs) <= Math.max(120_000, expectedMs * 0.03);
@@ -340,6 +366,8 @@ export type SeriesAudioSearchDeps = {
       format?: string | null;
       narrator?: string | null;
       language?: string | null;
+      /** The author AudioBookBay's "Title - Author" names; "Unknown author" where the listing has no such tail. */
+      author?: string | null;
     }[];
     page: number;
     nextPage: number | null;
@@ -457,8 +485,10 @@ export async function resolveCandidateAsins(
   candidates: SeriesAudioCandidate[],
   options: { language: string | null | undefined; bookId?: string | null; ownTitles?: readonly string[] },
   deps: Pick<SeriesAudioSearchDeps, "asinRelease" | "log">,
-) {
+): Promise<Set<SeriesAudioCandidate>> {
   const lookup = deps.asinRelease ?? audiobookDbAsinRelease;
+  /** The candidates whose ASIN AudiobookDB files under `bookId` itself: more than "same", which without a book id says only the language. */
+  const ofBook = new Set<SeriesAudioCandidate>();
   let lookups = 0;
   for (const candidate of candidates) {
     if (!isAutoAcquireKind(candidate.kind) || !canBeGot(candidate)) continue;
@@ -471,12 +501,15 @@ export async function resolveCandidateAsins(
     if (!found) continue;
     if (options.bookId && found.bookId && found.bookId !== options.bookId) candidate.asinCheck = "other_book";
     else if (!found.language) candidate.asinCheck = "unknown";
-    else if (namesLanguage(found.language, options.language)) candidate.asinCheck = "same";
-    else {
+    else if (namesLanguage(found.language, options.language)) {
+      candidate.asinCheck = "same";
+      if (options.bookId && found.bookId === options.bookId) ofBook.add(candidate);
+    } else {
       candidate.asinCheck = "other_language";
       candidate.language = found.language;
     }
   }
+  return ofBook;
 }
 
 export const defaultDeps = (): SeriesAudioSearchDeps => ({
@@ -524,27 +557,34 @@ export async function searchVolumeAudioCandidates(
     {
       // MAM's rows name their series and place in it (#911).
       mam: (result) => mamVolume(result, allVolumes, seriesName, author) === volume.position,
-      titled: (title) => classifyVolumeFromTitle(title, allVolumes, seriesName) === volume.position,
+      titled: ({ title }) => classifyVolumeFromTitle(title, allVolumes, seriesName) === volume.position,
     },
     deps,
   );
 }
 
+/** Whether a release is the book's: "evidence" when only with evidence of the book's edition. */
+export type IsBook = boolean | "evidence";
+
 /**
  * The sources' releases of one book: what each query finds on MyAnonamouse (asked once, with the first query),
  * AudioBookBay (three pages) and Prowlarr, kept when `isBook` says the release is the book's; then each one's info hash
- * and whether TorBox has it. The series queue asks it for a volume, Add to library's search for a title (#965).
+ * and whether TorBox has it. The series queue asks it for a volume, Add to library's search for a book added on its
+ * own (#965). `isBook` answers "evidence" for a release that is the book's only with evidence of its edition
+ * (`needsEvidence`); `titled` reads a source that names no authors of its own: AudioBookBay's listing, with the author
+ * its "Title - Author" names, and Prowlarr's, with its title alone.
  */
 export async function searchAudioCandidates(
   queries: string[],
-  isBook: { mam: (result: SeriesMamResult) => boolean; titled: (title: string) => boolean },
+  isBook: { mam: (result: SeriesMamResult) => IsBook; titled: (release: { title: string; author?: string | null }) => IsBook },
   deps: SeriesAudioSearchDeps = defaultDeps(),
 ): Promise<SeriesAudioCandidate[]> {
   const log = deps.log ?? ((message: string) => console.warn(message));
   const candidates = new Map<string, SeriesAudioCandidate>();
-  const add = (candidate: SeriesAudioCandidate) => {
+  const add = (candidate: SeriesAudioCandidate, verdict: IsBook) => {
+    if (!verdict) return;
     const key = candidate.hash || `${candidate.source}:${candidate.id || candidate.title}`;
-    if (!candidates.has(key)) candidates.set(key, candidate);
+    if (!candidates.has(key)) candidates.set(key, verdict === "evidence" ? { ...candidate, needsEvidence: true } : candidate);
   };
 
   // MyAnonamouse once per book (#911), with the book's own title.
@@ -553,8 +593,7 @@ export async function searchAudioCandidates(
     await withProviderRetry(`MyAnonamouse "${query}"`, async () => {
       const response = await deps.mamSearch!(query);
       for (const result of response.results) {
-        if (!isBook.mam(result)) continue;
-        add(mamCandidate(result, classifySeriesAudioKind(result.title), query));
+        add(mamCandidate(result, classifySeriesAudioKind(result.title), query), isBook.mam(result));
       }
     }, log, 1);
   }
@@ -565,18 +604,20 @@ export async function searchAudioCandidates(
         const response = await deps.abbSearch(query, page);
         next = response.nextPage;
         for (const result of response.results) {
-          if (!isBook.titled(result.title)) continue;
-          add({
-            source: "abb",
-            id: result.id,
-            title: result.title,
-            size: result.size,
-            format: result.format,
-            narrator: result.narrator,
-            language: result.language,
-            kind: classifySeriesAudioKind(result.title),
-            query,
-          });
+          add(
+            {
+              source: "abb",
+              id: result.id,
+              title: result.title,
+              size: result.size,
+              format: result.format,
+              narrator: result.narrator,
+              language: result.language,
+              kind: classifySeriesAudioKind(result.title),
+              query,
+            },
+            isBook.titled({ title: result.title, author: result.author }),
+          );
         }
       }
     }, log);
@@ -584,17 +625,19 @@ export async function searchAudioCandidates(
     await withProviderRetry(`Prowlarr "${query}"`, async () => {
       const response = await deps.prowlarrSearch(query);
       for (const result of response.results) {
-        if (!isBook.titled(result.title)) continue;
-        add({
-          source: "prowlarr",
-          id: result.id,
-          title: result.title,
-          size: result.size,
-          format: result.format,
-          hash: result.infoHash || undefined,
-          kind: classifySeriesAudioKind(result.title),
-          query,
-        });
+        add(
+          {
+            source: "prowlarr",
+            id: result.id,
+            title: result.title,
+            size: result.size,
+            format: result.format,
+            hash: result.infoHash || undefined,
+            kind: classifySeriesAudioKind(result.title),
+            query,
+          },
+          isBook.titled({ title: result.title }),
+        );
       }
     }, log);
   }
@@ -651,18 +694,7 @@ export async function autoAcquireSeriesVolume(
     /** What the search found and the one picked (null: none), as the series queue keeps them (#898). */
     onCandidates?: (candidates: SeriesAudioCandidate[], chosen: SeriesAudioCandidate | null) => void;
   },
-  acquire: (
-    magnet: string,
-    metadata: {
-      title?: string;
-      author?: string;
-      cover?: string;
-      workId?: string;
-      language?: string | null;
-      narrator?: string | null;
-      userId?: number;
-    },
-  ) => Promise<unknown>,
+  acquire: AcquireRelease,
   deps: SeriesAudioSearchDeps = defaultDeps(),
   mayAcquire?: () => boolean,
 ) {
@@ -690,7 +722,8 @@ export async function autoAcquireSeriesVolume(
 /**
  * The automatic pick among a book's candidates and its download (#897): the ASINs in their titles are looked up, the
  * one `pickAutoAcquireCandidate` is sure of is downloaded for the user, and no sure pick holds the work `empty_search`.
- * The one rule of the series queue and of Add to library's search (#965).
+ * The one rule of the series queue and of Add to library's search (#965), whose candidates may ask for more: one that
+ * `needsEvidence` is left out unless it has evidence of the book's edition (`hasEditionEvidence`).
  */
 export async function acquireAutoPick(
   userId: number,
@@ -710,25 +743,19 @@ export async function acquireAutoPick(
     onCandidates?: (candidates: SeriesAudioCandidate[], chosen: SeriesAudioCandidate | null) => void;
   },
   candidates: SeriesAudioCandidate[],
-  acquire: (
-    magnet: string,
-    metadata: {
-      title?: string;
-      author?: string;
-      cover?: string;
-      workId?: string;
-      language?: string | null;
-      narrator?: string | null;
-      userId?: number;
-    },
-  ) => Promise<unknown>,
+  acquire: AcquireRelease,
   deps: SeriesAudioSearchDeps = defaultDeps(),
   mayAcquire?: () => boolean,
 ) {
   const { ownTitles } = input;
   const pickLanguage = input.pickLanguage || DEFAULT_SERIES_LANGUAGE;
-  await resolveCandidateAsins(candidates, { language: pickLanguage, bookId: input.bookId, ownTitles }, deps);
-  const chosen = pickAutoAcquireCandidate(candidates, input.expected, pickLanguage, ownTitles);
+  const asinOfBook = await resolveCandidateAsins(candidates, { language: pickLanguage, bookId: input.bookId, ownTitles }, deps);
+  const chosen = pickAutoAcquireCandidate(
+    candidates.filter((candidate) => !candidate.needsEvidence || hasEditionEvidence(candidate, input.expected, asinOfBook.has(candidate))),
+    input.expected,
+    pickLanguage,
+    ownTitles,
+  );
   input.onCandidates?.(candidates, chosen && canBeGot(chosen) ? chosen : null);
   if (!chosen || !canBeGot(chosen)) {
     markWorkEmptySearch(userId, input.workId);
@@ -797,18 +824,7 @@ export async function autoAcquireSeriesVolumes(
       language?: string | null;
     }[];
   },
-  acquire: (
-    magnet: string,
-    metadata: {
-      title?: string;
-      author?: string;
-      cover?: string;
-      workId?: string;
-      language?: string | null;
-      narrator?: string | null;
-      userId?: number;
-    },
-  ) => Promise<unknown>,
+  acquire: AcquireRelease,
   deps: SeriesAudioSearchDeps = defaultDeps(),
 ) {
   const refs = seriesVolumeRefs(

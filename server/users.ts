@@ -30,7 +30,7 @@ export const USER_DATA_TABLES = [
   "user_saved_series",
   "user_series_seen_works",
   "series_acquisition_jobs",
-  "title_search_jobs",
+  "work_search_jobs",
   "user_work_completion",
   "user_work_library_origin",
   "user_want_to_read",

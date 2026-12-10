@@ -41,7 +41,8 @@ import { savedCatalogueSeries, savedSeriesRefreshLoop } from "./series-catalogue
 import { discardResave, retryResave, seriesResaveLoop } from "./series-resave.ts";
 import { autoLinkRecording, autoLinkWorkRecordings, catalogueCoverLoop, catalogueRefreshLoop } from "./catalogue-links.ts";
 import { audiobookDbKey } from "./audiobookdb.ts";
-import { claimWorkAudio, joinLibraryWithEbook, joinShelfEbooksOnce, requireVisibleWork, workVisibleTo } from "./work-library.ts";
+import { claimWorkAudio, joinLibraryWithEbook, joinShelfEbooksOnce, requireVisibleWork, workInLibrary, workVisibleTo } from "./work-library.ts";
+import { dropWorkSearches } from "./work-search.ts";
 import { registerEbookSetRoutes } from "./ebook-set-routes.ts";
 import { CSP_REPORT_PATH, cspMode, registerCsp } from "./csp.ts";
 import { registerAppearance } from "./appearance.ts";
@@ -78,7 +79,7 @@ import { serverStorage, type StorageProbe } from "./server-storage.ts";
 import { accountAcquisitions, acquire, acquireReplacing, acquisitionFor, acquisitionsLoop, cancelAcquisition, controlAcquisition, controlOwnAcquisition } from "./acquisitions.ts";
 import { acquireForNewBook } from "./new-book.ts";
 import { registerPreviewRoutes, torboxPreviewLoop } from "./torbox-preview.ts";
-import { retrySeriesAcquisitionJob, seriesAcquisitionLoop } from "./series-acquisition.ts";
+import { retrySearchJob, seriesAcquisitionLoop } from "./series-acquisition.ts";
 import { getTorrentStates, transmission, transmissionConfigured } from "./transmission.ts";
 import { accountTorrentHealth, getTorrentHealth } from "./torrent-health.ts";
 import { searchEbooks, saveEbook, listEbooks, importEbook, EBOOK_SOURCES } from "./ebooks.ts";
@@ -445,7 +446,7 @@ export async function createApp(options?: {
     torrentStates: (hashes: string[]) => getTorrentStates(hashes),
     cancelAcquisition: (id: string) => cancelAcquisition(id),
     resumeAlignment: resumeAlignmentJob,
-    retrySeriesSearch: retrySeriesAcquisitionJob,
+    retrySeriesSearch: retrySearchJob,
     retrySeriesResave: retryResave,
     retryMetadataMatch: (workId: string) => retryMetadataMatch(workMetadata, workId),
     discardSeriesResave: discardResave,
@@ -503,12 +504,17 @@ export async function createApp(options?: {
   });
   app.delete("/api/library/:id", async (req) => {
     const { id } = req.params as { id: string };
-    if (db.select().from(s.editions).where(eq(s.editions.id, id)).get())
+    const userId = currentUserId(req);
+    const edition = db.select().from(s.editions).where(eq(s.editions.id, id)).get();
+    if (edition)
       db.insert(s.userHiddenLibrary)
-        .values({ userId: currentUserId(req), bookId: id })
+        .values({ userId, bookId: id })
         .onConflictDoNothing()
         .run();
-    removeUserLibraryRow(currentUserId(req), id);
+    removeUserLibraryRow(userId, id);
+    // With its last row the work has left the library: its waiting searches leave the queue, as at
+    // `DELETE /api/works/<id>/library` (#965).
+    if (edition && !workInLibrary(userId, edition.workId)) dropWorkSearches(userId, edition.workId);
     return { ok: true };
   });
   app.post("/api/progress", async (req) => {
