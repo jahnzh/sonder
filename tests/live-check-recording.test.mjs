@@ -839,7 +839,11 @@ test("#774: the multi-user check's temporary user works on a book the administra
   assert.deepEqual(rec.multiUserPlayable([noTracks, gate].map(strip), [gate], NOW), { book: strip(gate), recent: "listened to in the last 48 h" });
   assert.deepEqual(rec.multiUserPlayable([strip(noTracks)], [], NOW), { book: null, recent: null });
   const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../scripts/verify-multi-user.mjs"), "utf8");
-  assert.match(source, /const \{book:playable,recent:playableRecent\}=multiUserPlayable\(qaBooks,adminCatalogue\);/);
+  // A book the user has in its library first (#968), then any title with audio; both through the one chooser.
+  assert.match(source, /const own=multiUserPlayable\(inLibrary,adminCatalogue\);\n const \{book:playable,recent:playableRecent\}=own\.book\?own:multiUserPlayable\(qaBooks,adminCatalogue\);/);
+  // It adds the book again only when the user has it: a book nobody has would join every library, the administrator's too.
+  assert.match(source, /if\(playable\.inLibrary\)\{const added=await qa\.request\.post\('\/api\/library',\{data:\{bookId:playable\.id\}\}\);/);
+  assert.equal(source.match(/request\.post\('\/api\/library'/g).length, 1, "the one add of the check");
   assert.doesNotMatch(source, /qaBooks\.find\(b=>b\.tracks\?\.length\)/, "no chooser of its own");
 });
 

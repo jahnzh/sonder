@@ -501,7 +501,7 @@ test("work completion PATCH returns 404 when work is outside library and saved s
   assert.equal(missing.statusCode, 404, missing.body);
 });
 
-test("work completion PATCH returns 404 when the work exists but belongs to another user", async () => {
+test("work completion PATCH returns 404 when the work exists but is not in the user's library", async () => {
   const workId = (await app.inject("/api/series/sr-crossing-a")).json().works.find(
     (work: { id: string }) => work.id === "cr-101",
   ).workId;
@@ -518,6 +518,9 @@ test("work completion PATCH returns 404 when the work exists but belongs to anot
     });
     assert.equal(outsider.statusCode, 200, outsider.body);
     const outsiderHeaders = { cookie: `sonder_session=${outsider.cookies[0]!.value}` };
+    // A new account starts with every book with a file that an account has (#968): the outsider removes this one.
+    const removed = await app.inject({ method: "DELETE", url: `/api/works/${workId}/library`, headers: outsiderHeaders });
+    assert.equal(removed.statusCode, 200, removed.body);
     const denied = await app.inject({
       method: "PATCH",
       url: `/api/works/${workId}/completion`,

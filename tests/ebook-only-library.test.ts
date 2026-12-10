@@ -67,8 +67,11 @@ work("w-matched", "Matched");
 run("INSERT INTO hardcover_links(work_id,book_id,slug,series) VALUES('w-matched',4243,'matched','[]')");
 work("w-matched-dl", "Matched Download");
 run("INSERT INTO hardcover_links(work_id,book_id,slug,series) VALUES('w-matched-dl',4244,'matched-download','[]')");
-// The administrator's start step already ran on this database (`shelf-ebooks-join.test.ts` tests it).
+// The administrator's start step already ran on this database (`shelf-ebooks-join.test.ts` tests it), and so did the
+// one-time pass that gives every account every book with a file that an account has (#968, `one-library.test.ts`): the libraries are the
+// ones written here, and a recording an account does not have stands for one it removed.
 run("INSERT INTO user_settings(user_id,key,value) VALUES(?,'shelfEbooksJoined','1')", OWNER);
+run("INSERT INTO settings(key,value) VALUES('migration:one-library','fixture')");
 
 const { createApp } = await import("../server/app.ts");
 const { ensurePlaceholder } = await import("../server/placeholder-edition.ts");
@@ -139,9 +142,7 @@ const pdf = (text: string) => Buffer.from(`%PDF-1.4\n${text}\n%%EOF\n`);
 const ebookWork = (ebookId: string) =>
   sqlite.prepare("SELECT work_id FROM ebook_editions WHERE id=?").pluck().get(ebookId) as string;
 
-test("an import with no book chosen puts the new work in the importer's library through one placeholder-<workId>", async () => {
-  const sam = userState(SAM);
-  const kim = userState(KIM);
+test("an import with no book chosen puts the new work in the importer's library through one placeholder-<workId>, and in every other account's (#968)", async () => {
   const imported = await upload("Frankenstein.epub", epub("frankenstein"));
   assert.equal(imported.statusCode, 200, imported.body);
   // The response keeps its shape (older clients read it).
@@ -160,13 +161,18 @@ test("an import with no book chosen puts the new work in the importer's library 
   const again = await upload("Frankenstein copy.epub", epub("frankenstein"));
   assert.equal(again.json().alreadySaved, true);
   assert.equal(editionsOf(workId).length, 1);
-  // Another account learns nothing of it and has nothing written.
+  // The book has a file: it is in every other account's library too, through the same placeholder, unread, as a row
+  // the rule wrote; the importer's row is the importer's own.
   for (const other of [SAM, KIM]) {
-    assert.ok(!(await bookIds(other)).includes(`placeholder-${workId}`), `user ${other}`);
-    assert.ok(!(await libraryWorkIds(other)).includes(workId), `user ${other}`);
+    assert.deepEqual(libraryRows(other, workId), [{ id: `placeholder-${workId}`, status: "unread" }], `user ${other}`);
+    assert.equal(origin(other, workId), "manual", `user ${other}`);
+    assert.ok((await bookIds(other)).includes(`placeholder-${workId}`), `user ${other}`);
+    assert.ok((await libraryWorkIds(other)).includes(workId), `user ${other}`);
   }
-  assert.deepEqual(userState(SAM), sam);
-  assert.deepEqual(userState(KIM), kim);
+  assert.deepEqual(
+    rows("SELECT user_id,shared FROM user_library WHERE book_id=? ORDER BY user_id", `placeholder-${workId}`),
+    [{ user_id: OWNER, shared: 0 }, { user_id: SAM, shared: 1 }, { user_id: KIM, shared: 1 }],
+  );
 });
 
 test("a PDF import with no book joins the same way", async () => {
@@ -188,7 +194,8 @@ test("an import into a work outside the library adds that work by the rule of Ad
   assert.equal(intoBare.statusCode, 200, intoBare.body);
   assert.deepEqual(editionsOf("w-bare").map((edition) => edition.id), ["placeholder-w-bare"]);
   assert.deepEqual(libraryRows(OWNER, "w-bare"), [{ id: "placeholder-w-bare", status: "unread" }]);
-  assert.deepEqual(libraryRows(SAM, "w-bare"), []);
+  // With its first file the book is in the other accounts' libraries too (#968).
+  assert.deepEqual(libraryRows(SAM, "w-bare"), [{ id: "placeholder-w-bare", status: "unread" }]);
 });
 
 test("an import into a work already in the library leaves it as it is: a removed recording stays removed", async () => {
@@ -199,15 +206,27 @@ test("an import into a work already in the library leaves it as it is: a removed
   assert.deepEqual(editionsOf("w-kept").map((edition) => edition.id), ["ed-kept-a", "ed-kept-b"]);
 });
 
-test("an account that is not the administrator imports an ebook too (#966): its work joins that account's library only", async () => {
+/** The user's state without what the one-library rule gave it of `workId`: its library row and its origin. */
+const stateWithout = (userId: number, workId: string) => {
+  const state = userState(userId) as Record<string, { book_id?: string; work_id?: string }[]>;
+  const editions = new Set(editionsOf(workId).map((edition) => edition.id));
+  return {
+    ...state,
+    user_library: state.user_library.filter((row) => !editions.has(row.book_id!)),
+    user_work_library_origin: state.user_work_library_origin.filter((row) => row.work_id !== workId),
+  };
+};
+
+test("an account that is not the administrator imports an ebook too (#966): its work joins every account's library (#968), and nothing else of theirs changes", async () => {
   const owner = userState(OWNER);
   const kim = userState(KIM);
   const imported = await upload("Sam.epub", epub("sam"), SAM);
   assert.equal(imported.statusCode, 200, imported.body);
   const workId = ebookWork(imported.json().id);
   assert.deepEqual(libraryRows(SAM, workId), [{ id: `placeholder-${workId}`, status: "unread" }]);
-  assert.deepEqual(userState(OWNER), owner);
-  assert.deepEqual(userState(KIM), kim);
+  for (const other of [OWNER, KIM]) assert.deepEqual(libraryRows(other, workId), [{ id: `placeholder-${workId}`, status: "unread" }], `user ${other}`);
+  assert.deepEqual(stateWithout(OWNER, workId), owner);
+  assert.deepEqual(stateWithout(KIM, workId), kim);
   // A book he does not see (the administrator's placeholder alone) reads as an unknown one: nothing is imported into it.
   run("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-owner-only','Owner Only','An Author','','',2001)");
   run("INSERT INTO audio_editions(id,work_id,cover,narrator,rating,source_label) VALUES('placeholder-w-owner-only','w-owner-only','','',0,'')");
@@ -269,8 +288,7 @@ function searchResult(content: Buffer, title: string, workId?: string) {
   };
 }
 
-test("a download from a search result puts its work in the library of the user who got it", async () => {
-  const kim = userState(KIM);
+test("a download from a search result puts its work in the library of the user who got it, and in every other account's (#968)", async () => {
   try {
     const got = await app.inject({ method: "POST", url: "/api/ebooks", cookies: as(OWNER), payload: searchResult(epub("searched new"), "A Search Result") });
     assert.equal(got.statusCode, 200, got.body);
@@ -297,14 +315,17 @@ test("a download from a search result puts its work in the library of the user w
     assert.equal(matched.statusCode, 200, matched.body);
     assert.deepEqual(editionsOf("w-matched-dl").map((edition) => edition.id), ["hc-4244"]);
     assert.deepEqual(libraryRows(OWNER, "w-matched-dl"), [{ id: "hc-4244", status: "unread" }]);
-    // Kim gets one too (#966): its work joins her library; the administrator's placeholder stays out of her books.
-    assert.deepEqual(userState(KIM), kim);
+    // Each of them has a file now, so Kim has them too, through the same placeholders (#968).
+    assert.deepEqual(libraryRows(KIM, workId), [{ id: `placeholder-${workId}`, status: "unread" }]);
+    assert.deepEqual(libraryRows(KIM, "w-search"), [{ id: "placeholder-w-search", status: "unread" }]);
+    assert.deepEqual(libraryRows(KIM, "w-matched-dl"), [{ id: "hc-4244", status: "unread" }]);
+    assert.ok((await bookIds(KIM)).includes(`placeholder-${workId}`));
+    // Kim gets one too (#966): its work joins her library, and the administrator's.
     const hers = await app.inject({ method: "POST", url: "/api/ebooks", cookies: as(KIM), payload: searchResult(epub("kim"), "Kim's") });
     assert.equal(hers.statusCode, 200, hers.body);
     const kimWork = ebookWork(hers.json().id);
     assert.deepEqual(libraryRows(KIM, kimWork), [{ id: `placeholder-${kimWork}`, status: "unread" }]);
-    assert.deepEqual(libraryRows(OWNER, kimWork), []);
-    assert.ok(!(await bookIds(KIM)).includes(`placeholder-${workId}`));
+    assert.deepEqual(libraryRows(OWNER, kimWork), [{ id: `placeholder-${kimWork}`, status: "unread" }]);
     // The edition the administrator got for "Searched For" stays with it when Kim gets the same file for her book.
     const taken = await app.inject({ method: "POST", url: "/api/ebooks", cookies: as(KIM), payload: searchResult(epub("searched for work"), "Searched For", kimWork) });
     assert.equal(taken.statusCode, 400, taken.body);
@@ -398,9 +419,10 @@ async function audioArrives(workId: string, torrentId: number, userId: number) {
   }
 }
 
-test("audio arriving for an ebook-only work: the real row with the status carried over, no placeholder row; a user who hid it untouched", async () => {
+test("audio arriving for an ebook-only work: the real row with the status carried over, no placeholder row; a user who hid it untouched; an account that only received the book gets the recording (#968)", async () => {
   // w-arrive: an ebook-only work in the owner's library (listening) and in Sam's (finished) through
-  // its placeholder; Sam hid torbox-501 (the recording that arrives); Kim has nothing of it.
+  // its placeholder; Sam hid torbox-501 (the recording that arrives); Kim received the book when the
+  // owner added it (a book with a file that an account adds joins every library, #968).
   work("w-arrive", "Arriving");
   run("INSERT INTO ebook_editions(id,work_id,format,source) VALUES('eb-arrive','w-arrive','epub','/books/arrive.epub')");
   assert.equal((await app.inject({ method: "PUT", url: "/api/works/w-arrive/library", cookies: as(OWNER) })).statusCode, 200);
@@ -419,7 +441,8 @@ test("audio arriving for an ebook-only work: the real row with the status carrie
   run("INSERT INTO user_hidden_library(user_id,book_id) VALUES(?,'torbox-501')", SAM);
   run("INSERT INTO user_ebook_progress(user_id,edition_id,cfi,chapter,updated_at) VALUES(?,'eb-arrive','epubcfi(/6/4)',2,?)", OWNER, T0);
   const sam = userState(SAM);
-  const kim = userState(KIM);
+  assert.deepEqual(libraryRows(KIM, "w-arrive"), [{ id: "placeholder-w-arrive", status: "unread" }]);
+  const kim = stateWithout(KIM, "w-arrive");
 
   const { editionId, hardcoverCalls } = await audioArrives("w-arrive", 501, OWNER);
   assert.equal(editionId, "torbox-501");
@@ -432,7 +455,10 @@ test("audio arriving for an ebook-only work: the real row with the status carrie
   );
   assert.deepEqual(userState(SAM), sam, "Sam hid the recording: his rows are left alone");
   assert.deepEqual(libraryRows(SAM, "w-arrive"), [{ id: "placeholder-w-arrive", status: "finished" }]);
-  assert.deepEqual(userState(KIM), kim);
+  // Kim had the book through its placeholder: the recording takes its place, unread, and nothing else of hers changes.
+  assert.deepEqual(libraryRows(KIM, "w-arrive"), [{ id: "torbox-501", status: "unread" }]);
+  assert.equal(origin(KIM, "w-arrive"), "manual");
+  assert.deepEqual(stateWithout(KIM, "w-arrive"), kim);
   // The work is not matched on Hardcover: the Hardcover part does nothing.
   assert.deepEqual(hardcoverCalls, []);
   assert.deepEqual(rows("SELECT * FROM user_hardcover_outbox"), []);
@@ -451,7 +477,8 @@ test("audio arriving for an ebook-only work another user asked for moves every p
   await audioArrives("w-arrive2", 502, OWNER);
   assert.deepEqual(libraryRows(SAM, "w-arrive2"), [{ id: "torbox-502", status: "listening" }]);
   assert.deepEqual(libraryRows(OWNER, "w-arrive2"), [{ id: "torbox-502", status: "unread" }]);
-  assert.deepEqual(libraryRows(KIM, "w-arrive2"), []);
+  // Kim had nothing of the book: it has a file, so she has it now (#968).
+  assert.deepEqual(libraryRows(KIM, "w-arrive2"), [{ id: "torbox-502", status: "unread" }]);
 });
 
 test("audio arriving for a matched work keeps the placeholder's status: Hardcover's stored shelf no longer applies (#721 part d)", async () => {

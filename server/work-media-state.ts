@@ -14,18 +14,22 @@ export type {
 } from "./work-media-derivation.ts";
 
 /*
- * A work's media state for a user is derived when read (ADR 0011): from the work's tracks
- * and the user's most recently updated acquisition for it. Nothing refreshes it. The
+ * A work's media state for a user is derived when read (ADR 0011): from the work's tracks,
+ * the user's most recently updated acquisition for it and, for a work in the user's library,
+ * another account's acquisition for it that is on its way (#968). Nothing refreshes it. The
  * queries are in `work-media-derivation.ts`.
  *
- * Presence: a work has a media state for a user while either
+ * Presence: a work has a media state for a user while one of
  *  - the user has an acquisition for the work (`user_acquisitions` → `acquisitions.work_id`, or for a series
  *    pack its `acquisition_works` rows, ADR 0027), or
  *  - a `work_media_states` row exists for the pair. The row marks the work as tracked for
  *    the user and holds the hold reason; its `state` and `acquisition_id` columns are not
  *    read here. They are written only by `materialiseWorkMediaStates`, before a rollback
  *    to an image that reads them. Rows are written by the hold functions and by
- *    `trackWorkMediaState`.
+ *    `trackWorkMediaState`, or
+ *  - the work is in the user's library, is not playable yet, and an audiobook acquisition
+ *    that the user is no account of is on its way for it (#968): the state is queued with
+ *    that acquisition, for as long as it is on its way. Nothing is stored for it.
  * Otherwise (e.g. a library book that was uploaded or imported) the read returns null.
  *
  * Holds: reads never write. A hold set by `setWorkMediaHold` or `markWorkEmptySearch` is
@@ -36,8 +40,10 @@ export type {
  */
 
 /**
- * Media states of many works for one user in three queries, whatever the number of works.
- * Works without a media state are absent from the map. Writes nothing.
+ * Media states of many works for one user in four queries, whatever the number of works
+ * (the tracked rows, the user's latest acquisitions, the downloads of other accounts on
+ * their way, and the playable works among them). Works without a media state are absent
+ * from the map. Writes nothing.
  */
 export function getWorkMediaStates(userId: number, workIds: Iterable<string>) {
   return deriveWorkMediaStates(sqlite, userId, workIds);

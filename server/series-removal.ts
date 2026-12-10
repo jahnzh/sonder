@@ -9,6 +9,7 @@ import {
   waitUntilServerDownloadIdle,
 } from "./downloads.ts";
 import { ensurePlaceholder, isPlaceholderEdition } from "./placeholder-edition.ts";
+import { editionRemoved, releaseEdition } from "./one-library.ts";
 import { mediaRoot } from "./storage.ts";
 import { removeAlignmentJobsForRecording } from "./alignment-transitions.ts";
 import { transmission } from "./transmission.ts";
@@ -106,22 +107,19 @@ function otherSavedSeries(
 }
 
 function blockReasonForEdition(editionId: string, exceptUserId: number) {
+  // A row the one-library rule wrote (`shared`, #968) is no act of its account: the administrator removes a book's
+  // files as before, and only a release another account added itself, or listens to (below), is kept.
   if (
     sqlite
       .prepare(
-        `SELECT 1 FROM user_library WHERE book_id=? AND user_id<>? LIMIT 1`,
+        `SELECT 1 FROM user_library WHERE book_id=? AND user_id<>? AND shared=0 LIMIT 1`,
       )
       .get(editionId, exceptUserId)
   )
     return "Another listener still has this release in their library.";
-  if (
-    sqlite
-      .prepare(
-        `SELECT 1 FROM user_hidden_library WHERE book_id=? AND user_id<>? LIMIT 1`,
-      )
-      .get(editionId, exceptUserId)
-  )
-    return "Another listener still keeps this release hidden in their library.";
+  // Another account's removal of the book (`user_hidden_library`) does not keep its files (#968): under one library
+  // every account can remove a book it merely received. The removal outlives the files: `editionRemoved` moves it to
+  // the work's placeholder, so the book stays out of that account's library when it is downloaded again.
   if (
     sqlite
       .prepare(
@@ -522,6 +520,10 @@ export function keepRemovedWorkHidden(userId: number, workId: string) {
 }
 
 function commitEditionDeletes(plan: EditionDeletePlan) {
+  const workId = db.select({ workId: s.editions.workId }).from(s.editions).where(eq(s.editions.id, plan.editionId)).get()?.workId;
+  // The rows the one-library rule wrote for the other accounts go with the edition (#968), each as its account's
+  // own removal would take it; read before the tracks go, while the edition still counts as audio.
+  const released = workId ? releaseEdition(workId, plan.editionId) : null;
   for (const recording of plan.recordings) deleteRecordingRows(recording.recordingId);
   db.delete(s.userLibrary).where(eq(s.userLibrary.bookId, plan.editionId)).run();
   db.delete(s.userHiddenLibrary)
@@ -530,6 +532,8 @@ function commitEditionDeletes(plan: EditionDeletePlan) {
   db.delete(s.hiddenLibrary).where(eq(s.hiddenLibrary.bookId, plan.editionId)).run();
   sqlite.prepare("DELETE FROM library WHERE book_id=?").run(plan.editionId);
   db.delete(s.editions).where(eq(s.editions.id, plan.editionId)).run();
+  // A book that still has a file (an ebook, another recording) stays in every other account's library.
+  if (workId && released) editionRemoved(workId, released);
 }
 
 function removeUserWorkFromLibrary(userId: number, workId: string) {

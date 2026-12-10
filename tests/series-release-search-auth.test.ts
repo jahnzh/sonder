@@ -149,10 +149,12 @@ test("an account that is not the administrator searches, picks and steers for it
   assert.doesNotMatch(select.body, /admin-passkey|client-17|cccccccc/);
   assert.deepEqual(db.select().from(schema.userAcquisitions).all(), [{ userId: reader.id, acquisitionId: "acq-first" }]);
   assert.equal(getWorkMediaState(reader.id, workId)?.acquisitionId, "acq-first");
-  // The administrator's book of the same work has no download of the reader's.
-  assert.equal(getWorkMediaState(1, workId)?.acquisitionId ?? null, null);
+  // The administrator has the book in his library too, so the download shows there as on its way, marked as another
+  // account's (#968); the download stays the reader's.
+  assert.equal(getWorkMediaState(1, workId)?.acquisitionId, "acq-first");
   const adminWork = await app.inject({ url: `/api/works/${workId}`, cookies: { sonder_session: adminCookie } });
-  assert.equal(adminWork.json().mediaState?.acquisition ?? null, null);
+  assert.deepEqual(adminWork.json().mediaState?.acquisition, { id: "acq-first", status: "downloading", progress: 0.25, error: null, shared: true });
+  assert.doesNotMatch(adminWork.body, /admin-passkey|client-17|cccccccc/);
   // The reader's own page reads the download's status and progress.
   const readerWork = await app.inject({ url: `/api/works/${workId}`, cookies: { sonder_session: reader.cookie } });
   assert.deepEqual(readerWork.json().mediaState?.acquisition, { id: "acq-first", status: "downloading", progress: 0.25, error: null });

@@ -14,6 +14,7 @@ import * as s from "./schema.ts";
 import { hiddenHardcoverPlaceholders } from "./hardcover.ts";
 import { removeUserLibraryRow, setLibraryOrigin } from "./library-origin.ts";
 import { ensurePlaceholder, placeholderEditionSql } from "./placeholder-edition.ts";
+import { shareWork } from "./one-library.ts";
 import { ADMIN_USER_ID, getUserSetting, listUserIds, setUserSetting } from "./users.ts";
 import { CONSENSUS_EBOOK_PREFIX } from "./ebook-set-consensus.ts";
 
@@ -93,6 +94,10 @@ export function workInLibrary(userId: number, workId: string) {
  * with no audio edition at all gets its placeholder made first (`ensurePlaceholder`, #467
  * decision 2), so it joins the library through it.
  *
+ * A work with a file that an account adds is in the library of every other account that has not
+ * removed it (one library for every account, #968): the rows written here are shared as an arrival is
+ * (`shareWork`), so a book on the server that nobody had joins every library when one account adds it.
+ *
  * When the work joins the library (the user had no row of it before), its library origin becomes
  * "manual", once for the work. Adding a work that is already in the library keeps its origin and
  * its shelf status, so a repeated request changes nothing. Answers whether the work joined the library by
@@ -106,18 +111,23 @@ export function addWorkToLibrary(userId: number, workId: string): boolean {
     const targets = real.length ? real : editions.slice(0, 1);
     const joins = !editions.some((edition) => hasLibraryRow(userId, edition.id));
     const addedAt = Date.now();
+    let wrote = false;
     for (const edition of targets) {
       db.delete(s.userHiddenLibrary)
         .where(and(eq(s.userHiddenLibrary.userId, userId), eq(s.userHiddenLibrary.bookId, edition.id)))
         .run();
-      db.insert(s.userLibrary)
-        .values({ userId, bookId: edition.id, status: "unread", addedAt })
-        .onConflictDoNothing()
-        .run();
+      if (
+        db.insert(s.userLibrary)
+          .values({ userId, bookId: edition.id, status: "unread", addedAt })
+          .onConflictDoNothing()
+          .run().changes > 0
+      )
+        wrote = true;
     }
     if (real.length)
       for (const edition of editions)
         if (edition.placeholder && hasLibraryRow(userId, edition.id)) removeUserLibraryRow(userId, edition.id);
+    if (wrote) shareWork(workId, addedAt);
     if (joins) setLibraryOrigin(userId, workId, "manual", { addedAt });
     return joins;
   })();
@@ -128,6 +138,10 @@ export function addWorkToLibrary(userId: number, workId: string): boolean {
  * library (#467, decision 2), by the rule of Add to library (`addWorkToLibrary`), when it is not
  * there yet. A work already in their library is left as it is: a recording they removed beside it
  * stays removed.
+ *
+ * Bringing the ebook is the user's own act, so their rows of the work are their own from then on: the
+ * mark of a row the one-library rule wrote for them (`shared`, #968; the import has just written one for
+ * every account) is taken off.
  */
 export function joinLibraryWithEbook(userId: number, ebookId: string) {
   sqlite.transaction(() => {
@@ -136,7 +150,12 @@ export function joinLibraryWithEbook(userId: number, ebookId: string) {
       .from(s.ebookEditions)
       .where(eq(s.ebookEditions.id, ebookId))
       .get()?.workId;
-    if (workId && !workInLibrary(userId, workId)) addWorkToLibrary(userId, workId);
+    if (!workId) return;
+    if (!workInLibrary(userId, workId)) addWorkToLibrary(userId, workId);
+    else
+      sqlite
+        .prepare("UPDATE user_library SET shared=0 WHERE user_id=? AND shared=1 AND book_id IN (SELECT id FROM audio_editions WHERE work_id=?)")
+        .run(userId, workId);
   })();
 }
 
@@ -157,7 +176,7 @@ export function claimWorkAudio(workId: string, editionId: string) {
       for (const userId of listUserIds()) {
         const shelved = placeholders.flatMap((edition) =>
           db
-            .select({ status: s.userLibrary.status })
+            .select({ status: s.userLibrary.status, shared: s.userLibrary.shared })
             .from(s.userLibrary)
             .where(and(eq(s.userLibrary.userId, userId), eq(s.userLibrary.bookId, edition.id)))
             .all(),
@@ -165,9 +184,10 @@ export function claimWorkAudio(workId: string, editionId: string) {
         if (!shelved.length || hidesEdition(userId, editionId)) continue;
         // A row of the new edition the user has already is, as a rule, the one the acquisition or the
         // upload just wrote for its requester ("unread"): it takes the placeholder's status too. A
-        // status of its own (listening, finished) is kept.
+        // status of its own (listening, finished) is kept. A placeholder row the one-library rule wrote
+        // (a book with an ebook only, #968) hands on its mark, so the new row is no act of the user's either.
         db.insert(s.userLibrary)
-          .values({ userId, bookId: editionId, status: shelved[0].status, addedAt: Date.now() })
+          .values({ userId, bookId: editionId, status: shelved[0].status, addedAt: Date.now(), shared: shelved[0].shared })
           .onConflictDoUpdate({
             target: [s.userLibrary.userId, s.userLibrary.bookId],
             set: { status: shelved[0].status },

@@ -263,7 +263,8 @@ test("the batched media-state read uses indexes, not full scans of tracks, recor
   } finally {
     sqlite.prepare = original;
   }
-  assert.equal(sql.length, 3, sql.join("\n---\n"));
+  // The tracked rows, the user's own downloads, the other accounts' downloads on their way (#968), the playable works.
+  assert.equal(sql.length, 4, sql.join("\n---\n"));
   const plans = sql.map((source) => {
     const params = (source.match(/\?/g) ?? []).map(() => JSON.stringify(ids));
     return (sqlite.prepare(`EXPLAIN QUERY PLAN ${source}`).all(...params) as { detail: string }[])
@@ -272,9 +273,10 @@ test("the batched media-state read uses indexes, not full scans of tracks, recor
   const all = plans.flat();
   for (const detail of all) {
     assert.doesNotMatch(detail, /AUTOMATIC/, `automatic index: ${detail}`);
-    // A scan is only allowed over the bound id list or a subquery's rows.
+    // A scan is only allowed over the bound id list or a subquery's rows; `running` is the other accounts' downloads
+    // on their way, read through the index of their status (#968).
     if (/^SCAN /.test(detail))
-      assert.match(detail, /^SCAN (json_each|\(subquery|unnamed subquery|CONSTANT ROW)/, `full scan: ${detail}\n${all.join("\n")}`);
+      assert.match(detail, /^SCAN (json_each|\(subquery|unnamed subquery|CONSTANT ROW|running$)/, `full scan: ${detail}\n${all.join("\n")}`);
   }
   const used = all.join("\n");
   for (const index of ["audio_editions_work", "recordings_edition", "tracks_recording"])
@@ -282,6 +284,9 @@ test("the batched media-state read uses indexes, not full scans of tracks, recor
   // The acquisition query goes through the primary keys of user_acquisitions and acquisitions.
   assert.match(used, /USING (COVERING )?INDEX sqlite_autoindex_user_acquisitions_1 \(user_id=\?\)/, used);
   assert.match(used, /USING INDEX sqlite_autoindex_acquisitions_1 \(id=\?\)/, used);
+  // The other accounts' downloads on their way: by status, then by the accounts of each.
+  assert.match(used, /SEARCH q USING INDEX acquisitions_status \(status=\?\)/, used);
+  assert.match(used, /USING COVERING INDEX user_acquisitions_acquisition \(acquisition_id=\?\)/, used);
 });
 
 const pickHold = (userId: number, workId: string) => {

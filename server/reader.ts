@@ -1,5 +1,6 @@
 import { autoQueueAlignmentsForWork } from "./alignment.ts";
 import { ebookSetMembersRemoved, removePendingMembersLeftBehind } from "./ebook-set-link.ts";
+import { shareWork } from "./one-library.ts";
 import { currentUserId, sessionUser } from "./users.ts";
 import type { FastifyInstance } from "fastify";
 import JSZip from "jszip";
@@ -359,6 +360,8 @@ export function registerReader(app: FastifyInstance) {
         .set({ workId })
         .where(eq(s.ebookEditions.id, id))
         .run();
+      // The book has a file now: when an account has it, every account that has not removed it gets it (#968).
+      shareWork(workId);
       return removePendingMembersLeftBehind(id, workId);
     })();
     invalidateParsedBook(id);

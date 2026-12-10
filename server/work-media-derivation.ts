@@ -1,4 +1,4 @@
-import { isActiveAcquisitionStatus } from "./acquisition-vocabulary.ts";
+import { ACTIVE_ACQUISITION_STATUSES, isActiveAcquisitionStatus } from "./acquisition-vocabulary.ts";
 import { placeholderEditionSql } from "./placeholder-edition.ts";
 
 /*
@@ -96,10 +96,47 @@ function latestUserAcquisitions(database: Database, userId: number, workIds: Ite
   return new Map(rows.map((row) => [row.workId, row]));
 }
 
+/**
+ * Another account's download on its way for a work in the user's library (one library for every account, #968;
+ * ADR 0011's amendment): the latest audio acquisition still on its way that the user has no part in, for each work
+ * of which the user has a library row. The work shows as queued for the user too, so no account starts it a second
+ * time. A database from before `user_library` or `kind` (one the rollback script reads) has none.
+ */
+function sharedDownloads(database: Database, userId: number, workIds: Iterable<string>) {
+  // The downloads on their way that the user has no part in are few: they are read first, then matched to the works.
+  const shared = (link: string) => `WITH running AS MATERIALIZED (
+         SELECT q.rowid AS n,q.id,q.work_id,q.status,q.updated_at FROM acquisitions q
+         WHERE q.kind IS NOT 'ebook' AND q.status IN (SELECT value FROM json_each(?))
+           AND EXISTS(SELECT 1 FROM user_acquisitions u WHERE u.acquisition_id=q.id)
+           AND NOT EXISTS(SELECT 1 FROM user_acquisitions u WHERE u.acquisition_id=q.id AND u.user_id=?)
+       )
+       SELECT workId,id,status,updatedAt FROM (
+         SELECT json_each.value AS workId,running.id,running.status,running.updated_at AS updatedAt,
+           ROW_NUMBER() OVER (PARTITION BY json_each.value ORDER BY running.updated_at DESC,running.n DESC) AS n
+         FROM running JOIN json_each(?) ON ${link}
+         WHERE EXISTS(SELECT 1 FROM user_library l JOIN audio_editions e ON e.id=l.book_id
+                      WHERE l.user_id=? AND e.work_id=json_each.value)
+       ) WHERE n=1`;
+  let rows: LatestAcquisition[];
+  try {
+    rows = preparePackAware(
+      database,
+      shared(`(running.work_id=json_each.value AND NOT EXISTS(SELECT 1 FROM acquisition_works p WHERE p.acquisition_id=running.id))
+               OR EXISTS(SELECT 1 FROM acquisition_works p WHERE p.acquisition_id=running.id AND p.work_id=json_each.value)`),
+      shared("running.work_id=json_each.value"),
+    ).all(JSON.stringify(ACTIVE_ACQUISITION_STATUSES), userId, ids(workIds), userId) as LatestAcquisition[];
+  } catch (error) {
+    if (!/no such (table: user_library|column: q\.kind)/.test((error as Error).message)) throw error;
+    rows = [];
+  }
+  return new Map(rows.map((row) => [row.workId, row]));
+}
+
 function deriveState(
   row: TrackedRow | undefined,
   job: LatestAcquisition | undefined,
   playable: boolean,
+  shared?: LatestAcquisition,
 ): WorkMediaState {
   const holdReason = (row?.holdReason as WorkMediaHoldReason | null) ?? null;
   const updatedAt = Math.max(row?.updatedAt ?? 0, job?.updatedAt ?? 0);
@@ -109,14 +146,21 @@ function deriveState(
     return { state: "available", holdReason, acquisitionId: null, updatedAt };
   if (job && isActiveAcquisitionStatus(job.status))
     return { state: "queued", holdReason, acquisitionId: job.id, updatedAt };
+  // Another account's download on its way comes before the user's own failed one: the book is on its way.
+  if (shared)
+    return { state: "queued", holdReason, acquisitionId: shared.id, updatedAt: Math.max(updatedAt, shared.updatedAt) };
   if (job?.status === "error")
     return { state: "failed", holdReason, acquisitionId: job.id, updatedAt };
   return { state: "missing", holdReason, acquisitionId: null, updatedAt };
 }
 
 /**
- * Media states of many works for one user in three queries, whatever the number of works.
+ * Media states of many works for one user in four queries, whatever the number of works.
  * Works without a media state are absent from the map. Only reads: it writes nothing.
+ *
+ * A work in the user's library that another account's download is on its way for has a media state too (queued, with
+ * that acquisition), unless it is playable already: a playable work the user neither tracks nor got has none, as
+ * before.
  */
 export function deriveWorkMediaStates(
   database: Database,
@@ -128,11 +172,15 @@ export function deriveWorkMediaStates(
   if (!list.length) return states;
   const rows = trackedRows(database, userId, list);
   const jobs = latestUserAcquisitions(database, userId, list);
-  const tracked = list.filter((workId) => rows.has(workId) || jobs.has(workId));
+  const shared = sharedDownloads(database, userId, list);
+  const tracked = list.filter((workId) => rows.has(workId) || jobs.has(workId) || shared.has(workId));
   if (!tracked.length) return states;
   const playable = playableWorks(database, tracked);
-  for (const workId of tracked)
-    states.set(workId, deriveState(rows.get(workId), jobs.get(workId), playable.has(workId)));
+  for (const workId of tracked) {
+    const own = rows.has(workId) || jobs.has(workId);
+    if (!own && playable.has(workId)) continue;
+    states.set(workId, deriveState(rows.get(workId), jobs.get(workId), playable.has(workId), shared.get(workId)));
+  }
   return states;
 }
 

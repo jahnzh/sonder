@@ -219,7 +219,9 @@ async function freePort(): Promise<number> {
   });
 }
 
-test("a second user on the same device gets a works table of their own, without the first user's works", async ({ page }) => {
+// One library for every account (#968): the second user has the first user's book too, since it has a file. What is
+// kept apart is each user's own: the works table on the device, its entity tag, and the place in the book.
+test("a second user on the same device gets a works table of their own, without the first user's place", async ({ page }) => {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const server = spawn(process.execPath, ["--import", "tsx", "tests/browser-server.ts"], {
@@ -235,11 +237,16 @@ test("a second user on the same device gets a works table of their own, without 
     expect((await page.request.post(`${base}/api/users`, { data: { username: "reader", password: "reader-password" } })).ok()).toBe(true);
     const title = `Admin's own work ${Date.now()}`;
     const book = await importRecording(page, title, base);
+    // The first user's place in it.
+    const placed = await page.request.post(`${base}/api/progress`, {
+      data: { recordingId: book.recordingId, trackId: book.tracks[0].id, position: 10, duration: book.tracks[0].duration, updatedAt: Date.now() - 60_000 },
+    });
+    expect(placed.ok()).toBe(true);
     // A change of the hash alone does not load the page again; the reload starts the app, which reads the library.
     await page.goto(`${base}/#gallery`);
     await page.reload();
     await expect(page.locator('[data-gallery-section="works"]').getByRole("list", { name: title, exact: true })).toBeVisible();
-    await expect.poll(async () => (await storedWorks(page)).some((work) => work.workId === book.workId)).toBe(true);
+    await expect.poll(async () => (await storedWorks(page)).find((work) => work.workId === book.workId)?.recordings[0]?.progress?.position).toBe(10);
 
     expect((await page.request.post(`${base}/api/auth/logout`, { data: {} })).ok()).toBe(true);
     await page.goto(base);
@@ -254,12 +261,14 @@ test("a second user on the same device gets a works table of their own, without 
     expect(answer.status()).toBe(200);
     // The first user's entity tag stays in the first user's database.
     expect(answer.request().headers()["if-none-match"]).toBeUndefined();
-    await expect(page.locator('[data-gallery-section="works"]').getByText("None", { exact: true })).toBeVisible();
-    await expect(page.locator('[data-gallery-section="works"]').getByRole("list", { name: title, exact: true })).toHaveCount(0);
+    // The book is in the second user's library too, read into a table of their own, with no place in it.
+    await expect(page.locator('[data-gallery-section="works"]').getByRole("list", { name: title, exact: true })).toBeVisible();
     await expect.poll(async () => (await page.evaluate(() => indexedDB.databases())).some((db) => db.name === "sonder-user-2")).toBe(true);
-    expect((await storedWorks(page, "sonder-user-2")).map((work) => work.workId)).not.toContain(book.workId);
-    // The first user's stored works are still theirs.
-    expect((await storedWorks(page)).some((work) => work.workId === book.workId)).toBe(true);
+    await expect.poll(async () => (await storedWorks(page, "sonder-user-2")).some((work) => work.workId === book.workId)).toBe(true);
+    const theirs = (await storedWorks(page, "sonder-user-2")).find((work) => work.workId === book.workId)!;
+    expect(theirs.recordings[0]?.progress ?? null).toBeNull();
+    // The first user's stored works are still theirs, with their place.
+    expect((await storedWorks(page)).find((work) => work.workId === book.workId)?.recordings[0]?.progress?.position).toBe(10);
   } finally {
     server.kill();
   }

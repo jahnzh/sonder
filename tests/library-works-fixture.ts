@@ -34,6 +34,10 @@ export function writeLibraryFixture(sqlite: Sqlite, mediaRoot: string, hashToken
   run("INSERT OR IGNORE INTO users(id,username,password_hash,role,created_at) VALUES(?,'sam',NULL,'user',?)", SAM, T0);
   run("INSERT INTO sessions(token,expires_at,user_id) VALUES(?,?,?)", hashToken(OWNER_TOKEN), Date.now() + DAY, OWNER);
   run("INSERT INTO sessions(token,expires_at,user_id) VALUES(?,?,?)", hashToken(SAM_TOKEN), Date.now() + DAY, SAM);
+  // The libraries are the ones written here: the one-time pass that gives every account every book with a file that
+  // an account has (#968, tests/one-library.test.ts) counts as run, so the app's start adds no row to them. A recording one user
+  // has and the other does not stands for one the other removed.
+  run("INSERT INTO settings(key,value) VALUES('migration:one-library','fixture')");
 
   const work = (id: string, title: string, year = 2001) =>
     run(

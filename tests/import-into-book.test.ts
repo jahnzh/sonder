@@ -104,8 +104,9 @@ function multipart(parts: Part[]) {
 const upload = (userId: number, parts: Part[]) => app.inject({ method: "POST", url: "/api/import", cookies: as(userId), ...multipart(parts) });
 const work_ = (userId: number, workId: string) => app.inject({ url: `/api/works/${workId}`, cookies: as(userId) });
 
-test("an upload with workId makes a recording of that work with its title, in the uploader's library, replacing its placeholder row", async () => {
-  // Sam and the owner have the book in their libraries through its placeholder (an ebook-only book).
+test("an upload with workId makes a recording of that work with its title, in the uploader's library, replacing its placeholder row, and in every other account's (#968)", async () => {
+  // The book has an ebook, so every account has it in its library through its placeholder (#968): Add to library
+  // changes nothing for Sam and the owner.
   for (const user of [OWNER, SAM]) assert.equal((await app.inject({ method: "PUT", url: "/api/works/w-target/library", cookies: as(user) })).statusCode, 200);
   run("UPDATE user_library SET status='listening' WHERE user_id=? AND book_id='placeholder-w-target'", SAM);
   // The placeholder shows the book's own cover (Hardcover's, as a rule): the recording takes it.
@@ -136,8 +137,13 @@ test("an upload with workId makes a recording of that work with its title, in th
   // The uploader's library row, and Sam's placeholder row replaced with its status kept (today's claim).
   assert.deepEqual(libraryRows(OWNER, "w-target"), [{ id, status: "unread" }]);
   assert.deepEqual(libraryRows(SAM, "w-target"), [{ id, status: "listening" }]);
-  // Kim had nothing of the book and still has nothing.
-  assert.deepEqual(libraryRows(KIM, "w-target"), []);
+  // Kim never opened the book: her placeholder row is replaced the same way, unread (#968).
+  assert.deepEqual(libraryRows(KIM, "w-target"), [{ id, status: "unread" }]);
+  assert.deepEqual(
+    rows("SELECT user_id AS user,shared FROM user_library WHERE book_id=? ORDER BY user_id", id),
+    [{ user: OWNER, shared: 0 }, { user: SAM, shared: 1 }, { user: KIM, shared: 1 }],
+    "the uploader's row is its own act; the rows the rule wrote for the others stay the rule's",
+  );
   // The book reads with its recording, under its own title.
   const book = await work_(OWNER, "w-target");
   assert.equal(book.statusCode, 200, book.body);
@@ -146,11 +152,11 @@ test("an upload with workId makes a recording of that work with its title, in th
   const row = books.find((entry) => entry.id === id)!;
   assert.equal(row.title, "The Real Title");
   assert.equal(row.author, "Real Author");
-  // Kim reads the server's catalogue as today, without the book in his library or a status of Sam's or the owner's.
+  // Kim reads the book in her library, without a status of Sam's or the owner's.
   const kimBooks = (await app.inject({ url: "/api/books", cookies: as(KIM) })).json() as { id: string; inLibrary: boolean; status: string }[];
   const kims = kimBooks.find((entry) => entry.id === id);
-  assert.equal(kims?.inLibrary ?? false, false);
-  assert.equal(kims?.status ?? "unread", "unread");
+  assert.equal(kims?.inLibrary, true);
+  assert.equal(kims?.status, "unread");
 });
 
 test("an upload with workId into a book with nothing at all joins that book", async () => {
@@ -205,14 +211,14 @@ test("an upload without workId is today's: a new work from the typed title, or t
 });
 
 test("an account that is not the administrator imports audio too (#966): into a book it sees, never into one it does not", async () => {
-  // Kim imports into a book with nothing yet: its recording, in her library and nobody else's.
+  // Kim imports into a book with nothing yet: its recording, in her library, and in every other account's (#968).
   work("w-open", "Open Book", "Open Author");
   const answer = await upload(KIM, [{ field: "workId", value: "w-open" }, { file: "Mine.wav", body: wave() }]);
   assert.equal(answer.statusCode, 200, answer.body);
   const id = answer.json().id as string;
   assert.deepEqual(rows("SELECT work_id AS workId FROM audio_editions WHERE id=?", id), [{ workId: "w-open" }]);
   assert.deepEqual(libraryRows(KIM, "w-open"), [{ id, status: "unread" }]);
-  assert.deepEqual(libraryRows(OWNER, "w-open"), []);
+  assert.deepEqual(libraryRows(OWNER, "w-open"), [{ id, status: "unread" }]);
   // An unknown book, and a book only the administrator sees (his placeholder alone), are refused alike; no file stays.
   work("w-owners", "The Owner's Own", "Owner Author");
   run("INSERT INTO audio_editions(id,work_id,cover,narrator,rating,source_label) VALUES('placeholder-w-owners','w-owners','','',0,'')");

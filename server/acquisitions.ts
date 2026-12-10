@@ -11,7 +11,8 @@ import { parseFile } from "music-metadata";
 import { audioParseOptions, normalizeChapters, type Chapter } from "./chapters.ts";
 import { db, sqlite } from "./db.ts";
 import { matchedWorkForMedia } from "./same-book.ts";
-import { claimWorkAudio, workVisibleTo } from "./work-library.ts";
+import { addWorkToLibrary, claimWorkAudio, workVisibleTo } from "./work-library.ts";
+import { accountRemovedWork, shareEdition, shareWork } from "./one-library.ts";
 import { userIsAdmin } from "./users.ts";
 import * as s from "./schema.ts";
 import { getSecret, torbox, torboxUrl } from "./services.ts";
@@ -173,9 +174,12 @@ export async function acquire(
       await settleJoinedBooks(existing.id, caller, request.works.map((entry) => entry.workId));
       return db.select().from(s.acquisitions).where(eq(s.acquisitions.id, existing.id)).get()!;
     }
-    if (existing.bookId) {
+    // A book the account removed stays removed (#968): a Get by hand has put it back before it came here.
+    if (existing.bookId && !removedBookOf(caller, existing.bookId)) {
       db.delete(s.userHiddenLibrary).where(and(eq(s.userHiddenLibrary.userId, caller), eq(s.userHiddenLibrary.bookId, existing.bookId))).run();
-      db.insert(s.userLibrary).values({userId: caller, bookId: existing.bookId, status: "unread", addedAt: Date.now()}).onConflictDoNothing().run();
+      // A recording on the server that an account gets is in every other account's library too (#968).
+      if (db.insert(s.userLibrary).values({userId: caller, bookId: existing.bookId, status: "unread", addedAt: Date.now()}).onConflictDoNothing().run().changes > 0)
+        shareEdition(existing.bookId);
     }
     return existing;
   }
@@ -386,10 +390,16 @@ function createBook(
       );
     }
     for (const {userId} of db.select().from(s.userAcquisitions).where(eq(s.userAcquisitions.acquisitionId, job.id)).all()) {
+      // A book the account removed while the download was on its way stays removed (#968), whether a search started
+      // the download or the account did: Add to library and a Get by hand after the removal put it back.
+      if (accountRemovedWork(userId, workId)) continue;
       db.delete(s.userHiddenLibrary).where(and(eq(s.userHiddenLibrary.userId, userId), eq(s.userHiddenLibrary.bookId, id))).run();
       db.insert(s.userLibrary).values({ userId, bookId: id, status: "unread", addedAt: Date.now() }).onConflictDoNothing().run();
     }
     claimWorkAudio(workId, id);
+    // The book has a file: every account that has not removed it gets the recording, when some account has the book
+    // (#968; also when the accounts of the download removed it meanwhile).
+    shareWork(workId, Date.now(), id);
     setAcquisitionStatus(job.id, "ready", {
       progress: 1,
       error: null,
@@ -682,6 +692,12 @@ export async function controlAcquisition(
   return { ok: true };
 }
 
+/** Whether the account removed the book the audio edition `editionId` belongs to (`accountRemovedWork`, #968). */
+function removedBookOf(userId: number, editionId: string) {
+  const workId = db.select({ workId: s.editions.workId }).from(s.editions).where(eq(s.editions.id, editionId)).get()?.workId;
+  return !!workId && accountRemovedWork(userId, workId);
+}
+
 export const RELEASE_IS_AUDIOBOOK = "This release is already in the library as an audiobook.";
 export const RELEASE_TAKEN = "This release is already downloading for another book.";
 
@@ -850,11 +866,8 @@ export const acquisitionsLoop: BackgroundProcess = {
 /** The error a replaced download of the user's own is marked with (spec #600, "Replacing the download on its way"). */
 export const REPLACED_ERROR = "Replaced by a new recording.";
 
-/**
- * The user's download for the work that is still on its way: the acquisition behind the work's media state while it
- * is queued (ADR 0011), or null. A work with playable audio is never queued, so a second recording replaces nothing.
- */
-export function activeWorkAcquisition(userId: number, workId: string) {
+/** The acquisition behind the work's media state while it is queued (ADR 0011), the user's own or not; or null. */
+function queuedWorkAcquisition(userId: number, workId: string) {
   const state = getWorkMediaState(userId, workId);
   if (state?.state !== "queued" || !state.acquisitionId) return null;
   const job = db
@@ -863,6 +876,31 @@ export function activeWorkAcquisition(userId: number, workId: string) {
     .where(eq(s.acquisitions.id, state.acquisitionId))
     .get();
   if (!job || !isActiveAcquisitionStatus(job.status)) return null;
+  return job;
+}
+
+/**
+ * The user's own download for the work that is still on its way: the acquisition behind the work's media state while
+ * it is queued (ADR 0011), or null. A work with playable audio is never queued, so a second recording replaces
+ * nothing. Another account's download of a work in the user's library is queued for the user too (#968), and is not
+ * the user's to replace: it answers null here, and `joinWorkDownload` is what Get does with it.
+ */
+export function activeWorkAcquisition(userId: number, workId: string) {
+  const job = queuedWorkAcquisition(userId, workId);
+  return job && userHasAcquisition(userId, job.id) ? job : null;
+}
+
+/**
+ * Get for a work whose download another account started (one library for every account, #968): the user joins that
+ * download, as one of its accounts, and no second one starts. Answers the download joined, or null when there is
+ * none to join: the work is not in the user's library, nothing is on its way for it, or what is on its way is the
+ * user's own. Cancel and Retry are the user's from then on as for any download of its own (`controlOwnAcquisition`:
+ * its Cancel leaves a download others wait for).
+ */
+export function joinWorkDownload(userId: number, workId: string) {
+  const job = queuedWorkAcquisition(userId, workId);
+  if (!job || userHasAcquisition(userId, job.id)) return null;
+  db.insert(s.userAcquisitions).values({ userId, acquisitionId: job.id }).onConflictDoNothing().run();
   return job;
 }
 
@@ -960,6 +998,11 @@ export async function replacePreviousAcquisition(
  * still on its way: the new acquisition starts first, then the previous one is replaced. Without the flag, without a
  * work or without a download on its way this is `acquire` as it is. The answer gains `replaced` (the action) only when
  * something was replaced; an answer in `error` replaces nothing.
+ *
+ * This is a Get by hand (the Get routes call it), so for the work it names (#968):
+ * - a work the user removed from their library is in it again, as Add to library puts it there;
+ * - an audiobook another account's download is on its way for is joined (`joinWorkDownload`): the answer is that
+ *   download, and the release asked for is not started.
  */
 export async function acquireReplacing(
   magnet: string,
@@ -968,6 +1011,11 @@ export async function acquireReplacing(
 ): Promise<Acquisition & { replaced?: Exclude<ReplacePreviousResult["action"], "skipped_same_hash"> }> {
   const { replaceActive, ...rest } = metadata;
   const userId = rest.userId ?? 1;
+  if (rest.workId && db.select({ id: s.works.id }).from(s.works).where(eq(s.works.id, rest.workId)).get()) {
+    if (accountRemovedWork(userId, rest.workId)) addWorkToLibrary(userId, rest.workId);
+    const joined = rest.kind === "ebook" ? null : joinWorkDownload(userId, rest.workId);
+    if (joined) return joined;
+  }
   const previous = replaceActive && rest.workId ? activeWorkAcquisition(userId, rest.workId) : null;
   const job = await acquireFn(magnet, rest);
   if (!previous || job.status === "error") return job;

@@ -20,6 +20,7 @@ import {
 } from "node:fs";
 import { invalidateParsedBook } from "./reader.ts";
 import { ebookSetMembersRemoved, removePendingMembersLeftBehind } from "./ebook-set-link.ts";
+import { shareWork } from "./one-library.ts";
 import { join, basename, extname } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -215,6 +216,8 @@ async function linkEbook(id: string, workId: string | undefined) {
       .set({ workId })
       .where(eq(s.ebookEditions.id, id))
       .run();
+    // The book has a file now: when an account has it, every account that has not removed it gets it (#968).
+    shareWork(workId);
     return removePendingMembersLeftBehind(id, workId);
   })();
   invalidateParsedBook(id);
@@ -380,6 +383,8 @@ async function downloadEbook(input: EbookResult & { workId?: string }, options: 
           set: { workId, format: ext!, source: path },
         })
         .run();
+      // The book has a file: when an account has it, every account that has not removed it gets it (#968).
+      shareWork(workId);
       return removePendingMembersLeftBehind(id, workId);
     })();
     await ebookSetMembersRemoved(left);
@@ -517,6 +522,8 @@ export async function importEbook(
           set: { source: path!, format: ext, workId },
         })
         .run();
+      // The book has a file: when an account has it, every account that has not removed it gets it (#968).
+      shareWork(workId);
       return removePendingMembersLeftBehind(id, workId);
     })();
     await ebookSetMembersRemoved(left);

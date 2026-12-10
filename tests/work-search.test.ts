@@ -1,6 +1,7 @@
 // Add to library's searches for a book added on its own (#965, spec #964 part A): what an add queues, the one queue it
 // shares with the series searches, the automatic pick and its holds, a download that is joined, Remove from library,
-// Retry, and what the Book page and Activity read of it. The catalogue is the recorded AudiobookDB and Open Library
+// Retry, what the Book page and Activity read of it, and what another account reads of it for a book both have (one
+// library for every account, #968). The catalogue is the recorded AudiobookDB and Open Library
 // answers (tests/audiobookdb-fixture.ts); every source is a fake below and no request leaves the process.
 // AudioBookBay's answers go through the real listing parser, so a release reaches the rule as the source gives it.
 import { test, after, beforeEach, afterEach } from "node:test";
@@ -254,7 +255,7 @@ after(async () => {
   sqlite.close();
 });
 
-type Search = { status: string; place: number | null; retrying: boolean; retryAt: number | null; reason: string | null };
+type Search = { status: string; place: number | null; retrying: boolean; retryAt: number | null; reason: string | null; shared?: true };
 type Work = { workId: string; inLibrary: boolean; mediaState: { state: string; holdReason: string | null } | null; searches?: { audio: Search | null; ebook: Search | null } };
 type Job = { id: string; userId: number; workId: string; kind: string; status: string; error: string | null; queuedAt: number; retryAt: number | null };
 const jobs = (workId?: string) =>
@@ -596,6 +597,103 @@ test("an account reads and retries only its own searches, and reads a search's e
   // Retry queues the caller's own search only.
   assert.deepEqual((await call(reader, "POST", `/api/works/${BRIDGE}/searches/ebook/retry`)).json(), { ok: true });
   assert.deepEqual(jobs().map((job) => [job.userId, job.status]), [[ADMIN_ID, "failed"], [READER_ID, "pending"]]);
+});
+
+test("another account's search that waits or runs shows on a book both have, as waiting or running and no more (#968)", async () => {
+  pause();
+  await add(admin, EXCESSION);
+  const audio = jobs(EXCESSION).find((job) => job.kind === "audio")!;
+  const setAudio = (status: string, error: string | null, retryAt: number | null) =>
+    sqlite.prepare("UPDATE work_search_jobs SET status=?, error=?, retry_at=? WHERE id=?").run(status, error, retryAt, audio.id);
+  const none = { retrying: false, retryAt: null, reason: null };
+  // Want to read puts the book in the reader's library and queues no search of its own (decision 4).
+  assert.equal((await call(reader, "PUT", `/api/works/${EXCESSION}/want-to-read`)).statusCode, 200);
+  assert.deepEqual(jobs().map((job) => job.userId), [ADMIN_ID, ADMIN_ID]);
+  // The administrator's searches, to the reader: marked as another account's, each with its place in the one queue.
+  const waiting = { audio: { status: "pending", place: 1, ...none, shared: true }, ebook: { status: "pending", place: 2, ...none, shared: true } };
+  assert.deepEqual((await workOf(reader, EXCESSION)).searches, waiting);
+  const library = (await call(reader, "GET", "/api/library")).json() as Work[];
+  assert.deepEqual(library.find((work) => work.workId === EXCESSION)?.searches, waiting);
+  // To the account that started them they are its own.
+  assert.deepEqual((await workOf(admin, EXCESSION)).searches, { audio: { status: "pending", place: 1, ...none }, ebook: { status: "pending", place: 2, ...none } });
+
+  // One that waits to try its source again: that it does and when, never the stored error, which names an address on the server.
+  const raw = "connect ECONNREFUSED 127.0.0.1:9696 while asking http://prowlarr.internal:9696/api";
+  const retryAt = Date.now() + HOUR;
+  setAudio("pending", raw, retryAt);
+  assert.deepEqual((await workOf(reader, EXCESSION)).searches?.audio, { status: "pending", place: null, retrying: true, retryAt, reason: null, shared: true });
+  for (const url of [`/api/works/${EXCESSION}`, "/api/library"]) assert.doesNotMatch((await call(reader, "GET", url)).body, /ECONNREFUSED|9696|prowlarr/);
+  assert.equal((await workOf(admin, EXCESSION)).searches?.audio?.reason, raw, "the administrator reads his own search's error as stored");
+
+  // One that runs.
+  setAudio("searching", null, null);
+  assert.deepEqual((await workOf(reader, EXCESSION)).searches, { audio: { status: "searching", place: null, ...none, shared: true }, ebook: { status: "pending", place: 2, ...none, shared: true } });
+
+  // Retry stays with the account that started the search: the reader has none to retry, and the row is untouched.
+  setAudio("failed", raw, null);
+  assert.equal((await call(reader, "POST", `/api/works/${EXCESSION}/searches/audio/retry`)).statusCode, 404);
+  assert.deepEqual(jobs(EXCESSION).map((job) => [job.userId, job.kind, job.status]), [[ADMIN_ID, "audio", "failed"], [ADMIN_ID, "ebook", "pending"]]);
+  // A failed search of another account reads as none: no line, no reason.
+  assert.deepEqual((await workOf(reader, EXCESSION)).searches, { audio: null, ebook: { status: "pending", place: 1, ...none, shared: true } });
+  assert.doesNotMatch((await call(reader, "GET", `/api/works/${EXCESSION}`)).body, /ECONNREFUSED|9696|prowlarr/);
+  sqlite.prepare("UPDATE work_search_jobs SET status='failed', error=? WHERE work_id=?").run(raw, EXCESSION);
+  assert.equal((await workOf(reader, EXCESSION)).searches, undefined);
+
+  // A book the account does not have (removed from its library): none of another account's searches, as before.
+  sqlite.prepare("UPDATE work_search_jobs SET status='pending', error=NULL WHERE work_id=?").run(EXCESSION);
+  assert.equal((await call(reader, "DELETE", `/api/works/${EXCESSION}/library`)).statusCode, 200);
+  assert.equal((await workOf(reader, EXCESSION)).inLibrary, false);
+  assert.equal((await workOf(reader, EXCESSION)).searches, undefined);
+  assert.deepEqual(jobs(EXCESSION).map((job) => [job.userId, job.status]), [[ADMIN_ID, "pending"], [ADMIN_ID, "pending"]], "the reader's removal drops none of the administrator's searches");
+});
+
+test("an account's own search stands before another account's; another's that waits or runs stands before its own failed one (#968)", async () => {
+  pause();
+  await add(admin, EXCESSION);
+  // Each account that adds the book queues its own searches (part A): the reader's wait behind the administrator's.
+  await add(reader, EXCESSION);
+  assert.deepEqual(jobs().map((job) => [job.userId, job.kind, job.status]), [
+    [ADMIN_ID, "audio", "pending"], [ADMIN_ID, "ebook", "pending"], [READER_ID, "audio", "pending"], [READER_ID, "ebook", "pending"],
+  ]);
+  const none = { retrying: false, retryAt: null, reason: null };
+  assert.deepEqual((await workOf(reader, EXCESSION)).searches, { audio: { status: "pending", place: 3, ...none }, ebook: { status: "pending", place: 4, ...none } });
+  assert.deepEqual((await workOf(admin, EXCESSION)).searches, { audio: { status: "pending", place: 1, ...none }, ebook: { status: "pending", place: 2, ...none } });
+
+  // The reader's audiobook search failed while the administrator's still waits: the row says a search waits, with Get
+  // and no Retry, which would start the same search a second time.
+  const own = jobs().find((job) => job.userId === READER_ID && job.kind === "audio")!;
+  sqlite.prepare("UPDATE work_search_jobs SET status='failed', error='Library Genesis is limiting requests.' WHERE id=?").run(own.id);
+  assert.deepEqual((await workOf(reader, EXCESSION)).searches, { audio: { status: "pending", place: 1, ...none, shared: true }, ebook: { status: "pending", place: 3, ...none } });
+  // That search over, the reader's own failure is back with its reason, and Retry queues the reader's own search again.
+  sqlite.prepare("UPDATE work_search_jobs SET status='done' WHERE user_id=? AND work_id=? AND kind='audio'").run(ADMIN_ID, EXCESSION);
+  assert.deepEqual((await workOf(reader, EXCESSION)).searches?.audio, { status: "failed", place: null, ...none, reason: "Library Genesis is limiting requests." });
+  assert.deepEqual((await call(reader, "POST", `/api/works/${EXCESSION}/searches/audio/retry`)).json(), { ok: true });
+  assert.deepEqual(jobs().filter((job) => job.kind === "audio").map((job) => [job.userId, job.status]), [[ADMIN_ID, "done"], [READER_ID, "pending"]]);
+});
+
+test("Get on a book another account searches for: one download, which that search joins without asking a source (#968)", async () => {
+  pause();
+  await add(admin, EXCESSION);
+  assert.equal((await call(reader, "PUT", `/api/works/${EXCESSION}/want-to-read`)).statusCode, 200);
+  assert.equal((await workOf(reader, EXCESSION)).searches?.audio?.shared, true);
+  // The reader's own Get, while the administrator's search waits.
+  const own = magnetOf("the-readers-choice");
+  await fakeAcquire(own, { workId: EXCESSION, userId: READER_ID, title: "Excession" });
+  acquired = [];
+  releases = [english("exc-en", "Excession - Iain M. Banks")];
+  resume();
+  await tickSeriesAcquisition();
+  // The search's turn: the download on its way is that download again for the administrator, and no source is asked.
+  assert.deepEqual(acquired, [{ magnet: own, workId: EXCESSION, userId: ADMIN_ID }]);
+  assert.deepEqual(asked("audio"), []);
+  assert.equal(sqlite.prepare("SELECT count(*) FROM acquisitions").pluck().get(), 1);
+  assert.deepEqual(sqlite.prepare("SELECT user_id FROM user_acquisitions ORDER BY user_id").pluck().all(), [ADMIN_ID, READER_ID].sort((a, b) => a - b));
+  // Both read the one download on its way, and no search line is left for the audiobook.
+  for (const cookie of [admin, reader]) {
+    const work = await workOf(cookie, EXCESSION);
+    assert.equal(work.mediaState?.state, "queued");
+    assert.equal(work.searches?.audio ?? null, null);
+  }
 });
 
 test("a pick that already downloads for another book of another account is refused: the search ends Not added, not failed", async () => {

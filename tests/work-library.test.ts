@@ -20,7 +20,8 @@ const { hashToken } = await import("../server/security.ts");
 writeLibraryFixture(sqlite, process.env.MEDIA_ROOT, hashToken);
 const run = (sql: string, ...args: unknown[]) => sqlite.prepare(sql).run(...args);
 // Written here, not in the shared fixture, so the `GET /api/books` pin stays as recorded.
-// - w-pair: two real recordings in nobody's library; the owner hid ed-pair-b and has a place in it.
+// - w-pair: two real recordings in nobody's library; the owner hid ed-pair-b and has a place in it; Sam
+//   removed the work (his hidden entry of ed-pair-a), so the owner's add gives him nothing (#968).
 //   Linked to Hardcover book 9002 (a stored link that stays, unused).
 // - w-text: a work with an ebook and no audio edition at all.
 // - w-two gets an ebook edition with the owner's place, checkpoint and bookmark in it.
@@ -45,6 +46,7 @@ for (const [edition, recording, track] of [
   );
 }
 run("INSERT INTO user_hidden_library(user_id,book_id) VALUES(?,'ed-pair-b')", OWNER);
+run("INSERT INTO user_hidden_library(user_id,book_id) VALUES(?,'ed-pair-a')", SAM);
 run("INSERT INTO user_progress(user_id,recording_id,track_id,position,duration,updated_at) VALUES(?,'rec-pair-b','t-pair-b-0',250,600,?)", OWNER, T0 + 2 * DAY);
 run("INSERT INTO hardcover_links(work_id,book_id,slug,series) VALUES('w-pair',9002,'a-pair','[]')");
 run("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-text','Only Text','Text Author','About text.','Fiction',2003)");
@@ -137,6 +139,7 @@ test("PUT adds every recording of a work and unhides a hidden one; the origin is
   assert.equal((await membership("PUT", "w-pair")).statusCode, 200);
   assert.deepEqual(outbox(OWNER), []);
   assert.deepEqual(libraryRows(OWNER, "w-pair"), ["ed-pair-a", "ed-pair-b"]);
+  // Sam removed the work: the owner's add, which shares a book with a file (#968), gives him nothing.
   assert.deepEqual(userState(SAM), sam, "Sam's rows are untouched");
 });
 
@@ -182,6 +185,7 @@ test("PUT of a work with a real recording beside a placeholder adds only the rea
   assert.deepEqual(libraryRows(SAM, "w-beside"), ["ed-beside"]);
   assert.deepEqual(origin(SAM, "w-beside"), { source: "manual", seriesId: null });
   assert.deepEqual((await work("w-beside", SAM_TOKEN)).recordings.map((r) => r.recordingId), ["rec-beside"]);
+  // The owner has the recording already: Sam's add writes him nothing and leaves his placeholder row beside it (#968).
   assert.deepEqual(userState(OWNER), owner, "the owner's rows are untouched");
   // The owner has both rows; adding the work again drops the placeholder's row beside the real one.
   assert.deepEqual(libraryRows(OWNER, "w-beside"), ["ed-beside", "hc-102"]);
@@ -205,7 +209,19 @@ test("PUT of a work with no audio edition makes its placeholder and adds its row
   assert.deepEqual(origin(OWNER, "w-text"), { source: "manual", seriesId: null });
   assert.equal((await work("w-text")).inLibrary, true);
   assert.ok((await library()).includes("w-text"));
-  assert.deepEqual(userState(SAM), sam, "Sam's rows are untouched");
+  // The book has a file (its ebook) and an account has it now: it joins Sam's library through the same placeholder,
+  // by the rule and not by his act (#968). Nothing else of his changes.
+  assert.deepEqual(rows("SELECT book_id AS id,status,shared FROM user_library WHERE user_id=? AND book_id='placeholder-w-text'", SAM), [
+    { id: "placeholder-w-text", status: "unread", shared: 1 },
+  ]);
+  assert.deepEqual(origin(SAM, "w-text"), { source: "manual", seriesId: null });
+  const after = Object.fromEntries(
+    Object.entries(userState(SAM) as Record<string, { book_id?: string; work_id?: string }[]>).map(([table, list]) => [
+      table,
+      list.filter((row) => row.book_id !== "placeholder-w-text" && row.work_id !== "w-text"),
+    ]),
+  );
+  assert.deepEqual(after, sam, "Sam's other rows are untouched");
 });
 
 test("a work the user may not see, or that does not exist, answers 404 and writes nothing", async () => {

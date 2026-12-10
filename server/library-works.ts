@@ -327,7 +327,8 @@ function workSeriesByWork(userId: number, workIds: string[]): Map<string, WorkSe
 
 /**
  * The media states of `workIds` for the user (ADR 0011, `getWorkMediaStates`) with their
- * acquisitions. The acquisition behind a state is the user's own (`user_acquisitions`), so
+ * acquisitions. The acquisition behind a state is the user's own (`user_acquisitions`), or for a
+ * queued work in their library the download another account started (`shared: true`, #968), so
  * every account gets its status and progress (spec #964). Its error is the administrator's,
  * as `accountAcquisition` leaves it out: the torrent client's words can name server paths.
  */
@@ -340,9 +341,11 @@ function mediaStates(userId: number, workIds: string[]) {
       ? (
           sqlite
             .prepare(
-              `SELECT id,status,progress,error FROM acquisitions WHERE id IN (SELECT value FROM json_each(?))`,
+              `SELECT id,status,progress,error,
+                 EXISTS(SELECT 1 FROM user_acquisitions u WHERE u.acquisition_id=acquisitions.id AND u.user_id=?) AS own
+               FROM acquisitions WHERE id IN (SELECT value FROM json_each(?))`,
             )
-            .all(idList(acquisitionIds)) as { id: string; status: string; progress: number; error: string | null }[]
+            .all(userId, idList(acquisitionIds)) as { id: string; status: string; progress: number; error: string | null; own: 0 | 1 }[]
         ).map((row) => [row.id, row])
       : [],
   );
@@ -353,7 +356,14 @@ function mediaStates(userId: number, workIds: string[]) {
       state: state.state,
       holdReason: state.holdReason,
       acquisition: state.acquisitionId
-        ? { id: state.acquisitionId, status: job?.status ?? null, progress: job?.progress ?? null, error: admin ? (job?.error ?? null) : null }
+        ? {
+            id: state.acquisitionId,
+            status: job?.status ?? null,
+            progress: job?.progress ?? null,
+            error: admin ? (job?.error ?? null) : null,
+            // Another account's download of a book in the library (#968); left out for the user's own.
+            ...(job && !job.own ? { shared: true } : {}),
+          }
         : null,
     });
   }
@@ -440,7 +450,8 @@ function buildStoredWorks(userId: number, workIds: string[], hidden: Set<string>
         mediaState: states.get(workId) ?? null,
         hardcover,
         wantToRead: wanted.has(workId),
-        // The searches Add to library queued for the user (#965); the field is left out when there is none.
+        // The searches Add to library queued for the user (#965), and another account's that waits or runs for a work in
+        // the library (#968); the field is left out when there is none.
         ...(searches.has(workId) ? { searches: searches.get(workId) } : {}),
       },
     ];
@@ -536,7 +547,6 @@ type CatalogueRow = {
   hasAudiobook: 0 | 1;
   hasEbook: 0 | 1;
   inLibrary: 0 | 1;
-  removed: 0 | 1;
   hardcoverId: number | null;
 };
 
@@ -551,8 +561,6 @@ function catalogue(userId: number) {
          EXISTS(SELECT 1 FROM ebook_editions b WHERE b.work_id=w.id AND substr(b.id,1,length(@consensus))<>@consensus) AS hasEbook,
          EXISTS(SELECT 1 FROM audio_editions e JOIN user_library u ON u.book_id=e.id
            WHERE e.work_id=w.id AND u.user_id=@userId) AS inLibrary,
-         EXISTS(SELECT 1 FROM audio_editions e JOIN user_hidden_library h ON h.book_id=e.id
-           WHERE e.work_id=w.id AND h.user_id=@userId) AS removed,
          (SELECT l.book_id FROM hardcover_links l WHERE l.work_id=w.id) AS hardcoverId
        FROM works w`,
     )
@@ -565,9 +573,12 @@ const titleOrder = new Intl.Collator("en", { sensitivity: "base", numeric: true 
  * Discover's read of the server's works (#573; spec #572, "What the server answers and accepts").
  * With `query`: the works the user may see (`workVisibleByRule`) whose title or author holds every
  * word of the query (`searchText`; a word may be in either), the ones in the user's library first,
- * then by title. Without: the works the user may see that are not in their library, that they have
- * not removed (a hidden entry on any of its audio editions) and that have a file (a recording with
- * a track, or an ebook edition), the newest work on the server first. At most `WORK_RESULTS_LIMIT`.
+ * then by title. Without: the works the user may see that are not in their library and that have a
+ * file (a recording with a track, or an ebook edition), the newest work on the server first. A book
+ * with a file that an account has is in every account's library unless the account removed it
+ * (`one-library.ts`, #968), so these are the books no account has and the ones the user removed; adding
+ * one puts it in the user's library, and in every other account's that has not removed it. At most
+ * `WORK_RESULTS_LIMIT`.
  */
 export function serverWorks(userId: number, query: string | null): WorkResult[] {
   const hidden = hiddenHardcoverPlaceholders(userId);
@@ -586,7 +597,7 @@ export function serverWorks(userId: number, query: string | null): WorkResult[] 
       .sort((a, b) => b.inLibrary - a.inLibrary || titleOrder.compare(a.title, b.title) || a.seq - b.seq);
   } else
     chosen = visible
-      .filter((row) => !row.inLibrary && !row.removed && (row.hasAudiobook || row.hasEbook))
+      .filter((row) => !row.inLibrary && (row.hasAudiobook || row.hasEbook))
       .sort((a, b) => b.seq - a.seq);
   chosen = chosen.slice(0, WORK_RESULTS_LIMIT);
   const covers = workCovers(sqlite, userId, chosen.map((row) => row.id), hidden);

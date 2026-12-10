@@ -191,12 +191,22 @@ sqlite.transaction(() => {
   sqlite.prepare("INSERT OR IGNORE INTO users(id,username,password_hash,role,created_at) VALUES(1,'admin',NULL,'admin',?)").run(Date.now());
   if (!sqlite.prepare("SELECT 1 FROM settings WHERE key='migration:multi-user'").get()) {
     sqlite.exec("INSERT INTO user_acquisitions(user_id,acquisition_id) SELECT 1,id FROM acquisitions");
-    for (const table of ["library", "hidden_library", "progress", "ebook_progress", "reader_checkpoints", "reader_bookmarks", "reader_events"])
+    // The library's copy names its columns: `user_library` has one more than `library` once `shared` is added below.
+    sqlite.exec("INSERT INTO user_library(user_id,book_id,status,added_at) SELECT 1,book_id,status,added_at FROM library");
+    for (const table of ["hidden_library", "progress", "ebook_progress", "reader_checkpoints", "reader_bookmarks", "reader_events"])
       sqlite.exec(`INSERT INTO user_${table} SELECT 1, * FROM ${table}`);
     sqlite.exec("INSERT INTO user_settings(user_id,key,value) SELECT 1,key,value FROM settings WHERE key='appearance'");
     sqlite.exec("INSERT INTO settings(key,value) VALUES('migration:multi-user','1')");
   }
 })();
+// One library for every account (#968): 1 on a library row the rule wrote (`server/one-library.ts`), 0 on a row the
+// account's own act wrote.
+if (!(sqlite.prepare("PRAGMA table_info(user_library)").all() as {name:string}[]).some(c => c.name === "shared"))
+  sqlite.exec("ALTER TABLE user_library ADD COLUMN shared INTEGER NOT NULL DEFAULT 0");
+// The downloads on their way, which a work's media state reads for every account that has the work (#968): by
+// their status and by the accounts of each, so the read scans neither every download ever made nor every account's.
+sqlite.exec("CREATE INDEX IF NOT EXISTS acquisitions_status ON acquisitions(status)");
+sqlite.exec("CREATE INDEX IF NOT EXISTS user_acquisitions_acquisition ON user_acquisitions(acquisition_id)");
 sqlite.exec(`
 CREATE TABLE IF NOT EXISTS user_hardcover_links(user_id INTEGER NOT NULL REFERENCES users(id),book_id INTEGER NOT NULL,user_book_id INTEGER,status_id INTEGER,remote_updated_at INTEGER NOT NULL DEFAULT 0,synced_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,book_id));
 CREATE TABLE IF NOT EXISTS user_hardcover_outbox(user_id INTEGER NOT NULL REFERENCES users(id),book_id INTEGER NOT NULL,account_id INTEGER NOT NULL,status_id INTEGER NOT NULL,intent TEXT NOT NULL DEFAULT 'status',updated_at INTEGER NOT NULL,error TEXT,PRIMARY KEY(user_id,book_id));

@@ -77,7 +77,7 @@ export async function importTorrentEbook(
   filename: string,
   log: { warn: (...args: unknown[]) => void } = console,
 ) {
-  const [{ importEbook }, { sqlite }, { joinLibraryWithEbook }, { registerUploadedEbookSetMember }, { autoQueueAlignmentsForWork }, { userIsAdmin }] =
+  const [{ importEbook }, { sqlite }, { joinLibraryWithEbook }, { registerUploadedEbookSetMember }, { autoQueueAlignmentsForWork }, { userIsAdmin }, { accountRemovedWork }] =
     await Promise.all([
       import("./ebooks.ts"),
       import("./db.ts"),
@@ -85,6 +85,7 @@ export async function importTorrentEbook(
       import("./ebook-set-evaluation.ts"),
       import("./alignment.ts"),
       import("./users.ts"),
+      import("./one-library.ts"),
     ]);
   const users = sqlite
     .prepare("SELECT user_id AS userId FROM user_acquisitions WHERE acquisition_id=?")
@@ -98,7 +99,10 @@ export async function importTorrentEbook(
     if (fileRefusals.test((error as Error).message)) throw new InvalidEbookFileError((error as Error).message);
     throw error;
   }
-  for (const { userId } of users) joinLibraryWithEbook(userId, imported.id);
+  // The import shared the book with every account, when an account has it (`shareWork`, #968). The accounts of the
+  // download join it here by their own act, which shares it when they are the first to have it. An account of the
+  // download that removed the book keeps it removed: nothing is joined here for it.
+  for (const { userId } of users) if (!job.workId || !accountRemovedWork(userId, job.workId)) joinLibraryWithEbook(userId, imported.id);
   if (job.workId && /\.epub$/i.test(filename)) {
     registerUploadedEbookSetMember(job.workId, imported.id);
     // It logs its own failure and never throws.

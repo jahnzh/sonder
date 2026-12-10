@@ -44,6 +44,9 @@ work("w-first", "Shared", "Ann Author");
 work("w-second", "Shared Too", "Ann Author");
 run("INSERT INTO hardcover_links(work_id,book_id,slug,series) VALUES('w-first',77,'shared','[]'),('w-second',77,'shared','[]')");
 run("INSERT INTO user_library(user_id,book_id,status,added_at) VALUES(2,'ed-w-second','unread',?)", T0);
+// The libraries stay as written here: the one-time pass that gives every account every book with a file that an account has (#968,
+// `one-library.test.ts`) counts as run, and a book an account does not have stands for one it removed.
+run("INSERT INTO settings(key,value) VALUES('migration:one-library','fixture')");
 // Media matching: one work Hardcover matched, one only AudiobookDB names, and two Hardcover matched under one title.
 work("w-hc", "Harbour Lights", "Bo Writer");
 run("INSERT INTO hardcover_links(work_id,book_id,slug,series) VALUES('w-hc',80,'harbour-lights','[]')");
