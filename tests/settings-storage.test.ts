@@ -1,10 +1,12 @@
 // `GET /api/settings` gains `storage` for the administrator (#580; spec #572 "Server storage"): connected from
 // `mediaMountProblem()`, the sizes from `statfs` of the media root (faked here), null when unreadable; someone
-// else's answer is unchanged.
+// else's answer has no storage: only the fields every account reads (`ACCOUNT_SETTINGS_FIELDS`, #966).
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { tempDir } from "./temp-dir.ts";
+// @ts-expect-error Plain JS module shared with the live verify script.
+import { ACCOUNT_SETTINGS_FIELDS } from "../scripts/multi-user-forbidden.mjs";
 
 const temp = tempDir("sonder-settings-storage-");
 process.env.DATA_DIR = join(temp, "db");
@@ -87,14 +89,14 @@ test("with the volume marker missing the drive is not connected and has no sizes
   assert.equal((await settings(admin)).storage.connected, true);
 });
 
-test("someone else's settings are unchanged: no storage, the same four fields", async () => {
+test("someone else's settings have no storage: only the fields every account reads", async () => {
   const admin = await login(undefined, "admin-password");
   const created = await app.inject({ method: "POST", url: "/api/users", cookies: { sonder_session: admin }, payload: { username: "second", password: "password1" } });
   assert.equal(created.statusCode, 200, created.body);
   const second = await login("second", "password1");
   const calls = asked.length;
   const answer = await settings(second);
-  assert.deepEqual(Object.keys(answer).sort(), ["authenticationEnabled", "hardcoverConfigured", "name", "role"]);
+  assert.deepEqual(Object.keys(answer).sort(), [...ACCOUNT_SETTINGS_FIELDS].sort());
   assert.equal(answer.role, "user");
   assert.doesNotMatch(JSON.stringify(answer), /storage|usedBytes|totalBytes/);
   // The drive is not even measured for them.
