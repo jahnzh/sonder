@@ -31,11 +31,11 @@ A book as an abstract title, independent of any edition, recording or file. A us
 _Avoid_: Title, book (when the abstract work is meant)
 
 **Library**:
-The works an account has (#968): every work with a file on the server (a recording with a track, or an ebook edition) that the account has not removed, and each work without a file that the account added itself. Which works are in it follows the server's files; everything an account does with one (its shelf status, place, Finished, Want to read, bookmarks, chosen recording) is its own and is never copied to another account.
+The works an account has (#968): every work with a file on the server (a recording with a track, or an ebook edition) that at least one account has in its library and that the account has not removed, and each work without a file that the account added itself. A work with a file that no account has is on the server and in no library, until an account adds it. Which works are in it follows the server's files and what the accounts added; everything an account does with one (its shelf status, place, Finished, Want to read, bookmarks, chosen recording) is its own and is never copied to another account.
 _Avoid_: Shared library (for one account's library), catalogue (for the library)
 
 **Removed work**:
-A work an account took out of its library. It stays out when another file arrives for it, also from a download of the account's own that was still on its way; Add to library, Want to read or a Get by hand puts it back. The files and the account's place are kept.
+A work an account took out of its library. It stays out when another file arrives for it, also from a download of the account's own that was still on its way, and when its files are deleted and it is downloaded again; Add to library, Want to read or a Get by hand puts it back. The files and the account's place are kept, and the removal holds no file: the administrator removes a book's files whoever removed the book.
 _Avoid_: Hidden (on screen), deleted
 
 **Audio edition**:
