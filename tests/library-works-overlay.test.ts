@@ -158,6 +158,11 @@ test("a work is moving while an acquisition, a copy to the server or a reading s
   assert.equal(workIsMoving(work({ mediaState: { state: "queued", holdReason: null, acquisition: null } })), true);
   assert.equal(workIsMoving(work({ mediaState: { state: "failed", holdReason: null, acquisition: null } })), false);
   assert.equal(workIsMoving(work({ mediaState: { state: "missing", holdReason: "unreleased", acquisition: null } })), false);
+  // A search Add to library queued (#965) moves while it waits or runs, so the Book page reads again.
+  const search = (status: "pending" | "searching" | "failed") => ({ status, place: 1, retrying: false, retryAt: null, reason: null });
+  assert.equal(workIsMoving(work({ searches: { audio: search("pending"), ebook: null } })), true);
+  assert.equal(workIsMoving(work({ searches: { audio: null, ebook: search("searching") } })), true);
+  assert.equal(workIsMoving(work({ searches: { audio: search("failed"), ebook: null } })), false);
   const copying = (status: NonNullable<WorkRecording["serverCopy"]>["status"]) =>
     work({ recordings: [{ ...recording("rec-a", null), serverCopy: { status, progress: 0.4, error: null } }] });
   assert.equal(workIsMoving(copying("queued")), true);

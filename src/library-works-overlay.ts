@@ -54,11 +54,12 @@ export function overlayDevicePlaces(work: LibraryWork, places: DevicePlaces): Li
 
 /**
  * Whether something of a work is moving, so the library is read again at the Downloads page's pace: an
- * acquisition (a queued media state), a copy to the server that is queued or downloading, or a reading sync
- * (or its rebuild) that is running.
+ * acquisition (a queued media state), a search Add to library queued that waits or runs (#965), a copy to the
+ * server that is queued or downloading, or a reading sync (or its rebuild) that is running.
  */
 export function workIsMoving(work: LibraryWork): boolean {
   if (work.mediaState?.state === "queued") return true;
+  if ([work.searches?.audio, work.searches?.ebook].some((search) => search?.status === "pending" || search?.status === "searching")) return true;
   if (work.recordings.some((recording) => recording.serverCopy?.status === "queued" || recording.serverCopy?.status === "downloading"))
     return true;
   return work.readingSync.some((job) => alignmentJobActive(job.status) || alignmentJobActive(job.rebuild?.status));

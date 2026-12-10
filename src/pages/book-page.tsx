@@ -238,6 +238,12 @@ export function BookPage(props: Props) {
       await api(`/works/${encodeURIComponent(workId)}/media/retry`, { method: "POST" });
       await reload();
     });
+  // Retry of a failed search Add to library queued (#965): it waits in the queue again.
+  const retrySearch = (kind: "audio" | "ebook") =>
+    run(async () => {
+      await api(`/works/${encodeURIComponent(workId)}/searches/${kind}/retry`, { method: "POST" });
+      await reload();
+    });
   const add = () =>
     run(async () => {
       await addToLibrary();
@@ -295,6 +301,10 @@ export function BookPage(props: Props) {
       </Button>
     ) : model.audiobook.action === "retry" ? (
       <Button kind="secondary" aria-label="Retry the download" disabled={busy || !online} onClick={() => void retry()}>
+        Retry
+      </Button>
+    ) : model.audiobook.action === "retry-search" ? (
+      <Button kind="secondary" aria-label="Retry the audiobook search" disabled={busy || !online} onClick={() => void retrySearch("audio")}>
         Retry
       </Button>
     ) : undefined;
@@ -388,6 +398,10 @@ export function BookPage(props: Props) {
               model.ebook.action === "get" ? (
                 <Button kind="secondary" aria-label="Get an ebook" onClick={getEbook}>
                   Get
+                </Button>
+              ) : model.ebook.action === "retry-search" ? (
+                <Button kind="secondary" aria-label="Retry the ebook search" disabled={busy || !online} onClick={() => void retrySearch("ebook")}>
+                  Retry
                 </Button>
               ) : undefined
             }
