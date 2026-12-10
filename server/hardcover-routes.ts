@@ -3,7 +3,8 @@ import { z } from "zod";
 import { acquire } from "./acquisitions.ts";
 import { setWorkCompletionOverride } from "./library-origin.ts";
 import { retryWorkMediaAcquisition } from "./series-membership.ts";
-import { currentUserId } from "./users.ts";
+import { currentUserId, requireGetMedia } from "./users.ts";
+import { requireVisibleWork } from "./work-library.ts";
 
 /**
  * The Hardcover routes removed with its sync (#721 part d): the state, token, test, sync mode, sync, the Change
@@ -48,10 +49,14 @@ export function registerHardcoverRoutes(app: FastifyInstance) {
     setWorkCompletionOverride(currentUserId(req), workId, status);
     return { ok: true };
   });
+  // Get's Retry on the Book page (spec #964): every account that may get media, for a book it sees and the failed
+  // download of its own (`retryWorkMediaAcquisition` reads the account's own state of the book).
   app.post("/api/works/:workId/media/retry", async (req) => {
+    requireGetMedia(req);
     const { workId } = z
       .object({ workId: z.string().min(1) })
       .parse(req.params);
+    requireVisibleWork(currentUserId(req), workId);
     return retryWorkMediaAcquisition(
       currentUserId(req),
       workId,

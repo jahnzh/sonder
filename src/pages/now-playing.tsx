@@ -50,7 +50,8 @@ export type NowPlayingProps = {
   downloadParts: DownloadPart[];
   running: Running;
   records?: readonly DeviceSaveRecord[];
-  admin: boolean;
+  /** The account may Get (src/access.ts): a face without its file opens its Get sheet. */
+  mayGet: boolean;
   online: boolean;
   notify: (text: string, error?: boolean) => void;
   /** Today's save of a recording to this device: Keep's Resume of a book that is not kept. */
@@ -131,7 +132,7 @@ function NowPlayingScreen({ workId, face, open, ...props }: NowPlayingProps & { 
   // had this guard (#590); every reader is this one now (#613 part 2). A late close from Firefox's focus
   // change as the reader's iframe goes is the same case (#662).
   const close = () => goBackFrom({ name: face, workId }, { name: "book", workId });
-  const faceControl = <FaceSwitch workId={workId} face={face} admin={props.admin} exists={exists} />;
+  const faceControl = <FaceSwitch workId={workId} face={face} mayGet={props.mayGet} exists={exists} />;
   const shown = known && exists(face);
   return (
     <Dialog
@@ -238,22 +239,22 @@ function CloseButton({ onClick }: { onClick: () => void }) {
 
 /**
  * The head's Listen or Read control (#489's Segmented control). A face the work does not have is still in it: it
- * opens Get audiobook or Get ebook for the administrator (`#book/<workId>/get/<kind>`) and is off for anyone else.
+ * opens Get audiobook or Get ebook (`#book/<workId>/get/<kind>`) and is off for an account that may not Get.
  */
-function FaceSwitch({ workId, face, admin, exists }: { workId: string; face: Face; admin: boolean; exists: (face: Face) => boolean }) {
+function FaceSwitch({ workId, face, mayGet, exists }: { workId: string; face: Face; mayGet: boolean; exists: (face: Face) => boolean }) {
   const { navigate } = useAddress();
   return (
     <span className="now-playing-switch">
       <Segmented<Face>
         label="Listen or read"
         options={[
-          { value: "listen", label: "Listen", disabled: !exists("listen") && !admin },
-          { value: "read", label: "Read", disabled: !exists("read") && !admin },
+          { value: "listen", label: "Listen", disabled: !exists("listen") && !mayGet },
+          { value: "read", label: "Read", disabled: !exists("read") && !mayGet },
         ]}
         value={face}
         onChange={(next) => {
           if (exists(next)) navigate({ name: next, workId });
-          else if (admin) navigate({ name: "get", workId, kind: next === "listen" ? "audiobook" : "ebook" });
+          else if (mayGet) navigate({ name: "get", workId, kind: next === "listen" ? "audiobook" : "ebook" });
         }}
       />
     </span>

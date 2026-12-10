@@ -1,4 +1,4 @@
-import { currentUser, currentUserId, getUserSecret, issueSession, sessionUser, requireAdmin, registerUsers, verifyPassword } from "./users.ts";
+import { currentUser, currentUserId, getUserSecret, issueSession, sessionUser, requireAdmin, requireGetMedia, registerUsers, userIsAdmin, verifyPassword } from "./users.ts";
 import Fastify, { type FastifyServerOptions } from "fastify";
 import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
@@ -41,7 +41,7 @@ import { savedCatalogueSeries, savedSeriesRefreshLoop } from "./series-catalogue
 import { discardResave, retryResave, seriesResaveLoop } from "./series-resave.ts";
 import { autoLinkRecording, autoLinkWorkRecordings, catalogueCoverLoop, catalogueRefreshLoop } from "./catalogue-links.ts";
 import { audiobookDbKey } from "./audiobookdb.ts";
-import { claimWorkAudio, joinLibraryWithEbook, joinShelfEbooksOnce } from "./work-library.ts";
+import { claimWorkAudio, joinLibraryWithEbook, joinShelfEbooksOnce, requireVisibleWork, workVisibleTo } from "./work-library.ts";
 import { registerEbookSetRoutes } from "./ebook-set-routes.ts";
 import { CSP_REPORT_PATH, cspMode, registerCsp } from "./csp.ts";
 import { registerAppearance } from "./appearance.ts";
@@ -75,12 +75,12 @@ import {
   torrentDownloadDir,
 } from "./storage.ts";
 import { serverStorage, type StorageProbe } from "./server-storage.ts";
-import { acquire, acquireReplacing, acquisitionsLoop, cancelAcquisition, controlAcquisition } from "./acquisitions.ts";
+import { accountAcquisitions, acquire, acquireReplacing, acquisitionFor, acquisitionsLoop, cancelAcquisition, controlAcquisition, controlOwnAcquisition } from "./acquisitions.ts";
 import { acquireForNewBook } from "./new-book.ts";
 import { registerPreviewRoutes, torboxPreviewLoop } from "./torbox-preview.ts";
 import { retrySeriesAcquisitionJob, seriesAcquisitionLoop } from "./series-acquisition.ts";
 import { getTorrentStates, transmission, transmissionConfigured } from "./transmission.ts";
-import { getTorrentHealth } from "./torrent-health.ts";
+import { accountTorrentHealth, getTorrentHealth } from "./torrent-health.ts";
 import { searchEbooks, saveEbook, listEbooks, importEbook, EBOOK_SOURCES } from "./ebooks.ts";
 import {
   ANNAS_DEFAULT_URL,
@@ -125,6 +125,7 @@ import {
   normalizeBaseUrl,
   prowlarrStatus,
   releaseDisplayTitle,
+  withoutIndexerPages,
 } from "./sources/prowlarr.ts";
 import type { Book } from "../src/types.ts";
 import { ownCover } from "../src/types.ts";
@@ -344,7 +345,33 @@ export async function createApp(options?: {
   });
   app.addHook("preHandler", async (req) => {
     const path = req.routeOptions.url || "";
-    if (/^\/api\/(prowlarr|torbox|annas|zlib|mam)(?:\/|$)/.test(path) || /^\/api\/acquisitions(?:\/|$)/.test(path) || path === "/api/acquire" || path === "/api/torrents/health" || path === "/api/alignments/pool" || path === "/api/alignments/pool/staging" || path === "/api/alignments/pool/staging/remove" || path === "/api/local/test" || /^\/api\/discover\/(abb|prowlarr|previews|mam)(?:\/|$)/.test(path) || path === "/api/discover/ebooks" || (req.method === "POST" && ["/api/ebooks", "/api/ebooks/import", "/api/import"].includes(path)) || (req.method === "POST" && /^\/api\/books\/[^/]+\/keep$/.test(path)) || (req.method === "POST" && /^\/api\/reader\/[^/]+\/link$/.test(path)) || (["PUT", "DELETE"].includes(req.method) && /^\/api\/recordings\/[^/]+\/(faults\/[^/]+|server-copy)$/.test(path)) || (["POST", "PATCH"].includes(req.method) && /^\/api\/alignments(?:\/|$)/.test(path)) || (req.method === "POST" && /^\/api\/works\/[^/]+\/ebook-set\/fetch$/.test(path))) requireAdmin(req);
+    // What stays the administrator's (spec #964, decision 3): each connection's own routes (its test, TorBox's own
+    // library, MAM's seeding list), the alignment pool, Save to server, linking an ebook, fault marks and starting
+    // Reading sync. The routes that check for themselves (`requireAdmin` in their handler) are not listed here.
+    if (
+      /^\/api\/(prowlarr|torbox|annas|zlib|mam)(?:\/|$)/.test(path) ||
+      path === "/api/alignments/pool" ||
+      path === "/api/alignments/pool/staging" ||
+      path === "/api/alignments/pool/staging/remove" ||
+      path === "/api/local/test" ||
+      (req.method === "POST" && /^\/api\/books\/[^/]+\/keep$/.test(path)) ||
+      (req.method === "POST" && /^\/api\/reader\/[^/]+\/link$/.test(path)) ||
+      (["PUT", "DELETE"].includes(req.method) && /^\/api\/recordings\/[^/]+\/(faults\/[^/]+|server-copy)$/.test(path)) ||
+      (["POST", "PATCH"].includes(req.method) && /^\/api\/alignments(?:\/|$)/.test(path))
+    )
+      requireAdmin(req);
+    // Get (decision 2) follows the one rule, `mayGetMedia`: the release and ebook searches, the previews, the adds,
+    // the imports from the device, the torrent client's health and the account's own downloads.
+    else if (
+      /^\/api\/acquisitions(?:\/|$)/.test(path) ||
+      path === "/api/acquire" ||
+      path === "/api/torrents/health" ||
+      /^\/api\/discover\/(abb|prowlarr|previews|mam)(?:\/|$)/.test(path) ||
+      path === "/api/discover/ebooks" ||
+      (req.method === "POST" && ["/api/ebooks", "/api/ebooks/import", "/api/import"].includes(path)) ||
+      (req.method === "POST" && /^\/api\/works\/[^/]+\/ebook-set\/fetch$/.test(path))
+    )
+      requireGetMedia(req);
   });
   registerCsp(app, { mode: cspMode() });
   app.get("/api/health", async () => ({ ok: true }));
@@ -565,7 +592,20 @@ export async function createApp(options?: {
         : null,
     };
   });
-  app.get("/api/settings", async (req) => currentUser(req).role !== "admin" ? ({ name: getSetting("name") || "My listening space", authenticationEnabled: !!process.env.APP_PASSWORD, role: currentUser(req).role, hardcoverConfigured: !!getUserSecret(currentUserId(req), "hardcover") }) : ({
+  app.get("/api/settings", async (req) => currentUser(req).role !== "admin" ? ({
+    name: getSetting("name") || "My listening space",
+    authenticationEnabled: !!process.env.APP_PASSWORD,
+    role: currentUser(req).role,
+    hardcoverConfigured: !!getUserSecret(currentUserId(req), "hardcover"),
+    // What the Get sheets read (spec #964): which sources are connected and the Library Genesis mirror. Never a key,
+    // an account, or the address of a private service (Prowlarr's); the list is pinned in `ACCOUNT_SETTINGS_FIELDS`.
+    torboxConfigured: !!getSetting("torbox"),
+    prowlarrConfigured: !!prowlarrConfig(),
+    mamConfigured: mamConfigured(),
+    annasConfigured: annasConfigured(),
+    zlibConfigured: zlibConfigured(),
+    libgenUrl: getSetting("libgenUrl") || "https://libgen.li",
+  }) : ({
     role: currentUser(req).role,
     name: getSetting("name") || "My listening space",
     torboxConfigured: !!getSetting("torbox"),
@@ -847,28 +887,45 @@ export async function createApp(options?: {
   });
   app.post("/api/acquire", async (req) => {
     const input = acquisitionInput.parse(req.body);
-    return acquireReplacing(input.magnet, { ...input, userId: currentUserId(req) });
+    if (input.workId) requireVisibleWork(currentUserId(req), input.workId);
+    return acquisitionFor(currentUser(req), await acquireReplacing(input.magnet, { ...input, userId: currentUserId(req) }));
   });
+  // An older client's address of `/api/acquire`: the administrator's, as every `/api/torbox/` route is.
   app.post("/api/torbox/magnet", async (req) => {
     const input = acquisitionInput.parse(req.body);
     return acquireReplacing(input.magnet, { ...input, userId: currentUserId(req) });
   });
-  app.get("/api/acquisitions", async () => [
-    ...db
-      .select()
-      .from(s.acquisitions)
-      .all()
-      .map(({ magnet, ...job }) => job),
-    ...listServerDownloads(),
-  ]);
+  // The administrator reads every download and copy to the server; another account its own downloads only (spec #964).
+  app.get("/api/acquisitions", async (req) =>
+    currentUser(req).role !== "admin"
+      ? accountAcquisitions(currentUserId(req))
+      : [
+          ...db
+            .select()
+            .from(s.acquisitions)
+            .all()
+            .map(({ magnet, ...job }) => job),
+          ...listServerDownloads(),
+        ],
+  );
   app.post("/api/books/:id/keep", async (req) =>
     requestServerDownload((req.params as { id: string }).id),
   );
   app.post("/api/acquisitions/:id/control", async (req) => {
     const { id } = req.params as { id: string };
     const { action } = z
-      .object({ action: z.enum(["pause", "resume", "retry"]) })
+      .object({ action: z.enum(["pause", "resume", "retry", "cancel"]) })
       .parse(req.body);
+    // An account that is not the administrator retries and cancels a download of its own (spec #964). A copy to the
+    // server, Pause and Resume (the torrent may be another account's too) stay the administrator's.
+    if (currentUser(req).role !== "admin") {
+      if (id.startsWith("copy-") || action === "pause" || action === "resume") throw Object.assign(new Error("Only the administrator can do this."), { statusCode: 403 });
+      return controlOwnAcquisition(id, action, currentUserId(req));
+    }
+    if (action === "cancel") {
+      if (id.startsWith("copy-")) throw new Error("A copy to the server is paused, not cancelled.");
+      return cancelAcquisition(id);
+    }
     if (id.startsWith("copy-")) {
       const recordingId = id.slice(5);
       const copy = db
@@ -887,7 +944,11 @@ export async function createApp(options?: {
     const { fresh } = z
       .object({ fresh: z.string().optional() })
       .parse(req.query ?? {});
-    return getTorrentHealth(fresh === "1" || fresh === "true" ? 0 : undefined);
+    // A fresh check asks the client and its port test at once: the administrator's, anyone else reads the kept one,
+    // and reads it as `accountTorrentHealth` gives it.
+    const admin = currentUser(req).role === "admin";
+    const health = await getTorrentHealth((fresh === "1" || fresh === "true") && admin ? 0 : undefined);
+    return admin ? health : accountTorrentHealth(health);
   });
   app.post("/api/local/test", async () => {
     ensureMediaStorage();
@@ -939,15 +1000,16 @@ export async function createApp(options?: {
         pack: z.boolean().optional(),
       })
       .parse(req.body);
+    if (input.workId) requireVisibleWork(currentUserId(req), input.workId);
     const release = await abbRelease(input.slug);
     if (input.makeWork && !input.workId)
-      return acquireForNewBook(
+      return acquisitionFor(currentUser(req), await acquireForNewBook(
         await abbMagnet(input.slug),
         { title: release.title, author: release.author, cover: release.cover, language: release.language, narrator: release.narrator },
         currentUserId(req),
-      );
+      ));
     const { pack, ...rest } = input;
-    return acquireReplacing(await abbMagnet(input.slug), {
+    return acquisitionFor(currentUser(req), await acquireReplacing(await abbMagnet(input.slug), {
       ...rest,
       pack: pack ? packRequestFor(currentUserId(req), input.workId, release.title) : undefined,
       title: release.title,
@@ -956,13 +1018,14 @@ export async function createApp(options?: {
       language: release.language,
       narrator: release.narrator,
       userId: currentUserId(req),
-    });
+    }));
   });
   app.get("/api/discover/prowlarr/releases", async (req) => {
     const { q } = z
       .object({ q: z.string().min(2).max(150) })
       .parse(req.query);
-    return prowlarrReleaseSearch(q);
+    const answer = await prowlarrReleaseSearch(q);
+    return currentUser(req).role === "admin" ? answer : { ...answer, results: withoutIndexerPages(answer.results) };
   });
   app.post("/api/discover/prowlarr/add", async (req) => {
     const input = z
@@ -976,16 +1039,16 @@ export async function createApp(options?: {
         pack: z.boolean().optional(),
       })
       .parse(req.body);
+    // The book first: a release is not read for a book the account does not see.
+    if (input.workId) requireVisibleWork(currentUserId(req), input.workId);
     const link = prowlarrRelease(input.id);
     if (input.makeWork && !input.workId)
-      return acquireForNewBook(await prowlarrMagnet(input.id), { title: releaseDisplayTitle(link.title) }, currentUserId(req));
+      return acquisitionFor(currentUser(req), await acquireForNewBook(await prowlarrMagnet(input.id), { title: releaseDisplayTitle(link.title) }, currentUserId(req)));
     const work = input.workId
       ? db.select().from(s.works).where(eq(s.works.id, input.workId)).get()
       : undefined;
-    if (input.workId && !work)
-      throw new Error("The selected book could not be found.");
     const pack = input.pack ? packRequestFor(currentUserId(req), input.workId, link.title) : undefined;
-    return acquireReplacing(await prowlarrMagnet(input.id), {
+    return acquisitionFor(currentUser(req), await acquireReplacing(await prowlarrMagnet(input.id), {
       workId: input.workId,
       replaceActive: input.replaceActive,
       pack,
@@ -993,7 +1056,7 @@ export async function createApp(options?: {
       title: (pack && releaseDisplayTitle(link.title)) || work?.title || releaseDisplayTitle(link.title),
       author: work?.author,
       userId: currentUserId(req),
-    });
+    }));
   });
   // A preview of a recording cached on TorBox, before Get (#889): the candidate named as the add routes name it.
   registerPreviewRoutes(app, {
@@ -1011,7 +1074,8 @@ export async function createApp(options?: {
         page: z.coerce.number().int().min(1).max(100).default(1),
       })
       .parse(req.query));
-    return searchEbooks(source, q, page);
+    const answer = await searchEbooks(source, q, page);
+    return source === "prowlarr" && currentUser(req).role !== "admin" ? { ...answer, files: withoutIndexerPages(answer.files) } : answer;
   });
   app.post("/api/ebooks", async (req) => {
     const input = (z
@@ -1029,6 +1093,7 @@ export async function createApp(options?: {
         workId: z.string().optional(),
       })
       .parse(req.body));
+    if (input.workId) requireVisibleWork(currentUserId(req), input.workId);
     // A MyAnonamouse ebook is a private torrent (#911): the local client gets MAM's own `.torrent`, and its EPUB or PDF
     // joins the book when it is complete; the torrent seeds on.
     if (input.source === "mam") {
@@ -1053,7 +1118,8 @@ export async function createApp(options?: {
       });
       return { acquisition: { id: job.id, status: job.status } };
     }
-    const saved = await saveEbook(input);
+    // An edition another book has stays with it unless the administrator asks (#966).
+    const saved = await saveEbook(input, { move: userIsAdmin(currentUserId(req)) });
     // The ebook's work joins the library of the user who got it (#555).
     joinLibraryWithEbook(currentUserId(req), saved.id);
     // The set membership is recorded as pending and evaluated in the background (#325); `ebookSet` is additive.
@@ -1066,11 +1132,12 @@ export async function createApp(options?: {
     const { workId } = z
       .object({ workId: z.string().max(100).optional() })
       .parse(req.query);
+    if (workId) requireVisibleWork(currentUserId(req), workId);
     const part = await req.file({
       limits: { fileSize: 150 * 1024 * 1024, files: 1 },
     });
     if (!part) throw new Error("Choose an EPUB or PDF file.");
-    const imported = await importEbook(part.file, part.filename, workId);
+    const imported = await importEbook(part.file, part.filename, workId, { move: userIsAdmin(currentUserId(req)) });
     // The ebook's work joins the library of the user who imported it (#555).
     joinLibraryWithEbook(currentUserId(req), imported.id);
     if (workId) {
@@ -1170,7 +1237,8 @@ export async function createApp(options?: {
           if (part.fieldname === "workId") {
             const workId = String(part.value).slice(0, 200);
             // A book named after a file was written is not the one the files were sent for: refused, as unknown.
-            const found = stored.length ? undefined : db.select().from(s.works).where(eq(s.works.id, workId)).get();
+            // Nor is a book the account does not see (spec #964).
+            const found = stored.length || !workVisibleTo(currentUserId(req), workId) ? undefined : db.select().from(s.works).where(eq(s.works.id, workId)).get();
             if (!found) throw new Error("The selected book could not be found.");
             work = { id: found.id, title: found.title, author: found.author };
           }

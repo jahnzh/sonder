@@ -187,6 +187,15 @@ export async function searchEbooks(
 export { ebookTimeouts, privateAddress, publicFetch } from "./public-fetch.ts";
 import { ebookTimeouts, publicFetch } from "./public-fetch.ts";
 
+/**
+ * An edition on the server is one book's. Getting or importing it for another book moves it there, which takes it
+ * from the book that has it: the administrator's alone (#966). With `move: false` it stays, and the request is refused.
+ */
+export type EditionMove = { move?: boolean };
+export const EDITION_WITH_ANOTHER_BOOK = "This edition is already on your server, with another book.";
+function keepWithItsBook(row: { workId: string } | undefined, workId: string | undefined, options: EditionMove) {
+  if (options.move === false && row && workId && row.workId !== workId) throw new Error(EDITION_WITH_ANOTHER_BOOK);
+}
 // Saving an ebook that is already on the server still attaches it to the chosen book.
 async function linkEbook(id: string, workId: string | undefined) {
   if (!workId) return;
@@ -250,7 +259,7 @@ function prepareAhead(id: string, format: string | undefined) {
     (error) => console.warn(`prepared text: could not start preparing ${id} ahead: ${error instanceof Error ? error.message : String(error)}`),
   );
 }
-async function downloadEbook(input: EbookResult & { workId?: string }) {
+async function downloadEbook(input: EbookResult & { workId?: string }, options: EditionMove = {}) {
   ensureMediaStorage();
   const id = ebookEditionId(input);
   const saved = db
@@ -258,6 +267,7 @@ async function downloadEbook(input: EbookResult & { workId?: string }) {
     .from(s.ebookEditions)
     .where(eq(s.ebookEditions.id, id))
     .get();
+  keepWithItsBook(saved, input.workId, options);
   if (saved && existsSync(saved.source)) {
     await linkEbook(id, input.workId);
     return { id };
@@ -423,6 +433,7 @@ export async function importEbook(
   file: Readable & { truncated?: boolean },
   filename: string,
   targetWorkId?: string,
+  options: EditionMove = {},
 ) {
   ensureMediaStorage();
   const ext = extname(filename).slice(1).toLowerCase();
@@ -474,6 +485,7 @@ export async function importEbook(
       .from(s.ebookEditions)
       .where(eq(s.ebookEditions.id, id))
       .get();
+    keepWithItsBook(existing, targetWorkId, options);
     if (existing && existsSync(existing.source)) {
       await linkEbook(id, targetWorkId);
       return { id, alreadySaved: true };
@@ -526,7 +538,7 @@ export async function importEbook(
 }
 
 const ebookDownloads = new Set<string>();
-export async function saveEbook(given: EbookResult & { workId?: string }) {
+export async function saveEbook(given: EbookResult & { workId?: string }, options: EditionMove = {}) {
   // The libgen.rs family's file is the libgen.li family's, by its md5: fetched and kept as that one.
   const input = given.source === "libgenrs" ? { ...given, source: "libgen" as const } : given;
   const key = ebookEditionId(input);
@@ -534,7 +546,7 @@ export async function saveEbook(given: EbookResult & { workId?: string }) {
     throw new Error("This ebook is already downloading. Give it a moment.");
   ebookDownloads.add(key);
   try {
-    return await downloadEbook(input);
+    return await downloadEbook(input, options);
   } finally {
     ebookDownloads.delete(key);
   }

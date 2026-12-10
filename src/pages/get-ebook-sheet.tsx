@@ -1,5 +1,5 @@
 // The Get ebook sheet (#604, spec #600 "The sheet"; boards GetEbook.dc.html, BookGetting.dc.html):
-// `#book/<workId>/get/ebook`, the administrator's. Close, the caption "Get ebook", the book (cover, title as the one
+// `#book/<workId>/get/ebook`, every account's (#966). Close, the caption "Get ebook", the book (cover, title as the one
 // heading, author), the search field "Search for an edition" (the title and author, searched on open and on Enter or
 // the search key), Editions with one choice row per file its sources list (Library Genesis, Prowlarr when connected,
 // Standard Ebooks and Project Gutenberg, #901; each failing source on its own line with Retry), the Group of the other ways in

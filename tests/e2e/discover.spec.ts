@@ -4,8 +4,8 @@
 // server's group, then AudiobookDB's and Open Library's (#721 part c2), a book on the server listed once and the
 // credit; a result opening its Book page and Back restoring the query and the results; Add to library on an Open
 // Library book; nothing found; a failed AudiobookDB search with its reason beside the other groups (a routed answer);
-// no AudiobookDB key; Hardcover not connected (neither search needs it); no recording row for someone who is
-// not the administrator; the series search with two equal names, the chosen one opening; the plus focusing the field.
+// no AudiobookDB key; Hardcover not connected (neither search needs it); the recording row for someone who is
+// not the administrator too (#966); the series search with two equal names, the chosen one opening; the plus focusing the field.
 // AudiobookDB and Open Library answer from their recorded answers (tests/audiobookdb-fixture.ts), AudiobookDB's series
 // from tests/series-browser-fixture.ts.
 import { test, expect, type Page } from "@playwright/test";
@@ -304,7 +304,7 @@ test("no Hardcover: the book search is AudiobookDB's and Open Library's; neither
   await expect(discover(page).getByRole("radio", { name: "Series", exact: true })).toBeChecked();
   await expect(discover(page).getByText(/Connect Hardcover/)).toHaveCount(0);
 });
-test("someone who is not the administrator gets no recording row", async ({ page }) => {
+test("someone who is not the administrator gets the recording row too (#966)", async ({ page }) => {
   await page.route("**/api/auth/status", (route) =>
     route.fulfill({ json: { required: true, authenticated: true, user: { id: 1, username: "reader", role: "user" } } }),
   );
@@ -313,11 +313,13 @@ test("someone who is not the administrator gets no recording row", async ({ page
   await expect(rowsOf(page, "From AudiobookDB").first()).toHaveAccessibleName("Excession Iain M. Banks · 1996");
   await expect(discover(page).getByRole("link", { name: "Data from AudiobookDB", exact: true })).toBeVisible();
   await expect(rowsOf(page, "On the server").first()).toBeVisible();
-  await expect(recordingRow(page)).toHaveCount(0);
-  // Nor at the recording search's address: Discover.
+  await page.route("**/api/discover/abb/releases?*", (route) => route.fulfill({ json: { results: [], nextPage: null } }));
+  await page.route("**/api/discover/prowlarr/releases?*", (route) => route.fulfill({ json: { results: [] } }));
+  await expect(recordingRow(page)).toHaveAccessibleName("Search for a recording of “banks”");
+  // And at the recording search's address: the Get sheet without a book.
   await page.goto("/#discover/get/banks");
-  await expect(page).toHaveURL(/#discover$/);
-  await expect(page.getByRole("dialog", { name: "Get audiobook" })).toHaveCount(0);
+  await expect(page).toHaveURL(/#discover\/get\/banks$/);
+  await expect(page.getByRole("dialog", { name: "Get audiobook", exact: true })).toBeVisible();
 });
 
 test("series search: two equal names told apart by AudiobookDB's id, the chosen one opening", async ({ page }) => {

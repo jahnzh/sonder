@@ -77,7 +77,7 @@ const hainish: SeriesPageSeries & { works: SeriesAddWork[] } = {
   ],
 };
 const library = new Map([["w4", libraryWork("w4", { finished: true, recordings: [recording("r4")] })]]);
-const pageFacts = (parts: Partial<Parameters<typeof seriesPageModel>[1]> = {}) => ({ library, admin: false, language: "en", saved: false, ...parts });
+const pageFacts = (parts: Partial<Parameters<typeof seriesPageModel>[1]> = {}) => ({ library, admin: false, mayGet: true, language: "en", saved: false, ...parts });
 
 test("the not-saved page: the intro counts its books, Save series is the one main action", () => {
   const model = seriesPageModel(hainish, pageFacts());
@@ -96,7 +96,7 @@ test("the not-saved page: the intro counts its books, Save series is the one mai
   assert.equal(saved.saved, true);
   assert.equal(saved.intro, "Ursula K. Le Guin · 1 of 6 finished");
   // Saved is the default for the callers of #562.
-  assert.equal(seriesPageModel(hainish, { library, admin: false, language: "en" }).saved, true);
+  assert.equal(seriesPageModel(hainish, { library, admin: false, mayGet: true, language: "en" }).saved, true);
 });
 
 test("the not-saved page: rows of books not in the library have no Add; the book in the library has its line and opens", () => {
@@ -145,7 +145,7 @@ test("the not-saved page: the book to continue is raised with play, as on a save
 const sheetFacts = (parts: Partial<Parameters<typeof seriesAddModel>[1]> = {}): Parameters<typeof seriesAddModel>[1] => ({
   saved: false,
   library,
-  admin: true,
+  mayGet: true,
   language: "en",
   deviceLanguage: "en",
   opening: { from: "address" },
@@ -216,8 +216,8 @@ test("the Save series request: the chosen books, plus every book already in the 
   assert.deepEqual(seriesAddModel(hainish, sheetFacts({ saved: true, opening: { from: "row", bookId: "3" } })).body.bookIds, ["3"]);
 });
 
-test("the Save series sheet for someone who is not the administrator: no Get switches, and the request asks for none", () => {
-  const model = seriesAddModel(hainish, sheetFacts({ admin: false, getAudio: true, getEbooks: true }));
+test("the Save series sheet for an account that may not Get: no Get switches, and the request asks for none", () => {
+  const model = seriesAddModel(hainish, sheetFacts({ mayGet: false, getAudio: true, getEbooks: true }));
   assert.equal(model.switches, null);
   assert.equal(model.note, null);
   assert.equal(model.body.searchAudio, false);

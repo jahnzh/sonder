@@ -15,7 +15,8 @@ import {
   type SeriesAudioCandidate,
   type SeriesAudioSearchDeps,
 } from "./series-audio.ts";
-import { currentUserId, requireAdmin } from "./users.ts";
+import { currentUserId, requireGetMedia } from "./users.ts";
+import { requireVisibleWork } from "./work-library.ts";
 import { getWorkMediaState, trackWorkMediaState, workHasPlayableAudio } from "./work-media-state.ts";
 
 /** A series' pack search runs once per user in this time, whatever the number of its books in the queue. */
@@ -247,11 +248,13 @@ const workParams = z.object({ id: z.string().min(1).max(100) });
 
 export function registerPackRoutes(app: FastifyInstance) {
   // Which of the Get sheet's rows are packs of the book's series (ADR 0027), keyed by the release's title.
+  // The Get sheet's (spec #964): every account that may get media, for a book it sees and its own saved series.
   app.post("/api/works/:id/packs/describe", async (req) => {
-    requireAdmin(req);
+    requireGetMedia(req);
     const { id } = workParams.parse(req.params);
     const { titles } = z.object({ titles: z.array(z.string().max(500)).max(200).default([]) }).parse(req.body ?? {});
     const userId = currentUserId(req);
+    requireVisibleWork(userId, id);
     const packs: Record<string, PackView> = {};
     const series = packSeriesOf(userId, id);
     for (const title of new Set(titles)) {
@@ -265,9 +268,9 @@ export function registerPackRoutes(app: FastifyInstance) {
     const { id } = workParams.parse(req.params);
     return { choices: packChoicesForWork(currentUserId(req), id) };
   });
-  // The owner's choice of a pack's files for the book.
+  // The choice of a pack's files for the book, by an account the pack is a download of (`choosePackFiles`).
   app.post("/api/works/:id/pack", async (req) => {
-    requireAdmin(req);
+    requireGetMedia(req);
     const { id } = workParams.parse(req.params);
     const body = z.object({ acquisitionId: z.string().min(1).max(100), units: z.array(z.string().min(1).max(2000)).min(1).max(500) }).parse(req.body ?? {});
     const userId = currentUserId(req);

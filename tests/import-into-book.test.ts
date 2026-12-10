@@ -204,15 +204,29 @@ test("an upload without workId is today's: a new work from the typed title, or t
   assert.equal((rows("SELECT cover FROM audio_editions WHERE id=?", id) as { cover: string }[])[0].cover, "", "no cover of its own: never a sample book's (#763)");
 });
 
-test("someone who is not the administrator is refused, with or without workId, and nothing is written", async () => {
+test("an account that is not the administrator imports audio too (#966): into a book it sees, never into one it does not", async () => {
+  // Kim imports into a book with nothing yet: its recording, in her library and nobody else's.
+  work("w-open", "Open Book", "Open Author");
+  const answer = await upload(KIM, [{ field: "workId", value: "w-open" }, { file: "Mine.wav", body: wave() }]);
+  assert.equal(answer.statusCode, 200, answer.body);
+  const id = answer.json().id as string;
+  assert.deepEqual(rows("SELECT work_id AS workId FROM audio_editions WHERE id=?", id), [{ workId: "w-open" }]);
+  assert.deepEqual(libraryRows(KIM, "w-open"), [{ id, status: "unread" }]);
+  assert.deepEqual(libraryRows(OWNER, "w-open"), []);
+  // An unknown book, and a book only the administrator sees (his placeholder alone), are refused alike; no file stays.
+  work("w-owners", "The Owner's Own", "Owner Author");
+  run("INSERT INTO audio_editions(id,work_id,cover,narrator,rating,source_label) VALUES('placeholder-w-owners','w-owners','','',0,'')");
+  run("INSERT INTO user_library(user_id,book_id,status,added_at) VALUES(?,'placeholder-w-owners','unread',?)", OWNER, T0);
   const before = uploads();
-  for (const parts of [[{ field: "workId", value: "w-target" }, { file: "Mine.wav", body: wave() }], [{ file: "Mine.wav", body: wave() }]] as Part[][]) {
-    const answer = await upload(SAM, parts);
-    assert.equal(answer.statusCode, 403, answer.body);
+  for (const workId of ["w-nowhere", "w-owners"]) {
+    const refused = await upload(KIM, [{ field: "workId", value: workId }, { file: "Mine.wav", body: wave() }]);
+    assert.equal(refused.statusCode, 400, refused.body);
+    assert.match(refused.body, /The selected book could not be found/);
   }
-  // An unknown book reads the same refusal to him: the guard answers before the work is looked up.
-  assert.equal((await upload(SAM, [{ field: "workId", value: "w-nowhere" }, { file: "Mine.wav", body: wave() }])).statusCode, 403);
   assert.deepEqual(uploads(), before);
-  assert.deepEqual(libraryRows(SAM, "w-bare"), []);
+  assert.deepEqual(rows("SELECT id FROM audio_editions WHERE work_id='w-owners'"), [{ id: "placeholder-w-owners" }]);
+  assert.deepEqual(libraryRows(KIM, "w-owners"), []);
+  // The administrator imports into his own.
+  assert.equal((await upload(OWNER, [{ field: "workId", value: "w-owners" }, { file: "Mine.wav", body: wave() }])).statusCode, 200);
 });
 

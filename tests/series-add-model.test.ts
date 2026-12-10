@@ -56,7 +56,7 @@ const culture = series([
 const library = new Map([["w1", libraryWork("w1")]]);
 const facts = (parts: Partial<Parameters<typeof seriesAddModel>[1]> = {}): Parameters<typeof seriesAddModel>[1] => ({
   library,
-  admin: true,
+  mayGet: true,
   language: "en",
   deviceLanguage: "en",
   opening: { from: "address" },
@@ -118,7 +118,7 @@ test("the button: Add N books, off while nothing is chosen", () => {
   assert.equal(addButtonLabel(3), "Add 3 books");
 });
 
-test("the switches are the administrator's; the note while one is on; the request body", () => {
+test("the switches are every account's that may Get; the note while one is on; the request body", () => {
   const off = seriesAddModel(culture, facts());
   assert.deepEqual(off.switches, { audio: false, ebooks: false });
   assert.equal(off.note, null);
@@ -128,8 +128,8 @@ test("the switches are the administrator's; the note while one is on; the reques
   assert.equal(GET_NOTE, "What is found downloads to your server.");
   assert.deepEqual(on.body, { id: "77", bookIds: ["21", "5"], searchAudio: true, searchEbooks: true, language: "en" });
   assert.equal(seriesAddModel(culture, facts({ getEbooks: true })).note, GET_NOTE);
-  // Someone who is not the administrator: no switches, and the request asks for no search even if the device has them on.
-  const member = seriesAddModel(culture, facts({ admin: false, getAudio: true, getEbooks: true }));
+  // An account that may not Get: no switches, and the request asks for no search even if the device has them on.
+  const member = seriesAddModel(culture, facts({ mayGet: false, getAudio: true, getEbooks: true }));
   assert.equal(member.switches, null);
   assert.equal(member.note, null);
   assert.deepEqual(member.body, { id: "77", bookIds: ["21", "5"], searchAudio: false, searchEbooks: false, language: "en" });

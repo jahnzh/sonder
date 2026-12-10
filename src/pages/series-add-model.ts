@@ -50,7 +50,7 @@ export type SeriesAddModel = {
   /** "Not in your library · 4". */
   caption: string;
   choices: SeriesAddChoice[];
-  /** Get the audiobooks and Get the ebooks: the administrator's only; null for anyone else. */
+  /** Get the audiobooks and Get the ebooks; null for an account that may not Get. */
   switches: { audio: boolean; ebooks: boolean } | null;
   /** The preferred language and the languages offered: the series', English and the device's. */
   language: string;
@@ -111,7 +111,8 @@ export function seriesAddModel(
     /** This account saved the series; false for the Save series sheet. Saved when not given. */
     saved?: boolean;
     library: ReadonlyMap<string, LibraryWork>;
-    admin: boolean;
+    /** The account may Get (src/access.ts): the two Get switches. */
+    mayGet: boolean;
     language: string;
     deviceLanguage: string;
     opening: SeriesAddOpening;
@@ -120,7 +121,7 @@ export function seriesAddModel(
     getEbooks: boolean;
   },
 ): SeriesAddModel {
-  const { library, admin, language, opening, manual } = facts;
+  const { library, mayGet, language, opening, manual } = facts;
   const saved = facts.saved ?? true;
   const held = new Set(series.works.filter((work) => inLibrary(work, library)).map((work) => work.id));
   const { numbers, related } = seriesBooks(series.works, held, language);
@@ -146,8 +147,8 @@ export function seriesAddModel(
   // for this account's library, for a book this device has not read yet.
   const linked = saved ? [] : series.works.filter((work) => (held.has(work.id) || work.owned) && !chosen.includes(work.id)).map((work) => work.id);
   const bookIds = [...chosen, ...linked];
-  const searchAudio = admin && facts.getAudio;
-  const searchEbooks = admin && facts.getEbooks;
+  const searchAudio = mayGet && facts.getAudio;
+  const searchEbooks = mayGet && facts.getEbooks;
   return {
     title: saved ? ADD_SHEET_TITLE : SAVE_SHEET_TITLE,
     name: series.name,
@@ -155,7 +156,7 @@ export function seriesAddModel(
     covers: numbers.slice(0, 3).map(({ book }) => (book.workId && library.get(book.workId)?.cover) || book.cover || null),
     caption: `Not in your library · ${choices.length}`,
     choices,
-    switches: admin ? { audio: facts.getAudio, ebooks: facts.getEbooks } : null,
+    switches: mayGet ? { audio: facts.getAudio, ebooks: facts.getEbooks } : null,
     language: normalizeSeriesLanguage(language) || DEFAULT_SERIES_LANGUAGE,
     languages: seriesLanguages(series, language, facts.deviceLanguage),
     // A series that is not saved can be saved with no book chosen ("Save series"); a saved one needs a book to add.

@@ -221,21 +221,44 @@ for (const route of ["abb", "prowlarr"] as const) {
     assert.equal(works().length, before);
   });
 
-  test(`${route}: makeWork is refused for someone who is not the administrator, before anything is fetched or written`, async () => {
-    const id = route === "prowlarr" ? await prowlarrId(admin) : null;
-    fetched.length = 0;
+  test(`${route}: an account that is not the administrator gets a recording for a new book too (#966): the book and the download are its own`, async () => {
     const before = works().length;
     const response = await app.inject({
       method: "POST",
       url: `/api/discover/${route}/add`,
       ...as(listener),
-      payload: route === "abb" ? { slug: `rec-${ABB_HASH}`, makeWork: true } : { id, makeWork: true },
+      payload: route === "abb" ? { slug: `rec-${ABB_HASH}`, makeWork: true } : { id: await prowlarrId(listener), makeWork: true },
     });
-    assert.equal(response.statusCode, 403, response.body);
-    assert.deepEqual(fetched, []);
-    assert.equal(works().length, before);
-    assert.equal(db.select().from(s.acquisitions).all().length, 0);
+    assert.equal(response.statusCode, 200, response.body);
+    const job = response.json();
+    assert.equal(typeof job.workId, "string");
+    assert.equal(job.status, "preparing");
+    assert.equal(works().length, before + 1);
+    // The book is in the account's library, the download the account's; nothing is the administrator's.
+    const editions = editionsOf(job.workId);
+    assert.deepEqual(libraryRows(listenerId, job.workId), [{ bookId: editions[0].id, status: "unread" }]);
+    assert.deepEqual(libraryRows(1, job.workId), []);
+    assert.deepEqual(
+      db.select().from(s.userAcquisitions).where(eq(s.userAcquisitions.acquisitionId, job.id)).all().map((row) => row.userId),
+      [listenerId],
+    );
+    // Its answer is the download's state: no magnet link, hash or id of the torrent client.
+    for (const field of ["magnet", "hash", "remoteId", "mamTorrentId", "seedPath"]) assert.equal(field in job, false, field);
+    assert.equal(job.error, null);
+    const stored = db.select().from(s.acquisitions).where(eq(s.acquisitions.id, job.id)).get()!;
+    assert.doesNotMatch(response.body, new RegExp(stored.hash, "i"));
+    // The Book page's read gives the account its own download's status and progress.
+    const own = await app.inject({ url: `/api/works/${job.workId}`, ...as(listener) });
+    assert.equal(own.statusCode, 200, own.body);
+    assert.deepEqual(own.json().mediaState, { state: "queued", holdReason: null, acquisition: { id: job.id, status: "preparing", progress: stored.progress, error: null } });
+    // A Prowlarr release carries its address for the administrator only: an indexer's link can carry his passkey.
+    if (route === "prowlarr") {
+      const rowsOf = async (cookie: string) => (await app.inject({ url: "/api/discover/prowlarr/releases?q=quiet%20orchard", ...as(cookie) })).json().results as { url: string }[];
+      assert.match((await rowsOf(admin))[0].url, /^https:\/\/tracker\.test\//);
+      assert.equal((await rowsOf(listener))[0].url, "");
+    }
   });
+
 }
 
 test("the same recording got twice makes one book: the second answer carries the first one's work", async () => {

@@ -329,7 +329,7 @@ test.describe("someone who is not the administrator", () => {
     server?.kill();
   });
 
-  test("their tap sets this device's choice, and there is no Get another edition", async ({ page }) => {
+  test("their tap sets this device's choice, and Get another edition is theirs too (#966)", async ({ page }) => {
     const admin = await playwrightRequest.newContext({ baseURL: base });
     expect((await admin.post("/api/auth/login", { data: { password: "admin-password" } })).ok()).toBe(true);
     const username = `reader${randomBytes(3).toString("hex")}`;
@@ -350,7 +350,7 @@ test.describe("someone who is not the administrator", () => {
     await page.goto(`${base}/#book/${encodeURIComponent(book.workId)}/ebook`);
     await expect(page.getByRole("heading", { level: 1, name: "Ebook", exact: true })).toBeVisible();
     await expect(editions(page).getByRole("radio")).toHaveCount(2);
-    await expect(page.getByRole("button", { name: "Get another edition", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Get another edition", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Import a file", exact: true })).toBeVisible();
     const radios = editions(page).getByRole("radio");
     await expect(radios.nth(0)).toHaveAttribute("aria-checked", "true");

@@ -2,7 +2,7 @@
 // DiscoverSeries.dc.html): one search field with Books or Series under it. Before a search it lists the works on the
 // server outside the user's library; a book search asks the server, AudiobookDB (English audiobooks) and Open Library
 // (books without an audiobook) at once (#721 part c2) and shows each group when its answer arrives, a failed one with
-// its reason and Retry; every row opens its Book page, a series its Series page. For the administrator the last row is
+// its reason and Retry; every row opens its Book page, a series its Series page. The last row is
 // "Search for a recording". The query, the segment and the answers are kept in the history entry, so Back from a
 // book shows them; a reload runs the kept query again. What it shows for which answers is discover-model.ts.
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -109,6 +109,7 @@ function initialState(): { state: State; rerun: boolean } {
 
 export function DiscoverPage({
   admin,
+  mayGet,
   online,
   settingsRead,
   onBook,
@@ -118,6 +119,8 @@ export function DiscoverPage({
   notify,
 }: {
   admin: boolean;
+  /** The account may Get (src/access.ts): "Search for a recording". */
+  mayGet: boolean;
   online: boolean;
   /** The settings are read: whether the administrator has AudiobookDB's key is known. */
   settingsRead: boolean;
@@ -301,7 +304,7 @@ export function DiscoverPage({
       </Button>
     </div>
   );
-  const recordingRow = searched && admin && (
+  const recordingRow = searched && mayGet && (
     <Group label="Search for a recording">
       <li className="part-book-row-item">
         <button type="button" className="discover-recording" onClick={() => onRecording(searched)}>
@@ -322,7 +325,7 @@ export function DiscoverPage({
     const list = start.state === "done" ? startRows(start.value) : [];
     body = list.length ? <Group caption="On the server, not in your library">{rows(list)}</Group> : null;
   } else if (segment === "books") {
-    const results = bookResults({ server: state.works, audiobookdb: state.audiobookdb, openlibrary: state.openlibrary, admin });
+    const results = bookResults({ server: state.works, audiobookdb: state.audiobookdb, openlibrary: state.openlibrary, mayGet });
     body = (
       <>
         {results.nothing ? (

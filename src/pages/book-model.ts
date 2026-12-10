@@ -1,6 +1,6 @@
 // The Book page's model (#532, spec #526 "The Book page"; boards Book, BookMore, BookGetting, BookSeries,
 // BookNothing, BookPdf, BookNotInLibrary): what the page shows for a work, as pure functions of the stored work (with
-// this device's newer places laid over it), whether the user is the administrator and this device's choice of
+// this device's newer places laid over it), whether the user is the administrator, whether the account may Get and this device's choice of
 // ebook edition. No React, no `window`, no fetch, so the unit tests read it as plain data. The server imports
 // nothing from here.
 import { listeningChapters } from "../chapters";
@@ -134,7 +134,7 @@ export type BookModel = {
     line: string;
     /** 0 to 1 while the first file is on its way (the bar). */
     progress: number | null;
-    /** What a tap on the row opens. */
+    /** What a tap on the row opens; Activity (the download on its way) is the administrator's. */
     opens: "audiobook" | "activity" | null;
     action: FileAction;
   };
@@ -153,11 +153,13 @@ export type BookModel = {
 };
 
 /**
- * What the Book page shows for a work. `admin` decides Get and Retry; `deviceChoice` is this device's choice of
- * edition; `deviceEbookSize` the size of this device's copy of the chosen edition, or null.
+ * What the Book page shows for a work. `mayGet` (every account, src/access.ts) decides Get and Retry; `admin`
+ * decides what stays the administrator's: Activity behind a download on its way, and preparing the Guide.
+ * `deviceChoice` is this device's choice of edition; `deviceEbookSize` the size of this device's copy of the chosen
+ * edition, or null.
  */
-export function bookModel(work: LibraryWork, facts: { admin: boolean; deviceChoice?: string | null; deviceEbookSize?: number | null }): BookModel {
-  const { admin } = facts;
+export function bookModel(work: LibraryWork, facts: { admin: boolean; mayGet: boolean; deviceChoice?: string | null; deviceEbookSize?: number | null }): BookModel {
+  const { admin, mayGet } = facts;
   const recording = chosenRecording(work);
   const listen = !!recording && recording.tracks.length > 0;
   const epub = chosenEbook(work, facts.deviceChoice);
@@ -171,14 +173,14 @@ export function bookModel(work: LibraryWork, facts: { admin: boolean; deviceChoi
     const status = (acquisition?.status ?? "checking") as DownloadFacts["status"];
     const line = downloadLine({ status, progress: acquisition?.progress }) ?? downloadLine({ status: "checking" })!;
     const moving = acquisition?.progress != null && (status === "downloading" || status === "paused");
-    audiobook = { line, progress: moving ? Math.min(1, Math.max(0, acquisition!.progress!)) : null, opens: "activity", action: null };
+    audiobook = { line, progress: moving ? Math.min(1, Math.max(0, acquisition!.progress!)) : null, opens: admin ? "activity" : null, action: null };
   } else {
     const failed = media?.state === "failed";
     audiobook = {
       line: (media && mediaStateLine({ state: media.state, holdReason: media.holdReason })) ?? downloadLine({ status: null })!,
       progress: null,
       opens: null,
-      action: admin ? (failed ? "retry" : "get") : null,
+      action: mayGet ? (failed ? "retry" : "get") : null,
     };
   }
 
@@ -186,7 +188,7 @@ export function bookModel(work: LibraryWork, facts: { admin: boolean; deviceChoi
   const ebook: BookModel["ebook"] = {
     line: ebookRowLine(work, facts.deviceChoice, facts.deviceEbookSize ?? null),
     opens: hasEbook,
-    action: !hasEbook && admin ? "get" : null,
+    action: !hasEbook && mayGet ? "get" : null,
   };
 
   const hasEpub = work.ebooks.some((entry) => entry.format === "epub");

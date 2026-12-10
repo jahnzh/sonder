@@ -402,37 +402,40 @@ test("media state: queued with the acquisition's progress, failed with its error
   assert.equal((await bothReads(OWNER_TOKEN, "w-two")).mediaState, null, "a work without a media state");
 });
 
-test("an acquisition's status, progress and error are the administrator's", async () => {
-  assert.equal((await get("/api/acquisitions", SAM_TOKEN)).statusCode, 403);
+test("an account's own acquisition gives it the status and progress, never the error (#966)", async () => {
+  // Its own downloads are its to read; Activity stays the administrator's.
+  const own = await get("/api/acquisitions", SAM_TOKEN);
+  assert.equal(own.statusCode, 200, own.body);
+  assert.deepEqual((own.json() as { id: string }[]).map((job) => job.id).sort(), ["acq-failed", "acq-queued"]);
+  assert.ok(!own.body.includes("/srv/torrents") && !own.body.includes("magnet:") && !own.body.includes("hash-acq"), own.body);
   assert.equal((await get("/api/activity", SAM_TOKEN)).statusCode, 403);
   const queued = await bothReads(SAM_TOKEN, "w-queued");
   assert.deepEqual(queued.mediaState, {
     state: "queued",
     holdReason: null,
-    acquisition: { id: "acq-queued", status: null, progress: null, error: null },
+    acquisition: { id: "acq-queued", status: "downloading", progress: 0.42, error: null },
   });
   const failed = await bothReads(SAM_TOKEN, "w-failed");
   assert.deepEqual(failed.mediaState, {
     state: "failed",
     holdReason: null,
-    acquisition: { id: "acq-failed", status: null, progress: null, error: null },
+    acquisition: { id: "acq-failed", status: "error", progress: 0.1, error: null },
   });
+  // The error is the torrent client's own words and can name a path on the server: the administrator's only.
   for (const url of ["/api/library", "/api/works/w-failed", "/api/works/w-queued"]) {
     const body = (await get(url, SAM_TOKEN)).body;
-    assert.ok(!body.includes("/srv/torrents") && !body.includes("downloading"), url);
+    assert.ok(!body.includes("/srv/torrents"), url);
   }
-  // Sam's tag does not follow the acquisition; the administrator's does.
+  // Sam's tag follows his own acquisition, as the administrator's does.
   const samTag = String((await get("/api/library", SAM_TOKEN)).headers.etag);
   const ownerTag = String((await get("/api/library", OWNER_TOKEN)).headers.etag);
   acquisition("acq-queued", "w-queued", "downloading", 0.57, null, [OWNER, SAM]);
   try {
-    assert.equal((await get("/api/library", SAM_TOKEN, { "if-none-match": samTag })).statusCode, 304);
-    const owner = await get("/api/library", OWNER_TOKEN, { "if-none-match": ownerTag });
-    assert.equal(owner.statusCode, 200);
-    assert.equal(
-      (owner.json() as LibraryWork[]).find((w) => w.workId === "w-queued")?.mediaState?.acquisition?.progress,
-      0.57,
-    );
+    for (const [token, tag] of [[SAM_TOKEN, samTag], [OWNER_TOKEN, ownerTag]] as const) {
+      const read = await get("/api/library", token, { "if-none-match": tag });
+      assert.equal(read.statusCode, 200);
+      assert.equal((read.json() as LibraryWork[]).find((w) => w.workId === "w-queued")?.mediaState?.acquisition?.progress, 0.57);
+    }
   } finally {
     acquisition("acq-queued", "w-queued", "downloading", 0.42, null, [OWNER, SAM]);
   }

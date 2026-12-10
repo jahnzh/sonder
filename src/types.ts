@@ -272,8 +272,8 @@ export type WorkMediaState = {
   state: "missing" | "queued" | "failed" | "available";
   holdReason: "unreleased" | "empty_search" | "another_language" | null;
   /**
-   * The acquisition behind a queued or failed state. Its status, progress and error are shown to
-   * the administrator only, as `/api/acquisitions` is; for anyone else they are null.
+   * The account's own acquisition behind a queued or failed state, with its status and progress (#966). Its error
+   * is the administrator's; for anyone else it is null, and an older server sends them the status and progress null.
    */
   acquisition: { id: string; status: string | null; progress: number | null; error: string | null } | null;
 };
@@ -300,7 +300,7 @@ export type WorkRecording = {
   progress: Progress | null;
   /**
    * A copy to the server that has not finished. Always null for a reader who is not the
-   * administrator: the copy queue is the administrator's (`/api/acquisitions`, `/api/activity`).
+   * administrator: the copy queue is the administrator's (`/api/activity`).
    */
   serverCopy: { status: "queued" | "downloading" | "paused" | "error"; progress: number; error: string | null } | null;
 };

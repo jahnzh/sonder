@@ -7,7 +7,7 @@ import { backName } from "../src/parts/back-name.ts";
 test("the gallery's sheet reads, writes and resolves, covers the gallery and names it as its parent", () => {
   assert.deepEqual(readAddress("#gallery/sheet"), { name: "gallery-sheet" });
   assert.equal(writeAddress({ name: "gallery-sheet" }), "#gallery/sheet");
-  for (const admin of [true, false]) assert.deepEqual(resolve(readAddress("#gallery/sheet"), { admin }), { name: "gallery-sheet" });
+  for (const admin of [true, false]) assert.deepEqual(resolve(readAddress("#gallery/sheet"), { admin, mayGet: true }), { name: "gallery-sheet" });
   assert.deepEqual(parentOf({ name: "gallery-sheet" }), { name: "gallery" });
   // A sheet is shown over a page, not in place of it, so leaving it keeps the page's scroll.
   assert.equal(coversPage({ name: "gallery-sheet" }), true);

@@ -36,6 +36,7 @@ import { namesLanguage } from "./release-language.ts";
 import { publicDomainAge } from "./sources/public-domain.ts";
 import { iso3 } from "./language.ts";
 import { ebookSetCheckEnded, ebookSetCheckStarted } from "./ebook-set-activity.ts";
+import { userIsAdmin } from "./users.ts";
 
 export const EBOOK_SET_TOP_K = 5;
 
@@ -960,7 +961,8 @@ export async function fetchTopKIntoEbookSet(
         if (already) continue;
         let saved: { id: string };
         try {
-          saved = await save({ ...file, workId });
+          // An edition another book has stays with it unless the search is the administrator's (#966).
+          saved = await save({ ...file, workId }, { move: options.userId === undefined || userIsAdmin(options.userId) });
         } catch (saveError) {
           const existingRow = db
             .select()

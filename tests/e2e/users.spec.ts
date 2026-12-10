@@ -54,8 +54,8 @@ async function addUser(page: Page, username: string, password: string) {
   await expect(page.locator("main").getByRole("button", { name: `${username} User`, exact: true })).toBeVisible();
 }
 /**
- * Discover's search for a shared book (#575): its row under "On the server", no recording row for someone who is not
- * the administrator, and Add to library on the Book page the row opens.
+ * Discover's search for a shared book (#575): its row under "On the server", the recording row for someone who is not
+ * the administrator too (#966), and Add to library on the Book page the row opens.
  */
 async function addFromDiscover(page: Page, title: string) {
   const discover = page.getByRole("region", { name: "Discover", exact: true });
@@ -64,7 +64,7 @@ async function addFromDiscover(page: Page, title: string) {
   const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const result = discover.getByRole("list", { name: "On the server", exact: true }).getByRole("button", { name: new RegExp(`^${escaped} `) });
   await expect(result).toBeVisible();
-  await expect(discover.getByRole("button", { name: /^Search for a recording/ })).toHaveCount(0);
+  await expect(discover.getByRole("button", { name: /^Search for a recording/ })).toBeVisible();
   await result.click();
   await page.getByRole("region", { name: "Book", exact: true }).getByRole("button", { name: "Add to library", exact: true }).click();
 }
@@ -134,8 +134,8 @@ test("accounts keep libraries and offline queues separate", async ({ page }) => 
   expect(readerBooks.find((b: { id: string }) => b.id === book.id).inLibrary).toBe(false);
   expect(readerBooks.find((b: { id: string }) => b.id === book.id).progress?.position || 0).not.toBe(123);
   await page.getByRole("button", { name: "Discover", exact: true }).last().click();
-  // Guard 8 (spec #572): Discover offers someone who is not the administrator no recording row; they add a shared
-  // book from its Book page, opened from Discover.
+  // Discover offers someone who is not the administrator the recording row too (#966); they add a shared book from
+  // its Book page, opened from Discover.
   await addFromDiscover(page, book.title);
   await expect.poll(async () => (await (await page.request.get(`${base}/api/books`)).json()).find((b: { id: string }) => b.id === book.id).inLibrary).toBe(true);
   // A legacy reader-local device fault is migrated to shared device storage

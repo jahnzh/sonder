@@ -87,6 +87,18 @@ export async function probeTorrentHealth(): Promise<TorrentHealth> {
   }
 }
 
+/** What an account that is not the administrator reads while the torrent client cannot download. */
+export const SERVER_CANNOT_DOWNLOAD = "Your server cannot download right now.";
+
+/**
+ * The health as an account that is not the administrator reads it (spec #964): whether Get can download, in a plain
+ * line. Never the client's version, nor the words written for the administrator while it is down: a command to run
+ * on the server, the name of a container, the client's own error.
+ */
+export function accountTorrentHealth(health: TorrentHealth): TorrentHealth {
+  return { ...health, version: null, message: health.status === "ok" ? health.message : SERVER_CANNOT_DOWNLOAD };
+}
+
 export async function getTorrentHealth(
   maxAgeMs?: number,
 ): Promise<TorrentHealth> {

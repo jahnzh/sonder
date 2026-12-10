@@ -1,7 +1,7 @@
 // @projects firefox, mobile-iphone-slice13, webkit-iphone-now-playing
 // The Audiobook page (#530, spec #526 "The Audiobook page"; board Audiobook.dc.html): its address, its layout at
 // phone size and on a desktop, the chosen recording across a reload and a second browser context, the copies'
-// dialogs, and what someone who is not the administrator does not see.
+// dialogs, and what someone who is not the administrator does not see (Get another recording they do, #966).
 import { test, expect, type Browser, type Page } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -331,7 +331,7 @@ test.describe("someone who is not the administrator", () => {
     return context;
   }
 
-  test("sees no Get another recording, Save to server, Remove server copy, Report a problem or Clear the mark", async ({ browser }) => {
+  test("sees Get another recording (#966) and no Save to server, Remove server copy, Report a problem or Clear the mark", async ({ browser }) => {
     const admin = await signedIn(browser, null, "admin-password");
     const reader = await signedIn(browser, "page-reader", "reader-password").catch(async () => {
       expect((await admin.request.post(`${base}/api/users`, { data: { username: "page-reader", password: "reader-password" } })).ok()).toBe(true);
@@ -346,7 +346,8 @@ test.describe("someone who is not the administrator", () => {
       const audiobook = region(page);
       await expect(audiobook.getByRole("radiogroup", { name: "Recordings", exact: true })).toBeVisible();
       await expect(audiobook.getByText("Recording marked faulty", { exact: true })).toBeVisible();
-      for (const name of ["Get another recording", "Report a problem", "Clear the mark"])
+      await expect(audiobook.getByRole("button", { name: "Get another recording", exact: true })).toBeVisible();
+      for (const name of ["Report a problem", "Clear the mark"])
         await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0);
       await audiobook.getByRole("button", { name: /^Server copy / }).click();
       const copy = page.getByRole("dialog", { name: "Server copy", exact: true });

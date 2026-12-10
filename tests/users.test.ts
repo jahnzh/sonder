@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-expect-error Plain JS module shared with the live verify script.
-import { FORBIDDEN } from "../scripts/multi-user-forbidden.mjs";
+import { ACCOUNT_SETTINGS_FIELDS, FORBIDDEN as LIVE_FORBIDDEN, FORBIDDEN_UNIT_ONLY } from "../scripts/multi-user-forbidden.mjs";
+const FORBIDDEN: [string, string, Record<string, unknown>?][] = [...LIVE_FORBIDDEN, ...FORBIDDEN_UNIT_ONLY];
 const temp=mkdtempSync(join(tmpdir(),"sonder-users-"));
 process.env.DATA_DIR=join(temp,"db"); process.env.MEDIA_ROOT=join(temp,"media"); process.env.REQUIRE_MEDIA_MOUNT="false"; process.env.NODE_ENV="test"; process.env.APP_PASSWORD="admin-password";
 const { createApp }=await import("../server/app.ts");
@@ -28,7 +29,9 @@ test("users have isolated libraries and progress and cannot access administratio
  assert.notDeepEqual((await request(first,"GET","/api/appearance")).json(),(await request(second,"GET","/api/appearance")).json());
  const a=(await request(first,"GET","/api/books")).json().find((x:any)=>x.id===book.id); const b=(await request(second,"GET","/api/books")).json().find((x:any)=>x.id===book.id);
  assert.equal(a.status,"finished"); assert.equal(a.progress.position,12); assert.equal(b.inLibrary,false); assert.equal(b.progress,undefined);
- for(const [method,url,payload] of [["PATCH","/api/settings",{torbox:"x"}],["POST","/api/acquire",{}],["POST","/api/import",{}],["POST","/api/alignments",{}]] as const) assert.equal((await request(first,method,url,payload)).statusCode,403,url);
+ for(const [method,url,payload] of [["PATCH","/api/settings",{torbox:"x"}],["POST","/api/alignments",{}]] as const) assert.equal((await request(first,method,url,payload)).statusCode,403,url);
+ // Get is every account's (#966): the same routes answer what they answer the administrator for an empty request.
+ for(const [method,url,payload] of [["POST","/api/acquire",{}],["POST","/api/import",{}]] as const) assert.equal((await request(first,method,url,payload)).statusCode,(await request(admin,method,url,payload)).statusCode,url);
  // An empty save from the reduced Settings form is a harmless no-op (r6#5).
  assert.equal((await request(first,"PATCH","/api/settings",{})).statusCode,200);
  const { readerFixture }=await import("./reader-fixture.ts");
@@ -56,15 +59,87 @@ test("users have isolated libraries and progress and cannot access administratio
  assert.equal(matching.statusCode,200,matching.body);
 });
 
+// The list of what stays the administrator's (spec #964, decision 3): settings writes and connection tests, Match and
+// Edit, Save to server and fault marks, starting Reading sync, preparing the Guide, accounts, Activity and its switches.
 test("verify-multi-user forbidden routes return 403 for a regular user", async () => {
  const admin=(await app.inject({method:"POST",url:"/api/auth/login",payload:{password:"admin-password"}})).cookies[0].value;
  await app.inject({method:"POST",url:"/api/users",cookies:{sonder_session:admin},payload:{username:"forbidden",password:"password1"}});
  const user=(await app.inject({method:"POST",url:"/api/auth/login",payload:{username:"forbidden",password:"password1"}})).cookies[0].value;
- assert.ok(FORBIDDEN.length > 0);
+ assert.ok(FORBIDDEN.length > 60);
+ const settingsBefore=JSON.stringify(sqlite.prepare("SELECT key,value FROM settings ORDER BY key").all());
  for (const [method, url, data] of FORBIDDEN) {
   const r=await app.inject({method,url,cookies:{sonder_session:user},payload:data});
   assert.equal(r.statusCode,403,`${method} ${url}: ${r.body}`);
+  // The administrator is not refused the same request: the 403 is the gate's, not the route's own answer. Nothing
+  // is connected here, and no request of the list may reach the network.
+  const fetchBefore=globalThis.fetch;
+  globalThis.fetch=async(input)=>{throw new Error(`Unexpected external request: ${String(input instanceof Request ? input.url : input)}`);};
+  try {
+   const own=await app.inject({method,url,cookies:{sonder_session:admin},payload:data});
+   assert.notEqual(own.statusCode,403,`${method} ${url} refuses the administrator: ${own.body}`);
+   assert.notEqual(own.statusCode,401,`${method} ${url}`);
+  } finally { globalThis.fetch=fetchBefore; }
  }
+ assert.equal(JSON.stringify(sqlite.prepare("SELECT key,value FROM settings ORDER BY key").all()),settingsBefore,"every request of the list changes nothing, also let through");
+});
+
+// What every signed-in account may call that is not a GET (and the sign-in's own routes), each by its own rule: its
+// own library, progress, reader and appearance; Get, by `mayGetMedia`, with the series queue; the Guide's questions;
+// the removed Hardcover routes (410). A route added later joins this list or the administrator's, or the test fails.
+const EVERY_ACCOUNT = [
+ "POST /api/auth/login", "POST /api/auth/logout", "POST /api/auth/password", "POST /api/account-requests", "POST /api/invites/claim", "POST /api/csp-report",
+ "POST /api/library", "PATCH /api/library/:id", "DELETE /api/library/:id", "PUT /api/works/:id/library", "DELETE /api/works/:id/library",
+ "PUT /api/works/:id/want-to-read", "DELETE /api/works/:id/want-to-read", "PATCH /api/works/:id/completion", "PUT /api/works/:id/recording",
+ "PUT /api/works/:id/keep", "DELETE /api/works/:id/keep", "POST /api/progress", "PUT /api/appearance",
+ "PUT /api/reader/:id/progress", "POST /api/reader/:id/bookmarks", "DELETE /api/reader/:id/bookmarks/:id", "POST /api/reader/:id/prepared-refused",
+ "POST /api/ebooks/:id/guide/ask", "POST /api/ebooks/:id/guide/lookup", "PUT /api/ebooks/:id/guide/state",
+ // Get.
+ "POST /api/acquire", "POST /api/import", "POST /api/ebooks", "POST /api/ebooks/import", "POST /api/works/:id/ebook-set/fetch", "POST /api/works/:id/media/retry",
+ "POST /api/discover/abb/add", "POST /api/discover/abb/preview", "POST /api/discover/prowlarr/add", "POST /api/discover/prowlarr/preview", "POST /api/discover/mam/add",
+ "DELETE /api/discover/previews/:id", "POST /api/works/:id/pack", "POST /api/works/:id/packs/describe",
+ "POST /api/series", "POST /api/series/:id/ack", "POST /api/series/:id/queue/resume", "POST /api/series/:id/queue/stop", "POST /api/series/:id/works/:id/releases/select",
+ ...["again", "choose", "now", "retry", "skip"].map((name) => `POST /api/series/:id/works/:id/acquisition/${name}`),
+ // Removed with Hardcover: each answers 410 to anyone.
+ "PUT /api/hardcover/token", "POST /api/hardcover/test", "PATCH /api/hardcover/config", "POST /api/hardcover/sync", "PATCH /api/hardcover/shelf", "POST /api/hardcover/series",
+ "POST /api/hardcover/books", "PATCH /api/hardcover/lists/:id", "POST /api/hardcover/progress/pull", "PATCH /api/hardcover/edition",
+ // The browser tests' own seed, registered only under NODE_ENV=test.
+ "POST /api/test/seed-local-audio",
+];
+
+test("every route that is not a GET is the administrator's or named as every account's", () => {
+ // The app's routes as Fastify prints them: a tree, four columns a level, each node a piece of the path.
+ const stack: string[]=[], routes: string[]=[];
+ for (const line of app.printRoutes({commonPrefix:false}).split("\n")) {
+  const found=/^([│ ]*)[├└]── (.*?)(?: \(([A-Z, ]+)\))?$/.exec(line);
+  if (!found) continue;
+  stack.length=found[1].length/4; stack.push(found[2]);
+  const path=stack.join("").replace(/:[A-Za-z]+(\|:[A-Za-z]+)*/g,":id");
+  for (const method of (found[3]??"").split(", ")) if (method && method!=="GET" && method!=="HEAD") routes.push(`${method} ${path}`);
+ }
+ assert.ok(routes.length>100, `${routes.length} routes read`);
+ const administrators=FORBIDDEN.map(([method,url])=>`${method} ${decodeURIComponent(url.split("?")[0])}`);
+ const isAdministrators=(route:string)=>{const rule=new RegExp(`^${route.replace(/:id/g,"[^/]+")}$`); return administrators.some((entry)=>rule.test(entry));};
+ assert.deepEqual(routes.filter((route)=>!isAdministrators(route) && !EVERY_ACCOUNT.includes(route)),[],"a route in neither list");
+ assert.deepEqual(EVERY_ACCOUNT.filter((route)=>!routes.includes(route) || isAdministrators(route)),[],"an entry that is no route, or also the administrator's");
+});
+
+test("an account's settings say which sources are connected and name no key, account or private address", async () => {
+ const admin=(await app.inject({method:"POST",url:"/api/auth/login",payload:{password:"admin-password"}})).cookies[0].value;
+ await app.inject({method:"POST",url:"/api/users",cookies:{sonder_session:admin},payload:{username:"sources",password:"password1"}});
+ const user=(await app.inject({method:"POST",url:"/api/auth/login",payload:{username:"sources",password:"password1"}})).cookies[0].value;
+ const saved=await app.inject({method:"PATCH",url:"/api/settings",cookies:{sonder_session:admin},payload:{torbox:"tb-secret-key",prowlarrUrl:"http://prowlarr.internal:9696",prowlarr:"pr-secret-key",annas:"aa-secret-key",zlibEmail:"owner@example.org",zlibPassword:"zl-secret",mam:"m".repeat(40),libgenUrl:"https://libgen.gs"}});
+ assert.equal(saved.statusCode,200,saved.body);
+ try {
+  const answer=await app.inject({method:"GET",url:"/api/settings",cookies:{sonder_session:user}});
+  const settings=answer.json();
+  assert.deepEqual(Object.keys(settings).sort(),[...ACCOUNT_SETTINGS_FIELDS].sort());
+  assert.deepEqual({torbox:settings.torboxConfigured,prowlarr:settings.prowlarrConfigured,mam:settings.mamConfigured,annas:settings.annasConfigured,zlib:settings.zlibConfigured,libgen:settings.libgenUrl},{torbox:true,prowlarr:true,mam:true,annas:true,zlib:true,libgen:"https://libgen.gs"});
+  assert.doesNotMatch(answer.body,/secret|prowlarr\.internal|9696|example\.org|mmmm/);
+ } finally {
+  sqlite.prepare("DELETE FROM settings WHERE key IN ('torbox','prowlarrUrl','prowlarr','annas','zlibEmail','zlibPassword','mam','libgenUrl')").run();
+ }
+ const cleared=(await app.inject({method:"GET",url:"/api/settings",cookies:{sonder_session:user}})).json();
+ assert.deepEqual({torbox:cleared.torboxConfigured,prowlarr:cleared.prowlarrConfigured,mam:cleared.mamConfigured,annas:cleared.annasConfigured,zlib:cleared.zlibConfigured,libgen:cleared.libgenUrl},{torbox:false,prowlarr:false,mam:false,annas:false,zlib:false,libgen:"https://libgen.li"});
 });
 
 test("migration copies legacy rows once without changing them", async () => {
@@ -89,8 +164,12 @@ test("encoded admin routes are denied to regular users", async () => {
  const admin=(await app.inject({method:"POST",url:"/api/auth/login",payload:{password:"admin-password"}})).cookies[0].value;
  await app.inject({method:"POST",url:"/api/users",cookies:{sonder_session:admin},payload:{username:"encoded",password:"password1"}});
  const user=(await app.inject({method:"POST",url:"/api/auth/login",payload:{username:"encoded",password:"password1"}})).cookies[0].value;
- for (const [method,url] of [["GET","/api/%61cquisitions"],["GET","/api/%74orbox/files"],["POST","/api/%61cquire"],["POST","/api/books/x/%6beep"],["DELETE","/api/recordings/x/server%2Dcopy"],["PUT","/api/recordings/x/f%61ults/source"],["POST","/api/reader/x/%6cink"],["POST","/api/%61lignments"],["GET","/api/discover/%61bb"],["GET","/api/discover/%70rowlarr/releases"],["GET","/api/discover/%65books"],["POST","/api/%65books/import"],["POST","/api/ebooks/import"]] as const) {
+ for (const [method,url] of [["GET","/api/%74orbox/files"],["POST","/api/%74orbox/magnet"],["POST","/api/books/x/%6beep"],["DELETE","/api/recordings/x/server%2Dcopy"],["PUT","/api/recordings/x/f%61ults/source"],["POST","/api/reader/x/%6cink"],["POST","/api/%61lignments"],["GET","/api/%6dam/seeding"]] as const) {
   const r=await app.inject({method,url,cookies:{sonder_session:user},payload:method === "GET" ? undefined : {}}); assert.equal(r.statusCode,403,`${url}: ${r.body}`);
+ }
+ // Get's routes are every account's (#966), encoded or not: none is refused as the administrator's.
+ for (const [method,url] of [["GET","/api/%61cquisitions"],["POST","/api/%61cquire"],["GET","/api/discover/%61bb"],["GET","/api/discover/%70rowlarr/releases"],["GET","/api/discover/%65books"],["POST","/api/%65books/import"],["POST","/api/ebooks/import"]] as const) {
+  const r=await app.inject({method,url,cookies:{sonder_session:user},payload:method === "GET" ? undefined : {}}); assert.notEqual(r.statusCode,403,`${url}: ${r.body}`); assert.notEqual(r.statusCode,401,`${url}: ${r.body}`);
  }
 });
 

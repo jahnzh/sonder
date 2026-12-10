@@ -199,11 +199,49 @@ test("an import into a work already in the library leaves it as it is: a removed
   assert.deepEqual(editionsOf("w-kept").map((edition) => edition.id), ["ed-kept-a", "ed-kept-b"]);
 });
 
-test("a user who is not the administrator cannot import or get an ebook, and nothing is written for them", async () => {
-  const sam = userState(SAM);
-  const refused = await upload("Sam.epub", epub("sam"), SAM);
-  assert.equal(refused.statusCode, 403, refused.body);
-  assert.deepEqual(userState(SAM), sam);
+test("an account that is not the administrator imports an ebook too (#966): its work joins that account's library only", async () => {
+  const owner = userState(OWNER);
+  const kim = userState(KIM);
+  const imported = await upload("Sam.epub", epub("sam"), SAM);
+  assert.equal(imported.statusCode, 200, imported.body);
+  const workId = ebookWork(imported.json().id);
+  assert.deepEqual(libraryRows(SAM, workId), [{ id: `placeholder-${workId}`, status: "unread" }]);
+  assert.deepEqual(userState(OWNER), owner);
+  assert.deepEqual(userState(KIM), kim);
+  // A book he does not see (the administrator's placeholder alone) reads as an unknown one: nothing is imported into it.
+  run("INSERT INTO works(id,title,author,description,genre,year) VALUES('w-owner-only','Owner Only','An Author','','',2001)");
+  run("INSERT INTO audio_editions(id,work_id,cover,narrator,rating,source_label) VALUES('placeholder-w-owner-only','w-owner-only','','',0,'')");
+  run("INSERT INTO user_library(user_id,book_id,status,added_at) VALUES(?,'placeholder-w-owner-only','unread',1)", OWNER);
+  const before = userState(SAM);
+  const hidden = await upload("Hidden.epub", epub("hidden"), SAM, "w-owner-only");
+  assert.equal(hidden.statusCode, 400, hidden.body);
+  assert.match(hidden.body, /The selected book could not be found/);
+  assert.deepEqual(userState(SAM), before);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM ebook_editions WHERE work_id='w-owner-only'").get() as { n: number }).n, 0);
+});
+
+test("an edition another book has stays with it: only the administrator moves it to another book (#966)", async () => {
+  const first = await upload("Shared.epub", epub("shared edition"), OWNER);
+  assert.equal(first.statusCode, 200, first.body);
+  const { id } = first.json() as { id: string };
+  const home = ebookWork(id);
+  // Sam's own book, and the same file imported for it and got for it from a source.
+  const own = ebookWork((await upload("Sams.epub", epub("sams own book"), SAM)).json().id);
+  const before = userState(SAM);
+  const again = await upload("Shared.epub", epub("shared edition"), SAM, own);
+  assert.equal(again.statusCode, 400, again.body);
+  assert.equal(again.json().error, "This edition is already on your server, with another book.");
+  assert.equal(ebookWork(id), home);
+  assert.deepEqual(userState(SAM), before);
+  // With no book chosen the file is the edition the server has: nothing moves.
+  const plain = await upload("Shared.epub", epub("shared edition"), SAM);
+  assert.equal(plain.statusCode, 200, plain.body);
+  assert.equal(plain.json().alreadySaved, true);
+  assert.equal(ebookWork(id), home);
+  // The administrator moves it, as before.
+  const moved = await upload("Shared.epub", epub("shared edition"), OWNER, own);
+  assert.equal(moved.statusCode, 200, moved.body);
+  assert.equal(ebookWork(id), own);
 });
 
 /** A Library Genesis search result whose file is `content`, served by a fake mirror. */
@@ -259,11 +297,19 @@ test("a download from a search result puts its work in the library of the user w
     assert.equal(matched.statusCode, 200, matched.body);
     assert.deepEqual(editionsOf("w-matched-dl").map((edition) => edition.id), ["hc-4244"]);
     assert.deepEqual(libraryRows(OWNER, "w-matched-dl"), [{ id: "hc-4244", status: "unread" }]);
-    // Kim may not get one, and has nothing written.
-    const refused = await app.inject({ method: "POST", url: "/api/ebooks", cookies: as(KIM), payload: searchResult(epub("kim"), "Kim's") });
-    assert.equal(refused.statusCode, 403, refused.body);
+    // Kim gets one too (#966): its work joins her library; the administrator's placeholder stays out of her books.
     assert.deepEqual(userState(KIM), kim);
+    const hers = await app.inject({ method: "POST", url: "/api/ebooks", cookies: as(KIM), payload: searchResult(epub("kim"), "Kim's") });
+    assert.equal(hers.statusCode, 200, hers.body);
+    const kimWork = ebookWork(hers.json().id);
+    assert.deepEqual(libraryRows(KIM, kimWork), [{ id: `placeholder-${kimWork}`, status: "unread" }]);
+    assert.deepEqual(libraryRows(OWNER, kimWork), []);
     assert.ok(!(await bookIds(KIM)).includes(`placeholder-${workId}`));
+    // The edition the administrator got for "Searched For" stays with it when Kim gets the same file for her book.
+    const taken = await app.inject({ method: "POST", url: "/api/ebooks", cookies: as(KIM), payload: searchResult(epub("searched for work"), "Searched For", kimWork) });
+    assert.equal(taken.statusCode, 400, taken.body);
+    assert.equal(taken.json().error, "This edition is already on your server, with another book.");
+    assert.equal(ebookWork(forWork.json().id), "w-search");
   } finally {
     globalThis.fetch = realFetch;
   }

@@ -1,6 +1,6 @@
 /*
  * A recording for a new book (#576; spec #572 "What the server answers and accepts", decided in #470): Discover's
- * "Search for a recording" opens the Get sheet without a book, and the recording the administrator chooses makes the
+ * "Search for a recording" opens the Get sheet without a book, and the recording the account chooses makes the
  * book at once. `POST /api/discover/abb/add` and `POST /api/discover/prowlarr/add` with `makeWork: true` and no
  * `workId` come here: a work from the release's title, author and cover, its placeholder (`ensurePlaceholder`, #555),
  * a row in the requester's library (`addWorkToLibrary`), then the acquisition with that `workId`, which the answer
@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { db, sqlite } from "./db.ts";
 import * as s from "./schema.ts";
-import { acquire, acquisitionOfLink } from "./acquisitions.ts";
+import { acquire, acquisitionOfLink, hasPartInDownload, RELEASE_TAKEN } from "./acquisitions.ts";
 import { ensurePlaceholder, placeholderEditionSql } from "./placeholder-edition.ts";
 import { addWorkToLibrary, workInLibrary } from "./work-library.ts";
 
@@ -86,8 +86,8 @@ function workOfAcquisition(job: Acquisition): string | null {
 }
 
 /**
- * Gets the recording `magnet` for a new book made from `release`, for `userId` (the administrator: the routes are
- * his). Answers the acquisition with the `workId` of its book.
+ * Gets the recording `magnet` for a new book made from `release`, for `userId` (an account that may get media: the
+ * routes are Get's, spec #964). Answers the acquisition with the `workId` of its book.
  */
 export async function acquireForNewBook(
   magnet: string,
@@ -97,7 +97,11 @@ export async function acquireForNewBook(
 ): Promise<Acquisition & { workId: string }> {
   // A magnet by its hash, a MyAnonamouse link by its torrent id (#911); a failed one is no book's yet.
   const found = acquisitionOfLink(magnet);
-  const existing = found && found.status !== "error" ? found : undefined;
+  // A finished download's book is on the server for everyone; one on its way is its accounts' and of those who see
+  // its book (#966). Anyone else learns that the release is taken, and a cancelled one is no book's to them.
+  const part = !!found && (found.status === "ready" || hasPartInDownload(userId, found));
+  if (found && !part && found.status !== "error" && found.status !== "cancelled") throw Object.assign(new Error(RELEASE_TAKEN), { statusCode: 409 });
+  const existing = found && found.status !== "error" && part ? found : undefined;
   const known = existing ? workOfAcquisition(existing) : null;
   if (existing && known) {
     if (!workInLibrary(userId, known)) addWorkToLibrary(userId, known);

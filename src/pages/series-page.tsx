@@ -55,6 +55,8 @@ const lastRead = new Map<string, { series: SavedSeries; saved: boolean }>();
 type Props = {
   id: string;
   admin: boolean;
+  /** The account may Get (src/access.ts): the Add sheet's Get switches, a book's search sheet and the run line. */
+  mayGet: boolean;
   online: boolean;
   /** Every book of `GET /api/books` the app holds: the recordings as the player plays them. */
   books: Book[];
@@ -91,7 +93,7 @@ function moving(series: SavedSeries | null) {
   );
 }
 
-export function SeriesPage({ id, admin, online, books, revision, onSaved, onRemoved, beside = false }: Props) {
+export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved, onRemoved, beside = false }: Props) {
   const address = useAddress();
   const p = usePlayer();
   const library = useStoredWorksWithPlaces();
@@ -231,8 +233,8 @@ export function SeriesPage({ id, admin, online, books, revision, onSaved, onRemo
   }, [counting]);
   const elapsed = Math.max(0, clock - readAt);
   const model = useMemo(
-    () => (series ? seriesPageModel(series, { library, admin, language, offline, saved, elapsed }) : null),
-    [series, library, admin, language, offline, saved, elapsed],
+    () => (series ? seriesPageModel(series, { library, admin, mayGet, language, offline, saved, elapsed }) : null),
+    [series, library, admin, mayGet, language, offline, saved, elapsed],
   );
 
   const run = async (action: () => Promise<void>) => {
@@ -436,7 +438,7 @@ export function SeriesPage({ id, admin, online, books, revision, onSaved, onRemo
           seriesId={seriesId}
           series={series}
           saved={saved}
-          admin={admin}
+          mayGet={mayGet}
           online={!offline && online}
           language={language}
           onLanguage={changeLanguage}
@@ -452,7 +454,7 @@ export function SeriesPage({ id, admin, online, books, revision, onSaved, onRemo
         />
       )}
 
-      {address.route.name === "series-book" && address.route.id === seriesId && saved && admin && (
+      {address.route.name === "series-book" && address.route.id === seriesId && saved && mayGet && (
         <SeriesBookSheet
           seriesId={seriesId}
           bookId={address.route.bookId}

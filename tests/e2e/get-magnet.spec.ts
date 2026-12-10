@@ -262,17 +262,15 @@ test("with a download on its way, the replace line, and the link sent with repla
   await expect(getSheet(page)).toHaveCount(0);
 });
 
-test("the address is the administrator's: someone else gets the Book page", async ({ page }) => {
+test("the address is every account's (#966): someone who is not the administrator gets the sheet", async ({ page }) => {
   await page.route("**/api/auth/status", (route) =>
     route.fulfill({ json: { required: true, authenticated: true, user: { id: 1, username: "reader", role: "user" } } }),
   );
-  const asked = await serve(page);
+  await serve(page);
   await page.goto(`/#book/${WAR.workId}/get/audiobook/magnet`);
-  await expect(page).toHaveURL(BOOK_ADDRESS);
-  await expect(bookRegion(page).getByRole("heading", { level: 1 })).toHaveText(WAR.title);
-  await expect(magnetSheet(page)).toHaveCount(0);
-  await expect(getSheet(page)).toHaveCount(0);
-  expect(asked.abb).toEqual([]);
+  await expect(page).toHaveURL(new RegExp(`#book/${WAR.workId}/get/audiobook/magnet$`));
+  await expect(magnetSheet(page)).toBeVisible();
+  await expect(magnetSheet(page).getByRole("textbox", { name: "Magnet link", exact: true })).toBeVisible();
 });
 
 for (const size of [

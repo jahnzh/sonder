@@ -98,8 +98,8 @@ test("the old names keep working: #downloads opens Activity's Now, #reader/<eboo
   assert.equal(readLink("#reader/a/b").edition, "a/b");
   assert.equal(readLink("reader/a/b").edition, "a/b", "without the #");
   for (const admin of [true, false]) {
-    assert.deepEqual(resolve(readAddress("#downloads"), { admin }), { name: "activity", part: "now" });
-    assert.deepEqual(resolve(readAddress("#reader/e1"), { admin }), { name: "library" });
+    assert.deepEqual(resolve(readAddress("#downloads"), { admin, mayGet: true }), { name: "activity", part: "now" });
+    assert.deepEqual(resolve(readAddress("#reader/e1"), { admin, mayGet: true }), { name: "library" });
   }
   // The server's answer for the edition: its work's Read face, or nothing when it names no work (the ebook is gone).
   assert.deepEqual(editionRoute({ workId: "w1" }), { name: "read", workId: "w1" });
@@ -133,7 +133,7 @@ test("old names (spec #608): one table; each reads as its new route, marked a re
     const read = readLink(`#${entry.head}/e1`);
     assert.equal(read.redirect, true, entry.head);
     assert.equal(read.edition, "e1", entry.head);
-    assert.equal(writeAddress(resolve(read.route, { admin: true })), writeAddress(firstPage(entry.place)), entry.head);
+    assert.equal(writeAddress(resolve(read.route, { admin: true, mayGet: true })), writeAddress(firstPage(entry.place)), entry.head);
     assert.deepEqual(readLink(`${entry.head}/e1`), read, entry.head);
     assert.equal(writeAddress(editionRoute({ workId: "w1" })!), entry.becomes.replace("<workId>", "w1"), entry.head);
   }
@@ -155,7 +155,7 @@ test("no route or place named downloads or reader is read, written or returned",
   for (const address of addresses) {
     for (const admin of [true, false]) {
       const read = readLink(address);
-      for (const route of [read.route, resolve(read.route, { admin }), ...(read.edition ? [editionRoute({ workId: "w1" })!] : [])]) {
+      for (const route of [read.route, resolve(read.route, { admin, mayGet: true }), ...(read.edition ? [editionRoute({ workId: "w1" })!] : [])]) {
         for (const old of ["downloads", "reader"]) {
           assert.notEqual(route.name, old, address);
           assert.notEqual(placeOf(route), old, address);
@@ -219,7 +219,7 @@ test("an address that names nothing reads as nothing in the place it points into
 });
 
 test("what an address shows: built pages as they are, everything else the first page of its place", () => {
-  const shows = (address: string, admin = true) => writeAddress(resolve(readAddress(address), { admin }));
+  const shows = (address: string, admin = true, mayGet = true) => writeAddress(resolve(readAddress(address), { admin, mayGet }));
   // Built today.
   for (const address of ["#library", "#discover", "#settings", "#activity", "#activity/server"])
     assert.equal(shows(address), address, address);
@@ -236,27 +236,33 @@ test("what an address shows: built pages as they are, everything else the first 
   // The Book page (#532) is built, for everyone.
   assert.equal(shows("#book/w1"), "#book/w1");
   assert.equal(shows("#book/w1", false), "#book/w1");
-  // The Get audiobook sheet (#601) is the administrator's; someone else gets the Book page at its address.
+  // The Get audiobook sheet (#601) is every account's (#966); an account that may not Get gets the Book page at its
+  // address, the administrator too.
   assert.equal(shows("#book/w1/get/audiobook"), "#book/w1/get/audiobook");
-  assert.equal(shows("#book/w1/get/audiobook", false), "#book/w1");
+  assert.equal(shows("#book/w1/get/audiobook", false), "#book/w1/get/audiobook");
+  assert.equal(shows("#book/w1/get/audiobook", false, false), "#book/w1");
+  assert.equal(shows("#book/w1/get/audiobook", true, false), "#book/w1");
   // The Series page (#562) is built, for everyone; so is its Add sheet (#563).
   assert.equal(shows("#series/701"), "#series/701");
   assert.equal(shows("#series/701", false), "#series/701");
   assert.equal(shows("#series/s1/add"), "#series/s1/add");
   assert.equal(shows("#series/s1/add", false), "#series/s1/add");
-  // The Get ebook sheet (#604) is the administrator's, as the Get audiobook sheet is.
+  // The Get ebook sheet (#604), as the Get audiobook sheet.
   assert.equal(shows("#book/w1/get/ebook"), "#book/w1/get/ebook");
-  assert.equal(shows("#book/w1/get/ebook", false), "#book/w1");
-  // Its magnet sheet (#606) likewise: the administrator's; someone else gets the Book page.
+  assert.equal(shows("#book/w1/get/ebook", false), "#book/w1/get/ebook");
+  assert.equal(shows("#book/w1/get/ebook", false, false), "#book/w1");
+  // Its magnet sheet (#606) likewise.
   assert.equal(shows("#book/w1/get/audiobook/magnet"), "#book/w1/get/audiobook/magnet");
-  assert.equal(shows("#book/w1/get/audiobook/magnet", false), "#book/w1");
+  assert.equal(shows("#book/w1/get/audiobook/magnet", false), "#book/w1/get/audiobook/magnet");
+  assert.equal(shows("#book/w1/get/audiobook/magnet", false, false), "#book/w1");
   // Now playing's faces (#593) are built, for everyone.
   assert.equal(shows("#listen/w1"), "#listen/w1");
   assert.equal(shows("#read/w1", false), "#read/w1");
   assert.equal(shows("#activity/device"), "#activity/device");
   // A worker's address is the administrator's worker page (#520): it stays in the address.
   assert.equal(shows("#activity/server/wsl"), "#activity/server/wsl");
-  // Activity is everyone's place (#516); its Server part and workers are the administrator's: someone else gets Now.
+  // Activity is everyone's place (#516); its Server part and workers are the administrator's: someone else gets Now,
+  // also an account that may Get (#966).
   for (const address of ["#activity", "#activity/server", "#activity/server/wsl", "#activity/bogus"])
     assert.equal(shows(address, false), "#activity", address);
   // This device is everyone's (#518).
@@ -269,7 +275,7 @@ test("what an address shows: built pages as they are, everything else the first 
 });
 
 test("#settings/<page>: each page, an unknown word, and the administrator's pages for someone else", () => {
-  const shows = (address: string, admin: boolean) => writeAddress(resolve(readAddress(address), { admin }));
+  const shows = (address: string, admin: boolean) => writeAddress(resolve(readAddress(address), { admin, mayGet: true }));
   assert.deepEqual([...SETTINGS_PAGES], ["account", "appearance", "playback", "connections", "users", "library", "app", "keyboard"]);
   for (const page of SETTINGS_PAGES) {
     const address = `#settings/${page}`;
@@ -342,7 +348,7 @@ test("what adds a history entry and what replaces the current one", () => {
 });
 
 test("#book/<workId>/hardcover, the Hardcover page an older build linked to, opens the match page (#721 part d)", () => {
-  const shows = (address: string, admin: boolean) => writeAddress(resolve(readAddress(address), { admin }));
+  const shows = (address: string, admin: boolean) => writeAddress(resolve(readAddress(address), { admin, mayGet: true }));
   for (const admin of [true, false]) {
     assert.equal(shows("#book/w1/hardcover", admin), "#book/w1/match");
     assert.equal(shows("#book/hardcover%3A42/hardcover", admin), "#book/hardcover%3A42/match");
@@ -354,9 +360,9 @@ test("#book/<workId>/hardcover, the Hardcover page an older build linked to, ope
 
 test("#book/<workId>/sync and /sync/details are built for everyone (#540): Details' parent is Reading sync, its parent the book", () => {
   for (const admin of [true, false]) {
-    assert.deepEqual(resolve(readAddress("#book/w1/sync"), { admin }), { name: "book-page", workId: "w1", page: "sync" });
-    assert.deepEqual(resolve(readAddress("#book/w1/sync/details"), { admin }), { name: "sync-details", workId: "w1" });
-    assert.equal(writeAddress(resolve(readAddress("#book/w%2F1/sync/details"), { admin })), "#book/w%2F1/sync/details");
+    assert.deepEqual(resolve(readAddress("#book/w1/sync"), { admin, mayGet: true }), { name: "book-page", workId: "w1", page: "sync" });
+    assert.deepEqual(resolve(readAddress("#book/w1/sync/details"), { admin, mayGet: true }), { name: "sync-details", workId: "w1" });
+    assert.equal(writeAddress(resolve(readAddress("#book/w%2F1/sync/details"), { admin, mayGet: true })), "#book/w%2F1/sync/details");
   }
   assert.deepEqual(parentOf(readAddress("#book/w1/sync")), { name: "book", workId: "w1" });
   assert.deepEqual(parentOf(readAddress("#book/w1/sync/details")), { name: "book-page", workId: "w1", page: "sync" });
@@ -368,8 +374,8 @@ test("#book/<workId>/sync and /sync/details are built for everyone (#540): Detai
 
 test("#book/<workId>/ebook shows the Ebook page for everyone, its parent the book (#531)", () => {
   for (const admin of [true, false]) {
-    assert.deepEqual(resolve(readAddress("#book/w1/ebook"), { admin }), { name: "book-page", workId: "w1", page: "ebook" });
-    assert.equal(writeAddress(resolve(readAddress("#book/w%2F1/ebook"), { admin })), "#book/w%2F1/ebook");
+    assert.deepEqual(resolve(readAddress("#book/w1/ebook"), { admin, mayGet: true }), { name: "book-page", workId: "w1", page: "ebook" });
+    assert.equal(writeAddress(resolve(readAddress("#book/w%2F1/ebook"), { admin, mayGet: true })), "#book/w%2F1/ebook");
   }
   assert.deepEqual(parentOf(readAddress("#book/w1/ebook")), { name: "book", workId: "w1" });
   assert.equal(placeOf(readAddress("#book/w1/ebook")), "library");
@@ -378,8 +384,8 @@ test("#book/<workId>/ebook shows the Ebook page for everyone, its parent the boo
 test("the reader's pages: Chapters, Bookmarks, Guide and Search are built for everyone", () => {
   for (const admin of [true, false])
     for (const page of ["chapters", "bookmarks", "guide", "search"] as const) {
-      assert.deepEqual(resolve(readAddress(`#book/w1/${page}`), { admin }), { name: "book-page", workId: "w1", page });
-      assert.equal(writeAddress(resolve(readAddress(`#book/w%2F1/${page}`), { admin })), `#book/w%2F1/${page}`);
+      assert.deepEqual(resolve(readAddress(`#book/w1/${page}`), { admin, mayGet: true }), { name: "book-page", workId: "w1", page });
+      assert.equal(writeAddress(resolve(readAddress(`#book/w%2F1/${page}`), { admin, mayGet: true })), `#book/w%2F1/${page}`);
       assert.deepEqual(parentOf(readAddress(`#book/w1/${page}`)), { name: "book", workId: "w1" });
     }
   const r = readAddress;
@@ -395,10 +401,11 @@ test("the reader's pages: Chapters, Bookmarks, Guide and Search are built for ev
   assert.equal(step(r("#book/w/search"), r("#read/w")), "push");
 });
 
-test("#discover/get/<query> (#575): a sheet over Discover, the administrator's; someone else gets Discover", () => {
-  const shows = (address: string, admin: boolean) => writeAddress(resolve(readAddress(address), { admin }));
+test("#discover/get/<query> (#575): a sheet over Discover, every account's (#966); an account that may not Get gets Discover", () => {
+  const shows = (address: string, admin: boolean, mayGet = true) => writeAddress(resolve(readAddress(address), { admin, mayGet }));
   assert.equal(shows("#discover/get/banks", true), "#discover/get/banks");
-  assert.equal(shows("#discover/get/banks", false), "#discover");
+  assert.equal(shows("#discover/get/banks", false), "#discover/get/banks");
+  assert.equal(shows("#discover/get/banks", false, false), "#discover");
   assert.equal(coversPage(readAddress("#discover/get/banks")), true);
   assert.equal(step(readAddress("#discover"), readAddress("#discover/get/banks")), "push");
 });
@@ -413,7 +420,7 @@ test("#discover/get/<query> (#576): a query with a slash is one part of the addr
   }
   assert.equal(writeAddress({ name: "discover-get", query: "AC/DC" }), "#discover/get/AC%2FDC");
   // An unencoded slash names nothing: Discover.
-  assert.equal(writeAddress(resolve(readAddress("#discover/get/AC/DC"), { admin: true })), "#discover");
+  assert.equal(writeAddress(resolve(readAddress("#discover/get/AC/DC"), { admin: true, mayGet: true })), "#discover");
 });
 
 // #614: Keyboard shortcuts is a Settings page whose parent is Playback, so its back button reads "Back to Playback".
@@ -433,7 +440,7 @@ test("#settings/keyboard reads, writes, is everyone's, and has Playback as its p
   // Playback's own back button still goes to the list.
   assert.deepEqual(parentOf(readAddress("#settings/playback")), { name: "settings" });
   assert.equal(backName(parentOf(readAddress("#settings/playback"))!), "Back to Settings");
-  for (const admin of [true, false]) assert.deepEqual(resolve(route, { admin }), route);
+  for (const admin of [true, false]) assert.deepEqual(resolve(route, { admin, mayGet: true }), route);
   assert.equal(isSettingsPage("keyboard"), true);
   // Opening it from Playback adds an entry, so Back returns to Playback.
   assert.equal(step(readAddress("#settings/playback"), route), "push");

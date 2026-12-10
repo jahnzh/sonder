@@ -1,5 +1,5 @@
 // Paste a magnet link (#606, spec #600 "Paste a magnet link"): `#book/<workId>/get/audiobook/magnet`, a Sheet over
-// the Get audiobook sheet, the administrator's. Close (back to Get), the caption "Paste a magnet link", the book as on
+// the Get audiobook sheet, every account's (#966). Close (back to Get), the caption "Paste a magnet link", the book as on
 // Get, a text area named "Magnet link" focused when the sheet opens, and Get this recording, off until the text starts
 // with `magnet:?`; under it the line of getLine for a pasted link. It sends `POST /api/acquire` with the magnet, the
 // book's workId and `replaceActive` when the line says it replaces the download on its way. On success both sheets

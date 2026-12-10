@@ -383,12 +383,18 @@ function built(route: Route): boolean {
   }
 }
 
-/** Activity's Server part and its workers are the administrator's; Now and This device are everyone's. So are Users and Library and storage in Settings. */
-function allowed(route: Route, admin: boolean): boolean {
+/** The account this address is read for: the administrator or not, and whether it may Get (src/access.ts). */
+export type Reader = { admin: boolean; mayGet: boolean };
+
+/**
+ * Activity's Server part and its workers are the administrator's; Now and This device are everyone's. So are Users and
+ * Library and storage in Settings. The Get sheets (#601, #604), with or without a book (#575), are for an account
+ * that may Get.
+ */
+function allowed(route: Route, { admin, mayGet }: Reader): boolean {
+  if (route.name === "get" || route.name === "get-magnet" || route.name === "discover-get") return mayGet;
   if (admin) return true;
   if (route.name === "settings-page") return !(ADMIN_SETTINGS_PAGES as readonly string[]).includes(route.page);
-  // Getting files is the administrator's (#601, #604), with or without a book (#575).
-  if (route.name === "get" || route.name === "get-magnet" || route.name === "discover-get") return false;
   return !(route.name === "worker" || (route.name === "activity" && route.part === "server"));
 }
 
@@ -396,9 +402,9 @@ function allowed(route: Route, admin: boolean): boolean {
  * What an address shows for this user: the route itself, or the first page of its place when the address names
  * nothing, names a page not built yet, or names an administrator's page for someone else. The Library as last resort.
  */
-export function resolve(route: Route, { admin }: { admin: boolean }): Route {
-  if (route.name !== "unknown" && built(route) && allowed(route, admin)) return route;
-  // Someone who is not the administrator gets the book's own page at a Get sheet's address (#601).
+export function resolve(route: Route, reader: Reader): Route {
+  if (route.name !== "unknown" && built(route) && allowed(route, reader)) return route;
+  // An account that may not Get gets the book's own page at a Get sheet's address (#601).
   if ((route.name === "get" || route.name === "get-magnet") && built(route)) return { name: "book", workId: route.workId };
   const first = firstPage(placeOf(route));
   // Every place's first page is built and everyone's.

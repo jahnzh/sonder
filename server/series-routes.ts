@@ -24,7 +24,9 @@ import {
   withSeriesQueue,
 } from "./series-queue.ts";
 import { previewSeriesRemoval, removeSavedSeries } from "./series-removal.ts";
-import { currentUserId, requireAdmin } from "./users.ts";
+import { acquisitionFor } from "./acquisitions.ts";
+import { withoutIndexerPages } from "./sources/prowlarr.ts";
+import { currentUser, currentUserId, requireAdmin, requireGetMedia } from "./users.ts";
 
 /** A series or book id: AudiobookDB's text, `openlibrary:<work>`, or a number from an older client. */
 export const catalogueId = z
@@ -36,6 +38,25 @@ const params = z.object({ id: catalogueId });
 const workParams = z.object({ id: catalogueId, bookId: catalogueId });
 /** A search's kind; absent (both kinds), as an older or a newer client may send an empty body. */
 const optionalKind = z.object({ kind: z.enum(["audio", "ebook"]).optional() }).passthrough();
+
+/**
+ * A series queue route's answer for the account asking (spec #964). The administrator's is as it is; another account's
+ * carries its download as `accountAcquisition` gives it, and no address of a Prowlarr release (`withoutIndexerPages`),
+ * in the releases of a search and in the releases a book's search found.
+ */
+function forAccount<T>(req: FastifyRequest, answer: T): T {
+  const user = currentUser(req);
+  if (user.role === "admin" || !answer || typeof answer !== "object") return answer;
+  type Choice = { candidates: { source?: string; url?: string | null }[] } | null;
+  const choice = (value: Choice) => (value ? { ...value, candidates: withoutIndexerPages(value.candidates) } : value);
+  const value = { ...answer } as Record<string, unknown>;
+  if (Array.isArray(value.results)) value.results = withoutIndexerPages(value.results as { source?: string; url?: string | null }[]);
+  if ("choice" in value) value.choice = choice(value.choice as Choice);
+  if (value.search && typeof value.search === "object") value.search = forAccount(req, value.search);
+  if (value.acquisition && typeof value.acquisition === "object" && "magnet" in value.acquisition)
+    value.acquisition = acquisitionFor(user, value.acquisition as Parameters<typeof acquisitionFor>[1]);
+  return value as T;
+}
 
 export function registerSeriesRoutes(app: FastifyInstance) {
   app.get("/api/discover/series", async (req) => {
@@ -72,64 +93,68 @@ export function registerSeriesRoutes(app: FastifyInstance) {
     if (bookIds.length) requireAdmin(req);
     return await removeSavedSeries(currentUserId(req), id, bookIds);
   });
+  // Get's Retry for a book of a saved series: the account's own saved series, as the routes below.
   app.post("/api/series/:id/works/:bookId/acquisition/retry", async (req) => {
+    requireGetMedia(req);
     const { id, bookId } = workParams.parse(req.params);
     const { kind } = z.object({ kind: z.enum(["audio", "ebook"]) }).parse(req.body ?? {});
     return retrySeriesWorkAcquisition(currentUserId(req), id, bookId, kind);
   });
+  // Get for a book of a saved series (spec #964): every account that may get media, for its own saved series. Each
+  // function reads the book by the account's own saved series (`savedSeriesWork`) and its own searches (`bookJob`).
   app.get("/api/series/:id/works/:bookId/releases/search", async (req) => {
-    requireAdmin(req);
+    requireGetMedia(req);
     const { id, bookId } = workParams.parse(req.params);
     const { q, page } = z.object({ q: z.string().min(2).max(150), page: z.coerce.number().int().min(1).max(100).default(1) }).parse(req.query);
-    return searchSeriesWorkReleases(currentUserId(req), id, bookId, q, page);
+    return forAccount(req, await searchSeriesWorkReleases(currentUserId(req), id, bookId, q, page));
   });
   app.post("/api/series/:id/works/:bookId/releases/select", async (req) => {
-    requireAdmin(req);
+    requireGetMedia(req);
     const { id, bookId } = workParams.parse(req.params);
     const body = z
       .object({ source: z.enum(["abb", "prowlarr", "mam"]), id: z.string().min(1).max(300), replaceActive: z.boolean().optional(), confirmExistingAudio: z.boolean().optional() })
       .parse(req.body ?? {});
     const result = await selectSeriesWorkRelease(currentUserId(req), id, bookId, body);
     noteOwnerSelect(currentUserId(req), id, bookId, { source: body.source, id: body.id });
-    return result;
+    return forAccount(req, result);
   });
-  // The series queue on the Series page (#898): a book's searches with what was found and chosen, and the owner's
-  // steering. The administrator's, as the release select is.
+  // The series queue on the Series page (#898): a book's searches with what was found and chosen, and the steering
+  // of the account whose searches they are. Get's, as the release select is.
   app.get("/api/series/:id/works/:bookId/acquisition", async (req) => {
-    requireAdmin(req);
+    requireGetMedia(req);
     const { id, bookId } = workParams.parse(req.params);
-    return seriesWorkSearch(currentUserId(req), id, bookId);
+    return forAccount(req, seriesWorkSearch(currentUserId(req), id, bookId));
   });
   app.post("/api/series/:id/works/:bookId/acquisition/now", async (req) => {
-    requireAdmin(req);
+    requireGetMedia(req);
     const { id, bookId } = workParams.parse(req.params);
-    return searchSeriesWorkNow(currentUserId(req), id, bookId, optionalKind.parse(req.body ?? {}).kind);
+    return forAccount(req, searchSeriesWorkNow(currentUserId(req), id, bookId, optionalKind.parse(req.body ?? {}).kind));
   });
   app.post("/api/series/:id/works/:bookId/acquisition/again", async (req) => {
-    requireAdmin(req);
+    requireGetMedia(req);
     const { id, bookId } = workParams.parse(req.params);
-    return searchSeriesWorkAgain(currentUserId(req), id, bookId, optionalKind.parse(req.body ?? {}).kind ?? "audio");
+    return forAccount(req, searchSeriesWorkAgain(currentUserId(req), id, bookId, optionalKind.parse(req.body ?? {}).kind ?? "audio"));
   });
   app.post("/api/series/:id/works/:bookId/acquisition/skip", async (req) => {
-    requireAdmin(req);
+    requireGetMedia(req);
     const { id, bookId } = workParams.parse(req.params);
-    return skipSeriesWork(currentUserId(req), id, bookId, optionalKind.parse(req.body ?? {}).kind);
+    return forAccount(req, skipSeriesWork(currentUserId(req), id, bookId, optionalKind.parse(req.body ?? {}).kind));
   });
   app.post("/api/series/:id/works/:bookId/acquisition/choose", async (req) => {
-    requireAdmin(req);
+    requireGetMedia(req);
     const { id, bookId } = workParams.parse(req.params);
     const body = z
       .object({ key: z.string().min(1).max(400).optional(), source: z.enum(["abb", "prowlarr", "mam"]).optional(), id: z.string().min(1).max(300).optional() })
       .refine((value) => !!value.key || (!!value.source && !!value.id), "Name the release by its key, or by its source and id.")
       .parse(req.body ?? {});
-    return chooseSeriesCandidate(currentUserId(req), id, bookId, body);
+    return forAccount(req, await chooseSeriesCandidate(currentUserId(req), id, bookId, body));
   });
   app.post("/api/series/:id/queue/stop", async (req) => {
-    requireAdmin(req);
+    requireGetMedia(req);
     return stopSeriesSearches(currentUserId(req), params.parse(req.params).id);
   });
   app.post("/api/series/:id/queue/resume", async (req) => {
-    requireAdmin(req);
+    requireGetMedia(req);
     return resumeSeriesSearches(currentUserId(req), params.parse(req.params).id);
   });
   app.post("/api/series/:id/ack", async (req) => {

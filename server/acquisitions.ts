@@ -11,17 +11,18 @@ import { parseFile } from "music-metadata";
 import { audioParseOptions, normalizeChapters, type Chapter } from "./chapters.ts";
 import { db, sqlite } from "./db.ts";
 import { matchedWorkForMedia } from "./same-book.ts";
-import { claimWorkAudio } from "./work-library.ts";
+import { claimWorkAudio, workVisibleTo } from "./work-library.ts";
+import { userIsAdmin } from "./users.ts";
 import * as s from "./schema.ts";
 import { getSecret, torbox, torboxUrl } from "./services.ts";
 import { ownCover } from "../src/types.ts";
 import { addTorrent, getSeedingStates, getTorrent, keepSeeding, removeTorrent, transmission } from "./transmission.ts";
 import { mam, mamLinkId } from "./sources/myanonamouse.ts";
 import { torrentFacts } from "./sources/torrent.ts";
-import { getTorrentHealth } from "./torrent-health.ts";
+import { accountTorrentHealth, getTorrentHealth } from "./torrent-health.ts";
 import { audioPattern } from "./preview-file.ts";
 import { getWorkMediaState, trackWorkMediaState } from "./work-media-state.ts";
-import { assignWaitingPackWorks, importPack, isPackAcquisition, leavePack, packOf, recordPack, settleJoinedBooks, type PackRequest } from "./acquisition-packs.ts";
+import { assignWaitingPackWorks, importPack, isPackAcquisition, leavePack, packOf, packWorks, recordPack, settleJoinedBooks, type PackRequest } from "./acquisition-packs.ts";
 import { checkDownloadedLanguage } from "./series-language-check.ts";
 import { autoLinkWorkRecordings } from "./catalogue-links.ts";
 import {
@@ -137,15 +138,28 @@ export async function acquire(
   const mamId = mamLinkId(magnet) ?? existing?.mamTorrentId ?? null;
   // A retry of the same torrent (no kind given) stays what it was.
   const kind = metadata.kind ? (metadata.kind === "ebook" ? "ebook" : null) : (existing?.kind ?? null);
+  const caller = metadata.userId ?? 1;
+  const forAnotherBook = (job: Acquisition) => (job.workId ?? null) !== (metadata.workId ?? null);
+  // A finished audiobook download is never started again as an ebook one (#966): its record, its accounts and the
+  // recording that plays from its files stay as they are.
+  const refuseAudiobookAsEbook = (job: Acquisition) => {
+    if (job.status === "ready" && kind === "ebook" && job.kind !== "ebook") throw Object.assign(new Error(RELEASE_IS_AUDIOBOOK), { statusCode: 409 });
+  };
   // A failed or cancelled download of the same torrent starts again; any other is joined. A finished ebook download
   // starts again too (#901): its file is imported into the book asked for now, which joining would not do.
-  const again = existing && (existing.status === "error" || existing.status === "cancelled" || (kind === "ebook" && existing.status === "ready"));
-  if (existing && !again) {
-    db.insert(s.userAcquisitions).values({ userId: metadata.userId ?? 1, acquisitionId: existing.id }).onConflictDoNothing().run();
+  const startsAgain = (job: Acquisition) => job.status === "error" || job.status === "cancelled" || (kind === "ebook" && job.status === "ready");
+  if (existing) refuseAudiobookAsEbook(existing);
+  if (existing && !startsAgain(existing)) {
     // A pack another book has got already serves this one too (ADR 0027): no second download. A torrent imported
     // whole before (not a pack) stays as it is.
     const wasPack = isPackAcquisition(existing.id);
-    if ((metadata.pack && (wasPack || existing.status !== "ready")) || (wasPack && metadata.workId)) {
+    const asPack = (metadata.pack && (wasPack || existing.status !== "ready")) || (wasPack && metadata.workId);
+    // A download on its way for another book is joined only by an account with a part in it (#966); anyone else
+    // learns that the release is taken, nothing of the book or of its progress.
+    if (!asPack && existing.status !== "ready" && forAnotherBook(existing) && !hasPartInDownload(caller, existing))
+      throw Object.assign(new Error(RELEASE_TAKEN), { statusCode: 409 });
+    db.insert(s.userAcquisitions).values({ userId: caller, acquisitionId: existing.id }).onConflictDoNothing().run();
+    if (asPack) {
       const book = (workId: string) => {
         const work = db.select().from(s.works).where(eq(s.works.id, workId)).get()!;
         return { workId: work.id, position: null, title: work.title };
@@ -156,12 +170,12 @@ export async function acquire(
       if (!wasPack && existing.workId && !request.works.some((entry) => entry.workId === existing.workId))
         request.works = [...request.works, book(existing.workId)];
       recordPack(existing.id, request);
-      await settleJoinedBooks(existing.id, metadata.userId ?? 1, request.works.map((entry) => entry.workId));
+      await settleJoinedBooks(existing.id, caller, request.works.map((entry) => entry.workId));
       return db.select().from(s.acquisitions).where(eq(s.acquisitions.id, existing.id)).get()!;
     }
     if (existing.bookId) {
-      db.delete(s.userHiddenLibrary).where(and(eq(s.userHiddenLibrary.userId, metadata.userId ?? 1), eq(s.userHiddenLibrary.bookId, existing.bookId))).run();
-      db.insert(s.userLibrary).values({userId: metadata.userId ?? 1, bookId: existing.bookId, status: "unread", addedAt: Date.now()}).onConflictDoNothing().run();
+      db.delete(s.userHiddenLibrary).where(and(eq(s.userHiddenLibrary.userId, caller), eq(s.userHiddenLibrary.bookId, existing.bookId))).run();
+      db.insert(s.userLibrary).values({userId: caller, bookId: existing.bookId, status: "unread", addedAt: Date.now()}).onConflictDoNothing().run();
     }
     return existing;
   }
@@ -178,8 +192,13 @@ export async function acquire(
     hash = facts.hash;
     magnet = `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(facts.name)}`;
     seedPath = resolveTorrentFile(torrentDownloadDir, facts.name);
-    // The same torrent known by its hash (got before from another source) is that download again.
-    prior ??= db.select().from(s.acquisitions).where(eq(s.acquisitions.hash, hash)).get();
+    // The same torrent known by its hash (got before from another source) is that download again, under the rules
+    // of a download known by its link: never an audiobook's as an ebook, never another account's for another book.
+    if (!prior) {
+      prior = db.select().from(s.acquisitions).where(eq(s.acquisitions.hash, hash)).get();
+      if (prior) refuseAudiobookAsEbook(prior);
+      if (prior && !startsAgain(prior) && forAnotherBook(prior) && !hasPartInDownload(caller, prior)) throw Object.assign(new Error(RELEASE_TAKEN), { statusCode: 409 });
+    }
     if (prior && prior.hash !== hash) db.update(s.acquisitions).set({ hash, magnet }).where(eq(s.acquisitions.id, prior.id)).run();
   } else hash = magnetHash(magnet);
   const id = prior?.id || randomUUID();
@@ -209,6 +228,11 @@ export async function acquire(
     createdAt: prior?.createdAt || Date.now(),
     updatedAt: Date.now(),
   };
+  // A download that starts again for another book (#966) is the caller's now: the accounts whose download it was
+  // leave it, so none of them reads a download of a book that is not its own.
+  if (prior && startsAgain(prior) && forAnotherBook(prior))
+    for (const row of db.select().from(s.userAcquisitions).where(eq(s.userAcquisitions.acquisitionId, prior.id)).all())
+      if (row.userId !== caller) leaveAcquisition(row.userId, prior);
   startAcquisitionRecord(entry);
   if (metadata.pack) recordPack(id, metadata.pack);
   else if (metadata.workId && isPackAcquisition(id)) {
@@ -217,7 +241,7 @@ export async function acquire(
     const work = db.select().from(s.works).where(eq(s.works.id, metadata.workId)).get()!;
     recordPack(id, { seriesId: known.seriesId, seriesName: known.seriesName, volumes: [], works: [{ workId: work.id, position: null, title: work.title }] });
   }
-  db.insert(s.userAcquisitions).values({userId: metadata.userId ?? 1, acquisitionId: id}).onConflictDoNothing().run();
+  db.insert(s.userAcquisitions).values({userId: caller, acquisitionId: id}).onConflictDoNothing().run();
   try {
     // A private tracker's torrent is never shared into TorBox's cache (#911): the local client only.
     const route = mamId
@@ -262,7 +286,9 @@ export async function acquire(
         console.warn(
           `Local torrent fallback refused for ${hash}: ${health.status} (${health.message})`,
         );
-        throw new Error(health.message);
+        // The record keeps the client's words for the administrator; another account that asked reads the plain line.
+        if (userIsAdmin(caller)) throw new Error(health.message);
+        throw Object.assign(new Error(accountTorrentHealth(health).message), { stored: health.message });
       }
       const session = await transmission<{
         "download-dir": string;
@@ -298,7 +324,7 @@ export async function acquire(
       .get()!;
   } catch (error) {
     setAcquisitionStatus(id, "error", {
-      error: (error as Error).message,
+      error: (error as { stored?: string }).stored ?? (error as Error).message,
       updatedAt: Date.now(),
     });
     throw error;
@@ -656,6 +682,92 @@ export async function controlAcquisition(
   return { ok: true };
 }
 
+export const RELEASE_IS_AUDIOBOOK = "This release is already in the library as an audiobook.";
+export const RELEASE_TAKEN = "This release is already downloading for another book.";
+
+/**
+ * Whether an account has a part in a download on its way (#966): it is one of its accounts, it sees the book the
+ * download is for, or it is the administrator, who reads every download.
+ */
+export function hasPartInDownload(userId: number, job: Pick<Acquisition, "id" | "workId">) {
+  return userIsAdmin(userId) || userHasAcquisition(userId, job.id) || (!!job.workId && workVisibleTo(userId, job.workId));
+}
+
+/**
+ * An account leaves a download (#966): it is no longer one of its accounts, and the books the download is for stay
+ * books the account waits for ("Not added", with Get). The download itself goes on.
+ */
+function leaveAcquisition(userId: number, job: Pick<Acquisition, "id" | "workId">) {
+  db.delete(s.userAcquisitions).where(and(eq(s.userAcquisitions.userId, userId), eq(s.userAcquisitions.acquisitionId, job.id))).run();
+  for (const workId of new Set([job.workId, ...packWorks(job.id).map((row) => row.workId)])) if (workId) trackWorkMediaState(userId, workId);
+}
+
+/** Whether the acquisition is one of the account's own (`user_acquisitions`). */
+export function userHasAcquisition(userId: number, id: string) {
+  return !!db
+    .select()
+    .from(s.userAcquisitions)
+    .where(and(eq(s.userAcquisitions.userId, userId), eq(s.userAcquisitions.acquisitionId, id)))
+    .get();
+}
+
+/**
+ * An acquisition as an account that is not the administrator gets it (spec #964): the state of its own download.
+ * Never the magnet link (a private tracker's carries the administrator's passkey), the hash, the client's ids or
+ * folder, and never the stored error: the torrent client's own words, which can name paths on the server.
+ */
+export function accountAcquisition<T extends Acquisition>(job: T) {
+  const { magnet: _magnet, hash: _hash, remoteId: _remoteId, mamTorrentId: _mamTorrentId, seedPath: _seedPath, ...rest } = job;
+  return { ...rest, error: null };
+}
+
+/** A Get route's answer: the acquisition as it is for the administrator, `accountAcquisition` for anyone else. */
+export function acquisitionFor<T extends Acquisition>(user: { role: "admin" | "user" }, job: T) {
+  return user.role === "admin" ? job : accountAcquisition(job);
+}
+
+/** The account's own acquisitions, as `GET /api/acquisitions` answers an account that is not the administrator. */
+export function accountAcquisitions(userId: number) {
+  return db
+    .select({ job: s.acquisitions })
+    .from(s.acquisitions)
+    .innerJoin(s.userAcquisitions, eq(s.userAcquisitions.acquisitionId, s.acquisitions.id))
+    .where(eq(s.userAcquisitions.userId, userId))
+    .all()
+    .map(({ job }) => accountAcquisition(job));
+}
+
+const notFound = () => Object.assign(new Error("This download could not be found."), { statusCode: 404 });
+
+/**
+ * Retry or Cancel by an account that is not the administrator (spec #964): only a download of its own; another
+ * account's reads as an unknown one. Retry starts a failed or cancelled download again. Cancel stops the download
+ * when no other account waits for it; otherwise the account leaves it and it goes on for the others. The answer is
+ * the same either way, so it tells nothing of another account.
+ */
+export async function controlOwnAcquisition(
+  id: string,
+  action: "retry" | "cancel",
+  userId: number,
+  deps: { acquire?: typeof acquire; cancel?: Parameters<typeof cancelAcquisition>[1] } = {},
+) {
+  if (!userHasAcquisition(userId, id)) throw notFound();
+  const job = db.select().from(s.acquisitions).where(eq(s.acquisitions.id, id)).get();
+  if (!job) throw notFound();
+  if (action === "retry") {
+    if (job.status !== "error" && job.status !== "cancelled")
+      throw Object.assign(new Error("This download is not waiting for a retry."), { statusCode: 409 });
+    return accountAcquisition(await controlAcquisition(id, "retry", userId, { acquire: deps.acquire }) as Acquisition);
+  }
+  if (!(CANCELLABLE_ACQUISITION_STATUSES as readonly string[]).includes(job.status))
+    throw Object.assign(new Error("This download cannot be cancelled now."), { statusCode: 409 });
+  const shared =
+    db.select().from(s.userAcquisitions).where(eq(s.userAcquisitions.acquisitionId, id)).all().some((row) => row.userId !== userId);
+  if (shared) leaveAcquisition(userId, job);
+  else await cancelAcquisition(id, deps.cancel);
+  return { ok: true };
+}
+
 /** Statuses a download can be cancelled in (#716): on its way or failed; not while it looks for a source, not once done. */
 export const CANCELLABLE_ACQUISITION_STATUSES = ["preparing", "downloading", "paused", "error"] as const;
 
@@ -664,6 +776,8 @@ export const CANCELLABLE_ACQUISITION_STATUSES = ["preparing", "downloading", "pa
  * `cancelled`, so the queue neither checks nor imports it again. Nothing else is touched: the work's other recordings,
  * its library rows and every listening position stay. A TorBox download has no local torrent; it is only marked. When
  * the client cannot remove the torrent the download is left as it was and the client's reason is thrown.
+ * A torrent a recording in the library plays from (#966, `playsFromTorrent`) is never removed: the download is marked
+ * cancelled, so the queue leaves it alone, and its torrent and files stay (`removed: false`).
  */
 export async function cancelAcquisition(
   id: string,
@@ -686,8 +800,9 @@ export async function cancelAcquisition(
       );
     const local = job.backend !== "torbox";
     // A MAM torrent stays in the client and seeds on (#911) until it has seeded 72 hours; only then does Cancel remove it.
-    const keep = !!job.mamTorrentId && !(await mamSeededEnough(job.hash, deps.seedingSeconds));
-    if (local && !keep) {
+    const plays = local && playsFromTorrent(job);
+    const keep = !plays && !!job.mamTorrentId && !(await mamSeededEnough(job.hash, deps.seedingSeconds));
+    if (local && !keep && !plays) {
       try {
         await (deps.removeTorrent ?? removeTorrent)(job.hash);
       } catch (error) {
@@ -696,10 +811,25 @@ export async function cancelAcquisition(
       }
     }
     setAcquisitionStatus(id, "cancelled", { error: null, updatedAt: Date.now() });
-    return { ok: true, removed: local && !keep, ...(keep ? { seeding: true } : {}) };
+    return { ok: true, removed: local && !keep && !plays, ...(keep ? { seeding: true } : {}) };
   } finally {
     processing.delete(id);
   }
+}
+
+/**
+ * Whether a recording in the library plays from the torrent's files: a track of the edition the download made
+ * (`local-<hash>`, also the one `bookId` names) or of a pack's edition for one of its books (`local-<hash>-<work>`),
+ * or any track kept under the torrent's own ids (`local-<hash>-<n>`), wherever its recording was moved since.
+ */
+export function playsFromTorrent(job: Pick<Acquisition, "hash" | "bookId">) {
+  const own = `local-${job.hash}`;
+  return !!sqlite
+    .prepare(
+      `SELECT 1 FROM tracks t JOIN recordings r ON r.id=t.recording_id
+       WHERE r.edition_id=? OR r.edition_id=? OR substr(r.edition_id,1,?)=? OR substr(t.id,1,?)=? LIMIT 1`,
+    )
+    .get(own, job.bookId ?? own, own.length + 1, `${own}-`, own.length + 1, `${own}-`);
 }
 
 /** Whether a MAM torrent has seeded its 72 hours, as the client counts them; not known (no answer) is not enough. */

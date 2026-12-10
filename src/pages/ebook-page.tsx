@@ -1,6 +1,6 @@
 // The Ebook page (#531, spec #526 "The Ebook page"; board Ebook.dc.html): `#book/<workId>/ebook`. Editions as choice
 // rows with their check against the narration, the chosen one ticked; a PDF opens its file in a new tab; Get another
-// edition (administrator) and Import a file; Available from (this device's copy and the server's, with sizes; the
+// edition and Import a file; Available from (this device's copy and the server's, with sizes; the
 // device copy is removed after one question); Export the file. The rules are in src/ebook-choice.ts.
 import { useRef, useState } from "react";
 import { Dialog } from "../components/ui/dialog";
@@ -90,10 +90,13 @@ function download(id: string) {
 export function EbookPage({
   workId,
   admin,
+  mayGet,
   onGetEdition,
 }: {
   workId: string;
   admin: boolean;
+  /** The account may Get (src/access.ts): Get another edition. */
+  mayGet: boolean;
   /** Today's ebook search for the work (until slice "Get", S8). */
   onGetEdition: (work: LibraryWork) => void;
 }) {
@@ -223,7 +226,7 @@ export function EbookPage({
             onClick={() => window.open(ebookFileUrl(ebook.id), "_blank", "noopener")}
           />
         ))}
-        {admin && <Row label="Get another edition" opens onClick={() => onGetEdition(work)} />}
+        {mayGet && <Row label="Get another edition" opens onClick={() => onGetEdition(work)} />}
         <Row
           label="Import a file"
           value={importing ? "Importing" : undefined}
