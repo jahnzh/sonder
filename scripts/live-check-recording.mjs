@@ -81,11 +81,13 @@ export class RecentChoiceRefused extends Error {
  * The book the multi-user check's temporary user resolves and saves its own progress on (scripts/verify-multi-user.mjs):
  * the first of the user's books with tracks whose work the administrator (`adminBooks`, their GET /api/books) did not
  * listen to in the last 48 hours; the first with tracks when every one was (the user's writes never reach the
- * administrator's progress, so the check still runs). Returns {book, recent: reason|null}, book null without tracks.
+ * administrator's progress, so the check still runs). A recording marked faulty is no such book: the server refuses to
+ * play it (409), and since #968 the user has the administrator's recordings, a marked one among them. Returns
+ * {book, recent: reason|null}, book null without tracks.
  */
 export function multiUserPlayable(userBooks, adminBooks, now = Date.now()) {
   const recent = recentlyListened(adminBooks, now);
-  const playable = (userBooks ?? []).filter((b) => b?.tracks?.length);
+  const playable = (userBooks ?? []).filter((b) => b?.tracks?.length && !b.faults?.recording);
   const quiet = playable.find((b) => !recent.has(b.workId));
   if (quiet) return { book: quiet, recent: null };
   const book = playable[0] ?? null;

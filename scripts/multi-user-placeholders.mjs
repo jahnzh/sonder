@@ -48,7 +48,9 @@ export function assertNoLeakedPlaceholders(userBooks, ebookWorkIds = []) {
  *   each account's `GET /api/library`; `ebookWorkIds`: the works of the ebooks `GET /api/ebooks` lists);
  * - what the new account has is a book with a file, unread and with no place: no row it reads has progress, each row
  *   in its library is "unread", and each book of its library has a recording or an ebook and is neither Finished nor
- *   on Want to read.
+ *   on Want to read;
+ * - a book of the new account opens on a recording that plays: its chosen recording is not one marked faulty while
+ *   another of its recordings is not (the mark is everyone's, and the account chose nothing yet).
  * A book on the server that no account has (a sample book, a stored recording nobody added) is in no library: it is
  * not asked of the new account, and its row outside the account's library is no fault. Neither is a recording the
  * administrator does not have (he removed it, or it is another account's), whether the new account has it or not.
@@ -73,5 +75,10 @@ export function newAccountFaults({ adminBooks, adminWorks, userBooks, userWorks,
   if (empty.length) faults.push("A new account's library holds books without a file: " + list(empty));
   const marked = userWorks.filter((work) => work.finished || work.wantToRead || work.recordings?.some((recording) => recording.progress) || work.ebooks?.some((ebook) => ebook.place));
   if (marked.length) faults.push("A new account's library holds a place, a finished book or a Want to read that is not its own: " + list(marked));
+  const markedFaulty = (recording) => !!recording?.faults?.recording;
+  const onFaulty = userWorks.filter(
+    (work) => markedFaulty(work.recordings?.find((recording) => recording.recordingId === work.chosenRecordingId)) && work.recordings.some((recording) => !markedFaulty(recording)),
+  );
+  if (onFaulty.length) faults.push("A new account's book opens on a recording marked faulty while it has one that is not: " + list(onFaulty));
   return faults;
 }

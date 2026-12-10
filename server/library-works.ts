@@ -424,7 +424,10 @@ function buildStoredWorks(userId: number, workIds: string[], hidden: Set<string>
     const work = works.get(workId);
     if (!work) return [];
     const listed = recordings.get(workId) ?? [];
-    const chosen = chosenRecordingId(listed, { stored: choices.get(workId) ?? null });
+    const chosen = chosenRecordingId(
+      listed.map((recording) => ({ recordingId: recording.recordingId, progress: recording.progress, faulty: !!recording.faults.recording })),
+      { stored: choices.get(workId) ?? null },
+    );
     const hardcover = hardcoverBlocks.get(workId) ?? null;
     const completion = completions.get(workId);
     return [

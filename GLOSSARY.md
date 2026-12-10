@@ -51,7 +51,7 @@ One concrete release of an audio edition (a set of tracks from one source). Prog
 _Avoid_: Version, file
 
 **Chosen recording**:
-The recording of a work that a user listens to when the work has more than one. The choice is the user's and is the same on all their devices. Until they choose, it is the recording with their newest saved place, otherwise the one added first.
+The recording of a work that a user listens to when the work has more than one. The choice is the user's and is the same on all their devices. Until they choose, it is the recording with their newest saved place, otherwise the one added first that is not marked faulty.
 _Avoid_: Default recording, selected release, active version
 
 **Ebook edition**:

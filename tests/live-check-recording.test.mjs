@@ -838,6 +838,12 @@ test("#774: the multi-user check's temporary user works on a book the administra
   // Every title with audio was played: the first is used (the user's writes stay the user's), and the report says so.
   assert.deepEqual(rec.multiUserPlayable([noTracks, gate].map(strip), [gate], NOW), { book: strip(gate), recent: "listened to in the last 48 h" });
   assert.deepEqual(rec.multiUserPlayable([strip(noTracks)], [], NOW), { book: null, recent: null });
+  // A recording marked faulty does not play (409): the next book, and none when every one is marked. A mark on one
+  // copy leaves the recording playable.
+  const marked = { ...strip(book("marked")), faults: { recording: { reason: "wrong-language" } } };
+  const copyMarked = { ...strip(book("copy-marked")), faults: { original: { reason: "bad-audio" } } };
+  assert.deepEqual(rec.multiUserPlayable([marked, copyMarked, user[2]], [gate, quiet], NOW), { book: copyMarked, recent: null });
+  assert.deepEqual(rec.multiUserPlayable([marked], [], NOW), { book: null, recent: null });
   const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../scripts/verify-multi-user.mjs"), "utf8");
   // A book the user has in its library first (#968), then any title with audio; both through the one chooser.
   assert.match(source, /const own=multiUserPlayable\(inLibrary,adminCatalogue\);\n const \{book:playable,recent:playableRecent\}=own\.book\?own:multiUserPlayable\(qaBooks,adminCatalogue\);/);

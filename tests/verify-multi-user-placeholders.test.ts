@@ -185,7 +185,7 @@ test("what breaks the rule for a new account: a recording or an ebook book of th
     { id: "ed-sample", workId: "w-sample", title: "Sample", inLibrary: false, status: "unread", tracks: track },
     { id: "placeholder-e", workId: "w-e", title: "Ebook", inLibrary: true, status: "unread", tracks: [] },
   ];
-  const userWorks: { workId: string; title: string; wantToRead?: boolean; recordings: { progress?: unknown }[]; ebooks: { place?: unknown }[] }[] = [
+  const userWorks: { workId: string; title: string; wantToRead?: boolean; chosenRecordingId?: string; recordings: { recordingId?: string; faults?: object; progress?: unknown }[]; ebooks: { place?: unknown }[] }[] = [
     { workId: "w-a", title: "Audio", recordings: [{ progress: null }], ebooks: [] },
     { workId: "w-e", title: "Ebook", recordings: [], ebooks: [{ place: null }] },
   ];
@@ -218,4 +218,12 @@ test("what breaks the rule for a new account: a recording or an ebook book of th
   assert.deepEqual(faults({ userWorks: userWorks.map((entry) => (entry.workId === "w-e" ? { ...entry, ebooks: [{ place: { sentence: 3 } }] } : entry)) }), [
     "A new account's library holds a place, a finished book or a Want to read that is not its own: Ebook (w-e)",
   ]);
+  // A book of two recordings, the first marked faulty: it opens on the other one.
+  const markedFaulty = { recordingId: "r-1", faults: { recording: { reason: "wrong-language" } }, progress: null };
+  const plays = { recordingId: "r-2", faults: { original: { reason: "bad-audio" } }, progress: null };
+  const two = (chosenRecordingId: string, recordings = [markedFaulty, plays]) => userWorks.map((entry) => (entry.workId === "w-a" ? { ...entry, chosenRecordingId, recordings } : entry));
+  assert.deepEqual(faults({ userWorks: two("r-2") }), []);
+  assert.deepEqual(faults({ userWorks: two("r-1") }), ["A new account's book opens on a recording marked faulty while it has one that is not: Audio (w-a)"]);
+  // Each of its recordings is marked: none plays, and the first is the choice.
+  assert.deepEqual(faults({ userWorks: two("r-1", [markedFaulty, { ...markedFaulty, recordingId: "r-3" }]) }), []);
 });
