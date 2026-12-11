@@ -3,6 +3,8 @@ import { test, expect, request as apiRequest, type Page } from "@playwright/test
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
+// @ts-expect-error Plain JS module shared with the live verify script.
+import { ACCOUNT_SETTINGS_FIELDS } from "../../scripts/multi-user-forbidden.mjs";
 
 // The Server pages of Settings (#580; spec #572 "Connections", "Users", "Library and storage"; boards
 // DesktopSettings.dc.html, SettingsUsers.dc.html, SettingsLibrary.dc.html), against a server of its own with
@@ -121,6 +123,9 @@ for (const [size, viewport] of [["phone", { width: 390, height: 844 }], ["deskto
       const main = page.locator("main");
       await expect(main.getByRole("heading", { level: 2 }).filter({ hasNotText: /^Connections$|^Personal$|^Server$|^This device$/ })).toHaveText([
         "TorBox",
+        // The Guide's model and its optional second provider (#933).
+        "Guide (AI model)",
+        "TypeSafe Jev (optional)",
         "Prowlarr",
         // MyAnonamouse's session (#911).
         "MyAnonamouse",
@@ -327,9 +332,12 @@ for (const [size, viewport] of [["phone", { width: 390, height: 844 }], ["deskto
       for (const service of ["TorBox", "Hardcover", "Prowlarr", "MyAnonamouse", "AudioBookBay", "Library Genesis", "Anna’s Archive", "Z-Library", "AudiobookDB", "Open Library"])
         await expect(main.getByRole("heading", { name: service, exact: true })).toHaveCount(0);
       await expect(main.getByRole("textbox", { name: "TorBox API key" })).toHaveCount(0);
-      // Their settings carry no storage and none of the server's connections.
+      // Their settings carry no storage, and of the server's connections only which sources are connected, as yes or
+      // no, and the Library Genesis mirror (every account may Get, #966): never a key, an account or an address of a
+      // private service. The list is the one the live multi-user check and tests/users.test.ts hold them to.
       const settings = await (await page.request.get(`${base}/api/settings`)).json();
-      expect(Object.keys(settings).sort()).toEqual(["authenticationEnabled", "hardcoverConfigured", "name", "role"]);
+      expect(Object.keys(settings).sort()).toEqual([...ACCOUNT_SETTINGS_FIELDS].sort());
+      for (const [key, value] of Object.entries(settings)) if (/Configured$/.test(key)) expect(typeof value, key).toBe("boolean");
       await expectLaidOut(page);
     });
   });
