@@ -54,21 +54,22 @@ async function addUser(page: Page, username: string, password: string) {
   await expect(page.locator("main").getByRole("button", { name: `${username} User`, exact: true })).toBeVisible();
 }
 /**
- * Discover's search for a shared book (#575): its row under "On the server", the recording row for someone who is not
- * the administrator too (#966), and Add to library on the Book page the row opens.
+ * Discover's search for a book both accounts have (one library, #968): its row under "On the server" says
+ * "In your library", and the recording row shows for someone who is not the administrator too (#966).
  */
-async function addFromDiscover(page: Page, title: string) {
+async function findInDiscover(page: Page, title: string) {
   const discover = page.getByRole("region", { name: "Discover", exact: true });
   await discover.getByRole("searchbox", { name: "Search for a book", exact: true }).fill(title);
   await discover.getByRole("searchbox", { name: "Search for a book", exact: true }).press("Enter");
   const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const result = discover.getByRole("list", { name: "On the server", exact: true }).getByRole("button", { name: new RegExp(`^${escaped} `) });
   await expect(result).toBeVisible();
+  await expect(result).toContainText("In your library");
   await expect(discover.getByRole("button", { name: /^Search for a recording/ })).toBeVisible();
-  await result.click();
-  await page.getByRole("region", { name: "Book", exact: true }).getByRole("button", { name: "Add to library", exact: true }).click();
 }
-test("accounts keep libraries and offline queues separate", async ({ page }) => {
+// One library for every account (#968): a new account has the administrator's book. Each account's own stays apart:
+// the place in the book and the queue of saves on the device.
+test("accounts share the library and keep places and offline queues separate", async ({ page }) => {
   mkdirSync("artifacts", { recursive: true });
   await page.addInitScript(() => sessionStorage.setItem("test-load-count", String(Number(sessionStorage.getItem("test-load-count") || 0) + 1)));
   const bookHeaders: string[] = [];
@@ -131,13 +132,12 @@ test("accounts keep libraries and offline queues separate", async ({ page }) => 
   await expect(page.getByRole("heading", { name: "Prowlarr" })).toHaveCount(0);
   await page.screenshot({ path: "artifacts/users-reader-settings.png" });
   const readerBooks = await (await page.request.get(`${base}/api/books`)).json();
-  expect(readerBooks.find((b: { id: string }) => b.id === book.id).inLibrary).toBe(false);
+  // The administrator's book is in the new account's library too (#968), without the administrator's place in it.
+  expect(readerBooks.find((b: { id: string }) => b.id === book.id).inLibrary).toBe(true);
   expect(readerBooks.find((b: { id: string }) => b.id === book.id).progress?.position || 0).not.toBe(123);
   await page.getByRole("button", { name: "Discover", exact: true }).last().click();
-  // Discover offers someone who is not the administrator the recording row too (#966); they add a shared book from
-  // its Book page, opened from Discover.
-  await addFromDiscover(page, book.title);
-  await expect.poll(async () => (await (await page.request.get(`${base}/api/books`)).json()).find((b: { id: string }) => b.id === book.id).inLibrary).toBe(true);
+  // Discover offers someone who is not the administrator the recording row too (#966).
+  await findInDiscover(page, book.title);
   // A legacy reader-local device fault is migrated to shared device storage
   // before automatic playback, so the service worker can see it too.
   await page.evaluate(({ recordingId }) => new Promise<void>((resolve, reject) => {
@@ -275,8 +275,7 @@ test("one account's position history is not shown to or undoable by another", as
   await page.getByLabel("Username").fill("historian");
   await page.getByLabel("Password", { exact: true }).fill("historian-password");
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.getByRole("button", { name: "Discover", exact: true }).last().click();
-  await addFromDiscover(page, book.title);
+  // The book the administrator imported is in this account's library too (#968).
   await page.getByRole("navigation", { name: "Main", exact: true }).getByRole("button", { name: "Library", exact: true }).click();
   dialog = await openNowPlaying(book.title);
   // Same recording, other account: empty Position history and no row in either database.

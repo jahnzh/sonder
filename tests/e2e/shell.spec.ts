@@ -222,7 +222,8 @@ for (const size of [PHONE, DESKTOP]) {
     );
     await page.goto("/#settings/playback");
     await expect(page.locator(".player-dock")).toBeVisible();
-    await page.getByRole("radio", { name: "Current chapter", exact: true }).click();
+    // The page has two rows with a "Current chapter" (Reading position shows, #804): this is the progress bar's.
+    await page.getByRole("radiogroup", { name: "Progress bar shows", exact: true }).getByRole("radio", { name: "Current chapter", exact: true }).click();
     const toast = page.getByRole("status").filter({ hasText: "The setting could not be saved." });
     await expect(toast).toBeVisible();
     const message = (await toast.boundingBox())!;

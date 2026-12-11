@@ -276,7 +276,7 @@ for (const size of SIZES) {
     expect(foot).toEqual(listenFoot);
     expect(await rect(reader.getByRole("button", { name: "Close reader", exact: true }))).toEqual(listenClose);
     expect(await rect(reader.getByRole("radiogroup", { name: "Listen or read", exact: true }))).toEqual(listenFaces);
-    // The head: Close, Listen or Read, "Book · Chapter", then Hide contents, Bookmark, Search, Aa at the end.
+    // The head: Close, Listen or Read, "Book · Chapter", then Hide contents, Bookmark, Search, the Guide (#935), Aa at the end.
     const topbar = reader.locator(".reader-topbar");
     expect(await namesLeftToRight(topbar, "button:not([role=radio]), [role=radiogroup], .reader-topbar-place")).toEqual([
       "Close reader",
@@ -285,11 +285,12 @@ for (const size of SIZES) {
       "Hide contents",
       "Bookmark current sentence",
       "Search this book",
+      "Show the guide",
       "Reader appearance",
     ]);
     const aa = await rect(reader.getByRole("button", { name: "Reader appearance", exact: true }));
     near(aa.x + aa.width, size.width - 24);
-    for (const name of ["Close reader", "Hide contents", "Bookmark current sentence", "Search this book", "Reader appearance"]) {
+    for (const name of ["Close reader", "Hide contents", "Bookmark current sentence", "Search this book", "Show the guide", "Reader appearance"]) {
       const control = await rect(reader.getByRole("button", { name, exact: true }));
       expect([Math.round(control.width), Math.round(control.height)]).toEqual([44, 44]);
       near(centreY(control), 30);
