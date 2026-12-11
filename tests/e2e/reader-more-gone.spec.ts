@@ -104,8 +104,9 @@ for (const size of [{ name: "phone", width: 390, height: 844 }, { name: "desktop
     await showControls(page, room);
     const head = room.locator(".reader-topbar");
     const names = await head.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
-    // The head of ReaderControls.dc.html, with Hide contents on a desktop (DesktopReader.dc.html); no More.
-    expect(names).toEqual(["Close reader", ...(size.width >= 900 ? ["Hide contents"] : []), "Bookmark current sentence", "Search this book", "Reader appearance"]);
+    // The head of ReaderControls.dc.html, with Hide contents and the Guide (#935) on a desktop (DesktopReader.dc.html); no More.
+    const desktop = size.width >= 900;
+    expect(names).toEqual(["Close reader", ...(desktop ? ["Hide contents"] : []), "Bookmark current sentence", "Search this book", ...(desktop ? ["Show the guide"] : []), "Reader appearance"]);
     await expect(page.getByRole("button", { name: "More", exact: true })).toHaveCount(0);
     await expect(room.locator(".reader-more, .reader-panel, .reader-sync-state")).toHaveCount(0);
     for (const name of ["Read from audio", "Listen from here", "Reading sync", "Save ebook offline"])

@@ -589,7 +589,8 @@ test("an account reads and retries only its own searches, and reads a search's e
   const fail = (error: string) => sqlite.prepare("UPDATE work_search_jobs SET status='failed', error=? WHERE id=?").run(error, own);
   fail(raw);
   assert.deepEqual((await workOf(reader, BRIDGE)).searches?.ebook, { status: "failed", place: null, retrying: false, retryAt: null, reason: "A source could not be reached." });
-  assert.doesNotMatch((await call(reader, "GET", "/api/library")).body, /9696|prowlarr\.internal/);
+  // The port with its address: a bare 9696 also matches a timestamp (every one between 03:33 and 06:20 UTC on 11 Dec 2026).
+  assert.doesNotMatch((await call(reader, "GET", "/api/library")).body, /127\.0\.0\.1:9696|prowlarr\.internal/);
   fail(client);
   assert.equal((await workOf(reader, BRIDGE)).searches?.ebook?.reason, null);
   fail("Library Genesis is limiting requests.");
@@ -622,7 +623,7 @@ test("another account's search that waits or runs shows on a book both have, as 
   const retryAt = Date.now() + HOUR;
   setAudio("pending", raw, retryAt);
   assert.deepEqual((await workOf(reader, EXCESSION)).searches?.audio, { status: "pending", place: null, retrying: true, retryAt, reason: null, shared: true });
-  for (const url of [`/api/works/${EXCESSION}`, "/api/library"]) assert.doesNotMatch((await call(reader, "GET", url)).body, /ECONNREFUSED|9696|prowlarr/);
+  for (const url of [`/api/works/${EXCESSION}`, "/api/library"]) assert.doesNotMatch((await call(reader, "GET", url)).body, /ECONNREFUSED|127\.0\.0\.1:9696|prowlarr/);
   assert.equal((await workOf(admin, EXCESSION)).searches?.audio?.reason, raw, "the administrator reads his own search's error as stored");
 
   // One that runs.
@@ -635,7 +636,7 @@ test("another account's search that waits or runs shows on a book both have, as 
   assert.deepEqual(jobs(EXCESSION).map((job) => [job.userId, job.kind, job.status]), [[ADMIN_ID, "audio", "failed"], [ADMIN_ID, "ebook", "pending"]]);
   // A failed search of another account reads as none: no line, no reason.
   assert.deepEqual((await workOf(reader, EXCESSION)).searches, { audio: null, ebook: { status: "pending", place: 1, ...none, shared: true } });
-  assert.doesNotMatch((await call(reader, "GET", `/api/works/${EXCESSION}`)).body, /ECONNREFUSED|9696|prowlarr/);
+  assert.doesNotMatch((await call(reader, "GET", `/api/works/${EXCESSION}`)).body, /ECONNREFUSED|127\.0\.0\.1:9696|prowlarr/);
   sqlite.prepare("UPDATE work_search_jobs SET status='failed', error=? WHERE work_id=?").run(raw, EXCESSION);
   assert.equal((await workOf(reader, EXCESSION)).searches, undefined);
 
