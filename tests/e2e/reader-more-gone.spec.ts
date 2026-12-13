@@ -88,7 +88,7 @@ function heldRecover(page: Page) {
   const ready = page.route("**/api/alignments/recover", async (route) => {
     asked.push(route.request().postDataJSON());
     await (await answer)(route);
-  });
+  }, { times: 1 });
   return { asked, release: (respond: (route: Route) => Promise<void>) => release(respond), ready };
 }
 
@@ -123,32 +123,49 @@ for (const size of [{ name: "phone", width: 390, height: 844 }, { name: "desktop
 test("without a map the administrator's Back to narration locates the passage, saying so in the foot while it runs", async ({ page }, testInfo) => {
   const { book, ebook, manifest } = await fixture(page, "Locate");
   const target = manifest.sections[1].paragraphs[1];
-  const recover = heldRecover(page);
-  await recover.ready;
+  const obsolete = heldRecover(page);
+  await obsolete.ready;
   const room = await openAt(page, book, 5);
   await showControls(page, room);
-  // No map, so no narrated sentence: Back to narration is the administrator's way to find the place.
-  await expect(room).not.toHaveAttribute("data-current-passage", /.+/);
-  await expect(backButton(page)).toBeEnabled();
-  await backButton(page).click();
-  await expect.poll(() => recover.asked.length).toBe(1);
-  expect(recover.asked[0]).toMatchObject({ ebookId: ebook, recordingId: book.recordingId, trackId: book.tracks[0].id });
-  expect(recover.asked[0].position).toBeCloseTo(5, 0);
   const foot = room.locator(".reader-player");
-  await expect(footMessage(page).getByRole("status")).toHaveText("Finding the place in the text…");
-  await expect(foot).toHaveAttribute("data-message-place", "timeline");
-  await expect(foot.locator(".reader-audio-timeline")).toBeHidden();
-  await expect(footMessage(page).getByRole("button")).toHaveCount(0);
-  await expect(foot.getByRole("button", { name: /^(Play|Pause) narration$/ })).toBeVisible();
-  await expect(foot.getByRole("button", { name: "Back 30 seconds", exact: true })).toBeEnabled();
-  await expect(foot.getByRole("button", { name: "Forward 30 seconds", exact: true })).toBeEnabled();
-  await expect(backButton(page)).toBeDisabled();
-  await expectTextUncovered(room);
-  await page.screenshot({ path: `artifacts/reader-more-gone-locating-${testInfo.project.name}.png` });
-  // The answer: the reader shows the located sentence and saves it as the listening place.
-  recover.release((route) => route.fulfill({ json: { locator: { section: 1, paragraphId: target.id, quote: target.text, progression: 0.5 } } }));
+  const timeline = foot.locator(".reader-audio-timeline");
+  const reply = (route: Route) => route.fulfill({ json: { locator: { section: 1, paragraphId: target.id, quote: target.text, progression: 0.5 } } });
+  try {
+    await expect(room).not.toHaveAttribute("data-current-passage", /.+/);
+    await backButton(page).click();
+    await expect.poll(() => obsolete.asked.length).toBe(1);
+    expect(obsolete.asked[0]).toMatchObject({ ebookId: ebook, recordingId: book.recordingId, trackId: book.tracks[0].id });
+    expect(obsolete.asked[0].position).toBeCloseTo(5, 0);
+    await expect(footMessage(page).getByRole("status")).toHaveText("Finding the place in the text…");
+    await expect(foot).toHaveAttribute("data-message-place", "timeline");
+    await expect(timeline).toBeHidden();
+    await expect(footMessage(page).getByRole("button")).toHaveCount(0);
+    await expect(foot.getByRole("button", { name: /^(Play|Pause) narration$/ })).toBeVisible();
+    await expect(foot.getByRole("button", { name: "Back 30 seconds", exact: true })).toBeEnabled();
+    await expect(backButton(page)).toBeDisabled();
+    await expectTextUncovered(room);
+    await page.screenshot({ path: `artifacts/reader-more-gone-locating-${testInfo.project.name}.png` });
+
+    // A skip on the same track cancels the old lookup before its answer arrives.
+    await foot.getByRole("button", { name: "Forward 30 seconds", exact: true }).click();
+    await expect(footMessage(page)).toHaveCount(0);
+    await expect(timeline).toBeVisible();
+  } finally {
+    obsolete.release((route) => reply(route).catch(() => {}));
+  }
+  // Back to narration can ask for the new position.
+  const recover = heldRecover(page);
+  await recover.ready;
+  try {
+    await backButton(page).click();
+    await expect.poll(() => recover.asked.length).toBe(1);
+    expect(recover.asked[0].trackId).toBe(book.tracks[0].id);
+    expect(recover.asked[0].position).toBeCloseTo(35, 0);
+  } finally {
+    recover.release(reply);
+  }
   await expect(footMessage(page)).toHaveCount(0);
-  await expect(foot.locator(".reader-audio-timeline")).toBeVisible();
+  await expect(timeline).toBeVisible();
   await expect(page.locator(".inline-reader .reader-viewport .sonder-follow").first()).toBeVisible();
   await expect.poll(async () => { const saved = await checkpointOf(page, ebook); return saved && { origin: saved.origin, paragraphId: saved.locator.paragraphId }; }, { timeout: 10000 })
     .toEqual({ origin: "listening", paragraphId: target.id });
