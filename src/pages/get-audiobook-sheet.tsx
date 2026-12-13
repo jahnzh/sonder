@@ -18,7 +18,6 @@
 // to attach the recording to, so this sheet has neither.
 import { useEffect, useRef, useState } from "react";
 import { api, localDB } from "../lib";
-import { mergeReleases } from "../releases";
 import { refreshLibraryWorks, useWork } from "../library-works-store";
 import { pageData, setPageData, useAddress } from "../navigation";
 import { writeAddress, type Route } from "../routes";
@@ -272,7 +271,7 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
   const title = newBook ? search.query || query : work?.title ?? "";
   const shownLanguage = language ?? GET_LANGUAGE;
   const view = sheetView(search, { online, bookTitle: title, language: shownLanguage, titleFirst: newBook });
-  const loaded = mergeReleases(...Object.values(search.sources).map((source) => source?.results ?? []));
+  const loaded = Object.values(search.sources).flatMap((source) => source?.results ?? []);
   const chooseLanguage = (next: string) => {
     setLanguage(next);
     setPreferred(false);
@@ -319,7 +318,7 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
       },
     );
   }, [loaded.map((release) => release.title).join("\n"), newBook, online, workId]);
-  const line = getLine({ chosen: chosenRow?.release ?? null, mediaState: work?.mediaState, torboxConnected: torboxConfigured && check !== "uncached", health });
+  const line = getLine({ chosen: chosenRow?.release ?? null, mediaState: work?.mediaState, torboxConnected: torboxConfigured, health });
   // A preview of the chosen row when it says "Plays now" (#889): its own audio element, off while the book plays.
   const { playing: bookPlaying } = usePlayer();
   const preview = usePreview(chosenRow?.release ?? null, bookPlaying);
@@ -327,6 +326,13 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
   const asked = Object.keys(search.sources) as SourceId[];
   const named = (asked.length ? asked : sources()).map((source) => SOURCE_NAMES[source]);
   const sourcesLine = `From ${named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}` : named[0]}.`;
+
+  const recordingAccepted = async (job: Acquisition) => {
+    await refreshLibraryWorks().catch(() => {});
+    window.dispatchEvent(new Event("sonder:library-changed"));
+    void onChanged();
+    if (live.current) notify(recordingOutcome(job));
+  };
 
   const getNew = async () => {
     if (!chosenRow) return;
@@ -341,10 +347,7 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
       });
       if (job?.status === "error") throw new Error(job.error || NOT_QUEUED);
       if (!job?.workId) throw new Error(NOT_QUEUED);
-      await refreshLibraryWorks().catch(() => {});
-      window.dispatchEvent(new Event("sonder:library-changed"));
-      void onChanged();
-      if (live.current) notify(recordingOutcome(job));
+      await recordingAccepted(job);
       // The new book's page takes the sheet's entry: Back from it goes to Discover.
       if (live.current && location.hash === writeAddress(route)) address.navigate({ name: "book", workId: job.workId }, { replace: true });
     } catch (error) {
@@ -376,10 +379,7 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
         }),
       });
       if (job?.status === "error") throw new Error(job.error || NOT_QUEUED);
-      await refreshLibraryWorks().catch(() => {});
-      window.dispatchEvent(new Event("sonder:library-changed"));
-      void onChanged();
-      if (live.current) notify(recordingOutcome(job));
+      await recordingAccepted(job);
       if (live.current && location.hash === writeAddress(route)) address.goBack(parent);
     } catch (error) {
       if (live.current) setRefusal((error as Error).message || NOT_QUEUED);

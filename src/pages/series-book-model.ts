@@ -168,7 +168,7 @@ export function seriesBookModel(search: SeriesWorkSearch): SeriesBookModel {
  */
 export function chooseLine(candidate: SeriesCandidate | null, search: Pick<SeriesWorkSearch, "mediaState" | "hasAudio">): GetLine | null {
   if (!candidate) return null;
-  const line = getLine({ chosen: candidateRelease(candidate), mediaState: search.mediaState, torboxConnected: true, health: null });
+  const line = getLine({ chosen: candidateRelease(candidate), mediaState: search.mediaState, torboxConnected: !!candidate.cached, health: null });
   if (!line || line.replaceActive || !search.hasAudio) return line;
   return { ...line, text: `Adds this recording to the book. ${line.text}` };
 }

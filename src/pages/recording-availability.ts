@@ -6,8 +6,8 @@ export type Availability = "checking" | "cached" | "uncached" | "link" | "expire
 /** Apply a check to the exact row being acquired, after merging sources. Never promote a merely resolved link. */
 export function checkedRecording(row: RecordingRow, status?: Availability): RecordingRow {
   if (row.disabled) return row;
-  if (status === "cached") {
-    const release = { ...row.release, cached: true };
+  if (status === "cached" || status === "uncached") {
+    const release = { ...row.release, cached: status === "cached" };
     return { ...row, release, edge: rowEdge(release) };
   }
   if (status === "expired") return { ...row, edge: { text: "Expired", now: false } };

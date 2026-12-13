@@ -176,11 +176,11 @@ test("a cached row plays from TorBox; the others say what happens with TorBox co
   await row(page, "Cached Reader").click();
   await expect(line(page)).toHaveText("Plays from TorBox right away.");
   await row(page, "Aidan Gillen").click();
-  await expect(line(page)).toHaveText("Plays at once if TorBox has it, else downloads to your server.");
-  // Checked by TorBox and not there: it needs the torrent client, whose message stands in the failed colour.
+  await expect(line(page)).toHaveText("Sonder tries TorBox first, then your server if needed.");
+  // A cache miss can still be downloaded through TorBox even if the local fallback is down.
   await row(page, "Seeded Reader").click();
-  await expect(line(page)).toHaveText(DOWN);
-  await expect(line(page)).toHaveClass(/get-sheet-line-failed/);
+  await expect(line(page)).toHaveText("Sonder tries TorBox first, then your server if needed.");
+  await expect(line(page)).not.toHaveClass(/get-sheet-line-failed/);
   await noOverflow(page);
 });
 
@@ -228,7 +228,7 @@ test("a second recording for a book that has one is got with no question; nothin
   await page.getByRole("button", { name: "Get another recording", exact: true }).click();
   await expect(rows(page)).not.toHaveCount(0);
   await row(page, "Aidan Gillen").click();
-  await expect(line(page)).toHaveText("Plays at once if TorBox has it, else downloads to your server.");
+  await expect(line(page)).toHaveText("Sonder tries TorBox first, then your server if needed.");
   await getButton(page).click();
   await expect.poll(() => posts.length).toBe(1);
   // No replaceActive: the book's recording is not a download on its way.

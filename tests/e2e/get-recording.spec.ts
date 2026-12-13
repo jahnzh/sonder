@@ -8,6 +8,7 @@
 // The sources' rows are answered by the test. The add is answered by the suite server's fixture (tests/
 // new-book-browser-fixture.ts): the server's own `acquireForNewBook` makes the work, its placeholder and the library
 // row in the real database, and the acquisition stays "Finding a source"; nothing is fetched or downloaded.
+import { expectRecordingFooter } from "./recording-footer";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import type { AudiobookRelease } from "../../src/types";
@@ -97,9 +98,12 @@ test.afterEach(async ({ page }) => {
 test("the recording action opens the sheet with the words; Get makes the book, its page replaces the sheet with its download, and it is in the Library", async ({ page }) => {
   const asked = await sources(page);
   made = asked.made;
-  await page.goto("/#discover");
-  await field(page).fill(QUERY);
-  await field(page).press("Enter");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#library");
+  await page.getByRole("button", { name: "Search your library", exact: true }).click();
+  const search = page.getByRole("searchbox", { name: "Search your library" });
+  await search.fill(QUERY);
+  await search.press("Enter");
   await expect(recordingRow(page)).toHaveAccessibleName(`Search for a recording of “${QUERY}”`);
   await recordingRow(page).click();
   await expect(page).toHaveURL(/#discover\/get\/The%20Lamplighter%E2%80%99s%20Atlas$/);
@@ -191,11 +195,7 @@ test("without a book the footer links to the chosen recording's own page, stays 
     await expect(link).toHaveAttribute("target", "_blank");
     await expect(link).toHaveAttribute("rel", "noopener noreferrer");
     // The link's 44 high row, availability below it, the button 8 below that.
-    const [l, t, b] = [await link.boundingBox(), await sentence.boundingBox(), await getButton(page).boundingBox()];
-    expect(l!.height).toBe(44);
-    expect(Math.round(l!.y + l!.height + 8)).toBe(Math.round((await foot.getByRole("status").boundingBox())!.y));
-    expect((await foot.getByRole("status").boundingBox())!.y).toBeLessThan(t!.y);
-    expect(Math.round(t!.y + t!.height + 8)).toBe(Math.round(b!.y));
+    await expectRecordingFooter(foot);
     await stays();
   }
   await rows(page).filter({ hasText: "June Ash" }).click();

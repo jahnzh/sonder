@@ -5,7 +5,7 @@
 // A MyAnonamouse torrent for VIP members only (#973) says "VIP only" there instead: its row is off and comes last.
 // The language (#602) narrows the rows: English the first time, then the one stored on this device; with All
 // languages each row's second line starts with its language.
-import { matchesLanguage, mergeReleases, normalizeTitle, sortReleases } from "../releases";
+import { matchesLanguage, mergeRecordingChoices, normalizeTitle, sortReleases } from "../releases";
 import { downloadLine, type DownloadFacts } from "../status-lines";
 import type { AudiobookRelease, TorrentHealth, WorkMediaState } from "../types";
 import { isWebAddress, VIP_ONLY, type SourceLink } from "./get-source-link";
@@ -125,7 +125,7 @@ export function recordingRow(release: AudiobookRelease, bookTitle: string, langu
  * the book's own title and TorBox's copies first, then by seeders; the rows that are off (VIP only, #973) last.
  */
 export function recordingRows(releases: AudiobookRelease[], bookTitle: string, language = GET_LANGUAGE, titleFirst = false): RecordingRow[] {
-  const merged = mergeReleases(releases);
+  const merged = mergeRecordingChoices(releases);
   const rows = sortReleases(
     merged.filter((release) => inLanguage(release, language)),
     bookTitle,
@@ -164,10 +164,8 @@ function onItsWay(acquisition: NonNullable<WorkMediaState["acquisition"]>): stri
  * nothing chosen, no line; a download another account started for the book on its way, "Joins the download on its
  * way (<its line>)." and the add joins it, starting nothing (#968); a download of the user's own for the book on its
  * way, "Replaces the download on its way (<its line>)." and the add replaces it; a copy TorBox has, "Plays from
- * TorBox right away."; TorBox not connected, or the row checked against TorBox and not there (an info hash: a
- * Prowlarr row), "Downloads to your server first.", or the torrent client's own message in the failed colour while
- * it is neither ok nor unconfigured; otherwise (an AudioBookBay row or a magnet link with TorBox connected) "Plays
- * at once if TorBox has it, else downloads to your server."
+ * TorBox right away." Otherwise TorBox can take an uncached job and fall back to the local client.
+ * For a private tracker or an installation without TorBox, only the local client can take the job.
  */
 export function getLine({ chosen, mediaState, torboxConnected, health }: GetLineFacts): GetLine | null {
   if (!chosen) return null;
@@ -178,19 +176,11 @@ export function getLine({ chosen, mediaState, torboxConnected, health }: GetLine
     return line(`Replaces the download on its way (${onItsWay(mediaState.acquisition)}).`, false, true);
   const release = chosen === "magnet" ? null : chosen;
   if (release?.cached) return line("Plays from TorBox right away.");
-  // A MyAnonamouse torrent goes to the server's own client only, and keeps seeding there (#911).
-  if (release?.source === "mam") {
-    if (health && health.status !== "ok" && health.status !== "unconfigured" && health.message?.trim())
-      return line(health.message.trim(), true);
-    return line(MAM_LINE);
-  }
-  const checked = !!release && (release.source === "prowlarr" || !!release.infoHash);
-  if (!torboxConnected || checked) {
-    if (health && health.status !== "ok" && health.status !== "unconfigured" && health.message?.trim())
-      return line(health.message.trim(), true);
-    return line("Downloads to your server first.");
-  }
-  return line("Plays at once if TorBox has it, else downloads to your server.");
+  if (release?.source !== "mam" && torboxConnected)
+    return line("Sonder tries TorBox first, then your server if needed.");
+  if (health && health.status !== "ok" && health.status !== "unconfigured" && health.message?.trim())
+    return line(health.message.trim(), true);
+  return line(release?.source === "mam" ? MAM_LINE : "Downloads to your server first.");
 }
 
 /** The line under Get this recording for a MyAnonamouse row (#911). */

@@ -579,4 +579,8 @@ test("recent activity and ebook transfer progress belong to the requesting accou
     VALUES('lookup',2,'w-two','ebook','done',?,?)`).run(now + 3, now + 4);
   assert.equal((await work(SAM_TOKEN, "w-two")).acquisitionUpdatedAt, now + 4);
   assert.equal((await work(OWNER_TOKEN, "w-two")).acquisitionUpdatedAt, undefined);
+  start("second-audio", "downloading", now + 5);
+  sqlite.prepare("UPDATE acquisitions SET kind=NULL WHERE id='second-audio'").run();
+  assert.deepEqual((await work(SAM_TOKEN, "w-two")).additionalAudio, { status: "downloading", progress: 0.32 });
+  assert.equal((await work(OWNER_TOKEN, "w-two")).additionalAudio, undefined);
 });

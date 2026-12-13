@@ -180,3 +180,12 @@ test("availability promotes a verified cache hit, excludes expired and VIP resul
   assert.equal(cachedOrSeeded(seeded, "expired"), false);
   assert.equal(cachedOrSeeded(recordingRow(release({ vipOnly: true, seeders: 7 }), "Frankenstein")), false);
 });
+
+test("a similarly sized listing cannot lend its cache hit to another recording", () => {
+  const abb = release({ id: "abb", source: "abb", sizeBytes: 1_000_000_000 });
+  const indexed = release({ id: "p", source: "prowlarr", sizeBytes: 1_005_000_000, infoHash: "abc", cached: true });
+  const rows = recordingRows([abb, indexed], abb.title);
+  assert.deepEqual(rows.map((row) => row.id), ["p", "abb"]);
+  assert.equal(checkedRecording(rows[1], "uncached").release.cached, false);
+  assert.equal(checkedRecording(rows[0], "uncached").edge?.now ?? false, false);
+});

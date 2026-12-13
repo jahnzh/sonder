@@ -553,7 +553,7 @@ test("book feedback follows searches and transfers to a playable file or offers 
   const failed = work({ ebookDownload: { status: "error", progress: 0.32 } });
   assert.match(line(failed), /Ebook download failed.*Get/);
   assert.equal(view(failed).ebook.action, "get");
-  const ready = { ...failed, ebooks: [ebook("e")], recordings: [recording("r")] };
+  const ready = { ...failed, ebookDownload: undefined, ebooks: [ebook("e")], recordings: [recording("r")] };
   assert.equal(line(ready), "Ready to listen and read.");
   assert.equal(view(ready).ebook.opens, true);
   assert.doesNotMatch(line({ ...failed, ebooks: [ebook("p", "pdf")] }), /Ready to read/);
@@ -577,4 +577,23 @@ test("the Library keeps active transfers first, includes outcomes of older books
   assert.doesNotMatch(JSON.stringify(items), /private/);
   const history = Array.from({ length: 8 }, (_, index) => ({ ...failed, workId: String(index) }));
   assert.equal(libraryActivity([...history, current], now).length, 6);
+});
+
+
+test("existing files stay usable while another edition downloads or fails", () => {
+  const current = work({ ebooks: [ebook("pdf", "pdf")], recordings: [recording("r")],
+    ebookDownload: { status: "downloading", progress: 0.6 }, additionalAudio: { status: "preparing", progress: 0 } });
+  const model = bookModel(current, { admin: false, mayGet: true });
+  assert.ok(model.ebook.opens && model.listen);
+  assert.equal(model.ebook.progress, 0.6);
+  const [item] = libraryActivity([current], Date.now());
+  assert.ok(item.active);
+  assert.match(item.ebook, /Another edition.*60%/);
+  assert.match(item.audio, /Another recording.*Preparing/);
+  const failed = work({ ebooks: [ebook("epub")], ebookDownload: { status: "error", progress: 0.2 } });
+  const view = bookModel(failed, { admin: false, mayGet: true });
+  assert.ok(view.readEbookId);
+  assert.match(view.ebook.line, /Download failed/);
+  assert.match(bookGuidance(failed, view), /existing files/);
+  assert.ok(libraryActivity([failed], Date.now())[0].failed);
 });

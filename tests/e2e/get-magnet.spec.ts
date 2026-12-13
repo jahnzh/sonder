@@ -159,7 +159,7 @@ test("from Get: the magnet sheet over it, Back and Close show Get's kept words, 
   await field(page).fill(MAGNET);
   await expect(getButton(page)).toBeEnabled();
   // TorBox connected, nothing on its way: the line for a pasted link.
-  await expect(magnetSheet(page).getByTestId("get-line")).toHaveText("Plays at once if TorBox has it, else downloads to your server.");
+  await expect(magnetSheet(page).getByTestId("get-line")).toHaveText("Sonder tries TorBox first, then your server if needed.");
   // Get is under it, inert while the magnet sheet is over it.
   expect(await getSheet(page).evaluate((element) => element.closest("[inert]") !== null)).toBe(true);
 

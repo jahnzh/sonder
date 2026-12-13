@@ -209,7 +209,7 @@ export function sheetView(
   }: { online: boolean; bookTitle: string; language?: string; /** Each row's title first (no book, #576). */ titleFirst?: boolean },
 ): SheetView {
   const searches = Object.entries(state.sources) as [SourceId, SourceSearch][];
-  const all = mergeReleases(...searches.map(([, search]) => search.results));
+  const all = searches.flatMap(([, search]) => search.results);
   const rows = recordingRows(all, bookTitle, language, titleFirst);
   const searching = online && searches.some(([, search]) => search.status === "searching");
   const failures = searches

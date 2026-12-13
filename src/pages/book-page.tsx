@@ -406,7 +406,7 @@ export function BookPage(props: Props) {
           <FileRow kind="audiobook" name="Audiobook" status={model.audiobook.line} progress={model.audiobook.progress} action={audiobookAction} />
         )}
         {model.ebook.opens ? (
-          <FileRow kind="ebook" name="Ebook" status={model.ebook.line} onClick={() => address.navigate({ name: "book-page", workId, page: "ebook" })} />
+          <FileRow kind="ebook" name="Ebook" status={model.ebook.line} progress={model.ebook.progress} onClick={() => address.navigate({ name: "book-page", workId, page: "ebook" })} />
         ) : (
           <FileRow
             kind="ebook"

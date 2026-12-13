@@ -76,11 +76,21 @@ function combine(a: AudiobookRelease, b: AudiobookRelease): AudiobookRelease {
   };
 }
 export function mergeReleases(...lists: AudiobookRelease[][]) {
+  return mergeMatching(lists.flat(), sameRelease);
+}
+
+// In the picker a cache hit enables Preview and determines which link the user gets. A similar title and
+// rounded size alone cannot transfer availability to a different link. Still combine mirrors of a known hash.
+export function mergeRecordingChoices(releases: AudiobookRelease[]) {
+  return mergeMatching(releases, (a, b) => !!a.infoHash && !!b.infoHash && sameRelease(a, b));
+}
+
+function mergeMatching(releases: AudiobookRelease[], matches: typeof sameRelease) {
   const merged: AudiobookRelease[] = [];
   const ids = new Map<string, number>();
-  for (const release of lists.flat()) {
+  for (const release of releases) {
     const known = ids.get(release.id);
-    const index = known ?? merged.findIndex((existing) => sameRelease(existing, release));
+    const index = known ?? merged.findIndex((existing) => matches(existing, release));
     if (index < 0) {
       ids.set(release.id, merged.length);
       merged.push(release);

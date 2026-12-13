@@ -377,6 +377,7 @@ function mediaStates(userId: number, workIds: string[]) {
 function fileActivity(userId: number, added: ReadonlyMap<string, number>) {
   const latest = new Map<string, number>();
   const downloads = new Map<string, NonNullable<LibraryWork["ebookDownload"]>>();
+  const audio = new Map<string, NonNullable<LibraryWork["additionalAudio"]>>();
   const rows = sqlite.prepare(`
     WITH transfers AS (
       SELECT a.work_id AS workId, a.kind, a.status, a.progress, a.updated_at AS updatedAt,
@@ -399,10 +400,12 @@ function fileActivity(userId: number, added: ReadonlyMap<string, number>) {
     // A later add should not revive an earlier failure after Remove from library.
     if (status === "error" && updatedAt < added.get(workId)!) continue;
     latest.set(workId, Math.max(latest.get(workId) ?? 0, updatedAt));
-    if (kind === "ebook" && status && status !== "ready" && status !== "cancelled")
-      downloads.set(workId, { status, progress });
+    if (status && status !== "ready" && status !== "cancelled") {
+      const transfers = kind === "ebook" ? downloads : audio;
+      transfers.set(workId, { status, progress });
+    }
   }
-  return { latest, downloads };
+  return { latest, downloads, audio };
 }
 
 const savedSeries = (userId: number) => new Set(sqlite.prepare("SELECT series_id FROM user_saved_series WHERE user_id=?").pluck().all(userId) as string[]);
@@ -468,6 +471,8 @@ function buildStoredWorks(userId: number, workIds: string[], hidden: Set<string>
     const completion = completions.get(workId);
     const acquisitionUpdatedAt = activity.latest.get(workId);
     const ebookDownload = activity.downloads.get(workId);
+    // An available media state deliberately omits any pending second recording (ADR 0011).
+    const additionalAudio = listed.length ? activity.audio.get(workId) : undefined;
     return [
       {
         workId,
@@ -491,6 +496,7 @@ function buildStoredWorks(userId: number, workIds: string[], hidden: Set<string>
         mediaState: states.get(workId) ?? null,
         ...(acquisitionUpdatedAt != null ? { acquisitionUpdatedAt } : {}),
         ...(ebookDownload ? { ebookDownload } : {}),
+        ...(additionalAudio ? { additionalAudio } : {}),
         hardcover,
         wantToRead: wanted.has(workId),
         // The searches Add to library queued for the user (#965), and another account's that waits or runs for a work in

@@ -215,7 +215,7 @@ export function LibraryPage({
           ))}
         </div>
       )}
-      {decided && !seriesShown && !words && <LibraryActivity works={works} openWork={openWork} />}
+      {decided && !seriesShown && <LibraryActivity works={works} openWork={openWork} />}
       {!decided && !seriesShown ? (
         <p className="library-reading type-label" role="status">
           <Loader2 size={16} className="spin" aria-hidden="true" /> Loading
