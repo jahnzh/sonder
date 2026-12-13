@@ -315,11 +315,8 @@ export async function torboxCachedHashes(hashes: string[]) {
     const data = await torbox(
       `torrents/checkcached?hash=${hashes.slice(index, index + 50).join(",")}&format=list&list_files=false`,
     );
-    const items = Array.isArray(data)
-      ? data
-      : data && typeof data === "object"
-        ? Object.values(data)
-        : [];
+    if (!data || typeof data !== "object") throw new Error("TorBox did not return cache results.");
+    const items = Array.isArray(data) ? data : Object.values(data);
     for (const item of items)
       if (item && typeof item === "object" && "hash" in item)
         cached.add(String(item.hash).toLowerCase());
@@ -361,10 +358,11 @@ function keepProwlarrLinks(links: Map<string, ProwlarrLink>) {
     if (entry.expires <= Date.now() || prowlarrLinks.size > 5000)
       prowlarrLinks.delete(id);
 }
+export class ExpiredReleaseError extends Error {}
 export function prowlarrRelease(id: string) {
   const entry = prowlarrLinks.get(id);
   if (!entry || entry.expires <= Date.now())
-    throw new Error("This search result has expired. Search again and choose the release.");
+    throw new ExpiredReleaseError("This search result has expired. Search again and choose the release.");
   return entry.link;
 }
 export async function prowlarrMagnet(id: string) {

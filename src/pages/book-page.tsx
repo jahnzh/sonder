@@ -22,7 +22,7 @@ import type { DeviceSaveRecord } from "../device-saves";
 import { bytes } from "../size-format";
 import { tip } from "../tooltip-texts";
 import type { Book, Download, DownloadPart, LibraryWork } from "../types";
-import { addedElsewhere, addsBeforeGet, bookModel, chosenRecording, wantToReadAction } from "./book-model";
+import { addedElsewhere, addsBeforeGet, bookGuidance, bookModel, chosenRecording, wantToReadAction } from "./book-model";
 import { wantToReadNote } from "../status-lines";
 import type { Notify } from "./shared";
 import { KeepItems } from "./keep-item";
@@ -354,6 +354,20 @@ export function BookPage(props: Props) {
         </div>
       </div>
 
+      {mayGet && (
+        <div className="book-page-feedback">
+          <p id="book-guidance" role="status" className="book-page-guidance type-label">
+            {bookGuidance(work, model)}
+          </p>
+          {(model.audiobook.action === "retry" || model.audiobook.action === "retry-search") && (
+            <Button kind="quiet" disabled={busy || !online} onClick={getAudiobook}>Choose a recording</Button>
+          )}
+          {model.ebook.action === "retry-search" && (
+            <Button kind="quiet" disabled={busy || !online} onClick={getEbook}>Choose an ebook</Button>
+          )}
+        </div>
+      )}
+
       {model.inLibrary ? (
         <div className="book-page-actions">
           <Button kind={model.main === "listen" ? "primary" : "secondary"} icon={<PlayIcon />} disabled={!model.listen || !chosenBook} onClick={() => void listen()}>
@@ -365,7 +379,7 @@ export function BookPage(props: Props) {
         </div>
       ) : (
         <div className="book-page-actions">
-          <Button kind="primary" icon={<AddIcon />} disabled={busy || !online} onClick={() => void add()}>
+          <Button kind="primary" icon={<AddIcon />} aria-describedby={mayGet ? "book-guidance" : undefined} disabled={busy || !online} onClick={() => void add()}>
             Add to library
           </Button>
           <Button kind="secondary" disabled={busy || !online} onClick={() => void toggleWantToRead()}>
@@ -398,6 +412,7 @@ export function BookPage(props: Props) {
             kind="ebook"
             name="Ebook"
             status={model.ebook.line}
+            progress={model.ebook.progress}
             action={
               model.ebook.action === "get" ? (
                 <Button kind="secondary" aria-label="Get an ebook" onClick={getEbook}>

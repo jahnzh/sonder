@@ -1,5 +1,5 @@
 // @projects firefox, mobile-iphone-slice13
-// The Get sheet without a book (#576, spec #572 "Discover"; board GetRecording.dc.html): Discover's last row opens
+// The Get sheet without a book (#576, spec #572 "Discover"; board GetRecording.dc.html): Discover's recording action opens
 // `#discover/get/<query>` with the words searched; "A recording for a new book" in place of the book, each row's own
 // title first and "Adds the book to your library." under the button; Get this recording sends `makeWork: true` and
 // the new book's page replaces the sheet's entry, with its download, and the book is in the Library before the
@@ -94,7 +94,7 @@ test.afterEach(async ({ page }) => {
   made = [];
 });
 
-test("the last row opens the sheet with the words; Get makes the book, its page replaces the sheet with its download, and it is in the Library", async ({ page }) => {
+test("the recording action opens the sheet with the words; Get makes the book, its page replaces the sheet with its download, and it is in the Library", async ({ page }) => {
   const asked = await sources(page);
   made = asked.made;
   await page.goto("/#discover");
@@ -153,6 +153,13 @@ test("the last row opens the sheet with the words; Get makes the book, its page 
   await expect(page).toHaveURL(/#discover$/);
   await page.goto("/#library");
   await expect(page.getByRole("button", { name: `About ${QUERY}`, exact: true })).toBeVisible();
+  const activity = page.locator(".library-activity");
+  await activity.locator("summary").click();
+  const item = activity.getByRole("button").filter({ hasText: QUERY });
+  await expect(item).toContainText("Finding a source");
+  await page.screenshot({ path: `${OUT}/library-progress-phone.png` });
+  await item.click();
+  await expect(book.getByRole("heading", { level: 1 })).toHaveText(QUERY);
 });
 
 test("without a book the footer links to the chosen recording's own page, stays above a button that never moves, and no row holds a link (#889)", async ({ page }) => {
@@ -183,10 +190,11 @@ test("without a book the footer links to the chosen recording's own page, stays 
     await expect(link).toHaveAttribute("href", `https://audiobookbay.lu/abss/${id}/`);
     await expect(link).toHaveAttribute("target", "_blank");
     await expect(link).toHaveAttribute("rel", "noopener noreferrer");
-    // The link's 44 high row, the sentence 8 below it, the button 8 below that.
+    // The link's 44 high row, availability below it, the button 8 below that.
     const [l, t, b] = [await link.boundingBox(), await sentence.boundingBox(), await getButton(page).boundingBox()];
     expect(l!.height).toBe(44);
-    expect(Math.round(l!.y + l!.height + 8)).toBe(Math.round(t!.y));
+    expect(Math.round(l!.y + l!.height + 8)).toBe(Math.round((await foot.getByRole("status").boundingBox())!.y));
+    expect((await foot.getByRole("status").boundingBox())!.y).toBeLessThan(t!.y);
     expect(Math.round(t!.y + t!.height + 8)).toBe(Math.round(b!.y));
     await stays();
   }
@@ -194,7 +202,7 @@ test("without a book the footer links to the chosen recording's own page, stays 
   await expect(rows(page).filter({ hasText: "June Ash" })).toHaveAttribute("aria-checked", "true");
   await expect(link).toHaveCount(0);
   await expect(foot.locator("a")).toHaveCount(0);
-  await expect(foot.locator(":scope > *")).toHaveCount(2);
+  await expect(foot.getByRole("button", { name: "Check availability" })).toBeVisible();
   await stays();
   expect(opened).toBe(0);
   await expect(rows(page).locator("a, [href]")).toHaveCount(0);
@@ -246,5 +254,87 @@ test("Close returns to Discover with its results; a reload on the sheet shows it
   await expect(sheet(page)).toHaveCount(0);
   await expect(field(page)).toHaveValue(QUERY);
   await expect(recordingRow(page)).toHaveAccessibleName(`Search for a recording of “${QUERY}”`);
+  expect(asked.posts).toEqual([]);
+});
+
+test("Library to Discover on a phone checks a copy without adding anything", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const asked = await sources(page);
+  const checks: string[] = [];
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== "GET" && /\/(library|preview|acquire|add)$/.test(path)) writes.push(path);
+  });
+  const unverified = release("atlas-marlow");
+  await page.route("**/api/discover/abb/releases?*", (route) =>
+    route.fulfill({ json: { results: [unverified, RELEASES[1], { ...RELEASES[2], seeders: 0 }] } }));
+  await page.route("**/api/discover/abb/availability", async (route) => {
+    checks.push(route.request().postDataJSON().slug);
+    await route.fulfill({ json: { status: checks.length === 1 ? "unknown" : "cached" } });
+  });
+  await page.goto("/#library");
+  await page.getByRole("button", { name: "Search your library", exact: true }).click();
+  await page.getByRole("searchbox", { name: "Search your library" }).fill(QUERY);
+  const carry = page.getByRole("button", { name: `Search Discover for “${QUERY}”` });
+  await expect(carry).toBeVisible();
+  await expect(page.getByRole("group", { name: "Filter your library" })).toBeVisible();
+  await page.screenshot({ path: `${OUT}/library-search-phone.png` });
+  const catalogue = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.pathname === "/api/works" && url.searchParams.get("q") === QUERY;
+  });
+  await carry.click();
+  await expect(field(page)).toHaveValue(QUERY);
+  await catalogue;
+  await recordingRow(page).click();
+  await expect(rows(page)).toHaveCount(3);
+  await sheet(page).getByRole("button", { name: /Cached or seeded/ }).click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page)).toContainText("Tom Bryce");
+  await sheet(page).getByRole("button", { name: /Show all/ }).click();
+  await rows(page).filter({ hasText: "June Ash" }).click();
+  await expect(sheet(page).getByRole("status")).toContainText("No seeders");
+  const reading = rows(page).filter({ hasText: "Ines Marlow" });
+  await reading.click();
+  await sheet(page).getByRole("button", { name: "Check availability" }).click();
+  await expect(sheet(page).getByRole("status")).toContainText("Couldn’t verify");
+  await sheet(page).getByRole("button", { name: "Check again" }).click();
+  await expect(reading).toContainText("Plays now");
+  await expect(sheet(page).getByRole("button", { name: "Preview" })).toBeEnabled();
+  await expect(sheet(page).getByRole("status")).toContainText("confirmed a cached copy");
+  await noOverflow(page);
+  await page.screenshot({ path: `${OUT}/recording-check-phone.png` });
+  await page.setViewportSize(DESKTOP);
+  await noOverflow(page);
+  await page.screenshot({ path: `${OUT}/recording-check-desktop.png` });
+  expect(checks).toEqual(["atlas-marlow", "atlas-marlow"]);
+  expect(asked.posts).toEqual([]);
+  expect(writes).toEqual([]);
+});
+
+test("a late availability answer belongs only to its recording and its search", async ({ page }) => {
+  const asked = await sources(page);
+  let resolve!: () => void;
+  const gate = new Promise<void>((done) => { resolve = done; });
+  await page.route("**/api/discover/abb/availability", async (route) => {
+    await gate;
+    await route.fulfill({ json: { status: "cached" } });
+  });
+  await page.goto(`/#discover/get/${encodeURIComponent(QUERY)}`);
+  await rows(page).first().click();
+  await sheet(page).getByRole("button", { name: "Check availability" }).click();
+  await expect(getButton(page)).toBeDisabled();
+  await rows(page).nth(1).click();
+  await expect(getButton(page)).toBeEnabled();
+  await sheet(page).getByRole("searchbox").fill("Wren Halloway");
+  await sheet(page).getByRole("button", { name: "Search", exact: true }).click();
+  await expect.poll(() => asked.abb.length).toBe(2);
+  await rows(page).first().click();
+  const finished = page.waitForResponse("**/api/discover/abb/availability");
+  resolve();
+  await finished;
+  await expect(sheet(page).getByRole("button", { name: "Check availability" })).toBeEnabled();
+  await expect(rows(page).first()).not.toContainText("Plays now");
   expect(asked.posts).toEqual([]);
 });

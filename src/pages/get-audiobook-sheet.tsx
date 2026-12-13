@@ -16,7 +16,7 @@
 // button. Get this recording sends the add route with `makeWork: true`: the server makes the book, and the sheet's
 // entry is replaced by the new book's page. Close goes back to Discover. The magnet link and the import need a book
 // to attach the recording to, so this sheet has neither.
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, localDB } from "../lib";
 import { mergeReleases } from "../releases";
 import { refreshLibraryWorks, useWork } from "../library-works-store";
@@ -31,6 +31,7 @@ import { tip } from "../tooltip-texts";
 import { useTorrentHealth } from "../components/TorrentHealth";
 import type { Acquisition, AudiobookRelease } from "../types";
 import { GET_LANGUAGE, getLine, LANGUAGE_KEY, languageChoices, languageName, packLabel, packLine, recordingRows, sourceLink, type PackView } from "./get-audiobook-rows";
+import { availabilityNote, cachedOrSeeded, checkedRecording, recordingOutcome, type Availability } from "./recording-availability";
 import { GetPackChoice } from "./get-pack-choice";
 import {
   answered,
@@ -49,11 +50,10 @@ import {
   type SourceId,
 } from "./get-audiobook-state";
 import { GetImportRow } from "./get-import-row";
-import { SourceLinkLine, useChosenRowInView } from "./get-sheet-parts";
+import { GetSheetBook, GetSheetSearch, RowChevron, SourceLinkLine, useChosenRowInView } from "./get-sheet-parts";
 import { usePlayer } from "../player";
 import { usePreview } from "./get-preview";
 import { previewControl } from "./get-preview-model";
-import { Cover } from "../parts/Cover";
 import "./get-audiobook-sheet.css";
 
 /** What the sheet keeps in its history entry. */
@@ -86,16 +86,8 @@ async function storedLanguage(): Promise<string> {
 let documentFresh = true;
 
 /** The sentence for an acquisition the server left in `error` without one of its own. */
-export const NOT_QUEUED = "This recording could not be got. Choose another or try again.";
+export const NOT_QUEUED = "Couldn’t start this recording. Choose another or try again.";
 
-function SearchIcon() {
-  return (
-    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="11" cy="11" r="7" />
-      <path d="M20 20l-3.5-3.5" />
-    </svg>
-  );
-}
 function ChevronDown() {
   return (
     <svg className="get-sheet-language-chevron" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -103,14 +95,6 @@ function ChevronDown() {
     </svg>
   );
 }
-function Chevron() {
-  return (
-    <svg className="part-row-chevron" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M9 6l6 6-6 6" />
-    </svg>
-  );
-}
-
 /** The add route of a row's source: AudioBookBay's by its slug, Prowlarr's and MyAnonamouse's (#911) by their id. */
 const addPath = (release: AudiobookRelease) =>
   release.source === "prowlarr" ? "/discover/prowlarr/add" : release.source === "mam" ? "/discover/mam/add" : "/discover/abb/add";
@@ -138,6 +122,7 @@ type Props = {
   mamConfigured?: boolean;
   /** The library changed: the shell reads the books again. */
   onChanged: () => Promise<void> | void;
+  notify: (text: string) => void;
 };
 
 /** Above the line under the button of the sheet without a book (#576, GetRecording.dc.html). */
@@ -145,7 +130,7 @@ export const ADDS_THE_BOOK = "Adds the book to your library.";
 /** In place of the book on the sheet without a book (#576). */
 export const NEW_BOOK_HEADING = "A recording for a new book";
 
-export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarrConfigured, torboxConfigured, mamConfigured = false, onChanged }: Props) {
+export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarrConfigured, torboxConfigured, mamConfigured = false, onChanged, notify }: Props) {
   const address = useAddress();
   const newBook = bookId === null;
   const workId = bookId ?? "";
@@ -170,6 +155,27 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
   const [picking, setPicking] = useState(false);
   const [refusal, setRefusal] = useState("");
   const [getting, setGetting] = useState(false);
+  const [preferred, setPreferred] = useState(false);
+  const [checks, setChecks] = useState(new Map<string, Availability>());
+  const generation = useRef(0);
+
+  const checkAvailability = async (release: AudiobookRelease) => {
+    const request = generation.current;
+    const remember = (status: Availability) => {
+      if (live.current && generation.current === request)
+        setChecks((previous) => new Map(previous).set(release.id, status));
+    };
+    remember("checking");
+    try {
+      const result = await api<{ status: Availability }>(`/discover/${release.source ?? "abb"}/availability`, {
+        method: "POST",
+        body: JSON.stringify(addKey(release)),
+      });
+      remember(result.status);
+    } catch {
+      remember("unknown");
+    }
+  };
   // The rows that are packs of a series the book is in (ADR 0027), by the release's title; asked once per title.
   const [packsOf, setPacksOf] = useState<{ workId: string; packs: Record<string, PackView> }>({ workId: "", packs: {} });
   const packs = packsOf.workId === workId ? packsOf.packs : {};
@@ -218,10 +224,16 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
     setSearch(state);
   };
   const run = (text: string, { pages = 1, keepChoice = false }: { pages?: number; keepChoice?: boolean } = {}) => {
-    if (!online) return;
+    if (!online || getting) return;
     const { state, asks } = startSearch(searchRef.current, text, sources(), pages);
     // A new search clears the choice; a reload's search of the kept words keeps it while its row is shown.
-    if (asks.length && !keepChoice) setChosen(null);
+    if (asks.length) {
+      generation.current++;
+      setChecks(new Map());
+      setPreferred(false);
+      setRefusal("");
+      if (!keepChoice) setChosen(null);
+    }
     apply(state);
     ask(asks);
   };
@@ -263,12 +275,22 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
   const loaded = mergeReleases(...Object.values(search.sources).map((source) => source?.results ?? []));
   const chooseLanguage = (next: string) => {
     setLanguage(next);
+    setPreferred(false);
     void localDB.preferences.put({ key: LANGUAGE_KEY, value: next }).catch(() => {});
     // The choice stays while its row is still shown in the new language.
     if (chosen && !recordingRows(loaded, title, next, newBook).some((row) => row.id === chosen)) setChosen(null);
   };
   // A row that is off (VIP only, #973) is never the chosen one, even when an earlier build kept it as the choice.
-  const chosenRow = view.rows.find((row) => row.id === chosen && !row.disabled) ?? null;
+  const rows = view.rows.map((row) => checkedRecording(row, checks.get(row.id)));
+  const preferredIds = new Set(rows.filter((row) => cachedOrSeeded(row, checks.get(row.id))).map((row) => row.id));
+  // Keep a checked result visible if it expires while filtered, so the user can see why Get is off.
+  const visible = preferred
+    ? rows.filter((row) => row.id === chosen || preferredIds.has(row.id))
+    : rows;
+  const chosenRow = visible.find((row) => row.id === chosen && !row.disabled) ?? null;
+  const check = chosenRow ? checks.get(chosenRow.id) : undefined;
+  const note = chosenRow ? availabilityNote(chosenRow.release, check) : "";
+  const canCheck = chosenRow && chosenRow.release.source !== "mam" && !chosenRow.release.cached && check !== "expired";
   const chosenPack = chosenRow ? packs[chosenRow.release.title] ?? null : null;
   // Another book's sheet starts with none described.
   const describedFor = useRef(workId);
@@ -297,7 +319,7 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
       },
     );
   }, [loaded.map((release) => release.title).join("\n"), newBook, online, workId]);
-  const line = getLine({ chosen: chosenRow?.release ?? null, mediaState: work?.mediaState, torboxConnected: torboxConfigured, health });
+  const line = getLine({ chosen: chosenRow?.release ?? null, mediaState: work?.mediaState, torboxConnected: torboxConfigured && check !== "uncached", health });
   // A preview of the chosen row when it says "Plays now" (#889): its own audio element, off while the book plays.
   const { playing: bookPlaying } = usePlayer();
   const preview = usePreview(chosenRow?.release ?? null, bookPlaying);
@@ -322,6 +344,7 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
       await refreshLibraryWorks().catch(() => {});
       window.dispatchEvent(new Event("sonder:library-changed"));
       void onChanged();
+      if (live.current) notify(recordingOutcome(job));
       // The new book's page takes the sheet's entry: Back from it goes to Discover.
       if (live.current && location.hash === writeAddress(route)) address.navigate({ name: "book", workId: job.workId }, { replace: true });
     } catch (error) {
@@ -356,6 +379,7 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
       await refreshLibraryWorks().catch(() => {});
       window.dispatchEvent(new Event("sonder:library-changed"));
       void onChanged();
+      if (live.current) notify(recordingOutcome(job));
       if (live.current && location.hash === writeAddress(route)) address.goBack(parent);
     } catch (error) {
       if (live.current) setRefusal((error as Error).message || NOT_QUEUED);
@@ -375,10 +399,10 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
   // This departs from the board's order (the button, then its sentence under it) on purpose: the button under the
   // thumb must not move when a row is chosen, and under it the sentence would have to be kept room for (#889).
   const link = sourceLink(chosenRow?.release);
-  const sentence = newBook
+  const sentence = check === "expired" ? undefined : newBook
     ? line ? `${ADDS_THE_BOOK} ${line.text}` : ADDS_THE_BOOK
     : [chosenPack ? packLine(chosenPack, workId) : null, line?.text].filter(Boolean).join(" ") || undefined;
-  useChosenRowInView(`${chosen}|${link?.href}|${sentence}|${refusal}|${previewing?.line?.text}`);
+  useChosenRowInView(`${chosen}|${link?.href}|${sentence}|${note}|${refusal}|${previewing?.line?.text}`);
   const footer = (
     <>
       {refusal && (
@@ -386,7 +410,17 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
           {refusal}
         </p>
       )}
-      <SourceLinkLine link={link} />
+      {(link || canCheck) && (
+        <div className="recording-links">
+          {canCheck && (
+            <Button kind="quiet" disabled={!online || getting || check === "checking"} onClick={() => void checkAvailability(chosenRow.release)}>
+              {check === "checking" ? "Checking…" : check ? "Check again" : "Check availability"}
+            </Button>
+          )}
+          <SourceLinkLine link={link} />
+        </div>
+      )}
+      {note && <p className="get-sheet-line" role="status">{note}</p>}
       {sentence && (
         <p className={line?.failed ? "get-sheet-line get-sheet-line-failed" : "get-sheet-line"} data-testid="get-line">
           {sentence}
@@ -409,8 +443,8 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
             {previewing.label}
           </Button>
         )}
-        <Button kind="primary" disabled={!chosenRow || getting || !online} onClick={() => void get()}>
-          Get this recording
+        <Button kind="primary" disabled={!chosenRow || getting || !online || check === "checking" || check === "expired"} onClick={() => void get()}>
+          {getting ? "Getting recording…" : "Get this recording"}
         </Button>
       </div>
     </>
@@ -421,46 +455,22 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
       {newBook ? (
         <h1 className="get-sheet-title type-heading">{NEW_BOOK_HEADING}</h1>
       ) : (
-      <div className="get-sheet-book">
-        <Cover className="get-sheet-cover" src={work?.cover} title={work?.title ?? ""} workId={work?.workId} compact />
-        <div className="get-sheet-names">
-          <h1 className="get-sheet-title type-heading">{title}</h1>
-          {work?.author && <p className="get-sheet-author type-label">{work.author}</p>}
-        </div>
-      </div>
+        <GetSheetBook work={work} />
       )}
 
-      <form
-        className="get-sheet-search"
-        role="search"
-        onSubmit={(event: FormEvent) => {
-          event.preventDefault();
-          run(words);
-        }}
-      >
-        <label className="get-sheet-field">
-          <SearchIcon />
-          <input
-            type="search"
-            className="get-sheet-input"
-            aria-label="Search for a recording"
-            enterKeyHint="search"
-            maxLength={150}
-            value={words}
-            onChange={(event) => setWords(event.target.value)}
-          />
-        </label>
+      <GetSheetSearch name="Search for a recording" words={words} onWords={setWords} onSearch={() => run(words)} submittingDisabled={!online || getting}>
         <button
           type="button"
           className="get-sheet-language type-label"
           aria-label={`Language: ${languageName(shownLanguage)}`}
           aria-haspopup="dialog"
+          disabled={getting}
           onClick={() => setPicking(true)}
         >
           <span className="get-sheet-language-name">{languageName(shownLanguage)}</span>
           <ChevronDown />
         </button>
-      </form>
+      </GetSheetSearch>
       <Picker
         open={picking}
         title="Language"
@@ -485,7 +495,7 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
 
       <div className="part-group-block get-sheet-recordings">
         <div className="part-group-caption-line">
-          <h2 className="part-group-caption type-caption">Recordings · {view.rows.length}</h2>
+          <h2 className="part-group-caption type-caption">Recordings · {visible.length}</h2>
           <InfoMark name="Recordings" text={tip("getRecordings")} />
         </div>
         {view.failures.map((failure) => (
@@ -505,7 +515,23 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
             {view.notice.kind === "nothing" && <span className="get-sheet-try"> {view.notice.tryText}</span>}
           </p>
         )}
-        {view.rows.length > 0 && (
+        {rows.length > 0 && (
+          <div className="recording-filter">
+            <p className="type-label">Select a recording to check availability.</p>
+            {(preferred || (preferredIds.size > 0 && preferredIds.size < rows.length)) && (
+              <Button kind="quiet" disabled={getting} aria-pressed={preferred} onClick={() => {
+                if (!preferred && chosen && !preferredIds.has(chosen)) {
+                  setChosen(null);
+                  setRefusal("");
+                }
+                setPreferred(!preferred);
+              }}>
+                {preferred ? "Show all" : "Cached or seeded"} · {preferred ? rows.length : preferredIds.size}
+              </Button>
+            )}
+          </div>
+        )}
+        {visible.length > 0 && (
           <ChoiceGroup
             label="Recordings"
             value={chosenRow?.id ?? null}
@@ -513,9 +539,9 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
               setChosen(value);
               setRefusal("");
             }}
-            options={view.rows.map((row) => {
+            options={visible.map((row) => {
               const pack = packs[row.release.title];
-              return { value: row.id, label: row.first, detail: pack ? [packLabel(pack), row.second].filter(Boolean).join(" · ") : row.second, edge: row.edge, disabled: row.disabled };
+              return { value: row.id, label: row.first, detail: pack ? [packLabel(pack), row.second].filter(Boolean).join(" · ") : row.second, edge: row.edge, disabled: row.disabled || getting };
             })}
           />
         )}
@@ -539,7 +565,7 @@ export function GetAudiobookSheet({ workId: bookId, query = "", online, prowlarr
             <button type="button" className="part-row" data-opens="" onClick={() => address.navigate({ name: "get-magnet", workId })}>
               <span className="part-row-label type-body">Paste a magnet link</span>
               <span className="part-row-value type-label">
-                <Chevron />
+                <RowChevron />
               </span>
             </button>
           </li>

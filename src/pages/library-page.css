@@ -72,6 +72,32 @@
   justify-content: center;
 }
 
+.library-find-discover {
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--space-8);
+  min-height: var(--height-control);
+  max-width: 100%;
+  padding: var(--space-8) var(--space-12);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  border-radius: var(--corner-control);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  color: var(--accent);
+  text-align: left;
+  cursor: pointer;
+}
+.library-find-discover:hover {
+  background: color-mix(in srgb, var(--accent) 15%, var(--surface));
+}
+.library-find-discover > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.library-find-discover > svg {
+  flex: none;
+}
+
 /* Continue: the cover 72, Continue, the title, the place line and its bar, Play. */
 .library-continue {
   display: flex;
@@ -318,6 +344,9 @@
 .library-empty h3,
 .library-empty p {
   margin: 0;
+}
+.library-empty-hint {
+  max-width: 34ch;
 }
 .library-empty p,
 .library-reading {

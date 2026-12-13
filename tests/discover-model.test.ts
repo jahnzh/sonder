@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   bookResults,
   catalogueRow,
+  discoverHandoff,
   hasLine,
   keptOf,
   sameBook,
@@ -211,4 +212,17 @@ test("the words a search sends, and what the history entry keeps", () => {
   });
   // An entry an earlier build kept with Hardcover's hits: the hits are not kept.
   assert.equal("hits" in keptOf({ discover: { segment: "books", text: "banks", searched: "banks", hits: [] } })!, false);
+});
+
+test("a Library search opens Discover with the carried words ready to search", () => {
+  assert.deepEqual(discoverHandoff("books", "  The Lamplighter’s Atlas "), {
+    segment: "books",
+    text: "The Lamplighter’s Atlas",
+    searched: "The Lamplighter’s Atlas",
+  });
+  assert.deepEqual(discoverHandoff("books", " A "), { segment: "books", text: "A", searched: null });
+  assert.deepEqual(discoverHandoff("series"), { segment: "series", text: "", searched: null });
+  const longQuery = discoverHandoff("books", "x".repeat(170));
+  assert.equal(longQuery.text.length, 150);
+  assert.equal(longQuery.searched, longQuery.text);
 });

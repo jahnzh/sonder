@@ -1,6 +1,7 @@
 // The Get audiobook sheet's rows (#601, spec #600 "The rows").
 import assert from "node:assert/strict";
 import test from "node:test";
+import { availabilityNote, cachedOrSeeded, checkedRecording } from "../src/pages/recording-availability";
 import { recordingRow, recordingRows, rowEdge, sourceLink } from "../src/pages/get-audiobook-rows";
 import { isWebAddress } from "../src/pages/get-source-link";
 import { parseProwlarrResults } from "../server/sources/prowlarr";
@@ -163,4 +164,19 @@ test("a Prowlarr result the server gives no indexer name says the indexer's page
   assert.deepEqual(sourceLink(releases[1]), { text: "On MyAnonaMouse", href: "https://mam.example/t/9" });
   // However it is written.
   assert.equal(sourceLink(release({ source: "prowlarr", indexer: " prowlarr ", url: "https://t.example/1" }))?.text, "On the indexer's page");
+});
+
+test("availability promotes a verified cache hit, excludes expired and VIP results and warns on zero seeders", () => {
+  const row = recordingRow(release({ seeders: 0 }), "Frankenstein");
+  const checked = checkedRecording(row, "cached");
+  assert.equal(checked.release.cached, true);
+  assert.equal(checked.edge?.text, "Plays now");
+  assert.ok(cachedOrSeeded(checked));
+  assert.equal(cachedOrSeeded(checkedRecording(row, "link")), false);
+  assert.match(availabilityNote(row.release, "uncached"), /No cached copy.*No seeders/);
+  assert.match(availabilityNote(release({}), "unknown"), /Couldn’t verify/);
+  const seeded = recordingRow(release({ seeders: 7 }), "Frankenstein");
+  assert.ok(cachedOrSeeded(seeded));
+  assert.equal(cachedOrSeeded(seeded, "expired"), false);
+  assert.equal(cachedOrSeeded(recordingRow(release({ vipOnly: true, seeders: 7 }), "Frankenstein")), false);
 });

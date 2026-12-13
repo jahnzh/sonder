@@ -116,7 +116,7 @@ test("the Series chip lists the saved series with counts and stacked covers; a r
 
   // The filter row: Series right after All, the Chip part (#577: every chip is one, a toggle button).
   const tabs = page.getByRole("group", { name: "Filter your library" }).getByRole("button");
-  await expect(tabs).toHaveText(["All", "Series", "In progress", "Not started", "Finished", "On device", "Favorites"]);
+  await expect(tabs).toHaveText(["All", "Series", "In progress", "Ready to listen", "Ready to read", "Not started", "Finished", "On device", "Favorites"]);
   expect(await seriesChip(page).evaluate((element) => element.classList.contains("part-chip"))).toBe(true);
   // The Chip part's measures (round, 44 high, 16 inside, Label text), whole inside the filter row.
   const chip = await box(seriesChip(page));

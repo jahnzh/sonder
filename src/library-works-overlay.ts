@@ -62,6 +62,7 @@ export const searchWaitsOrRuns = (search: WorkSearch | null | undefined): search
  */
 export function workIsMoving(work: LibraryWork): boolean {
   if (work.mediaState?.state === "queued") return true;
+  if (work.ebookDownload && work.ebookDownload.status !== "error") return true;
   if (searchWaitsOrRuns(work.searches?.audio) || searchWaitsOrRuns(work.searches?.ebook)) return true;
   if (work.recordings.some((recording) => recording.serverCopy?.status === "queued" || recording.serverCopy?.status === "downloading"))
     return true;

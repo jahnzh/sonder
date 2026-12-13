@@ -202,3 +202,30 @@
 .part-button.get-sheet-more {
   align-self: center;
 }
+.recording-links,
+.recording-filter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+}
+.recording-links .part-button,
+.recording-filter .part-button {
+  flex: none;
+  color: var(--accent);
+  padding-inline: var(--space-8);
+}
+.recording-links .get-sheet-source {
+  min-width: 0;
+  padding-inline: var(--space-8);
+}
+.recording-filter {
+  justify-content: space-between;
+  padding-inline: var(--space-12);
+  flex-wrap: wrap;
+}
+.recording-filter p {
+  flex: 1 1 160px;
+  margin: 0;
+  color: var(--muted);
+}

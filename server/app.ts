@@ -78,6 +78,7 @@ import {
 import { serverStorage, type StorageProbe } from "./server-storage.ts";
 import { accountAcquisitions, acquire, acquireReplacing, acquisitionFor, acquisitionsLoop, cancelAcquisition, controlAcquisition, controlOwnAcquisition } from "./acquisitions.ts";
 import { acquireForNewBook } from "./new-book.ts";
+import { recordingAvailability } from "./recording-availability.ts";
 import { registerPreviewRoutes, torboxPreviewLoop } from "./torbox-preview.ts";
 import { retrySearchJob, seriesAcquisitionLoop } from "./series-acquisition.ts";
 import { getTorrentStates, transmission, transmissionConfigured } from "./transmission.ts";
@@ -1005,6 +1006,13 @@ export async function createApp(options?: {
   app.get("/api/discover/abb/releases/:slug", async (req) => {
     return abbRelease(abbSlug.parse((req.params as { slug: string }).slug));
   });
+  app.post("/api/discover/abb/availability", async (req) =>
+    recordingAvailability(z.object({ slug: abbSlug }).parse(req.body)),
+  );
+  const prowlarrId = z.string().regex(/^prowlarr-[a-f0-9]{32}$/);
+  app.post("/api/discover/prowlarr/availability", async (req) =>
+    recordingAvailability(z.object({ id: prowlarrId }).parse(req.body)),
+  );
   app.post("/api/discover/abb/add", async (req) => {
     const input = z
       .object({
@@ -1050,7 +1058,7 @@ export async function createApp(options?: {
   app.post("/api/discover/prowlarr/add", async (req) => {
     const input = z
       .object({
-        id: z.string().regex(/^prowlarr-[a-f0-9]{32}$/),
+        id: prowlarrId,
         workId: z.string().max(100).optional(),
         replaceActive: z.boolean().optional(),
         // A recording for a new book (#576): the book is made from the release, in the requester's library.

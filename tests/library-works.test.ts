@@ -547,3 +547,36 @@ test("a file removed or added outside the server shows within the file checks' t
   assert.equal(back.headers.etag, tag);
   assert.equal(track(back.json(), "w-unplayed", "t-unplayed-a-0").serverAvailable, true);
 });
+
+test("recent activity and ebook transfer progress belong to the requesting account, including on a shared book", async () => {
+  const now = Date.now();
+  const start = (id: string, status: string, at: number) => {
+    sqlite.prepare(`INSERT INTO acquisitions
+      (id,hash,magnet,backend,title,author,cover,status,progress,error,created_at,updated_at,work_id,kind)
+      VALUES(?,?,'private link','local','Title','','',?,0.32,'private path',?,?,'w-two','ebook')`).run(id, id, status, at, at);
+    sqlite.prepare("INSERT INTO user_acquisitions(user_id,acquisition_id) VALUES(2,?)").run(id);
+  };
+  start("older", "error", T0);
+  assert.equal((await work(SAM_TOKEN, "w-two")).ebookDownload, undefined, "failure predates the library row");
+  sqlite.prepare("UPDATE acquisitions SET updated_at=? WHERE id='older'").run(now - 1);
+  assert.equal((await work(SAM_TOKEN, "w-two")).ebookDownload?.status, "error");
+  start("current", "downloading", now);
+  const sam = find(await library(SAM_TOKEN), "w-two");
+  assert.deepEqual(sam.ebookDownload, { status: "downloading", progress: 0.32 });
+  assert.equal(sam.acquisitionUpdatedAt, now);
+  assert.doesNotMatch(JSON.stringify(sam), /private link|private path/);
+  const owner = await work(OWNER_TOKEN, "w-two");
+  assert.equal(owner.ebookDownload, undefined);
+  assert.equal(owner.acquisitionUpdatedAt, undefined);
+
+  sqlite.prepare("UPDATE acquisitions SET status='error', updated_at=? WHERE id='current'").run(now + 1);
+  assert.deepEqual((await work(SAM_TOKEN, "w-two")).ebookDownload, { status: "error", progress: 0.32 });
+  sqlite.prepare("UPDATE acquisitions SET status='ready', updated_at=? WHERE id='current'").run(now + 2);
+  const done = await work(SAM_TOKEN, "w-two");
+  assert.equal(done.ebookDownload, undefined);
+  assert.equal(done.acquisitionUpdatedAt, now + 2);
+  sqlite.prepare(`INSERT INTO work_search_jobs(id,user_id,work_id,kind,status,queued_at,updated_at)
+    VALUES('lookup',2,'w-two','ebook','done',?,?)`).run(now + 3, now + 4);
+  assert.equal((await work(SAM_TOKEN, "w-two")).acquisitionUpdatedAt, now + 4);
+  assert.equal((await work(OWNER_TOKEN, "w-two")).acquisitionUpdatedAt, undefined);
+});

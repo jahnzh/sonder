@@ -122,6 +122,10 @@ export type LibraryWork = {
    * a server before it).
    */
   searches?: { audio: WorkSearch | null; ebook: WorkSearch | null };
+  /** Last change to this account's searches or downloads, for recent outcomes in the Library. */
+  acquisitionUpdatedAt?: number;
+  /** This account's latest ebook transfer while it waits, runs or failed. No source identifiers or errors. */
+  ebookDownload?: { status: "checking" | "preparing" | "downloading" | "paused" | "error"; progress: number };
 };
 /** A search for one of a work's files in the search queue (#965), as the Book page's row reads it. */
 export type WorkSearch = {

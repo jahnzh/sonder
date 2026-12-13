@@ -166,6 +166,25 @@ beforeEach(() => {
   sqlite.exec("DELETE FROM torbox_previews");
 });
 
+test("availability reads only the cache, without starting a preview, adding a book or getting media", async () => {
+  const before = counts();
+  const check = async (hash: string) => {
+    const response = await app.inject({ method: "POST", url: "/api/discover/abb/availability", payload: { slug: slug(hash) } });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json();
+  };
+  assert.deepEqual(await check(cachedRelease()), { status: "cached" });
+  assert.deepEqual(await check("0".repeat(40)), { status: "uncached" });
+  assert.deepEqual(await check("missing"), { status: "unknown" });
+  const { results } = (await app.inject("/api/discover/prowlarr/releases?q=preview")).json();
+  torbox.cached.set("e".repeat(40), chapters);
+  const answer = await app.inject({ method: "POST", url: "/api/discover/prowlarr/availability", payload: { id: results[0].id } });
+  assert.deepEqual(answer.json(), { status: "cached" });
+  assert.deepEqual(torbox.calls, Array(4).fill("torrents/checkcached"));
+  assert.deepEqual(records(), []);
+  assert.deepEqual(counts(), before);
+});
+
 test("a preview answers an id only, plays the release's first chapter, and makes nothing in the library or Activity", async () => {
   const hash = cachedRelease();
   const before = counts();
@@ -196,6 +215,8 @@ test("the routes' bodies and the preview id are checked as the add routes check 
   for (const [method, url, payload] of [
     ["POST", "/api/discover/prowlarr/preview", { id: "https://elsewhere.test/a.mp3" }],
     ["POST", "/api/discover/prowlarr/preview", {}],
+    ["POST", "/api/discover/prowlarr/availability", { id: "https://elsewhere.test/a.mp3" }],
+    ["POST", "/api/discover/abb/availability", { slug: "../bad" }],
     ["POST", "/api/discover/abb/preview", {}],
     ["POST", "/api/discover/abb/preview", { slug: "../etc/passwd" }],
     ["POST", "/api/discover/abb/preview", { slug: 7 }],

@@ -150,7 +150,7 @@ export type BookModel = {
     opens: "audiobook" | "activity" | null;
     action: FileAction;
   };
-  ebook: { line: string; opens: boolean; action: FileAction };
+  ebook: { line: string; opens: boolean; action: FileAction; progress?: number };
   /** The Reading sync row: muted and not a link while a file is missing; with both, it opens the Reading sync page (#540). */
   sync: { line: string; muted: boolean; opens: boolean };
   /**
@@ -204,11 +204,18 @@ export function bookModel(work: LibraryWork, facts: { admin: boolean; mayGet: bo
   const hasEbook = work.ebooks.length > 0;
   // The ebook search of Add to library (#965), for a book with no ebook yet: the same words and the same Retry.
   const ebookSearch = hasEbook ? null : work.searches?.ebook;
-  const ebookSearchLine = ebookSearch ? searchLine(ebookSearch, "ebook") : null;
-  const ebook: BookModel["ebook"] = {
-    line: ebookSearchLine ?? ebookRowLine(work, facts.deviceChoice, facts.deviceEbookSize ?? null),
+  const transfer = hasEbook ? null : work.ebookDownload;
+  const downloading = transfer && transfer.status !== "error";
+  const showTransfer = downloading || (transfer && !searchWaitsOrRuns(ebookSearch));
+  const ebook: BookModel["ebook"] = showTransfer ? {
+    line: transfer.status === "preparing" ? "Preparing the ebook" : downloadLine(transfer)!,
+    opens: false,
+    action: !downloading && mayGet ? "get" : null,
+    ...(transfer.status === "downloading" || transfer.status === "paused" ? { progress: transfer.progress } : {}),
+  } : {
+    line: (ebookSearch && searchLine(ebookSearch, "ebook")) ?? ebookRowLine(work, facts.deviceChoice, facts.deviceEbookSize ?? null),
     opens: hasEbook,
-    action: !hasEbook && mayGet ? (ebookSearchLine && ebookSearch?.status === "failed" ? "retry-search" : "get") : null,
+    action: !hasEbook && mayGet ? (ebookSearch?.status === "failed" ? "retry-search" : "get") : null,
   };
 
   const hasEpub = work.ebooks.some((entry) => entry.format === "epub");
@@ -339,4 +346,68 @@ export function keepState(facts: {
 export function wantToReadAction(work: Pick<LibraryWork, "inLibrary" | "wantToRead">): { label: string; on: boolean } {
   if (!work.inLibrary) return { label: "Want to read", on: true };
   return work.wantToRead ? { label: "Remove from Want to read", on: false } : { label: "Add to Want to read", on: true };
+}
+
+/** An outside work doesn't list recordings already on the server. Explain the rule without predicting a queue. */
+export function addGuidance(work: LibraryWork): string {
+  const ebookOnly = work.catalogue?.provider === "openlibrary" || work.workId.startsWith("work-ol-");
+  const add = ebookOnly
+    ? "Add to library searches for the ebook only and downloads a match."
+    : "Add to library automatically searches for missing audiobook and ebook files and downloads matches.";
+  const get = ebookOnly
+    ? "Getting audio can start the ebook search."
+    : "Get lets you choose one file and may search for the other.";
+  return [add, "Want to read saves without searching.", get].join(" ");
+}
+
+/** Progress comes from the same account-scoped rows as Files. A file always wins over a previous failure. */
+function fileOutcome(work: LibraryWork, model: BookModel) {
+  const audioActive = !model.listen && (work.mediaState?.state === "queued" || searchWaitsOrRuns(work.searches?.audio));
+  const ebookActive = !model.ebook.opens && (searchWaitsOrRuns(work.searches?.ebook) || (!!work.ebookDownload && work.ebookDownload.status !== "error"));
+  const audioFailed = model.audiobook.action === "retry" || model.audiobook.action === "retry-search";
+  const transferFailed = !model.ebook.opens && !ebookActive && work.ebookDownload?.status === "error";
+  const noMatch = work.mediaState?.holdReason === "empty_search" && !audioActive && model.audiobook.action === "get";
+  return { active: audioActive || ebookActive, failed: audioFailed || model.ebook.action === "retry-search" || transferFailed, transferFailed, noMatch };
+}
+
+/** A concise next step above Files. Keep the precise progress, queue position and reason on the file itself. */
+export function bookGuidance(work: LibraryWork, model: BookModel): string {
+  if (!work.inLibrary) return addGuidance(work);
+  const { active, failed, transferFailed, noMatch } = fileOutcome(work, model);
+  const ready = model.listen && model.readEbookId ? "Ready to listen and read." : model.listen ? "Ready to listen." : model.readEbookId ? "Ready to read." : "";
+  let next = "";
+  if (failed) {
+    next = transferFailed
+      ? "Ebook download failed. Use Get to choose another edition."
+      : "Retry the failed step below or choose a file yourself.";
+  } else if (noMatch) {
+    next = "No clear audiobook match. Use Get to choose a recording.";
+  } else if (!active && !ready && (model.audiobook.action === "get" || model.ebook.action === "get")) {
+    next = "Use Get to choose a file.";
+  }
+  return [
+    ready || (work.wantToRead ? "Saved to Want to read." : "In your library."),
+    active ? "Follow progress here or in Library under Searches and downloads." : "",
+    next,
+  ].filter(Boolean).join(" ");
+}
+
+/** Every ongoing book, then the latest outcomes. An account's own activity can be newer than its library row. */
+export function libraryActivity(works: readonly LibraryWork[], now: number) {
+  const since = now - 24 * 60 * 60 * 1000;
+  const items = works.flatMap((work) => {
+    if (!work.inLibrary) return [];
+    const at = work.acquisitionUpdatedAt ?? work.addedAt ?? 0;
+    const recent = at >= since && (!!work.acquisitionUpdatedAt || !work.wantToRead);
+    if (!recent && !work.searches && !work.ebookDownload && work.mediaState?.state !== "queued" && work.mediaState?.state !== "failed") return [];
+    const model = bookModel(work, { admin: false, mayGet: true });
+    const { active, failed, noMatch } = fileOutcome(work, model);
+    if (!active && !failed && !recent) return [];
+    const audio = model.listen ? "Ready to listen" : noMatch ? "No clear match" : model.audiobook.line;
+    const ebook = model.readEbookId ? "Ready to read" : model.ebook.line;
+    return [{ workId: work.workId, title: work.title, author: work.author, at, active, failed, audio, ebook }];
+  });
+  items.sort((a, b) => Number(b.active) - Number(a.active) || b.at - a.at);
+  const active = items.filter((item) => item.active).length;
+  return items.slice(0, active + 5);
 }

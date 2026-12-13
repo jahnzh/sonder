@@ -27,11 +27,27 @@ export const sourceOf = (result: Pick<EbookResult, "source">): EbookSourceId => 
 /** Where the row's edition is listed: the source, or a Prowlarr release's indexer with its seeders. */
 export function editionSource(result: Pick<EbookResult, "source" | "indexer" | "seeders">) {
   const source = sourceOf(result);
-  const seeders = Number.isFinite(result.seeders) ? `${result.seeders} ${result.seeders === 1 ? "seeder" : "seeders"}` : null;
+  const seeders = knownSeeders(result.seeders) ? `${result.seeders} ${result.seeders === 1 ? "seeder" : "seeders"}` : null;
   // A MyAnonamouse torrent says its seeders too (#911).
   if (source === "mam") return [EBOOK_SOURCE_NAMES.mam, seeders].filter(Boolean).join(DOT);
   if (source !== "prowlarr") return EBOOK_SOURCE_NAMES[source];
   return [result.indexer?.trim() ? `${result.indexer.trim()} via Prowlarr` : "Prowlarr", seeders].filter(Boolean).join(DOT);
+}
+
+function knownSeeders(count: EbookResult["seeders"]): count is number {
+  return typeof count === "number" && Number.isInteger(count) && count >= 0;
+}
+
+export function isEbookTorrent(result: Pick<EbookResult, "source"> | null | undefined) {
+  return result?.source === "prowlarr" || result?.source === "mam";
+}
+
+function availabilityEdge(result: EbookResult): EditionRow["edge"] {
+  if (result.cached === true) return { text: "Cached", now: true };
+  if (!isEbookTorrent(result)) return null;
+  if (!knownSeeders(result.seeders)) return { text: "Availability unknown" };
+  if (result.seeders === 0) return { text: "May stall" };
+  return null;
 }
 
 export type EditionRow = {
@@ -39,8 +55,8 @@ export type EditionRow = {
   id: string;
   first: string;
   second: string;
-  /** "Already added" when the work has this file, "VIP only" for a MyAnonamouse torrent the account cannot get (#973); the row is then off. */
-  edge: { text: string } | null;
+  /** Availability, or why the row is disabled. */
+  edge: { text: string; now?: boolean } | null;
   disabled: boolean;
   /** The result as Get this edition sends it. */
   result: EbookResult;
@@ -72,7 +88,7 @@ export function editionRow(result: EbookResult, added: ReadonlySet<string>): Edi
     id,
     first: result.title?.trim() || result.extension.toUpperCase(),
     second: facts.filter((fact): fact is string => !!fact).join(DOT),
-    edge: already ? { text: ALREADY_ADDED } : result.vipOnly ? { text: VIP_ONLY } : null,
+    edge: already ? { text: ALREADY_ADDED } : result.vipOnly ? { text: VIP_ONLY } : availabilityEdge(result),
     disabled: already || !!result.vipOnly,
     result,
   };

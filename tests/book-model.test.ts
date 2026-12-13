@@ -3,7 +3,7 @@
 // media state's forms, what is shown for a work outside the library, the This device switch and the heart.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addedElsewhere, addsBeforeGet, bookModel, deviceHold, keepState, placeLine, seriesLine } from "../src/pages/book-model.ts";
+import { addedElsewhere, addGuidance, addsBeforeGet, bookGuidance, bookModel, deviceHold, keepState, libraryActivity, placeLine, seriesLine } from "../src/pages/book-model.ts";
 import { bookSyncLine, mediaStateLine, NEEDS_EPUB_LINE } from "../src/status-lines.ts";
 import type { Download, DownloadPart, LibraryWork, Progress, ReadingSyncSummary, Track, WorkEbook, WorkRecording } from "../src/types.ts";
 
@@ -530,4 +530,51 @@ test("Get adds first only on a Hardcover book outside the library", () => {
   assert.equal(addsBeforeGet({ workId: "work-ol-OL27448W", inLibrary: false }), true);
   assert.equal(addsBeforeGet({ workId: "work-ol-OL27448W", inLibrary: true }), false);
   assert.equal(addsBeforeGet({ workId: "work-ol-27448", inLibrary: false }), false);
+});
+
+test("the add explanation distinguishes automatic matches, saving for later and Get on catalogue books", () => {
+  const book = work({ inLibrary: false, workId: "work-abdb-42" });
+  assert.match(addGuidance(book), /automatically searches.*audiobook and ebook.*downloads matches/);
+  assert.match(addGuidance(book), /Want to read saves without searching/);
+  assert.match(addGuidance(book), /Get lets you choose.*search for the other/);
+  assert.match(addGuidance({ ...book, workId: "work-ol-OL42W" }), /for the ebook only/);
+});
+
+test("book feedback follows searches and transfers to a playable file or offers a next step", () => {
+  const view = (book: LibraryWork) => bookModel(book, { admin: false, mayGet: true });
+  const line = (book: LibraryWork) => bookGuidance(book, view(book));
+  const searches = { audio: null, ebook: { status: "failed" as const, reason: null, retryAt: null, retrying: false, place: null } };
+  assert.match(line(work({ searches })), /Retry.*choose/);
+  assert.match(line(work({ mediaState: { state: "missing", holdReason: "empty_search", acquisition: null } })), /No clear audiobook match.*Get/);
+  const getting = work({ searches, ebookDownload: { status: "downloading", progress: 0.31 } });
+  assert.deepEqual(view(getting).ebook, { line: "Downloading to server · 31%", opens: false, action: null, progress: 0.31 });
+  assert.match(line(getting), /Searches and downloads/);
+  assert.equal(view(work({ ebookDownload: { status: "preparing", progress: 0 } })).ebook.line, "Preparing the ebook");
+  const failed = work({ ebookDownload: { status: "error", progress: 0.32 } });
+  assert.match(line(failed), /Ebook download failed.*Get/);
+  assert.equal(view(failed).ebook.action, "get");
+  const ready = { ...failed, ebooks: [ebook("e")], recordings: [recording("r")] };
+  assert.equal(line(ready), "Ready to listen and read.");
+  assert.equal(view(ready).ebook.opens, true);
+  assert.doesNotMatch(line({ ...failed, ebooks: [ebook("p", "pdf")] }), /Ready to read/);
+});
+
+test("the Library keeps active transfers first, includes outcomes of older books, and limits history", () => {
+  const now = 123456789;
+  const old = work({ addedAt: 1 });
+  const current = work({ workId: "current", mediaState: { state: "queued", holdReason: null, acquisition: {
+    id: "private", shared: true, status: "downloading", progress: 0.36, error: "private path",
+  } } });
+  const recent = work({ workId: "recent", recordings: [recording("r")], acquisitionUpdatedAt: now });
+  const saved = work({ workId: "later", wantToRead: true, addedAt: now });
+  const failed = work({ workId: "failure", ebookDownload: { status: "error", progress: 0 } });
+  const outside = { ...current, workId: "outside", inLibrary: false };
+  const items = libraryActivity([old, saved, failed, recent, current, outside], now);
+  assert.deepEqual(items.map((item) => item.workId), ["current", "recent", "failure"]);
+  assert.equal(items[0].audio, "Downloading to server · 36%");
+  assert.equal(items[1].audio, "Ready to listen");
+  assert.equal(items[2].failed, true);
+  assert.doesNotMatch(JSON.stringify(items), /private/);
+  const history = Array.from({ length: 8 }, (_, index) => ({ ...failed, workId: String(index) }));
+  assert.equal(libraryActivity([...history, current], now).length, 6);
 });

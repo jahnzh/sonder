@@ -1,5 +1,13 @@
 /* The Get ebook sheet (src/pages/get-ebook-sheet.tsx; board GetEbook.dc.html). The rest is the Get sheets' shared
    styles (get-audiobook-sheet.css). */
+/* Keep more of an edition's format, language and source visible when the column is narrow. */
+.get-ebook-editions .part-choice-row-detail {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 /* Search on Library Genesis: a row that is a link to the mirror, with the leaving-the-app mark. */
 a.part-row.get-sheet-out {
   text-decoration: none;

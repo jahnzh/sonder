@@ -7,11 +7,12 @@ import { coverMarks } from "../cover-marks";
 import { downloadLine, WANT_TO_READ } from "../status-lines";
 import type { LibraryWork } from "../types";
 import { workProgress } from "../work-progress";
-import { placeLine } from "./book-model";
+import { readable } from "../ebook-choice";
+import { chosenRecording, placeLine } from "./book-model";
 import { SERIES_CHIP } from "./library-series-model";
 
 /** The chips in the boards' order, by the value the device remembers; "All books" is shown as "All". */
-export const LIBRARY_CHIPS = ["All books", SERIES_CHIP, "In progress", "Not started", "Finished", "On device", "Favorites"] as const;
+export const LIBRARY_CHIPS = ["All books", SERIES_CHIP, "In progress", "Ready to listen", "Ready to read", "Not started", "Finished", "On device", "Favorites"] as const;
 export type LibraryChip = (typeof LIBRARY_CHIPS)[number];
 export const ALL_CHIP: LibraryChip = "All books";
 
@@ -124,6 +125,10 @@ export function underChip(work: LibraryWork, chip: LibraryChip, favorites: reado
   switch (chip) {
     case "In progress":
       return workProgress(work) === "in-progress";
+    case "Ready to listen":
+      return !!chosenRecording(work)?.tracks.length;
+    case "Ready to read":
+      return work.ebooks.some(readable);
     case "Not started":
       return workProgress(work) === "not-started";
     case "Finished":

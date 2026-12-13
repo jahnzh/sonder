@@ -1,0 +1,53 @@
+.library-activity {
+  border-radius: var(--corner-group);
+  background: var(--surface);
+  color: var(--text);
+}
+.library-activity summary,
+.library-activity button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--height-control);
+  padding: var(--space-8) var(--space-12);
+  cursor: pointer;
+}
+.library-activity summary::-webkit-details-marker {
+  display: none;
+}
+.library-activity svg {
+  color: var(--muted);
+  flex: none;
+}
+.library-activity[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.library-activity-count {
+  margin-left: auto;
+  color: var(--accent);
+  text-align: right;
+}
+.library-activity button {
+  justify-content: space-between;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--raised);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.library-activity button span {
+  display: block;
+}
+.library-activity button .type-label {
+  color: var(--muted);
+}
+.library-activity :is(summary, button):hover {
+  background: var(--raised);
+}
+.library-activity :is(summary, button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

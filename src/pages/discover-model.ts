@@ -57,7 +57,7 @@ export type BookResults = {
   openlibraryFailed: { reason: string | null } | null;
   /** Every searched group answered and none has a book: "No books found". */
   nothing: boolean;
-  /** The last row, "Search for a recording": for an account that may Get. */
+  /** The "Search for a recording" action: for an account that may Get. */
   recording: boolean;
 };
 
@@ -214,6 +214,12 @@ export function searchWords(text: string): string | null {
 }
 
 export type DiscoverSegment = "books" | "series";
+
+/** A Library query arrives filled and ready to search. An empty handoff opens a fresh field. */
+export function discoverHandoff(segment: DiscoverSegment, query = "") {
+  const text = query.trim().slice(0, 150);
+  return { segment, text, searched: searchWords(text) };
+}
 /**
  * What Discover keeps in its history entry (#455): the query, the segment and the answers, so Back from a book shows
  * them as they were left; a reload runs the kept query again.
