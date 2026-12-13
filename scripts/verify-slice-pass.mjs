@@ -249,11 +249,13 @@ async function walkRead({page,size,book,ebook,sequence,middle,snap,step,report})
   const row=foot.getByRole('group',{name:'Sleep timer',exact:true});
   const off=row.getByRole('button',{name:'Off',exact:true});
   await expect(off).toHaveAttribute('aria-pressed','true');
-  await row.getByRole('button',{name:'5 min',exact:true}).click();
+  const minutes=5;
+  const preset=row.getByRole('button',{name:`${minutes} min`,exact:true});
+  await preset.click();
   await expect(row).toHaveCount(0);
-  await expect(sleep).toHaveAccessibleName('Sleep timer: 5 min left');
+  await expect(sleep).toHaveAccessibleName(`Sleep timer: ${minutes} min left`);
   await controls.click(sleep,'Sleep timer');
-  await expect(row.getByRole('button',{name:'5 min',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(preset).toHaveAttribute('aria-pressed','true');
   await snap('sleep-timer');
   await off.click();
   await expect(row).toHaveCount(0);
