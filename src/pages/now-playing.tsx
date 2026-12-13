@@ -447,7 +447,7 @@ function ListenFace({
         options={sleepOptions}
         value={sleepValue}
         onClose={() => setSleepOpen(false)}
-        onChoose={(value) => p.setSleep(value === "chapter" ? value : value === "off" ? null : Number(value))}
+        onChoose={(value) => p.setSleep(value === "chapter" ? value : SLEEP_CHOICES.find((minutes) => String(minutes) === value) ?? null)}
       />
       <PositionHistoryDialog open={historyOpen} onOpenChange={setHistoryOpen} triggerRef={earlier} />
     </div>

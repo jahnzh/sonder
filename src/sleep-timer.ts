@@ -1,9 +1,10 @@
 import type { Track } from "./types";
 
-export type SleepTimer = number | "chapter" | null;
+export type SleepRemaining = number | "chapter" | null;
 export const SLEEP_CHOICES = [5, 15, 30, 45, 60] as const;
+export type SleepChoice = (typeof SLEEP_CHOICES)[number] | "chapter" | null;
 
-export function sleepShown(seconds: SleepTimer) {
+export function sleepShown(seconds: SleepRemaining) {
   if (seconds === "chapter") return seconds;
   if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return 0;
   return Math.min(60, Math.ceil(seconds / 60));
@@ -14,8 +15,14 @@ export function formatSleep(shown: number | "chapter"): string {
   return shown <= 0 ? "Off" : `${shown} min`;
 }
 
-// The player treats the first chapter as current even before its title marker.
-// The last one ends with the file. Only the media element knows its true duration.
-export function chapterStop(chapters: Track["chapters"], position: number): number | null {
-  return chapters?.find(({ start }, index) => index > 0 && start > position)?.start ?? null;
+// A chapter can end before the next marker. In the gap, aim for the next
+// marker. Leave the end of the file to the media element's ended event.
+export function chapterStop(track: Pick<Track, "chapters" | "duration">, position: number): number | null {
+  const { chapters, duration } = track;
+  if (!chapters?.length) return null;
+  const next = chapters.findIndex(({ start }, index) => index > 0 && start > position);
+  const marker = chapters[next]?.start;
+  const end = chapters[next < 0 ? chapters.length - 1 : next - 1].end;
+  if (end !== undefined && end > position && (marker !== undefined ? end < marker : end < duration)) return end;
+  return marker ?? null;
 }

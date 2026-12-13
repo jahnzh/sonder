@@ -12,7 +12,7 @@ import { Button } from "../parts/Button";
 import { Stepper } from "../parts/Stepper";
 import { useBookSpeed, useHasOwnSpeed, usePlayer } from "../player";
 import { SPEED_MAX, SPEED_MIN, SPEED_STEP, formatSpeed } from "../playback-speed";
-import { formatSleep, SLEEP_CHOICES, sleepShown, type SleepTimer } from "../sleep-timer";
+import { formatSleep, SLEEP_CHOICES, sleepShown, type SleepChoice } from "../sleep-timer";
 import "../reader-foot-setting.css";
 
 export type FootSetting = "speed" | "sleep";
@@ -239,7 +239,7 @@ function SpeedSetting() {
 function SleepSetting({ onChoose }: { onChoose: () => void }) {
   const p = usePlayer();
   const shown = sleepShown(p.sleep);
-  const choose = (value: SleepTimer) => {
+  const choose = (value: SleepChoice) => {
     p.setSleep(value);
     onChoose();
   };

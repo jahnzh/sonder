@@ -128,3 +128,9 @@
     grid-area: info;
   }
 }
+/* Wide ebook-only readers have a slider and no transport. Use the vacant columns to its left for status. */
+@media (min-width: 900px) {
+  .reader-player[data-message-place="status"] > .reader-message {
+    min-width: max-content;
+  }
+}

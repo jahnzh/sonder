@@ -43,7 +43,7 @@ async function book(page: Page, name: string, { epub = true }: { epub?: boolean 
     });
     expect(uploaded.ok()).toBe(true);
   }
-  return { id, title, workId: entry.workId as string, recordingId: entry.recordingId as string, tracks: entry.tracks as { id: string }[] };
+  return { id, title, workId: entry.workId as string, recordingId: entry.recordingId as string, tracks: entry.tracks as { id: string; duration: number }[] };
 }
 
 async function instrument(page: Page) {
@@ -335,13 +335,15 @@ test("the sleep timer picker offers today's choices and the row shows the minute
   await expect(listen(page).getByRole("button", { name: /^Sleep timer 1[45] min$/ })).toBeVisible();
 });
 
-for (const embedded of [true, false]) {
-  test(`chapter timer stops at ${embedded ? "an embedded boundary" : "the next file"} and resumes there`, async ({ page }) => {
+for (const boundary of ["an embedded marker", "the next file", "a marker inside the next file"]) {
+  test(`chapter timer stops at ${boundary} and resumes there`, async ({ page }) => {
     await instrument(page);
     const { title, recordingId, tracks } = await book(page, "Chapter timer", { epub: false });
-    if (embedded) {
+    const embedded = boundary === "an embedded marker";
+    const start = embedded ? 20 : boundary === "the next file" ? 0 : 1.5;
+    if (start > 0) {
       const response = await page.request.put(`/api/recordings/${recordingId}/chapters`, {
-        data: { chapters: [{ title: "First", start: 0 }, { title: "Second", start: 20 }] },
+        data: { chapters: [{ title: "First", start: 0 }, { title: "Second", start: embedded ? start : tracks[0].duration + start }] },
       });
       expect(response.ok()).toBe(true);
     }
@@ -362,7 +364,6 @@ for (const embedded of [true, false]) {
     await expect.poll(async () => (await audio(page)).src).toContain(tracks[embedded ? 0 : 1].id);
     await expect(play).toBeVisible();
     expect((await audio(page)).paused).toBe(true);
-    const start = embedded ? 20 : 0;
     await expect.poll(async () => (await audio(page)).position).toBeCloseTo(start, 1);
     await play.click();
     await expect.poll(async () => (await audio(page)).position).toBeGreaterThan(start + 0.25);

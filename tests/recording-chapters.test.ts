@@ -111,7 +111,7 @@ test("edited chapters are placed over the files: a file that begins inside a cha
     { title: "Three", start: 120 },
   ]);
   assert.deepEqual(placed.get("a"), [{ title: "One", start: 0, end: 80 }, { title: "Two", start: 80, end: 100 }]);
-  assert.deepEqual(placed.get("b"), [{ title: "Two", start: 0, end: 20 }, { title: "Three", start: 20, end: 50 }]);
+  assert.deepEqual(placed.get("b"), [{ title: "Two", start: 0, end: 20, continuesPrevious: true }, { title: "Three", start: 20, end: 50 }]);
   // A chapter that starts exactly where a file starts is not repeated.
   assert.deepEqual(chapters.chaptersOverTracks(FILES, [{ title: "One", start: 0 }, { title: "Two", start: 100 }]).get("b"), [{ title: "Two", start: 0, end: 50 }]);
 });
@@ -151,7 +151,7 @@ test("chapters edited by hand: kept as an override, read over the files by /api/
   assert.deepEqual(trackRows(), rowsBefore, "the files' rows are never written");
   for (const tracks of [await bookTracks(OWNER, "w-two-files"), await workTracks(OWNER, "w-two-files"), await bookTracks(KIM, "w-two-files")]) {
     assert.deepEqual(tracks[0].chapters, [{ title: "Prologue", start: 0, end: 600 }, { title: "The Road", start: 600, end: 17_000 }, { title: "Crossing", start: 17_000, end: 18_000 }]);
-    assert.deepEqual(tracks[1].chapters, [{ title: "Crossing", start: 0, end: 12_000 }, { title: "Home", start: 12_000, end: 18_002 }]);
+    assert.deepEqual(tracks[1].chapters, [{ title: "Crossing", start: 0, end: 12_000, continuesPrevious: true }, { title: "Home", start: 12_000, end: 18_002 }]);
   }
   // Revert: the files' chapters again, the override gone.
   const reverted = await ok<RecordingChapters>(OWNER, "/api/recordings/rec-w-two-files/chapters", "PUT", { chapters: null });
@@ -190,7 +190,7 @@ test("Look up chapters from the linked release: its stored chapters, taken when 
   assert.equal((await ok<RecordingChapters>(OWNER, "/api/recordings/rec-w-two-files/chapters")).edited, false);
   const saved = await ok<RecordingChapters>(OWNER, "/api/recordings/rec-w-two-files/chapters", "PUT", { chapters: found.chapters, from: "audiobookdb" });
   assert.equal(saved.from, "audiobookdb");
-  assert.deepEqual((await bookTracks(OWNER, "w-two-files"))[1].chapters, [{ title: "Linked one", start: 0, end: 2000 }, { title: "Linked two", start: 2000, end: 18_002 }]);
+  assert.deepEqual((await bookTracks(OWNER, "w-two-files"))[1].chapters, [{ title: "Linked one", start: 0, end: 2000, continuesPrevious: true }, { title: "Linked two", start: 2000, end: 18_002 }]);
   await ok(OWNER, "/api/recordings/rec-w-two-files/chapters", "PUT", { chapters: null });
 });
 

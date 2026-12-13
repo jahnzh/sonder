@@ -377,9 +377,13 @@ test("a book without a recording: Bookmark removed takes the status line's place
     // Again, and a tap on the slider (a control) ends the notice at once.
     await room.getByRole("button", { name: "Remove the bookmark from the first sentence on this page", exact: true }).click();
     await expect(foot).toHaveAttribute("data-message-place", "status");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(room.locator(".reader-desktop-contents")).toBeVisible();
+    await expectTappable(undo);
+    await expectTappable(slider);
+    expect(intersects((await slider.boundingBox())!, (await message(room).boundingBox())!)).toBe(false);
     await slider.click();
     await expect(message(room)).toHaveCount(0, { timeout: 2000 });
-    await expect(status).toBeVisible();
   } finally {
     await page.request.delete(`/api/works/${encodeURIComponent(ebook.workId)}/library`);
   }
