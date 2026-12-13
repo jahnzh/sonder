@@ -7,7 +7,7 @@ export const audioParseOptions: IOptions = {
   skipCovers: true,
   maxMetadataEntries: 10_000_000,
 };
-export type Chapter = { title: string; start: number; end?: number };
+export type Chapter = { title: string; start: number; end?: number; continuesPrevious?: boolean };
 export function normalizeChapters(
   chapters: readonly IChapter[] | undefined,
   duration: number,

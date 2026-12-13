@@ -209,6 +209,7 @@ export function ReaderView({
   // A sentence Back to narration located without a map (#831): where the narration was when it was found. Its
   // highlight is no narrated sentence's, so the follow step below keeps it itself while the narration is still there.
   const located = useRef<{ paragraphId: string; recordingId: string; trackId: string; position: number } | null>(null);
+  const recoveryRequest = useRef<AbortController | null>(null);
   // The follow step's run that last drew the located sentence, so one layout draws it once.
   const highlightDrawn = useRef(-1);
   const followRevisionRef = useRef(0);
@@ -649,12 +650,13 @@ export function ReaderView({
   };
   jumpRef.current = showFragment;
   mapRef.current = map;
-  // Speech recovery for Read from audio: its answer moves the view only while it is still
-  // current (no manual move, no other return, no change of recording and no other map shown
-  // since the request: `back` holds the map it was made with).
+  // Speech recovery is tied to the position it asked for. A seek from the foot cancels the request.
   const recover = async (back: NarrationReturn, player: typeof p) => {
     if (!player.book || !player.track) return;
     const recordingId = player.book.recordingId, trackId = player.track.id;
+    const request = new AbortController();
+    recoveryRequest.current?.abort();
+    recoveryRequest.current = request;
     messages.clearError();
     setRecovering(true);
     try {
@@ -662,6 +664,7 @@ export function ReaderView({
         "/alignments/recover",
         {
           method: "POST",
+          signal: request.signal,
           body: JSON.stringify({
             ebookId: id,
             recordingId,
@@ -671,7 +674,7 @@ export function ReaderView({
         },
       );
       const now = playerRef.current;
-      if (!back.current() || now.book?.recordingId !== recordingId || now.track?.id !== trackId) return;
+      if (request.signal.aborted || !back.current() || now.book?.recordingId !== recordingId || now.track?.id !== trackId) return;
       // The recovered passage is the narration to follow: what the return kept is dropped.
       back.confirm();
       if (await jumpRef.current(result.locator.paragraphId, true, recordingId)) {
@@ -679,9 +682,12 @@ export function ReaderView({
         located.current = { paragraphId: result.locator.paragraphId, recordingId, trackId, position: playerRef.current.position };
       }
     } catch {
-      messages.error("locate");
+      if (!request.signal.aborted) messages.error("locate");
     } finally {
-      setRecovering(false);
+      if (recoveryRequest.current === request) {
+        recoveryRequest.current = null;
+        setRecovering(false);
+      }
     }
   };
   const fromAudio = async () => {
@@ -1147,6 +1153,7 @@ export function ReaderView({
   const scrubReturn = useRef<{ target: SeekTarget; back: DeferredReturn; error: string | null; ended: boolean } | null>(null);
   const [scrubEnded, setScrubEnded] = useState(0);
   const scrubSeek = (target: SeekTarget | null) => {
+    recoveryRequest.current?.abort();
     if (!target) {
       scrubReturn.current = null;
       following.backToNarration();
@@ -1171,6 +1178,10 @@ export function ReaderView({
     scrubReturn.current = null;
     pending.back.run();
   }, [p.book?.recordingId, p.track?.id, p.position, p.error, scrubEnded]);
+  const skip = (seconds: number) => {
+    recoveryRequest.current?.abort();
+    p.skip(seconds);
+  };
   const controls = controlsVisible || desktop;
   // What the foot holds: the narration's controls, or for a work without a recording only Chapters and the slider.
   const foot = footControls(recording);
@@ -1309,10 +1320,8 @@ export function ReaderView({
     reload: () => void reloadForUpdate(() => { if (playerRef.current.playing) playerRef.current.toggle(); }),
     dismissUpdate,
   };
-  // Where the message stands (#890): on a phone with the controls shown a notice with Undo takes the foot's first row
-  // (the timeline, or without a recording the status line); the others take the row's place, and a setting pop-up,
-  // whose button gives way with the row, closes.
-  const messageAt = message ? messagePlace(message, { controls, desktop, recording }) : null;
+  // Routine messages use the status line (#890). A message that replaces the transport closes its setting pop-up.
+  const messageAt = message ? messagePlace(message, { controls, recording }) : null;
   const rowTaken = messageAt === "row" && controls;
   useEffect(() => {
     if (rowTaken) setFootSetting(null);
@@ -1586,9 +1595,9 @@ export function ReaderView({
         </div>
         {inRow.has("transport") && (
           <div className="reader-transport">
-            <button className="icon-button" aria-label="Back 30 seconds" disabled={!p.book} onClick={()=>p.skip(-30)}><RotateCcw size={26}/><span>30</span></button>
+            <button className="icon-button" aria-label="Back 30 seconds" disabled={!p.book} onClick={() => skip(-30)}><RotateCcw size={26}/><span>30</span></button>
             <button className="reader-play" aria-label={p.playing ? "Pause narration" : "Play narration"} disabled={!p.book} onClick={p.toggle}>{p.playing ? <Pause size={24} fill="currentColor"/> : <Play size={24} fill="currentColor"/>}</button>
-            <button className="icon-button" aria-label="Forward 30 seconds" disabled={!p.book} onClick={()=>p.skip(30)}><RotateCw size={26}/><span>30</span></button>
+            <button className="icon-button" aria-label="Forward 30 seconds" disabled={!p.book} onClick={() => skip(30)}><RotateCw size={26}/><span>30</span></button>
           </div>
         )}
         {inRow.has("speed") && inRow.has("sleep-timer") && (

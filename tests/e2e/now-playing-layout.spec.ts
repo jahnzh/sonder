@@ -200,23 +200,20 @@ for(const size of sizes){
   expect(timerBox.box.width).toBeGreaterThanOrEqual(44);
   expect(timerBox.box.x+timerBox.box.width).toBeLessThanOrEqual(width);
   expect(timerBox.box.x).toBeGreaterThanOrEqual(forwardBox.x+forwardBox.width);
-  // The sleep timer opens its pop-up above its button with its stepper (#589, #890); it stays in the window and the
+  // The sleep timer opens its pop-up above its button with its presets (#589, #890); it stays in the window and the
   // transport row stays.
   await timer.click();
   const popup=page.getByRole("group",{name:"Sleep timer",exact:true});
-  const longer=popup.getByRole("button",{name:"Longer",exact:true});
-  await expect(longer).toBeVisible();
+  const preset=popup.getByRole("button",{name:"15 min",exact:true});
+  await expect(preset).toBeVisible();
   const rowBox=await boxOf(popup);
   expect(rowBox.x).toBeGreaterThanOrEqual(0);expect(rowBox.x+rowBox.width).toBeLessThanOrEqual(width);
   await expect(forward).toBeVisible();
-  await longer.click();await longer.click();
-  await expect(popup.getByRole("spinbutton",{name:"Sleep timer",exact:true})).toHaveText("15 min");
-  await timer.click();
+  await preset.click();
   await expect(popup).toHaveCount(0);
   await expect(timer).toContainText("15 min");
   await timer.click();
-  await popup.getByRole("spinbutton",{name:"Sleep timer",exact:true}).press("Home");
-  await page.keyboard.press("Escape");
+  await popup.getByRole("button",{name:"Off",exact:true}).click();
   await expect(popup).toHaveCount(0);
   await expect(timer).toHaveAccessibleName("Sleep timer: off");
   const box=await boxOf(dialog);

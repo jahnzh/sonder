@@ -1,6 +1,5 @@
-// The reader's message in the foot (#591, ADR 0019, spec #586 "Messages in the foot"): the foot's lower row holds
-// the message's sentence (Label, at most two lines), its quiet actions and Play or Pause at the end. Which message
-// shows is `messageToShow` (src/reader-messages.ts); this file holds the state, the 8-second clock and the row.
+// The reader's message in the foot (#591, #890, ADR 0019) shows a sentence and its actions.
+// `messageToShow` picks the message; this file holds the state, the 8-second clock and the message view.
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Pause, Play, X } from "lucide-react";
 import { Button } from "../parts/Button";
@@ -98,7 +97,7 @@ export type MessageActions = {
   dismissUpdate: (build: string) => void;
 };
 
-/** The message's row in the foot, with Play or Pause at its end while the player has a book. */
+/** The message in the foot, with Play or Pause when it takes the lower row. */
 export function ReaderFootMessage({
   message,
   actions,

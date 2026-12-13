@@ -2,7 +2,7 @@ import type { AlignmentJob } from "./reading-types.ts";
 export type Track = {
   serverAvailable?: boolean;
   deliverySource?: "server" | "torbox" | "remote";
-  chapters?: { title: string; start: number; end?: number }[];
+  chapters?: { title: string; start: number; end?: number; continuesPrevious?: boolean }[];
   id: string;
   recordingId: string;
   title: string;

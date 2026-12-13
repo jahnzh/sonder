@@ -9,9 +9,8 @@ import { playFromLibrary } from "./library-play";
 import {textFrame,bookTextIn} from "./reader-view";
 import { doubleTap, tapFoot } from "./reader-controls";
 // Every message while reading appears in the foot (#591, #890, ADR 0019, spec #586 "Messages in the foot"; boards
-// ReaderUndo, ReaderError, ReaderConflict, ReaderUpdate, ReaderConfirm): the foot's lower row holds the message and
-// keeps Play or Pause at its end, at rest and with the controls shown, except a notice with Undo with the controls
-// shown, which takes the timeline's row and leaves the transport row in place; nothing is drawn over the text.
+// ReaderUndo, ReaderError, ReaderConflict, ReaderUpdate, ReaderConfirm). Routine messages use the status line
+// while the transport stays usable. Errors and conflicts use the lower row with Play or Pause.
 
 test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "wait" }); });
 
@@ -147,16 +146,7 @@ async function expectTappable(control: Locator) {
 const TRANSPORT = ["Back 30 seconds", /^(Play|Pause) narration$/, "Forward 30 seconds", /^Sleep timer: /, /^Speed [\d.]+ times$/] as const;
 const timelineOf = (room: Locator) => room.locator(".reader-player :is(.reader-audio-timeline, .reader-scrubber)");
 
-/**
- * The message in the foot, measured against the boards at 390 by 844 (#591, #890). A notice with Undo with the
- * controls shown takes the timeline's row (4 from the foot's top, 20 high): its sentence, then Undo, whose 44-high
- * target ends where the transport row begins and reaches up over the text drawing nothing; the transport row, Sleep
- * timer and Speed stay whole. Every other message, and a notice at rest, is in the foot's lower row: under the
- * 2-high progress line at rest (8 + 2 + 4 from the foot's top), under the 20-high timeline with the controls shown
- * (4 + 20 + 4); 44 high, its actions quiet buttons 44 high and Play or Pause the row's last button; a notice's Undo
- * directly after its sentence. Always 16 from the foot's sides, the sentence in Label (14/20), and no box over the
- * text.
- */
+/** Measures the phone footer's status and transport slots, including the targets that reach into the text band. */
 async function expectInFoot(room: Locator, kind: string, text: string, actions: string[]) {
   const row = message(room);
   await expect(row).toBeVisible();
@@ -164,7 +154,7 @@ async function expectInFoot(room: Locator, kind: string, text: string, actions: 
   const sentence = row.getByRole(kind === "error" ? "alert" : "status");
   await expect(sentence).toHaveText(text);
   const controls = (await room.getAttribute("data-controls-visible")) === "true";
-  const timeline = kind === "notice" && controls;
+  const timeline = controls && kind !== "error" && kind !== "conflict";
   await expect(room.locator(".reader-player")).toHaveAttribute("data-message-place", timeline ? "timeline" : "row");
   const buttons = row.getByRole("button");
   const names = await buttons.evaluateAll((all) => all.map((button) => button.getAttribute("aria-label") || button.textContent?.trim() || ""));
@@ -197,21 +187,23 @@ async function expectInFoot(room: Locator, kind: string, text: string, actions: 
   });
   expect(style).toEqual({ size: "14px", line: "20px", weight: "500" });
   if (timeline) {
-    // Undo's target: 44 high, ending where the transport row begins (4 + 20 + 4), reaching over the text, drawing
-    // nothing there: its word stays inside the timeline's row.
-    const undo = buttons.first();
-    const target = (await undo.boundingBox())!;
-    expect(target.y + target.height).toBeCloseTo(foot.y + 28, 0);
-    expect(target.y).toBeLessThan(foot.y);
-    expect(await undo.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
-    const word = await undo.evaluate((element) => {
-      const range = document.createRange();
-      range.selectNodeContents(element);
-      const rect = range.getBoundingClientRect();
-      return { y: rect.y, height: rect.height };
-    });
-    expect(word.y).toBeGreaterThanOrEqual(box.y - 0.5);
-    expect(word.y + word.height).toBeLessThanOrEqual(box.y + box.height + 0.5);
+    // Each target ends where the transport row begins and paints inside the status line.
+    for (const button of await buttons.all()) {
+      const target = (await button.boundingBox())!;
+      expect(target.y + target.height).toBeCloseTo(foot.y + 28, 0);
+      expect(target.y).toBeLessThan(foot.y);
+      expect(await button.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
+      const label = await button.evaluate((element) => {
+        const icon = element.querySelector(".part-button-icon");
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const rect = icon?.getBoundingClientRect() ?? range.getBoundingClientRect();
+        return { y: rect.y, height: rect.height };
+      });
+      expect(label.y).toBeGreaterThanOrEqual(box.y - 0.5);
+      expect(label.y + label.height).toBeLessThanOrEqual(box.y + box.height + 0.5);
+      await expectTappable(button);
+    }
     // The timeline gives way; the transport row, Sleep timer and Speed stay whole and tappable.
     await expect(timelineOf(room)).toBeHidden();
     for (const name of TRANSPORT) await expectTappable(room.locator(".reader-player").getByRole("button", { name, exact: typeof name === "string" }));
@@ -385,9 +377,13 @@ test("a book without a recording: Bookmark removed takes the status line's place
     // Again, and a tap on the slider (a control) ends the notice at once.
     await room.getByRole("button", { name: "Remove the bookmark from the first sentence on this page", exact: true }).click();
     await expect(foot).toHaveAttribute("data-message-place", "status");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(room.locator(".reader-desktop-contents")).toBeVisible();
+    await expectTappable(undo);
+    await expectTappable(slider);
+    expect(intersects((await slider.boundingBox())!, (await message(room).boundingBox())!)).toBe(false);
     await slider.click();
     await expect(message(room)).toHaveCount(0, { timeout: 2000 });
-    await expect(status).toBeVisible();
   } finally {
     await page.request.delete(`/api/works/${encodeURIComponent(ebook.workId)}/library`);
   }
@@ -405,7 +401,21 @@ test("Bookmark removed from the head says so with Undo, and Undo puts the same b
   await room.getByRole("button", { name: "Remove bookmark from current sentence", exact: true }).click();
   await expect.poll(async () => (await serverBookmarks(page, ebook)).length).toBe(0);
   await expectInFootBothWays(page, room, "notice", "Bookmark removed", ["Undo: keep the bookmark"]);
-  await message(room).getByRole("button", { name: "Undo: keep the bookmark", exact: true }).click();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const foot = room.locator(".reader-player");
+  await expect(foot).toHaveAttribute("data-message-place", "timeline");
+  await expect(timelineOf(room)).toBeHidden();
+  for (const name of TRANSPORT) await expectTappable(foot.getByRole("button", { name, exact: typeof name === "string" }));
+  const undo = message(room).getByRole("button", { name: "Undo: keep the bookmark", exact: true });
+  await expectTappable(undo);
+  const text = (await room.locator(".reader-viewport").boundingBox())!;
+  expect(intersects((await message(room).boundingBox())!, text)).toBe(false);
+  expect(intersects((await undo.boundingBox())!, text)).toBe(false);
+  const transport = foot.locator(".reader-transport");
+  const transportBeforeUndo = await transport.boundingBox();
+  await undo.click();
+  await expect(timelineOf(room)).toBeVisible();
+  expect(await transport.boundingBox()).toEqual(transportBeforeUndo);
   await expect(message(room)).toHaveCount(0);
   await expect.poll(async () => (await serverBookmarks(page, ebook)).map((entry) => entry.id)).toEqual([saved!.id]);
   // And on this device: the reader's own list has it again.

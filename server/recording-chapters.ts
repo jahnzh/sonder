@@ -65,8 +65,8 @@ export function chaptersOverTracks(tracks: TrackLike[], chapters: RecordingChapt
     const end = offset + length;
     const inside = list.filter((chapter) => chapter.start >= offset && (last && !(length > 0) ? true : chapter.start < end));
     const before = list.filter((chapter) => chapter.start < offset).at(-1);
-    const own: { title: string; start: number }[] = inside.map((chapter) => ({ title: chapter.title, start: ms(chapter.start - offset) }));
-    if (before && !(own[0]?.start === 0)) own.unshift({ title: before.title, start: 0 });
+    const own: Chapter[] = inside.map((chapter) => ({ title: chapter.title, start: ms(chapter.start - offset) }));
+    if (before && !(own[0]?.start === 0)) own.unshift({ title: before.title, start: 0, continuesPrevious: true });
     out.set(
       track.id,
       own.map((chapter, index) => {

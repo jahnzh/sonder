@@ -1,10 +1,5 @@
-/* The reader's message in the foot (#591, #890, ADR 0019, spec #586 "Messages in the foot"; boards ReaderUndo,
-   ReaderError, ReaderConflict, ReaderUpdate, ReaderConfirm). Where it stands is `messagePlace` (src/reader-messages.ts),
-   marked on the foot as data-message-place. On a phone a message takes the foot's lower row: under the progress line
-   at rest (the place and the small Pause give way), under the timeline with the controls shown (the transport row
-   gives way); a notice with Undo, with the controls shown, takes the foot's first row instead (the timeline, or the
-   status line of a book without a recording) and leaves the row of controls whole. The foot keeps its box, so the
-   text band is not laid out again. */
+/* Routine messages use the foot's status line (#890, ADR 0019). Errors and conflicts use the lower row, or the
+   desktop transport cells. Each slot fits inside the reserved foot. */
 .reader-message {
   display: none;
 }
@@ -29,6 +24,19 @@
 .reader-message .part-button[data-kind="quiet"].reader-message-dismiss,
 .reader-message .part-button[data-kind="quiet"].reader-message-play {
   color: var(--muted);
+}
+.reader-message:is([data-kind="notice"], [data-kind="update"]) .reader-message-text {
+  flex: 0 1 auto;
+}
+.reader-player:is([data-message-place="timeline"], [data-message-place="status"]) > .reader-message .reader-message-text {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.reader-player[data-message-place="timeline"] .reader-scrubber,
+.reader-player[data-message-place="timeline"] .reader-audio-timeline,
+.reader-player[data-message-place="status"] .reader-player-info {
+  visibility: hidden;
 }
 @media (max-width: 759.98px) {
   .reader-player > .reader-message {
@@ -58,57 +66,39 @@
   .reader-player[data-message-place="row"] .reader-player-extras {
     visibility: hidden;
   }
-  /* A notice with Undo says what happened and offers to take it back: Undo follows its sentence, and at rest Play or
-     Pause stays at the row's far end (#890). */
-  .reader-player > .reader-message[data-kind="notice"] .reader-message-text {
-    flex: 0 1 auto;
+  .reader-message:is([data-kind="notice"], [data-kind="update"]) .reader-message-play {
+    margin-inline-start: auto;
   }
-  .reader-player > .reader-message[data-kind="notice"] .reader-message-play {
-    margin: 0 0 0 auto;
-  }
-  /* With the controls shown the notice takes the foot's first row, 20 high (#890, ADR 0019 amended 2026-11-24): the
-     timeline, or for a book without a recording the status line (the chapter and "N% of the book"). The row of
-     controls under it stays whole. Undo's target is 44 high and reaches up over the text band's last line, drawing
-     nothing there, and ends where the row of controls begins (the row's gap under the first row). */
-  .reader-player[data-controls="true"]:is([data-message-place="timeline"], [data-message-place="status"]) > .reader-message {
+  .reader-player:is([data-message-place="timeline"], [data-message-place="status"]) > .reader-message {
     top: var(--space-4);
     height: 20px;
     gap: var(--space-8);
   }
-  .reader-player:is([data-message-place="timeline"], [data-message-place="status"]) > .reader-message .reader-message-text {
-    display: block;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-  .reader-player:is([data-message-place="timeline"], [data-message-place="status"]) > .reader-message .part-button.reader-message-action {
+  /* Keep 44px targets in the 20px line. Only the transparent part reaches into the text band. */
+  .reader-player:is([data-message-place="timeline"], [data-message-place="status"]) > .reader-message [data-message-action] {
     align-self: flex-end;
-    height: var(--height-control);
-    min-height: var(--height-control);
-    margin: 0 0 calc(var(--space-4) * -1);
-    padding: 0 var(--space-8) var(--space-4);
+    margin-block-end: calc(var(--space-4) * -1);
+    padding-block-end: var(--space-4);
     align-items: flex-end;
     background: transparent;
   }
-  /* Neither a hover nor the keyboard's focus draws in the part over the text: the focus underlines the word. */
-  .reader-player:is([data-message-place="timeline"], [data-message-place="status"]) > .reader-message .part-button.reader-message-action:hover {
+  .reader-player:is([data-message-place="timeline"], [data-message-place="status"]) > .reader-message .reader-message-action {
+    padding-inline: var(--space-8);
+  }
+  .reader-player:is([data-message-place="timeline"], [data-message-place="status"]) > .reader-message [data-message-action]:hover {
     background: transparent;
   }
-  .reader-player:is([data-message-place="timeline"], [data-message-place="status"]) > .reader-message .part-button.reader-message-action:focus-visible {
+  .reader-player:is([data-message-place="timeline"], [data-message-place="status"]) > .reader-message [data-message-action]:focus-visible {
     outline: none;
     text-decoration: underline 2px;
     text-underline-offset: 3px;
   }
-  .reader-player[data-message-place="timeline"] .reader-scrubber,
-  .reader-player[data-message-place="timeline"] .reader-audio-timeline {
-    visibility: hidden;
-  }
-  .reader-player[data-message-place="status"] .reader-player-info {
-    visibility: hidden;
+  .reader-player:is([data-message-place="timeline"], [data-message-place="status"]) > .reader-message [data-message-action]:focus-visible .part-button-icon {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    border-radius: var(--corner-control);
   }
 }
-/* On a desktop (#595) the message takes the footer's row as it takes the foot's: the row's controls give way, the
-   timeline stays beside it as the foot's timeline stays above it, the footer keeps its box, and Play or Pause stays
-   at the message's end. */
 @media (min-width: 760px) {
   .reader-player > .reader-message {
     grid-row: 1;
@@ -119,14 +109,28 @@
     align-items: center;
     gap: var(--space-4);
   }
+  .reader-player[data-message-place="timeline"] > .reader-message {
+    grid-area: scrub;
+  }
   .reader-player > .reader-message .reader-message-play {
     border-radius: var(--corner-round);
     background: var(--accent);
     color: var(--on-accent);
   }
-  .reader-room .reader-player[data-message] .reader-player-leading,
-  .reader-room .reader-player[data-message] .reader-transport,
-  .reader-room .reader-player[data-message] .reader-player-extras {
+  .reader-room .reader-player[data-message-place="row"] .reader-player-leading,
+  .reader-room .reader-player[data-message-place="row"] .reader-transport,
+  .reader-room .reader-player[data-message-place="row"] .reader-player-extras {
     display: none;
+  }
+}
+@media (760px <= width < 900px) {
+  .reader-player[data-message-place="status"] > .reader-message {
+    grid-area: info;
+  }
+}
+/* Wide ebook-only readers have a slider and no transport. Use the vacant columns to its left for status. */
+@media (min-width: 900px) {
+  .reader-player[data-message-place="status"] > .reader-message {
+    min-width: max-content;
   }
 }
