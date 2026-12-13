@@ -134,17 +134,21 @@ test("without a map the administrator's Back to narration locates the passage, s
   await expect.poll(() => recover.asked.length).toBe(1);
   expect(recover.asked[0]).toMatchObject({ ebookId: ebook, recordingId: book.recordingId, trackId: book.tracks[0].id });
   expect(recover.asked[0].position).toBeCloseTo(5, 0);
-  // While it runs: the foot's lower row says so, as a status, with Play kept at its end; the button is off.
-  const status = footMessage(page).getByRole("status");
-  await expect(status).toHaveText("Finding the place in the text…");
-  await expect(room.locator(".reader-player")).toHaveAttribute("data-message", "locating");
-  await expect(footMessage(page).getByRole("button", { name: /^(Play|Pause) narration$/ })).toBeVisible();
-  expect(await backOff(page)).toBe(true);
+  const foot = room.locator(".reader-player");
+  await expect(footMessage(page).getByRole("status")).toHaveText("Finding the place in the text…");
+  await expect(foot).toHaveAttribute("data-message-place", "timeline");
+  await expect(foot.locator(".reader-audio-timeline")).toBeHidden();
+  await expect(footMessage(page).getByRole("button")).toHaveCount(0);
+  await expect(foot.getByRole("button", { name: /^(Play|Pause) narration$/ })).toBeVisible();
+  await expect(foot.getByRole("button", { name: "Back 30 seconds", exact: true })).toBeEnabled();
+  await expect(foot.getByRole("button", { name: "Forward 30 seconds", exact: true })).toBeEnabled();
+  await expect(backButton(page)).toBeDisabled();
   await expectTextUncovered(room);
   await page.screenshot({ path: `artifacts/reader-more-gone-locating-${testInfo.project.name}.png` });
   // The answer: the reader shows the located sentence and saves it as the listening place.
   recover.release((route) => route.fulfill({ json: { locator: { section: 1, paragraphId: target.id, quote: target.text, progression: 0.5 } } }));
   await expect(footMessage(page)).toHaveCount(0);
+  await expect(foot.locator(".reader-audio-timeline")).toBeVisible();
   await expect(page.locator(".inline-reader .reader-viewport .sonder-follow").first()).toBeVisible();
   await expect.poll(async () => { const saved = await checkpointOf(page, ebook); return saved && { origin: saved.origin, paragraphId: saved.locator.paragraphId }; }, { timeout: 10000 })
     .toEqual({ origin: "listening", paragraphId: target.id });

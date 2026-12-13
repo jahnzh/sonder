@@ -1309,10 +1309,8 @@ export function ReaderView({
     reload: () => void reloadForUpdate(() => { if (playerRef.current.playing) playerRef.current.toggle(); }),
     dismissUpdate,
   };
-  // Where the message stands (#890): on a phone with the controls shown a notice with Undo takes the foot's first row
-  // (the timeline, or without a recording the status line); the others take the row's place, and a setting pop-up,
-  // whose button gives way with the row, closes.
-  const messageAt = message ? messagePlace(message, { controls, desktop, recording }) : null;
+  // Routine messages use the status line (#890). A message that replaces the transport closes its setting pop-up.
+  const messageAt = message ? messagePlace(message, { controls, recording }) : null;
   const rowTaken = messageAt === "row" && controls;
   useEffect(() => {
     if (rowTaken) setFootSetting(null);
