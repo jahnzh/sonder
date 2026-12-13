@@ -1,0 +1,21 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { chapterStop, formatSleep, SLEEP_CHOICES, sleepShown } from "../src/sleep-timer";
+
+test("the timer shows the remaining minutes rounded up, Off or End of chapter", () => {
+  assert.deepEqual(SLEEP_CHOICES, [5, 15, 30, 45, 60]);
+  for (const seconds of [null, -1, NaN, Infinity, 0]) assert.equal(formatSleep(sleepShown(seconds)), "Off");
+  assert.equal(formatSleep(sleepShown(1)), "1 min");
+  assert.equal(formatSleep(sleepShown(14 * 60 + 1)), "15 min");
+  assert.equal(formatSleep(sleepShown(14 * 60)), "14 min");
+  assert.equal(formatSleep(sleepShown("chapter")), "End of chapter");
+});
+
+test("a chapter timer follows the chapter at the new place after a seek", () => {
+  const chapters = [{ title: "A", start: 3 }, { title: "B", start: 10.5 }, { title: "C", start: 20 }];
+  assert.equal(chapterStop(chapters, 0), 10.5);
+  assert.equal(chapterStop(chapters, 10.49), 10.5);
+  assert.equal(chapterStop(chapters, 10.5), 20);
+  assert.equal(chapterStop(chapters, 20), null);
+  assert.equal(chapterStop(undefined, 100), null);
+});

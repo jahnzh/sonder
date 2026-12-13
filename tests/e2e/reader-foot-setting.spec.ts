@@ -11,7 +11,7 @@ import { bookText, textFrame } from "./reader-view";
 import { tapFoot } from "./reader-controls";
 // Speed and the sleep timer in the reader's foot (#589, #890, spec #586 "Speed and the sleep timer in the foot"; ADR
 // 0019 amended 2026-11-24; boards ReaderSpeed.dc.html, ReaderSleep.dc.html): each opens a pop-up above its button
-// with its label and a Stepper, each change applied at once; the transport row stays usable underneath, the pop-up
+// with presets and fine speed adjustment, each change applied at once; the transport row stays usable underneath, the pop-up
 // reaches at most 120 px into the text, nothing dims the page and the view is not laid out again.
 
 const imported: string[] = [];
@@ -145,11 +145,11 @@ async function expectTransportUsable(foot: Locator) {
 
 /**
  * The pop-up as the amendment draws it (ADR 0019, 2026-11-24): a group named after its setting, not a dialog, with no
- * Done; it stands on the foot's top edge, its right edge at its button's (shifted to stay 16 inside the window), one row of 44
- * inside 8 of padding; the label first, then the Stepper with 44 by 44 buttons either side of its value. No backdrop:
+ * Done; it stands on the foot's top edge, its right edge at its button's (shifted to stay 16 inside the window), two rows of 44
+ * inside 8 of padding with an 8px gap. No backdrop:
  * only the pop-up and the catcher that draws nothing are new on the page.
  */
-async function expectPopup(page: Page, foot: Locator, button: Locator, name: "Speed" | "Sleep timer", decrease: string, increase: string) {
+async function expectPopup(page: Page, foot: Locator, button: Locator, name: "Speed" | "Sleep timer") {
   const popup = popupOf(page, name);
   await expect(popup).toBeVisible();
   await expect(page.getByRole("dialog", { name, exact: true })).toHaveCount(0);
@@ -157,24 +157,33 @@ async function expectPopup(page: Page, foot: Locator, button: Locator, name: "Sp
   const [footBox, buttonBox, popupBox] = [await box(foot), await box(button), await box(popup)];
   const width = page.viewportSize()!.width;
   expect(popupBox.y + popupBox.height).toBeCloseTo(footBox.y, 0);
-  expect(popupBox.height).toBeCloseTo(60, 0);
+  expect(popupBox.height).toBeCloseTo(112, 0);
   expect(popupBox.x).toBeGreaterThanOrEqual(16 - 0.5);
   expect(popupBox.x + popupBox.width).toBeLessThanOrEqual(width - 16 + 0.5);
   // Its right edge at its button's, shifted only as far as keeps it 16 inside the window.
   expect(popupBox.x + popupBox.width).toBeCloseTo(Math.max(16 + popupBox.width, Math.min(buttonBox.x + buttonBox.width, width - 16)), 0);
-  const label = await box(popup.getByText(name, { exact: true }));
-  const minus = await box(popup.getByRole("button", { name: decrease, exact: true }));
-  const value = await box(popup.getByRole("spinbutton"));
-  const plus = await box(popup.getByRole("button", { name: increase, exact: true }));
-  for (const control of [minus, plus]) {
-    expect(control.width).toBeCloseTo(44, 0);
-    expect(control.height).toBeCloseTo(44, 0);
-    expect(control.y).toBeCloseTo(popupBox.y + 8, 0);
+  const choices = popup.locator("button[aria-pressed]");
+  await expect(choices).toHaveText(name === "Speed" ? ["1×", "1.25×", "1.5×", "2×"] :
+    ["Off", "5 min", "15 min", "30 min", "45 min", "60 min", "End of chapter"]);
+  for (const choice of await choices.all()) {
+    const rect = await box(choice);
+    expect(rect.width).toBeGreaterThanOrEqual(44);
+    expect(rect.height).toBeCloseTo(44, 0);
+    expect(await choice.evaluate((button) => button.scrollWidth <= button.clientWidth)).toBe(true);
   }
-  expect(value.width).toBeGreaterThanOrEqual(48);
-  expect(label.x).toBeLessThan(minus.x);
-  expect([minus.x, value.x, plus.x]).toEqual([minus.x, value.x, plus.x].sort((a, b) => a - b));
-  expect(plus.x + plus.width).toBeCloseTo(popupBox.x + popupBox.width - 8, 0);
+  if (name === "Speed") {
+    const minus = await box(popup.getByRole("button", { name: "Slower", exact: true }));
+    const value = await box(popup.getByRole("spinbutton"));
+    const plus = await box(popup.getByRole("button", { name: "Faster", exact: true }));
+    for (const control of [minus, plus]) {
+      expect(control.width).toBeCloseTo(44, 0);
+      expect(control.height).toBeCloseTo(44, 0);
+      expect(control.y).toBeCloseTo(popupBox.y + 60, 0);
+    }
+    expect(value.width).toBeGreaterThanOrEqual(48);
+    expect([minus.x, value.x, plus.x]).toEqual([minus.x, value.x, plus.x].sort((a, b) => a - b));
+    expect(plus.x + plus.width).toBeCloseTo(popupBox.x + popupBox.width - 8, 0);
+  }
   // It is rendered inside the reader's own foot, not in a portal on the document's body; nothing dims the page.
   expect(await popup.evaluate((element) => !!element.closest(".reader-room .reader-player"))).toBe(true);
   expect(await page.locator("[data-radix-popper-content-wrapper]").count()).toBe(1);
@@ -204,7 +213,7 @@ for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as co
       const popup = popupOf(page, "Speed");
       await speed.click();
       // The pop-up: the label and the Stepper at the recording's speed, focused; the transport row stays underneath.
-      await expectPopup(page, foot, speed, "Speed", "Slower", "Faster");
+      await expectPopup(page, foot, speed, "Speed");
       await expect(speed).toHaveAttribute("aria-expanded", "true");
       const stepper = popup.getByRole("spinbutton", { name: "Playback speed", exact: true });
       await expect(stepper).toHaveText(shownSpeed);
@@ -220,8 +229,13 @@ for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as co
       await expect(speed).toHaveText(faster);
       await expect.poll(async () => (await audioOf(page)).rate).toBeCloseTo(Number(faster.replace("×", "")), 5);
       await expect(popup.getByRole("button", { name: /^Use default · / })).toBeVisible();
-      await expectPopup(page, foot, speed, "Speed", "Slower", "Faster");
+      await expectPopup(page, foot, speed, "Speed");
       await expectTextUncovered(room);
+      const preset = popup.getByRole("button", { name: "1.25×", exact: true });
+      await preset.click();
+      await expect(preset).toHaveAttribute("aria-pressed", "true");
+      await expect(stepper).toHaveText("1.25×");
+      await expect.poll(async () => (await audioOf(page)).rate).toBeCloseTo(1.25, 5);
       // Use default drops the recording's own speed, as the speed menu did.
       await popup.getByRole("button", { name: /^Use default · / }).click();
       await expect(stepper).toHaveText(shownSpeed);
@@ -242,7 +256,7 @@ for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as co
       await speed.click();
       await sleep.click();
       await expect(popup).toHaveCount(0);
-      await expect(popupOf(page, "Sleep timer").getByRole("spinbutton", { name: "Sleep timer", exact: true })).toBeFocused();
+      await expect(popupOf(page, "Sleep timer").getByRole("button", { name: "Off", exact: true })).toBeFocused();
       await sleep.click();
       await expect(popupOf(page, "Sleep timer")).toHaveCount(0);
       // A tap on the book's text only closes it: the controls stay, no page turns, nothing scrolls, no Listen from here.
@@ -345,7 +359,7 @@ test("the rule's test refuses a pop-up that reaches further than 120 px into the
   await expectTextUncovered(room);
 });
 
-test("the sleep timer's pop-up steps Off, 5, 15, 30, 45, 60 at once, closes by Escape and its button, counts down and pauses the narration at the end", async ({ page, browserName }) => {
+test("the timer closes on selection, counts down and pauses narration", async ({ page, browserName }) => {
   const { book, ebook } = await fixture(page, "Foot sleep");
   await instrument(page);
   // A fake clock in the page: it runs as time does until the test moves it on.
@@ -357,27 +371,28 @@ test("the sleep timer's pop-up steps Off, 5, 15, 30, 45, 60 at once, closes by E
   await expect(sleep).toHaveAccessibleName("Sleep timer: off");
   await sleep.click();
   const popup = popupOf(page, "Sleep timer");
-  await expectPopup(page, foot, sleep, "Sleep timer", "Shorter", "Longer");
+  await expectPopup(page, foot, sleep, "Sleep timer");
   await expectTransportUsable(foot);
-  const stepper = popup.getByRole("spinbutton", { name: "Sleep timer", exact: true });
-  const shorter = popup.getByRole("button", { name: "Shorter", exact: true }), longer = popup.getByRole("button", { name: "Longer", exact: true });
-  await expect(stepper).toHaveText("Off");
-  await expect(stepper).toBeFocused();
-  await expect(shorter).toBeDisabled();
+  const off = popup.getByRole("button", { name: "Off", exact: true });
+  await expect(off).toBeFocused();
   await expectTextUncovered(room);
   expect(await frameState(room)).toEqual(before);
-  // Every step up from Off, then down again to 15; each applies at once and the pop-up stays.
-  for (const minutes of ["5 min", "15 min", "30 min", "45 min", "60 min"]) {
-    await longer.click();
-    await expect(stepper).toHaveText(minutes);
+  await popup.getByRole("button", { name: "End of chapter" }).click();
+  await expect(popup).toHaveCount(0);
+  await expect(sleep).toHaveAccessibleName("Sleep timer: end of chapter");
+  await sleep.click();
+  await expect(popup.getByRole("button", { name: "End of chapter" })).toBeFocused();
+  await off.click();
+  await expect(sleep).toHaveAccessibleName("Sleep timer: off");
+  for (const minutes of ["5 min", "30 min", "45 min", "60 min", "15 min"]) {
+    await sleep.click();
+    await popup.getByRole("button", { name: minutes, exact: true }).click();
     await expect(sleep).toHaveText(minutes);
+    await expect(popup).toHaveCount(0);
+    await expect(sleep).toBeFocused();
   }
-  await expect(longer).toBeDisabled();
-  for (const minutes of ["45 min", "30 min", "15 min"]) {
-    await shorter.click();
-    await expect(stepper).toHaveText(minutes);
-  }
-  await expectPopup(page, foot, sleep, "Sleep timer", "Shorter", "Longer");
+  await sleep.click();
+  await expectPopup(page, foot, sleep, "Sleep timer");
   await expectTextUncovered(room);
   // Escape closes it, with the focus on the button, which shows the minutes left.
   await page.keyboard.press("Escape");
@@ -394,18 +409,14 @@ test("the sleep timer's pop-up steps Off, 5, 15, 30, 45, 60 at once, closes by E
   // This host's Firefox raises a media error on the element just after it starts, though the audio goes on
   // playing, so the player shows Play there (the #656 family); the audio element itself is what the timer pauses.
   if (browserName !== "firefox") await expect(foot.getByRole("button", { name: "Pause narration", exact: true })).toBeVisible();
-  // A minute and a second later: 13 min 59 s left, shown as 14 rounded up; − steps to 5 and + to 15 from there.
+  // A minute and a second later: 13 min 59 s left, shown as 14 rounded up.
   await page.clock.fastForward("01:01");
   await expect(sleep).toHaveText("14 min");
   await sleep.click();
-  await expect(stepper).toHaveText("14 min");
-  await expectPopup(page, foot, sleep, "Sleep timer", "Shorter", "Longer");
-  await longer.click();
-  await expect(stepper).toHaveText("15 min");
-  await page.clock.fastForward("00:30");
-  await expect(stepper).toHaveText("15 min");
-  await shorter.click();
-  await expect(stepper).toHaveText("5 min");
+  await expectPopup(page, foot, sleep, "Sleep timer");
+  await popup.getByRole("button", { name: "5 min", exact: true }).click();
+  await expect(popup).toHaveCount(0);
+  await sleep.click();
   // Its button again closes it.
   await sleep.click();
   await expect(popup).toHaveCount(0);
@@ -716,11 +727,11 @@ test("on the desktop Speed and the sleep timer open the same pop-up above their 
   await expect.poll(async () => { const now = JSON.stringify(await desktopState(room)); const same = now === previous; previous = now; return same; }, { intervals: [300] }).toBe(true);
   const before = await desktopState(room);
   const foot = room.locator(".reader-player");
-  for (const [name, group, decrease, increase] of [[/^Speed [\d.]+ times$/, "Speed", "Slower", "Faster"], [/^Sleep timer: /, "Sleep timer", "Shorter", "Longer"]] as const) {
+  for (const [name, group] of [[/^Speed [\d.]+ times$/, "Speed"], [/^Sleep timer: /, "Sleep timer"]] as const) {
     const button = foot.getByRole("button", { name });
     await button.click();
-    await expectPopup(page, foot, button, group, decrease, increase);
-    await expect(popupOf(page, group).getByRole("spinbutton")).toBeFocused();
+    await expectPopup(page, foot, button, group);
+    await expect(group === "Speed" ? popupOf(page, group).getByRole("spinbutton") : popupOf(page, group).getByRole("button", { name: "Off", exact: true })).toBeFocused();
     for (const control of ["Back 30 seconds", "Forward 30 seconds", "Back to narration", /^(Play|Pause) narration$/] as const)
       await expectTappable(foot.getByRole("button", { name: control, exact: typeof control === "string" }));
     await expect(foot.getByRole("slider")).toBeVisible();

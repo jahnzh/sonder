@@ -49,3 +49,9 @@ Adding inline Guide lookups made tapping the center of the text for controls col
   - **Long-press any word** (or drag-select a phrase): opens the Lookup card for that word (or reveals **Look up** in the Foot for a phrase).
   - **Double-tap any sentence** (middle ~70% in Pages mode, anywhere in Scroll mode): **Listen from here**, with the existing Undo notice in the Foot.
 - **Browser test:** The "nothing over the book's text" invariant holds unchanged when a Lookup card is docked (its box sits below the text band on mobile or beside it on desktop, intersecting no text).
+
+## Amendment, 2026-12-13. Routine messages and listening presets (#890)
+
+With the controls visible, the timeline or status line holds Undo, “Finding the place in the text…” and “An update is ready” on both phone and desktop. The listener can still pause, skip and adjust playback while reading those messages. Errors and position conflicts keep the transport row because the listener must resolve them before continuing.
+
+The speed and sleep pop-ups have two rows of 44 px controls. The 112 px panel and its shadow stay within the 120 px limit. A timer choice closes the pop-up. Speed stays open so a preset can be fine-tuned.

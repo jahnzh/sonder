@@ -1,17 +1,18 @@
 // Speed and the sleep timer in the reader's foot (#589, #890; ADR 0019 amended 2026-11-24, "a setting's pop-up";
 // boards ReaderSpeed.dc.html, ReaderSleep.dc.html). A tap on the foot's Sleep timer or Speed button opens a pop-up
-// above the foot, anchored to that button: the label and its Stepper (for Speed also "Use default"), each change
+// above the foot, anchored to that button: one-tap presets and fine speed adjustments, each change
 // applied at once. The transport row stays underneath and usable. It is the one thing drawn over the book's text,
 // and only so: it opens on the reader's own tap on its button, reaches at most 120 px into the text band, dims
 // nothing and lays nothing out again; a tap outside it, Escape, its button again or the controls hiding closes it.
 import * as Popover from "@radix-ui/react-popover";
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { Moon } from "lucide-react";
+import { Moon, MoonStar } from "lucide-react";
+import { Chip } from "../parts/Chip";
 import { Button } from "../parts/Button";
 import { Stepper } from "../parts/Stepper";
 import { useBookSpeed, useHasOwnSpeed, usePlayer } from "../player";
 import { SPEED_MAX, SPEED_MIN, SPEED_STEP, formatSpeed } from "../playback-speed";
-import { formatSleep, SLEEP_MAX, SLEEP_OFF, sleepFromStepper, sleepShown } from "../sleep-stepper";
+import { formatSleep, SLEEP_CHOICES, sleepShown, type SleepTimer } from "../sleep-timer";
 import "../reader-foot-setting.css";
 
 export type FootSetting = "speed" | "sleep";
@@ -54,7 +55,7 @@ export function FootSettingButtons({ open, onOpen }: { open: FootSetting | null;
     <SettingPopup
       setting={setting}
       offset={offset}
-      onEscape={() => {
+      onReturn={() => {
         button.current?.focus();
         onOpen(null);
       }}
@@ -69,12 +70,12 @@ export function FootSettingButtons({ open, onOpen }: { open: FootSetting | null;
             ref={sleepButton}
             type="button"
             className="icon-button reader-foot-sleep"
-            aria-label={minutes === SLEEP_OFF ? "Sleep timer: off" : `Sleep timer: ${formatSleep(minutes)} left`}
+            aria-label={minutes === 0 ? "Sleep timer: off" : minutes === "chapter" ? "Sleep timer: end of chapter" : `Sleep timer: ${formatSleep(minutes)} left`}
             aria-expanded={open === "sleep"}
-            data-running={minutes !== SLEEP_OFF || undefined}
+            data-running={minutes !== 0 || undefined}
             onClick={(event) => toggle("sleep", event.currentTarget)}
           >
-            {minutes === SLEEP_OFF ? <Moon size={20} aria-hidden="true" /> : <span aria-hidden="true">{formatSleep(minutes)}</span>}
+            {minutes === "chapter" ? <MoonStar size={20} aria-hidden="true" /> : minutes === 0 ? <Moon size={20} aria-hidden="true" /> : <span aria-hidden="true">{formatSleep(minutes)}</span>}
           </button>
         </Popover.Anchor>
         {popup("sleep", sleepButton)}
@@ -105,7 +106,7 @@ export function FootSettingButtons({ open, onOpen }: { open: FootSetting | null;
  * (a tap on a control ends a notice) see it. No portal is needed for layering: it is positioned fixed above the foot,
  * inside the room's box, and stands above the text band and its catcher by its z-index.
  */
-function SettingPopup({ setting, offset, onEscape, onOutside }: { setting: FootSetting; offset: number; onEscape: () => void; onOutside: () => void }) {
+function SettingPopup({ setting, offset, onReturn, onOutside }: { setting: FootSetting; offset: number; onReturn: () => void; onOutside: () => void }) {
   const content = useRef<HTMLDivElement>(null);
   return (
     <Popover.Content
@@ -118,16 +119,18 @@ function SettingPopup({ setting, offset, onEscape, onOutside }: { setting: FootS
       align="end"
       sideOffset={offset}
       collisionPadding={16}
-      // The keyboard carries on at the value, as when the row took the transport row's place.
+      // Start on the speed value or the active timer choice.
       onOpenAutoFocus={(event) => {
         event.preventDefault();
-        content.current?.querySelector<HTMLElement>('[role="spinbutton"]')?.focus();
+        const selector = setting === "speed" ? '[role="spinbutton"]' : '[aria-pressed="true"]';
+        const popup = content.current;
+        (popup?.querySelector<HTMLElement>(selector) ?? popup?.querySelector("button"))?.focus();
       }}
       // Escape and the button put the focus back on the button themselves; a tap elsewhere keeps it where it went.
       onCloseAutoFocus={(event) => event.preventDefault()}
       onEscapeKeyDown={(event) => {
         event.preventDefault();
-        onEscape();
+        onReturn();
       }}
       onInteractOutside={(event) => {
         const target = event.target instanceof Element ? event.target : null;
@@ -138,7 +141,7 @@ function SettingPopup({ setting, offset, onEscape, onOutside }: { setting: FootS
         onOutside();
       }}
     >
-      {setting === "speed" ? <SpeedSetting /> : <SleepSetting />}
+      {setting === "speed" ? <SpeedSetting /> : <SleepSetting onChoose={onReturn} />}
     </Popover.Content>
   );
 }
@@ -196,54 +199,61 @@ function SpeedSetting() {
   const speed = useBookSpeed(undefined);
   const own = useHasOwnSpeed(undefined);
   return (
-    <div className="reader-foot-setting">
-      <span className="reader-foot-setting-label type-body">Speed</span>
-      {own.recordingId && own.has && (
-        <Button
-          kind="quiet"
-          className="reader-foot-setting-default"
-          aria-label={`Use default · ${formatSpeed(p.defaultSpeed)}×`}
-          onClick={() => p.resetSpeed(own.recordingId!)}
-        >
-          Use default
-        </Button>
-      )}
-      <Stepper
-        label="Playback speed"
-        value={speed}
-        min={SPEED_MIN}
-        max={SPEED_MAX}
-        step={SPEED_STEP}
-        format={(value) => `${formatSpeed(value)}×`}
-        decreaseLabel="Slower"
-        increaseLabel="Faster"
-        onChange={(value) => p.setSpeed(value)}
-      />
-    </div>
+    <>
+      <div className="reader-presets">
+        {[1, 1.25, 1.5, 2].map((value) => (
+          <Chip key={value} selected={speed === value} onClick={() => p.setSpeed(value)}>
+            {`${formatSpeed(value)}×`}
+          </Chip>
+        ))}
+      </div>
+      <div className="reader-foot-setting">
+        {own.recordingId && own.has ? (
+          <Button
+            kind="quiet"
+            className="reader-foot-setting-default"
+            aria-label={`Use default · ${formatSpeed(p.defaultSpeed)}×`}
+            onClick={() => p.resetSpeed(own.recordingId!)}
+          >
+            Use default
+          </Button>
+        ) : (
+          <span className="reader-foot-setting-label type-body">Speed</span>
+        )}
+        <Stepper
+          label="Playback speed"
+          value={speed}
+          min={SPEED_MIN}
+          max={SPEED_MAX}
+          step={SPEED_STEP}
+          format={(value) => `${formatSpeed(value)}×`}
+          decreaseLabel="Slower"
+          increaseLabel="Faster"
+          onChange={(value) => p.setSpeed(value)}
+        />
+      </div>
+    </>
   );
 }
 
-// Off, 5, 15, 30, 45, 60 minutes; while it runs, the minutes left. When it ends the player pauses the narration.
-function SleepSetting() {
+function SleepSetting({ onChoose }: { onChoose: () => void }) {
   const p = usePlayer();
   const shown = sleepShown(p.sleep);
+  const choose = (value: SleepTimer) => {
+    p.setSleep(value);
+    onChoose();
+  };
   return (
-    <div className="reader-foot-setting">
-      <span className="reader-foot-setting-label type-body">Sleep timer</span>
-      <Stepper
-        label="Sleep timer"
-        value={shown}
-        min={SLEEP_OFF}
-        max={SLEEP_MAX}
-        step={1}
-        format={formatSleep}
-        decreaseLabel="Shorter"
-        increaseLabel="Longer"
-        onChange={(next) => {
-          const minutes = sleepFromStepper(shown, next);
-          if (minutes !== undefined) p.setSleep(minutes);
-        }}
-      />
+    <div className="reader-presets">
+      <Chip selected={shown === 0} onClick={() => choose(null)}>Off</Chip>
+      {SLEEP_CHOICES.map((minutes) => (
+        <Chip key={minutes} selected={shown === minutes} onClick={() => choose(minutes)}>
+          {formatSleep(minutes)}
+        </Chip>
+      ))}
+      <Chip className="reader-sleep-chapter" selected={shown === "chapter"} onClick={() => choose("chapter")}>
+        {formatSleep("chapter")}
+      </Chip>
     </div>
   );
 }

@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { liveQuery } from "dexie";
+import { chapterStop, type SleepTimer } from "./sleep-timer";
 import { createProgressClock } from "./progress-clock";
 import { api, deviceCopyPlayUrl, forgetPositionHistory, keepServerProgress, localDB, peekPositionHistory, releaseDeviceCopyUrl, positionHistorySettled, prunePositionHistory, saveProgress, serverProgressOf, syncProgress, updatePositionHistory } from "./lib";
 import { catchUpDecision, CATCH_UP_TIMEOUT_MS } from "./paused-catch-up";
@@ -79,7 +80,8 @@ type PlayerState = {
   speedRecordingId: string | undefined;
   /** Changes whenever a saved speed changes. */
   speedRevision: number;
-  sleep: number | null;
+  /** Seconds remaining for a timed choice. */
+  sleep: SleepTimer;
   error: string | null;
   /**
    * `kind: null` moves without recording the position left. `onRecord` sees each
@@ -107,7 +109,7 @@ type PlayerState = {
   setSpeed: (n: number, recordingId?: string) => void;
   /** Removes a recording's own speed so it plays at the default again. */
   resetSpeed: (recordingId: string) => Promise<void>;
-  setSleep: (n: number | null) => void;
+  setSleep: (minutes: SleepTimer) => void;
   next: () => void;
   previous: () => void;
 };
@@ -141,7 +143,7 @@ export function PlayerProvider({
   const [position, setPosition] = useState(0);
   const [length, setLength] = useState(0);
   const [speed, setSpeedState] = useState(1);
-  const [sleep, setSleepState] = useState<number | null>(null);
+  const [sleep, setSleepState] = useState<SleepTimer>(null);
   const [error, setError] = useState<string | null>(null);
   const [source, setSource] = useState<PlayerState["source"]>(null);
   const sourceRef = useRef(source);
@@ -187,7 +189,19 @@ export function PlayerProvider({
   const knownDurations = useRef(new Map<string, number>());
   // The device copy playing: a Blob URL, or the service worker's `?source=device` address (#783); null for a stream.
   const objectUrl = useRef<string | null>(null);
-  const sleepEnd = useRef<number | null>(null);
+  // Wall-clock deadline in milliseconds, or follow the chapter being played.
+  const sleepEnd = useRef<SleepTimer>(null);
+  const stopAt = useRef<number | null>(null);
+  // Recalculate on a seek, a chapter edit or a new file, never on a clock tick or a rate change.
+  const armChapter = useCallback((position: number) => {
+    if (sleepEnd.current !== "chapter") return;
+    const { book, track } = state.current;
+    const current = book?.tracks.find((item) => item.id === track?.id);
+    stopAt.current = chapterStop(current?.chapters, position);
+  }, []);
+  useEffect(() => {
+    armChapter(pendingSeek.current ?? elementPlace());
+  }, [book, track, armChapter, elementPlace]);
   const playRequests = useRef(0);
   /**
    * How often the listener paused. Each pause also counts in `playRequests`, so that whatever waits for a request
@@ -643,7 +657,7 @@ export function PlayerProvider({
   );
   const playRef = useRef(play);
   playRef.current = play;
-  const next = useCallback((automatic = false) => {
+  const next = useCallback((automatic = false, autoplay = true) => {
     const { book, track } = state.current;
     if (!book || !track) return;
     const all = listeningChapters(book),
@@ -652,7 +666,7 @@ export function PlayerProvider({
       (c) => c.track.id === current?.track.id && c.start === current?.start,
     );
     const target = all[idx + 1];
-    if (target) void playRef.current(book, target.track, target.start, true, false, automatic ? null : "chapter");
+    if (target) void playRef.current(book, target.track, target.start, autoplay, false, automatic ? null : "chapter");
   }, [elementPlace]);
   const previous = useCallback(() => {
     const { book, track } = state.current;
@@ -907,6 +921,7 @@ export function PlayerProvider({
         // check seeks right after Read opens, while a TorBox stream's metadata is on its way. That seek is then the
         // place the load seeks to; kept apart, `loaded` sought back to the saved place over it.
         const sought = Number(value);
+        armChapter(sought);
         pendingSeek.current = pendingSought(pendingSeek.current, sought);
         landing.current = landingSought(landing.current, generation.current, sought, Date.now());
         Reflect.set(HTMLMediaElement.prototype, "currentTime", value, el);
@@ -970,6 +985,16 @@ export function PlayerProvider({
     };
     const time = () => {
       checkLanding();
+      // A timeupdate may arrive a fraction of a second into the next chapter.
+      // Return to its first word before the pause is saved, without recording a jump.
+      const boundary = stopAt.current;
+      if (sleepEnd.current === "chapter" && boundary !== null && !el.ended &&
+          !el.seeking && pendingSeek.current === null && el.currentTime >= boundary) {
+        sleepEnd.current = null;
+        setSleepState(null);
+        el.pause();
+        el.currentTime = boundary;
+      }
       setPosition(elementPlace());
       if (Date.now() - lastSave.current > 5000) persist();
       positionState();
@@ -1028,7 +1053,13 @@ export function PlayerProvider({
       const { book, track } = state.current;
       if (!book || !track) return;
       const index = book.tracks.findIndex((t) => t.id === track.id);
-      if (index < book.tracks.length - 1) next(true);
+      const stop = sleepEnd.current === "chapter";
+      if (stop) {
+        sleepEnd.current = null;
+        setSleepState(null);
+      }
+      // Leave the next file ready to resume instead of replaying the finished one.
+      if (index < book.tracks.length - 1) next(true, !stop);
       else {
         void api(`/library/${book.id}`, {
           method: "PATCH",
@@ -1206,7 +1237,7 @@ export function PlayerProvider({
       window.removeEventListener("keydown", keydown);
       navigator.serviceWorker?.removeEventListener("message", mediaSource);
     };
-  }, [persist, next, previous, skip, seek, toggle, recoverOnDevice, failures, rememberPosition, catchUp, resumeFromPause, speeds]);
+  }, [armChapter, persist, next, previous, skip, seek, toggle, recoverOnDevice, failures, rememberPosition, catchUp, resumeFromPause, speeds]);
   const speedTarget = book?.recordingId ?? fallback?.recordingId;
   useEffect(() => {
     // Shows the fallback book's speed before playback and follows a changed
@@ -1220,12 +1251,10 @@ export function PlayerProvider({
     };
   }, [speedTarget, preferredSpeed, speedFor, applyRate]);
   useEffect(() => {
-    if (!sleepEnd.current) return;
+    if (typeof sleepEnd.current !== "number") return;
     const timer = setInterval(() => {
-      const left = Math.max(
-        0,
-        Math.ceil((sleepEnd.current! - Date.now()) / 1000),
-      );
+      if (typeof sleepEnd.current !== "number") return;
+      const left = Math.max(0, Math.ceil((sleepEnd.current - Date.now()) / 1000));
       setSleepState(left);
       if (!left) {
         audio.current.pause();
@@ -1234,7 +1263,7 @@ export function PlayerProvider({
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [sleep !== null]);
+  }, [typeof sleep === "number"]);
   const setSpeed = (value: number, recordingId?: string) => {
     const n = clampSpeed(value);
     if (n === null) return;
@@ -1254,7 +1283,13 @@ export function PlayerProvider({
     setSpeedRevision((revision) => revision + 1);
     await forgotten;
   };
-  const setSleep = (minutes: number | null) => {
+  const setSleep = (minutes: SleepTimer) => {
+    if (minutes === "chapter") {
+      sleepEnd.current = "chapter";
+      armChapter(pendingSeek.current ?? elementPlace());
+      setSleepState("chapter");
+      return;
+    }
     sleepEnd.current = minutes ? Date.now() + minutes * 60000 : null;
     setSleepState(minutes ? minutes * 60 : null);
   };

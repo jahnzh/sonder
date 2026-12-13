@@ -329,11 +329,45 @@ test("the sleep timer picker offers today's choices and the row shows the minute
   await page.locator(".dock-book").click();
   await listen(page).getByRole("button", { name: "Sleep timer Off", exact: true }).click();
   const picker = page.getByRole("dialog", { name: "Sleep timer", exact: true });
-  await expect(picker.getByRole("radio")).toHaveText(["Off", "5 minutes", "15 minutes", "30 minutes", "45 minutes", "60 minutes"]);
+  await expect(picker.getByRole("radio")).toHaveText(["Off", "5 minutes", "15 minutes", "30 minutes", "45 minutes", "60 minutes", "End of chapter"]);
   await picker.getByRole("radio", { name: "15 minutes", exact: true }).click();
   await expect(picker).toBeHidden();
   await expect(listen(page).getByRole("button", { name: /^Sleep timer 1[45] min$/ })).toBeVisible();
 });
+
+for (const embedded of [true, false]) {
+  test(`chapter timer stops at ${embedded ? "an embedded boundary" : "the next file"} and resumes there`, async ({ page }) => {
+    await instrument(page);
+    const { title, recordingId, tracks } = await book(page, "Chapter timer", { epub: false });
+    if (embedded) {
+      const response = await page.request.put(`/api/recordings/${recordingId}/chapters`, {
+        data: { chapters: [{ title: "First", start: 0 }, { title: "Second", start: 20 }] },
+      });
+      expect(response.ok()).toBe(true);
+    }
+    await page.goto("/");
+    await playAndPause(page, title);
+    await page.locator(".dock-book").click();
+    const face = listen(page);
+    const off = face.getByRole("button", { name: "Sleep timer Off", exact: true });
+    await off.click();
+    await page.getByRole("radio", { name: "End of chapter" }).click();
+    await expect(face.getByRole("button", { name: "Sleep timer End of chapter" })).toBeVisible();
+    await face.getByRole("button", { name: "Faster", exact: true }).click();
+    const duration = await page.evaluate(() => (window as any).__audio.find((a: HTMLAudioElement) => a.src).duration);
+    await seekAudio(page, (embedded ? 20 : duration) - 1);
+    const play = face.getByRole("button", { name: "Play", exact: true });
+    await play.click();
+    await expect(off).toBeVisible();
+    await expect.poll(async () => (await audio(page)).src).toContain(tracks[embedded ? 0 : 1].id);
+    await expect(play).toBeVisible();
+    expect((await audio(page)).paused).toBe(true);
+    const start = embedded ? 20 : 0;
+    await expect.poll(async () => (await audio(page)).position).toBeCloseTo(start, 1);
+    await play.click();
+    await expect.poll(async () => (await audio(page)).position).toBeGreaterThan(start + 0.25);
+  });
+}
 
 test("Plays from switches the source and keeps the place; the Keep switch works from Listen", async ({ page }) => {
   test.setTimeout(120_000);

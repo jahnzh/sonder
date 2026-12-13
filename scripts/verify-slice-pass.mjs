@@ -247,20 +247,15 @@ async function walkRead({page,size,book,ebook,sequence,middle,snap,step,report})
   const sleep=shown(foot.getByRole('button',{name:/^Sleep timer: /}));
   await controls.click(sleep,'Sleep timer');
   const row=foot.getByRole('group',{name:'Sleep timer',exact:true});
-  const stepper=row.getByRole('spinbutton',{name:'Sleep timer',exact:true});
-  await expect(stepper).toHaveText('Off');
-  await row.getByRole('button',{name:'Longer',exact:true}).click();
-  await expect(stepper).toHaveText('5 min');
-  await snap('sleep-timer');
-  // The setting pop-up (#890) has no Done: its button again closes it.
-  await controls.click(sleep,'Sleep timer');
+  const off=row.getByRole('button',{name:'Off',exact:true});
+  await expect(off).toHaveAttribute('aria-pressed','true');
+  await row.getByRole('button',{name:'5 min',exact:true}).click();
   await expect(row).toHaveCount(0);
   await expect(sleep).toHaveAccessibleName('Sleep timer: 5 min left');
-  // Off again, so nothing is left running; Escape closes it as a reader would.
   await controls.click(sleep,'Sleep timer');
-  await row.getByRole('button',{name:'Shorter',exact:true}).click();
-  await expect(stepper).toHaveText('Off');
-  await page.keyboard.press('Escape');
+  await expect(row.getByRole('button',{name:'5 min',exact:true})).toHaveAttribute('aria-pressed','true');
+  await snap('sleep-timer');
+  await off.click();
   await expect(row).toHaveCount(0);
   await expect(sleep).toHaveAccessibleName('Sleep timer: off');
  });

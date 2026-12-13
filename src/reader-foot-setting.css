@@ -21,7 +21,7 @@
 .reader-player .reader-foot-speed[aria-expanded="true"] {
   background: var(--raised);
 }
-/* The pop-up: one row of 44 inside 8 of padding, 60 high, far less than the 120 it may reach into the text band. No
+/* The pop-up: two rows of 44 with an 8px gap and padding fit within the 120px limit. No
    backdrop: the page is not dimmed. Above the text band and its catcher (z-index 6). */
 .reader-foot-popup {
   box-sizing: border-box;
@@ -31,10 +31,24 @@
   border-radius: var(--corner-group);
   background: var(--surface);
   color: var(--text);
-  /* Its edge is a ring, so the row keeps its 44 inside the 8. */
-  box-shadow: 0 0 0 1px var(--border), 0 6px 20px color-mix(in srgb, var(--shadow) 28%, transparent);
+
+  box-shadow: 0 0 0 1px var(--border), 0 6px 12px color-mix(in srgb, var(--shadow) 28%, transparent);
+}
+.reader-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-8) var(--space-4);
+  font-variant-numeric: tabular-nums;
+}
+.reader-presets .part-chip {
+  padding: 0;
+}
+.reader-sleep-chapter {
+  grid-column: span 2;
 }
 .reader-foot-setting {
+  margin-top: var(--space-8);
+  justify-content: space-between;
   box-sizing: border-box;
   height: var(--height-control);
   min-width: 0;

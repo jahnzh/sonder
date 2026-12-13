@@ -6,7 +6,7 @@
 // Listen: the cover and the book, the timeline, the transport, then Speed, Sleep timer and Chapters, then Plays from,
 // Earlier positions and Keep on this device, as rows. Read: the reader's page with the face control in its head. It
 // replaces the expanded player, its Playback options panel and the reader inside it.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Loader2, Pause, Play } from "lucide-react";
 import { Dialog } from "../components/ui/dialog";
 import { PositionHistoryDialog } from "../components/PositionHistoryDialog";
@@ -26,7 +26,7 @@ import { chosenEbook } from "../ebook-choice";
 import { userStorageKey } from "../lib";
 import { useBookSpeed, useHasOwnSpeed, usePlayer } from "../player";
 import { SPEED_MAX, SPEED_MIN, SPEED_STEP, formatSpeed } from "../playback-speed";
-import { SLEEP_CHOICES, formatSleep, sleepShown } from "../sleep-stepper";
+import { SLEEP_CHOICES, formatSleep, sleepShown } from "../sleep-timer";
 import { chapterTimeLeft, currentChapter, listeningChapters, type ListeningChapter } from "../chapters";
 import { listenChapterLine, listenPlaces, useDesktop } from "../now-playing-desktop";
 import { isReaderPage, openedFromListen, useOpenerAny } from "../reader-pages";
@@ -261,6 +261,12 @@ function FaceSwitch({ workId, face, mayGet, exists }: { workId: string; face: Fa
   );
 }
 
+const sleepOptions = [
+  { value: "off", label: "Off" },
+  ...SLEEP_CHOICES.map((minutes) => ({ value: String(minutes), label: `${minutes} minutes` })),
+  { value: "chapter", label: formatSleep("chapter") },
+];
+
 function ListenFace({
   work,
   book,
@@ -287,10 +293,6 @@ function ListenFace({
   const speed = useBookSpeed(book);
   const own = useHasOwnSpeed(book);
   const sleep = sleepShown(p.sleep);
-  const sleepOptions = useMemo(
-    () => [{ value: "off", label: "Off" }, ...SLEEP_CHOICES.map((minutes) => ({ value: String(minutes), label: `${minutes} minutes` }))],
-    [],
-  );
   const sleepValue = sleep === 0 ? "off" : sleepOptions.some((option) => option.value === String(sleep)) ? String(sleep) : null;
   const desktop = useDesktop();
   // Where each control is (#595): on a desktop the transport and the timeline are the footer and Chapters the list
@@ -445,7 +447,7 @@ function ListenFace({
         options={sleepOptions}
         value={sleepValue}
         onClose={() => setSleepOpen(false)}
-        onChoose={(value) => p.setSleep(value === "off" ? null : Number(value))}
+        onChoose={(value) => p.setSleep(value === "chapter" ? value : value === "off" ? null : Number(value))}
       />
       <PositionHistoryDialog open={historyOpen} onOpenChange={setHistoryOpen} triggerRef={earlier} />
     </div>

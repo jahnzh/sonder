@@ -172,8 +172,10 @@ const states: Record<string, (page: Page) => Promise<void | (() => Promise<unkno
     const foot = reader.locator(".reader-player");
     await foot.getByRole("button", { name: /^Sleep timer: / }).click();
     const row = page.getByRole("group", { name: "Sleep timer", exact: true });
-    for (let step = 0; step < 3; step++) await row.getByRole("button", { name: "Longer", exact: true }).click();
-    await expect(row.getByRole("spinbutton", { name: "Sleep timer", exact: true })).toHaveText("30 min");
+    const preset = row.getByRole("button", { name: "30 min", exact: true });
+    await preset.click();
+    await foot.getByRole("button", { name: "Sleep timer: 30 min left" }).click();
+    await expect(preset).toHaveAttribute("aria-pressed", "true");
   },
   chapters: async (page) => {
     const book = await narrated(page);
