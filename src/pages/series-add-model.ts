@@ -11,8 +11,9 @@ import type { SeriesPageSeries, SeriesPageWork } from "./series-model";
 export const ADD_SHEET_TITLE = "Add to library";
 /** The caption of the sheet of a series that is not saved: the Save series sheet (board SeriesSave.dc.html). */
 export const SAVE_SHEET_TITLE = "Save series";
-/** Under the button while a Get switch is on. */
-export const GET_NOTE = "What is found downloads to your server.";
+/** Under the format controls while a Get switch is on. */
+export const GET_NOTE = "Sonder searches for the selected formats and downloads matches to your server.";
+const EBOOK_ONLY_NOTE = " For books without an audiobook, Sonder searches for the ebook.";
 
 /** One work of `GET /api/series/<id>` as the sheet reads it: the page's, with the server's default choice. */
 export type SeriesAddWork = SeriesPageWork & { selected?: boolean };
@@ -30,6 +31,10 @@ export type SeriesAddOpening = { from: "row"; bookId: string } | { from: "addres
  */
 export type SeriesAddManual = Readonly<Record<string, boolean>>;
 
+export type SeriesAddResult = { count: number; wasSaved: boolean; skipped: number };
+
+export type SeriesAddQuickPick = "first" | "all" | "clear";
+
 export type SeriesAddChoice = {
   /** The place in the series: `n:<number>` or `b:<book id>` for a related work. */
   key: string;
@@ -38,6 +43,8 @@ export type SeriesAddChoice = {
   title: string;
   /** The second line: "Book 4"; "Related work" for a work without a number. */
   detail: string;
+  /** The quick picks select released, numbered books. */
+  quickPick: boolean;
   chosen: boolean;
 };
 
@@ -50,22 +57,30 @@ export type SeriesAddModel = {
   /** "Not in your library · 4". */
   caption: string;
   choices: SeriesAddChoice[];
+  /** Newly selected books, excluding those linked from the library when saving a series. */
+  selectedCount: number;
   /** Get the audiobooks and Get the ebooks; null for an account that may not Get. */
   switches: { audio: boolean; ebooks: boolean } | null;
   /** The preferred language and the languages offered: the series', English and the device's. */
   language: string;
   languages: string[];
   button: { label: string; disabled: boolean };
-  /** "What is found downloads to your server." while a Get switch is on. */
+  /** The search and download explanation while a Get switch is on. */
   note: string | null;
   /** `POST /api/series`. */
-  body: { id: string; bookIds: string[]; searchAudio: boolean; searchEbooks: boolean; language: string };
+  body: { id: string; bookIds: string[]; searchAudio: boolean; searchEbooks: boolean; language: string; searchNewOnly?: true };
 };
 
 const keyOf = (work: Pick<SeriesAddWork, "id" | "position">) => (work.position === null ? `b:${work.id}` : `n:${work.position}`);
 
 function inLibrary(work: SeriesAddWork, library: ReadonlyMap<string, LibraryWork>): boolean {
-  return !!(work.workId && library.get(work.workId)?.inLibrary);
+  return !!(work.owned || (work.workId && library.get(work.workId)?.inLibrary));
+}
+
+/** Replace the selection in reading order. Manual tweaks remain keyed by position if the language changes. */
+export function pickSeriesBooks(choices: SeriesAddChoice[], pick: SeriesAddQuickPick): SeriesAddManual {
+  const first = pick === "first" ? choices.find((choice) => choice.quickPick) : null;
+  return Object.fromEntries(choices.map((choice) => [choice.key, pick === "all" ? choice.quickPick : choice === first]));
 }
 
 /** "Add 3 books"; "Add 1 book"; "Add books" while nothing is chosen. */
@@ -138,17 +153,19 @@ export function seriesAddModel(
       bookId: work.id,
       title: work.title,
       detail: [work.position === null ? "Related work" : `Book ${work.positionLabel || work.position}`, work.audiobook === false ? NO_AUDIOBOOK_LINE : null].filter(Boolean).join(" · "),
+      quickPick: work.position !== null && !work.unreleased,
       chosen: manual[key] ?? byDefault,
     };
   });
   const chosen = choices.filter((choice) => choice.chosen).map((choice) => choice.bookId);
   // Saving a series links the books of it already in the library (they are not added again), as the dialog's
-  // defaults did: the chosen books, then every one in the library, in the series' order. `owned` is the server's word
-  // for this account's library, for a book this device has not read yet.
-  const linked = saved ? [] : series.works.filter((work) => (held.has(work.id) || work.owned) && !chosen.includes(work.id)).map((work) => work.id);
+  // defaults did: the chosen books, then every one in the library, in the series' order.
+  const linked = saved ? [] : series.works.filter((work) => held.has(work.id)).map((work) => work.id);
   const bookIds = [...chosen, ...linked];
   const searchAudio = mayGet && facts.getAudio;
   const searchEbooks = mayGet && facts.getEbooks;
+  const searches = searchAudio || searchEbooks;
+  const searchesFallbackEbooks = searchAudio && !searchEbooks && offered.some((work) => work.audiobook === false && chosen.includes(work.id));
   return {
     title: saved ? ADD_SHEET_TITLE : SAVE_SHEET_TITLE,
     name: series.name,
@@ -156,6 +173,7 @@ export function seriesAddModel(
     covers: numbers.slice(0, 3).map(({ book }) => (book.workId && library.get(book.workId)?.cover) || book.cover || null),
     caption: `Not in your library · ${choices.length}`,
     choices,
+    selectedCount: chosen.length,
     switches: mayGet ? { audio: facts.getAudio, ebooks: facts.getEbooks } : null,
     language: normalizeSeriesLanguage(language) || DEFAULT_SERIES_LANGUAGE,
     languages: seriesLanguages(series, language, facts.deviceLanguage),
@@ -163,7 +181,14 @@ export function seriesAddModel(
     button: saved
       ? { label: addButtonLabel(chosen.length), disabled: chosen.length === 0 }
       : { label: saveButtonLabel(chosen.length), disabled: false },
-    note: searchAudio || searchEbooks ? GET_NOTE : null,
-    body: { id: series.id, bookIds, searchAudio, searchEbooks, language: normalizeSeriesLanguage(language) || DEFAULT_SERIES_LANGUAGE },
+    note: searches ? GET_NOTE + (searchesFallbackEbooks ? EBOOK_ONLY_NOTE : "") : null,
+    body: {
+      id: series.id,
+      bookIds,
+      searchAudio,
+      searchEbooks,
+      language: normalizeSeriesLanguage(language) || DEFAULT_SERIES_LANGUAGE,
+      ...(searches ? { searchNewOnly: true } : {}),
+    },
   };
 }

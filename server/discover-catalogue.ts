@@ -17,7 +17,7 @@ import { openLibraryAuthor, openLibraryWork, searchOpenLibrary } from "./openlib
 import { CatalogueError, type CatalogueProviderName } from "./catalogue-provider.ts";
 import { LINKED_ENTRIES, authorMatches, linkWork, titleMatches } from "./catalogue-links.ts";
 import { ensurePlaceholder } from "./placeholder-edition.ts";
-import { workVisibleTo } from "./work-library.ts";
+import { savedSeriesIds, workVisibleTo } from "./work-library.ts";
 import { userIsAdmin } from "./users.ts";
 import type { LibraryWork } from "../src/types.ts";
 
@@ -105,13 +105,13 @@ export async function discoverOpenLibrary(userId: number, query: string): Promis
 }
 
 /** What the look and the add read of a provider book: null when the provider does not have it. */
-type ProviderBook = { title: string; author: string; year: number | null; cover: string | null; description: string | null };
+type ProviderBook = { series?: CatalogueBook["series"]; title: string; author: string; year: number | null; cover: string | null; description: string | null };
 async function providerBook(book: { provider: CatalogueProviderName; id: string }): Promise<ProviderBook | null> {
   try {
     if (book.provider === "audiobookdb") {
       // Live, for the description the cache never holds; a stale entry still answers when AudiobookDB fails.
       const found = await audiobookDbBook(book.id, { fresh: true });
-      return { title: found.title, author: found.authors.join(", "), year: found.year, cover: found.cover, description: found.description };
+      return { series: found.series, title: found.title, author: found.authors.join(", "), year: found.year, cover: found.cover, description: found.description };
     }
     const found = await openLibraryWork(book.id, { fresh: true });
     const names: string[] = [];
@@ -143,7 +143,7 @@ function providerFailure(error: unknown): never {
  * not in the library, no recordings or ebooks, the media state missing. Null when the provider does not have it.
  * Nothing is written (the provider's cache aside).
  */
-export async function catalogueLook(workId: string, book: { provider: CatalogueProviderName; id: string }): Promise<LibraryWork | null> {
+export async function catalogueLook(userId: number, workId: string, book: { provider: CatalogueProviderName; id: string }): Promise<LibraryWork | null> {
   let found: ProviderBook | null;
   try {
     found = await providerBook(book);
@@ -151,6 +151,7 @@ export async function catalogueLook(workId: string, book: { provider: CatalogueP
     providerFailure(error);
   }
   if (!found) return null;
+  const saved = found.series?.length ? savedSeriesIds(userId) : null;
   return {
     workId,
     title: found.title,
@@ -168,7 +169,9 @@ export async function catalogueLook(workId: string, book: { provider: CatalogueP
     chosenEbookId: null,
     ebooks: [],
     readingSync: [],
-    series: [],
+    series: (found.series ?? []).map(({ id, name, sort, position }) => ({
+      id, name, position: sort, positionLabel: position, saved: !!id && !!saved?.has(id),
+    })),
     mediaState: { state: "missing", holdReason: null, acquisition: null },
     hardcover: null,
     wantToRead: false,
@@ -182,7 +185,7 @@ export async function catalogueWorkOrLook(userId: number, workId: string): Promi
   if (!book) return null;
   const matched = catalogueBookWorks(userId, book.provider, [book.id]).get(book.id)!;
   if (matched.onServer) return { workId: matched.workId };
-  const look = await catalogueLook(workId, book);
+  const look = await catalogueLook(userId, workId, book);
   return look ? { look } : null;
 }
 
@@ -222,16 +225,18 @@ export async function catalogueWorkToAdd(userId: number, workId: string): Promis
       return same[0].id;
     }
   }
+  const series = found.series?.[0];
   sqlite.transaction(() => {
     sqlite
       .prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES(?,?,?,?,'',?) ON CONFLICT DO NOTHING")
       .run(workId, found.title.slice(0, 500), author.slice(0, 300), found.description ?? "", found.year ?? 0);
     sqlite
       .prepare(
-        `INSERT INTO work_catalogue_links(work_id,provider,external_id,title,author,matched_by,linked_at)
-         VALUES(?,?,?,?,?,'manual',?) ON CONFLICT(work_id) DO NOTHING`,
+        `INSERT INTO work_catalogue_links(work_id,provider,external_id,title,author,series_id,series_name,series_position,series_sort,matched_by,linked_at)
+         VALUES(?,?,?,?,?,?,?,?,?,'manual',?) ON CONFLICT(work_id) DO NOTHING`,
       )
-      .run(workId, book.provider, book.id, found.title.slice(0, 500), author.slice(0, 300), Date.now());
+      .run(workId, book.provider, book.id, found.title.slice(0, 500), author.slice(0, 300),
+        series?.id ?? null, series?.name ?? null, series?.position ?? null, series?.sort ?? null, Date.now());
     sqlite
       .prepare("INSERT INTO work_catalogue_match(work_id,outcome,reason,candidates,checked_at) VALUES(?,'matched',NULL,1,?) ON CONFLICT(work_id) DO NOTHING")
       .run(workId, Date.now());

@@ -267,11 +267,14 @@ function LibraryApp({
   const getEbookSheet = address.route.name === "get" && address.route.kind === "ebook" ? address.route.workId : null;
   // Discover's "Search for a recording" (#575): a sheet over Discover.
   const recordingQuery = address.route.name === "discover-get" ? address.route.query : null;
+  // Choosing books directly keeps the Discover results or Book page mounted under the picker.
+  const covered = coveredPage();
+  const directSeries = address.route.name === "series-add" && (covered?.name === "discover" || covered?.name === "book") ? address.route.id : null;
   // Now playing (#593) covers the page it was opened over too; opened by a link, its Book page.
   const nowPlaying = address.route.name === "listen" || address.route.name === "read";
   const pageRoute: Route =
-    getSheet || getEbookSheet || recordingQuery !== null || nowPlaying
-      ? (coveredPage() ?? (magnetSheet ? { name: "book", workId: magnetSheet } : parentOf(address.route)) ?? address.route)
+    getSheet || getEbookSheet || recordingQuery !== null || nowPlaying || directSeries
+      ? (covered ?? (magnetSheet ? { name: "book", workId: magnetSheet } : parentOf(address.route)) ?? address.route)
       : address.route;
   // The offline line (#581): while there is no connection, on a place or page that does not say so itself.
   const offlineLine = offlineLineShown(useConnection(), pageRoute);
@@ -336,6 +339,10 @@ function LibraryApp({
     navigate("discover");
   };
   const [notice, setNotice] = useState<Notice | null>(null);
+  // An earlier confirmation should not obscure a second selection.
+  useEffect(() => {
+    if (address.route.name === "series-add") setNotice(null);
+  }, [address.route.name]);
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
   const [savedEbooks, setSavedEbooks] = useState<SavedEbook[]>([]);
   const [offlineEbookEditionIds, setOfflineEbookEditionIds] = useState<ReadonlySet<string>>(
@@ -729,17 +736,21 @@ function LibraryApp({
   // Get audiobook (#601): the sheet over the page it is opened from.
   const findAudio = (b: Book) => address.navigate({ name: "get", workId: b.workId, kind: "audiobook" });
   // The Series page (#562), alone or beside the Library's list of saved series (a desktop, #567).
-  const seriesPage = (id: string, beside: boolean) => (
+  const seriesPage = (id: string, beside: boolean, pickerOnly = false) => (
     <SeriesPage
-      key={id}
+      key={`series:${id}`}
       id={id}
+      pickerOnly={pickerOnly}
       admin={admin}
       mayGet={mayGet}
       online={online}
       books={books}
       revision={seriesRevision}
       beside={beside}
-      onSaved={() => {
+      onSaved={({ count, wasSaved, skipped }) => {
+        const added = count === 0 ? "No new books added" : count === 1 ? "Added 1 book" : `Added ${count} books`;
+        const result = wasSaved ? added : count ? `Series saved · ${added}` : "Series saved";
+        notify(skipped ? `${result} · Needs admin help (${skipped})` : result, skipped > 0);
         setSeriesRevision((value) => value + 1);
         void refresh();
       }}
@@ -771,6 +782,7 @@ function LibraryApp({
         <PlaceNav current={page} attention={attentionDot} onPlace={choosePlace} />
         <div className="main-shell">
           <main className={`main-content page-${page}`}>
+            {directSeries && seriesPage(directSeries, false, true)}
             {getSheet && mayGet && (
               <GetAudiobookSheet
                 notify={notify}
@@ -924,6 +936,7 @@ function LibraryApp({
                 mayGet={mayGet}
                 online={online}
                 onBook={openBook}
+                savedSeries={savedSeries.items}
                 onSeries={(id) => address.navigate({ name: "series", id: String(id) })}
                 onRecording={(words) => address.navigate({ name: "discover-get", query: words })}
                 onConnect={openConnections}

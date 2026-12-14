@@ -121,6 +121,24 @@ test("a series that is not saved: English members only, AudiobookDB's labels, Op
   assert.deepEqual((old.json() as { works: Work[] }).works.map((work) => work.id), series.works.map((work) => work.id));
 });
 
+test("save from a book links it but searches only the newly chosen titles", async () => {
+  const user = "series-picker";
+  await call(admin, "POST", "/api/users", { username: user, password: "password3" });
+  const cookie = await login(user, "password3");
+  const save = (bookIds: string[], searchAudio = false) =>
+    call(cookie, "POST", "/api/series", { id: "sr-expanse", bookIds, searchAudio, searchNewOnly: true });
+  const held = await save(["bk-calibans-war"]);
+  assert.equal(held.statusCode, 200, held.body);
+  const result = await save(["bk-calibans-war", "bk-abaddons-gate"], true);
+  assert.equal(result.statusCode, 200, result.body);
+  assert.equal(result.json().addedCount, 1);
+  const stale = await save(["bk-calibans-war"], true);
+  assert.equal(stale.json().addedCount, 0);
+  const jobs = sqlite.prepare("SELECT book_id FROM series_acquisition_jobs WHERE user_id=(SELECT id FROM users WHERE username=?)").pluck().all(user);
+  assert.deepEqual(jobs, ["bk-abaddons-gate"]);
+  await call(cookie, "DELETE", "/api/series/sr-expanse", { bookIds: [] });
+});
+
 test("Save series: the chosen books join the library, linked to AudiobookDB or Open Library; searches start where asked", async () => {
   const r = await call(reader, "POST", "/api/series", {
     id: "sr-expanse",

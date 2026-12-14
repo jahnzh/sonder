@@ -20,10 +20,10 @@ import { forgetSeriesAnswer, isNoConnection, keepSeriesAnswer, seriesAnswerKey, 
 import { tip } from "../tooltip-texts";
 import type { Book } from "../types";
 import { chosenRecording } from "./book-model";
-import { openAddSheet, openSaveSheet, SeriesAddSheet } from "./series-add-sheet";
+import { openAddSheet, openSeriesPicker, SeriesAddSheet } from "./series-add-sheet";
 import { SeriesRemoveDialog } from "./series-remove-dialog";
 import { SeriesBookSheet } from "./series-book-sheet";
-import type { SeriesAddSeries } from "./series-add-model";
+import type { SeriesAddResult, SeriesAddSeries } from "./series-add-model";
 import { DISMISS_LABEL, NEW_CARD_LINE, NEW_MARK, seriesPageModel, withoutNew, type SeriesPageSeries, type SeriesRow } from "./series-model";
 import { MATCH_SERIES_AUTOMATICALLY, seriesMatchLine, type SeriesMatchStatus } from "./metadata-compare-model";
 import "./series-page.css";
@@ -63,7 +63,9 @@ type Props = {
   /** Grows when a series was saved or removed: the page reads the series again. */
   revision: number;
   /** Save series saved the series: the app reads its saved series and library again. */
-  onSaved: () => void;
+  onSaved: (result: SeriesAddResult) => void;
+  /** Opened directly from Discover or a book, with no series page beneath it. */
+  pickerOnly?: boolean;
   /** The series was removed. */
   onRemoved: () => void;
   /**
@@ -93,14 +95,14 @@ function moving(series: SavedSeries | null) {
   );
 }
 
-export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved, onRemoved, beside = false }: Props) {
+export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved, onRemoved, beside = false, pickerOnly = false }: Props) {
   const address = useAddress();
   const p = usePlayer();
   const library = useStoredWorksWithPlaces();
   const key = `${userId()}:${id}`;
   // AudiobookDB's id (#721): text; an address from before (a Hardcover number) finds no saved series.
   const seriesId = id;
-  const [series, setSeries] = useState<SavedSeries | null>(() => lastRead.get(key)?.series ?? null);
+  const [series, setSeries] = useState<SavedSeries | null>(() => pickerOnly ? null : lastRead.get(key)?.series ?? null);
   // This account saved the series; a series that is not saved is AudiobookDB's, with Save series (#564).
   const [saved, setSaved] = useState(() => lastRead.get(key)?.saved ?? true);
   const [error, setError] = useState("");
@@ -178,7 +180,7 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
         if (gone.current) return;
         // No connection: the saved series this page holds, else the one this device kept; a series this device never
         // opened, or one that is not saved (it needs a connection), shows the Library.
-        if (isNoConnection(reason)) {
+        if (!pickerOnly && isNoConnection(reason)) {
           const held = lastRead.get(key);
           const kept = held?.saved ? held.series : await storedSeriesAnswer<SavedSeries>(seriesAnswerKey(seriesId));
           if (gone.current) return;
@@ -190,7 +192,7 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
         setError((reason as Error).message);
       }
     },
-    [key, seriesId],
+    [key, seriesId, pickerOnly],
   );
   useEffect(() => {
     setRemoveOpen(false);
@@ -198,11 +200,13 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
     void load();
   }, [load]);
   // A series was saved or removed elsewhere in the app: the series and the library by work are read again.
+  const previousRevision = useRef(revision);
   useEffect(() => {
-    if (!revision) return;
+    if (pickerOnly || revision === previousRevision.current) return;
+    previousRevision.current = revision;
     void load();
     void refreshLibraryWorks().catch(() => {});
-  }, [revision]);
+  }, [revision, load, pickerOnly]);
   // The connection is back: the page reads the series again (#568). The browser's word is not always given (a network
   // that answers nothing, a browser that does not say it is back online), so without a connection it also asks again
   // every few seconds.
@@ -217,7 +221,7 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
     const timer = setInterval(() => void load(), SERIES_OFFLINE_RETRY_MS);
     return () => clearInterval(timer);
   }, [offline, load]);
-  const isMoving = moving(series);
+  const isMoving = !pickerOnly && moving(series);
   useEffect(() => {
     if (!isMoving) return;
     const timer = setInterval(() => void load(), SERIES_SAVED_POLL_MS);
@@ -335,6 +339,26 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
     );
   };
 
+  const picker = address.route.name === "series-add" && (
+    <SeriesAddSheet
+      seriesId={seriesId}
+      series={series}
+      saved={saved}
+      mayGet={mayGet}
+      online={!offline && online}
+      language={language}
+      onLanguage={changeLanguage}
+      loadError={error}
+      onRetry={() => void retryRefresh()}
+      onAdded={(result) => {
+        // A direct add leaves the sheet immediately. Never reuse the pre-add list on the next visit.
+        lastRead.delete(key);
+        onSaved(result);
+      }}
+    />
+  );
+  if (pickerOnly) return picker;
+
   return (
     <section className="series-page" aria-label="Series">
       {beside ? (
@@ -351,8 +375,14 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
       )}
 
       {model?.save && (
-        <Button kind="primary" className="series-page-save" disabled={!online} onClick={() => openSaveSheet(seriesId)}>
+        <Button kind="primary" className="series-page-save" disabled={!online} onClick={() => openSeriesPicker(seriesId)}>
           {model.save.label}
+        </Button>
+      )}
+
+      {model?.saved && !series?.local && [...model.books, ...model.related].some((row) => row.action?.kind === "add") && (
+        <Button className="series-page-save" disabled={!online || offline} onClick={() => openSeriesPicker(seriesId)}>
+          Choose books
         </Button>
       )}
 
@@ -433,26 +463,7 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
         </p>
       )}
 
-      {address.route.name === "series-add" && (
-        <SeriesAddSheet
-          seriesId={seriesId}
-          series={series}
-          saved={saved}
-          mayGet={mayGet}
-          online={!offline && online}
-          language={language}
-          onLanguage={changeLanguage}
-          onAdded={() => {
-            // After Save series the page shows the saved series; the app's list of saved series grows by it.
-            if (!saved) {
-              setSaved(true);
-              onSaved();
-            }
-            void load();
-            void refreshLibraryWorks().catch(() => {});
-          }}
-        />
-      )}
+      {picker}
 
       {address.route.name === "series-book" && address.route.id === seriesId && saved && mayGet && (
         <SeriesBookSheet

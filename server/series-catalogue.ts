@@ -30,7 +30,7 @@ import { CatalogueError, type Priority } from "./catalogue-provider.ts";
 import { languageCode } from "./release-language.ts";
 import { LINKED_ENTRIES, authorMatches, englishRelease, linkWork, normaliseTitle, titleMatches } from "./catalogue-links.ts";
 import { applyTitleEdits, handSeriesMembers, isLocalSeriesId, localSeriesHead, localSeriesIds } from "./work-metadata.ts";
-import { workVisibleTo } from "./work-library.ts";
+import { savedSeriesIds, workVisibleTo } from "./work-library.ts";
 import { ensurePlaceholder, isPlaceholderEdition } from "./placeholder-edition.ts";
 import { shareWork } from "./one-library.ts";
 import { fillSeriesCovers } from "./placeholder-cover.ts";
@@ -172,7 +172,6 @@ export async function searchCatalogueSeries(userId: number, query: string) {
   const saved = savedSeriesIds(userId);
   return found.map((series) => ({ id: series.id, name: series.name, author: series.author, count: series.count, cover: series.cover, saved: saved.has(series.id) }));
 }
-const savedSeriesIds = (userId: number) => new Set(sqlite.prepare("SELECT series_id FROM user_saved_series WHERE user_id=?").pluck().all(userId) as string[]);
 
 // ---- Works on the server for a series book ----
 type LocalWork = { id: string; title: string; author: string };
@@ -348,6 +347,8 @@ export async function saveCatalogueSeries(
   options?: {
     searchAudio?: boolean;
     searchEbooks?: boolean;
+    /** The picker links held books too, but asks for files only for books joining the library. */
+    searchNewOnly?: boolean;
     /** The series' language as the user chose it (#897), kept for the automatic pick; unchanged when absent. */
     language?: string;
     /** The reset (`series-resave.ts`): books saved with the Hardcover series, each with the work it had then. */
@@ -365,6 +366,7 @@ export async function saveCatalogueSeries(
   const needsAdmin = preview.filter((work) => work.needsAdmin && requested.has(work.id)).map(({ id, title }) => ({ id, title }));
   const selected = preview.filter((work) => requested.has(work.id) && !work.needsAdmin);
   const audiobooks: { bookId: string; workId: string; unreleased: boolean }[] = [];
+  let addedCount = 0;
   const ebookOnly: { bookId: string; workId: string; unreleased: boolean }[] = [];
   sqlite.transaction(() => {
     upsertCatalogue(entry, new Map(preview.map((work) => [work.id, work.workId])));
@@ -378,6 +380,8 @@ export async function saveCatalogueSeries(
       sqlite.prepare("UPDATE series_catalogue_works SET work_id=? WHERE series_id=? AND book_id=?").run(added.workId, id, work.id);
       const introduced = restore.get(work.id)?.introduced ?? !added.previouslyOwned;
       sqlite.prepare("INSERT OR IGNORE INTO user_saved_series_works(user_id,series_id,book_id,work_id,introduced) VALUES(?,?,?,?,?)").run(userId, id, work.id, added.workId, Number(introduced));
+      if (!added.previouslyOwned) addedCount++;
+      if (options?.searchNewOnly && added.previouslyOwned) continue;
       (work.audiobook ? audiobooks : ebookOnly).push({ bookId: work.id, workId: added.workId, unreleased: work.unreleased });
     }
     // A placeholder the work already had without a cover takes the catalogue's (#900).
@@ -385,7 +389,7 @@ export async function saveCatalogueSeries(
   })();
   if (options?.searchAudio || options?.searchEbooks) enqueueSeriesAcquisition(userId, id, audiobooks, options);
   if ((options?.searchAudio || options?.searchEbooks) && ebookOnly.length) enqueueSeriesAcquisition(userId, id, ebookOnly, { searchEbooks: true });
-  return { ...savedCatalogueSeries(userId, id), needsAdmin };
+  return { ...savedCatalogueSeries(userId, id), needsAdmin, addedCount };
 }
 
 // ---- Saved ----
@@ -477,29 +481,36 @@ function uniqueSeriesWorks<T extends { id: string; position: number | null; work
   );
 }
 
+/** A title may have joined this account separately since the last catalogue refresh. */
+function currentSeriesRows(userId: number, id: string, author: string) {
+  let candidates: LocalWork[] | null = null;
+  const lazy = () => (candidates ??= unlinkedWorks());
+  return savedRows(userId, id).map((row) => {
+    const match = row.added ? null : seriesWorkMatch(userId, { id: row.id, title: row.title, author: row.author || author }, lazy);
+    const workId = match?.link?.owned ? match.link.workId : row.workId;
+    return {
+      ...row, workId, added: !!row.added, unreleased: !!row.unreleased,
+      owned: !!match?.link?.owned || ownsWork(userId, workId),
+      needsAdmin: match?.needsAdmin ?? false,
+    };
+  });
+}
+
 /** A saved series for the user (`GET /api/series/<id>`), from the stored catalogue: no provider request. */
 export function savedCatalogueSeries(userId: number, id: string, options?: { refreshError?: string }) {
   const series = savedHead(userId, id);
-  const rows = savedRows(userId, id);
-  const author = series.author || "Unknown author";
-  let candidates: LocalWork[] | null = null;
-  const lazy = () => (candidates ??= unlinkedWorks());
+  const rows = currentSeriesRows(userId, id, series.author || "Unknown author");
   const mediaStates = getWorkMediaStates(userId, rows.flatMap((work) => (work.added && work.workId ? [work.workId] : [])));
   const mapped = rows.map((work) => {
-    const added = !!work.added;
-    const unreleased = !!work.unreleased;
-    const { needsAdmin } = added ? { needsAdmin: false } : seriesWorkMatch(userId, { id: work.id, title: work.title, author: work.author || author }, lazy);
-    const stateWorkId = added || ownsWork(userId, work.workId) ? work.workId : null;
+    const { added, unreleased } = work;
+    const stateWorkId = added || work.owned ? work.workId : null;
     const base = seriesWorkState(userId, stateWorkId, { seriesId: id, added, legacyIntroduced: !!work.introduced });
     const members = added && stateWorkId ? listEbookSetMembers(stateWorkId) : [];
     const { seen: _seen, provider, author: _author, ...rest } = work;
     return {
       ...rest,
       seen: !!work.seen,
-      unreleased,
-      added,
       introduced: !!work.introduced,
-      needsAdmin,
       audiobook: provider === "audiobookdb",
       ...base,
       mediaState: added && stateWorkId ? (mediaStates.get(stateWorkId) ?? null) : null,
@@ -584,13 +595,10 @@ export function listSavedCatalogueSeries(userId: number) {
   return list.map((series) => ({ ...series, ...savedSeriesCounts(userId, series.id, series.author || "Unknown author") }));
 }
 function savedSeriesCounts(userId: number, id: string, author: string) {
-  const rows = savedRows(userId, id).map((row) => ({ ...row, added: !!row.added, unreleased: !!row.unreleased }));
-  const works = uniqueSeriesWorks(rows);
-  const library = new Set(works.filter((work) => ownsWork(userId, work.workId)).map((work) => work.id));
+  const works = uniqueSeriesWorks(currentSeriesRows(userId, id, author));
+  const library = new Set(works.filter((work) => work.owned).map((work) => work.id));
   const completions = workCompletions(userId, works.flatMap((work) => (library.has(work.id) && work.workId ? [work.workId] : [])));
   const heldPositions = new Set(works.filter((work) => library.has(work.id)).map((work) => work.position));
-  let candidates: LocalWork[] | null = null;
-  const lazy = () => (candidates ??= unlinkedWorks());
   const books = works.map((work) => ({
     id: work.id,
     position: work.position,
@@ -599,7 +607,7 @@ function savedSeriesCounts(userId: number, id: string, author: string) {
     unreleased: work.unreleased,
     language: work.language,
     finished: library.has(work.id) && !!completions.get(work.workId!)?.finished,
-    needsAdmin: !work.added && work.position !== null && !heldPositions.has(work.position) && seriesWorkMatch(userId, { id: work.id, title: work.title, author: work.author || author }, lazy).needsAdmin,
+    needsAdmin: !work.added && work.position !== null && !heldPositions.has(work.position) && work.needsAdmin,
   }));
   const { numbers, finished, total } = seriesBooks(books, library, "en");
   return { finished, total, covers: numbers.slice(0, 3).map((number) => number.book.cover) };

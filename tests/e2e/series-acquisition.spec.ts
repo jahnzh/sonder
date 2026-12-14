@@ -36,17 +36,17 @@ test("series save opt-ins, ebook failure, and retry show specific progress", asy
   await expect(sheet).toHaveCount(0);
   const posted = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/series");
   await saveSeriesOnPage(page, { get: ["audiobooks", "ebooks"], toggle: ["Crossing Two Book 2", "Crossing Companion Related work"] });
-  const body = (await posted).postDataJSON() as { bookIds: string[]; searchAudio: boolean; searchEbooks: boolean };
+  const body = (await posted).postDataJSON() as { bookIds: string[]; searchAudio: boolean; searchEbooks: boolean; searchNewOnly: boolean };
   expect(body.searchAudio).toBe(true);
   expect(body.searchEbooks).toBe(true);
-  // A chosen book that already has audio is skipped: Alice, linked with the series as a book of the library.
-  await expect.poll(async () => {
-    const view = await (await page.request.get("/api/series/701")).json();
-    const alice = view.works.find(
-      (work: { title: string }) => work.title === "Alice’s Adventures in Wonderland",
-    );
-    return alice?.acquisition?.audio?.skipReason ?? null;
-  }).toBe("has_audio");
+  // Alice was in the library before the save. Link her without queuing either search.
+  expect(body.searchNewOnly).toBe(true);
+  expect(body.bookIds).toContain("501");
+  const view = await (await page.request.get("/api/series/701")).json();
+  const alice = view.works.find((work: { id: string }) => work.id === "501");
+  expect(alice.added).toBe(true);
+  expect(alice.acquisition?.audio ?? null).toBeNull();
+  expect(alice.acquisition?.ebook ?? null).toBeNull();
 
   await page.goto("/#library");
   // The saved series opens its Series page (#562); Crossing Companion is a related work there.

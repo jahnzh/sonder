@@ -25,8 +25,8 @@ type WorkResult = { workId: string; title: string; author: string; inLibrary: bo
 const discover = (page: Page) => page.getByRole("region", { name: "Discover", exact: true });
 const field = (page: Page, name = "Search for a book") => discover(page).getByRole("searchbox", { name, exact: true });
 const group = (page: Page, caption: string) => discover(page).getByRole("list", { name: caption, exact: true });
-/** A group's rows: each is one button, named by its title and its line (beside it its Want to read action, #721 part c1). */
-const rowsOf = (page: Page, caption: string) => group(page, caption).locator("li > button");
+/** Each browse button by its title and line, excluding the separate Want to read and Choose books actions. */
+const rowsOf = (page: Page, caption: string) => group(page, caption).locator("li > button:not(.part-button)");
 /** The group has this one row. */
 async function onlyRow(rows: ReturnType<typeof rowsOf>, name: string) {
   await expect(rows).toHaveCount(1);
@@ -88,7 +88,7 @@ test("before a search: the head and the server's books outside the library, at 3
   await page.goto("/#discover");
   await expect(discover(page).getByRole("heading", { level: 1 })).toHaveText("Discover");
   await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
-  await expect(field(page)).toHaveAttribute("placeholder", "Title or author");
+  await expect(field(page)).toHaveAttribute("placeholder", "Title, author or series");
   const segments = discover(page).getByRole("radiogroup", { name: "Search for", exact: true }).getByRole("radio");
   await expect(segments).toHaveText(["Books", "Series"]);
   await expect(segments.first()).toHaveAttribute("aria-checked", "true");
@@ -129,8 +129,9 @@ test("banks: the server's group with the library first, AudiobookDB's and Open L
   await page.goto("/#discover");
   await expect(field(page)).toBeVisible();
   await search(page, "banks");
-  // The three requests go at once; Hardcover's book search is gone.
-  await expect.poll(() => asked).toEqual(expect.arrayContaining(["/api/works?q=banks", "/api/discover/audiobookdb?q=banks", "/api/discover/openlibrary?q=banks"]));
+  // All four searches run together.
+  const searches = ["/api/works?q=banks", "/api/discover/audiobookdb?q=banks", "/api/discover/openlibrary?q=banks", "/api/discover/series?q=banks"];
+  await expect.poll(() => asked).toEqual(expect.arrayContaining(searches));
   const server = rowsOf(page, "On the server");
   await expect(server.first()).toHaveAccessibleName("Matter Iain M. Banks · In your library");
   await expect(server.filter({ hasText: "The Wasp Factory" }).first()).toHaveAccessibleName("The Wasp Factory Iain Banks · Audiobook");
@@ -180,7 +181,7 @@ test("banks: the server's group with the library first, AudiobookDB's and Open L
   await page.reload();
   await expect(field(page)).toHaveValue("banks");
   await onlyRow(rowsOf(page, "From AudiobookDB"), "Excession Iain M. Banks · 1996");
-  await expect.poll(() => asked).toEqual(expect.arrayContaining(["/api/works?q=banks", "/api/discover/audiobookdb?q=banks", "/api/discover/openlibrary?q=banks"]));
+  await expect.poll(() => asked).toEqual(expect.arrayContaining(searches));
 });
 
 test("an Open Library book without an audiobook: its Book page, Add to library through its placeholder, listed under the server after", async ({ page }) => {
@@ -288,7 +289,7 @@ test("no Hardcover: the book search is AudiobookDB's and Open Library's; neither
   const hardcoverAsked: string[] = [];
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
-    if (path.startsWith("/api/discover/hardcover") || path.startsWith("/api/discover/series")) hardcoverAsked.push(request.url());
+    if (path.startsWith("/api/discover/hardcover")) hardcoverAsked.push(request.url());
   });
   await page.goto("/#discover");
   await expect(discover(page).getByRole("button", { name: /Connect Hardcover/ })).toHaveCount(0);
@@ -320,6 +321,60 @@ test("someone who is not the administrator gets the recording row too (#966)", a
   await page.goto("/#discover/get/banks");
   await expect(page).toHaveURL(/#discover\/get\/banks$/);
   await expect(page.getByRole("dialog", { name: "Get audiobook", exact: true })).toBeVisible();
+});
+
+test("choose books directly beside a book result, then Back restores the mixed search without a second request", async ({ page }) => {
+  const searches: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.searchParams.get("q") === "Crossing") searches.push(url.pathname);
+  });
+  const book = { workId: "crossing", title: "Crossing Two", author: "Ada North", inLibrary: true };
+  await page.route("**/api/works?q=Crossing", (route) => route.fulfill({ json: { works: [book] } }));
+  await page.goto("/#discover");
+  await search(page, "Crossing");
+  const match = group(page, "Series · 2").getByRole("button", { name: /^Choose books from The Crossing Ada North/ });
+  await expect(match).toBeVisible();
+  await expect(rowsOf(page, "On the server").first()).toHaveAccessibleName("Crossing Two Ada North · In your library");
+  await expect(discover(page).getByText(/^Searching for /)).toHaveCount(0);
+  await noOverflow(page);
+  await page.screenshot({ path: `${OUT}/discover-book-series-phone.png` });
+  await match.click();
+  await expect(page).toHaveURL(/#series\/701\/add$/);
+  await expect(page.getByRole("dialog").getByRole("heading", { name: "The Crossing", exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/#discover$/);
+  await expect(field(page)).toHaveValue("Crossing");
+  await expect(match).toBeVisible();
+  await expect(rowsOf(page, "On the server").first()).toBeVisible();
+  await discover(page).getByRole("radio", { name: "Series", exact: true }).click();
+  await expect(match).toBeVisible();
+  await discover(page).getByRole("radio", { name: "Books", exact: true }).click();
+  await expect(rowsOf(page, "On the server").first()).toBeVisible();
+  expect(searches.sort()).toEqual(["/api/discover/audiobookdb", "/api/discover/openlibrary", "/api/discover/series", "/api/works"]);
+});
+
+test("a series failure leaves Books intact and can be retried in Series", async ({ page }) => {
+  let attempts = 0;
+  await page.route("**/api/discover/series?*", (route) => {
+    attempts++;
+    if (attempts === 1) return route.fulfill({ status: 502, json: { error: "Series unavailable." } });
+    return route.fulfill({ json: [1, 2, 3].map((id) => ({ id: String(id), name: `Banks ${id}`, author: "Iain Banks" })) });
+  });
+  await page.goto("/#discover");
+  await search(page, "banks");
+  await expect(rowsOf(page, "On the server").first()).toBeVisible();
+  await expect(discover(page).getByText(/^Searching for /)).toHaveCount(0);
+  await expect(discover(page).getByRole("alert")).toHaveCount(0);
+  await discover(page).getByRole("radio", { name: "Series", exact: true }).click();
+  await discover(page).getByRole("alert").getByRole("button", { name: "Retry" }).click();
+  const series = group(page, "Series · 3").getByRole("listitem");
+  await expect(series).toHaveCount(3);
+  await discover(page).getByRole("radio", { name: "Books", exact: true }).click();
+  await expect(series).toHaveCount(2);
+  await discover(page).getByRole("button", { name: "Show all series" }).click();
+  await expect(series).toHaveCount(3);
+  expect(attempts).toBe(2);
 });
 
 test("series search: two equal names told apart by AudiobookDB's id, the chosen one opening", async ({ page }) => {

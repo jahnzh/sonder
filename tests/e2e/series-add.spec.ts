@@ -15,6 +15,7 @@ test.use({ serviceWorkers: "block" });
 
 const OUT = "OUT";
 mkdirSync(OUT, { recursive: true });
+const DOWNLOAD_NOTE = "Sonder searches for the selected formats and downloads matches to your server.";
 
 type SeriesWork = {
   id: string;
@@ -169,16 +170,16 @@ test("the administrator's Get switches search for the chosen books and skip one 
   await expect(ebooks).toHaveAttribute("aria-checked", "false");
   await expect(sheet(page).getByRole("button", { name: "About Get the audiobooks", exact: true })).toBeVisible();
   await expect(sheet(page).getByRole("button", { name: "About Get the ebooks", exact: true })).toBeVisible();
-  await expect(sheet(page).getByText("What is found downloads to your server.", { exact: true })).toHaveCount(0);
+  await expect(sheet(page).getByText(DOWNLOAD_NOTE, { exact: true })).toHaveCount(0);
   await choice(page, ALICE, "Book 1").click();
   await choice(page, "Crossing Two", "Book 2").click();
   await audio.click();
   await ebooks.click();
-  await expect(sheet(page).getByText("What is found downloads to your server.", { exact: true })).toBeVisible();
+  await expect(sheet(page).getByText(DOWNLOAD_NOTE, { exact: true })).toBeVisible();
   await sheet(page).getByRole("button", { name: "Add 2 books", exact: true }).click();
   await expect(sheet(page)).toHaveCount(0);
   await expect(page).toHaveURL(/#series\/701$/);
-  expect(sent).toEqual([{ id: "701", bookIds: ["501", "503"], searchAudio: true, searchEbooks: true, language: "en" }]);
+  expect(sent).toEqual([{ id: "701", bookIds: ["501", "503"], searchAudio: true, searchEbooks: true, language: "en", searchNewOnly: true }]);
   await expect.poll(async () => (await crossing(page)).works.find((work) => work.id === "501")?.acquisition?.audio?.skipReason ?? null).toBe("has_audio");
   await expect.poll(async () => (await crossing(page)).works.find((work) => work.id === "503")?.acquisition?.audio?.status ?? null).not.toBeNull();
   expect((await libraryBooks(page)).filter((book) => book.title === ALICE)).toHaveLength(1);
@@ -205,10 +206,15 @@ test("someone who is not the administrator gets the switches too (#966); a refus
   );
   const bodies: unknown[] = [];
   let refuse = true;
+  let releaseRefusal = () => {};
+  const refusal = new Promise<void>((resolve) => { releaseRefusal = resolve; });
   await page.route(/\/api\/series$/, async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     bodies.push(route.request().postDataJSON());
-    if (refuse) return route.fulfill({ status: 400, json: { error: "Choose works from this series." } });
+    if (refuse) {
+      await refusal;
+      return route.fulfill({ status: 400, json: { error: "Choose works from this series." } });
+    }
     return route.continue();
   });
   await page.goto("/#series/701/add");
@@ -219,6 +225,14 @@ test("someone who is not the administrator gets the switches too (#966); a refus
   await expect(sheet(page).getByLabel("Preferred language")).toBeVisible();
   await choice(page, "Crossing Companion", "Related work").click();
   await sheet(page).getByRole("button", { name: "Add 1 book", exact: true }).click();
+  try {
+    await expect(sheet(page).getByRole("button", { name: "Adding books…", exact: true })).toBeDisabled();
+    await expect(sheet(page).getByRole("status").filter({ hasText: "Adding books…" })).toHaveText("Adding books…");
+    await expect(choice(page, "Crossing Companion", "Related work")).toBeDisabled();
+    await expect(sheet(page).getByRole("switch", { name: "Get the ebooks", exact: true })).toBeDisabled();
+  } finally {
+    releaseRefusal();
+  }
   await expect(sheet(page).getByRole("alert")).toHaveText("Choose works from this series.");
   await expect(page).toHaveURL(/#series\/701\/add$/);
   await expect(choice(page, "Crossing Companion", "Related work")).toBeChecked();
@@ -235,15 +249,19 @@ test("someone who is not the administrator gets the switches too (#966); a refus
   ]);
 });
 
-test("the preferred language picks the book at each number; a number the user unticked stays unticked", async ({ page }) => {
+test("quick picks, checkboxes and the preferred language work together", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("sonder-series-language", "en"));
-  const work = (id: string, title: string, position: number, language: string, selected: boolean) => ({
+  const work = (id: string, title: string, position: number | null, language: string, selected: boolean) => ({
     id, title, position, language, popularity: 10, unreleased: false, workId: null, cover: null, added: false, new: true, needsAdmin: false, selected,
   });
   await page.route(/\/api\/series\/701(\?.*)?$/, (route) =>
     route.fulfill({ json: {
       id: "701", name: "The Crossing", author: "Ada North", count: 4,
-      works: [work("1", "English first", 1, "en", true), work("2", "French first", 1, "fr", false), work("3", "English second", 2, "en", true), work("4", "French second", 2, "fr", false)],
+      works: [
+        work("1", "English first", 1, "en", true), work("2", "French first", 1, "fr", false),
+        work("3", "English second", 2, "en", true), work("4", "French second", 2, "fr", false),
+        { ...work("5", "Future release", 3, "en", false), unreleased: true }, work("6", "Companion", null, "en", false),
+      ],
     } }),
   );
   // The page asks the saved series whether 701 is saved (#564): the faked series is.
@@ -254,12 +272,12 @@ test("the preferred language picks the book at each number; a number the user un
     await route.fulfill({ json: saved }).catch(() => {});
   });
   await page.goto("/#series/701/add");
-  await expect.poll(() => offered(page)).toEqual(["English first Book 1", "English second Book 2"]);
+  await expect.poll(() => offered(page)).toEqual(["English first Book 1", "English second Book 2", "Future release Book 3", "Companion Related work"]);
   await expect(choice(page, "English first", "Book 1")).toBeChecked();
   await expect(choice(page, "English second", "Book 2")).toBeChecked();
   await choice(page, "English first", "Book 1").click();
   await sheet(page).getByLabel("Preferred language").selectOption("fr");
-  await expect.poll(() => offered(page)).toEqual(["French first Book 1", "French second Book 2"]);
+  await expect.poll(() => offered(page)).toEqual(["French first Book 1", "French second Book 2", "Future release Book 3", "Companion Related work"]);
   await expect(choice(page, "French first", "Book 1")).not.toBeChecked();
   await expect(choice(page, "French second", "Book 2")).toBeChecked();
   await expect(sheet(page).locator(".series-add-language .part-row-value")).toHaveText("French");
@@ -268,6 +286,22 @@ test("the preferred language picks the book at each number; a number the user un
   await expect(choice(page, "English second", "Book 2")).toBeChecked();
   // Stored on the device as before.
   expect(await page.evaluate(() => localStorage.getItem("sonder-series-language"))).toBe("en");
+  await expect(sheet(page).getByRole("button", { name: "Add 1 book", exact: true })).toBeEnabled();
+
+  await choice(page, "Companion", "Related work").click();
+  await choice(page, "Future release", "Book 3").click();
+  await sheet(page).getByRole("button", { name: "First missing book", exact: true }).click();
+  await expect(choices(page).getByRole("checkbox", { checked: true })).toHaveCount(1);
+  await expect(choice(page, "English first", "Book 1")).toBeChecked();
+  await sheet(page).getByRole("button", { name: "All missing books", exact: true }).click();
+  await expect(choices(page).getByRole("checkbox", { checked: true })).toHaveCount(2);
+  await expect(choice(page, "English second", "Book 2")).toBeChecked();
+  await sheet(page).getByRole("button", { name: "Clear selection", exact: true }).click();
+  await expect(choices(page).getByRole("checkbox", { checked: true })).toHaveCount(0);
+  await expect(sheet(page).getByRole("button", { name: "Add books", exact: true })).toBeDisabled();
+  await choice(page, "Companion", "Related work").press("Space");
+  await expect(choice(page, "Companion", "Related work")).toBeChecked();
+  await expect(sheet(page).getByRole("status").filter({ hasText: "1 selected" })).toHaveText("1 selected");
   await expect(sheet(page).getByRole("button", { name: "Add 1 book", exact: true })).toBeEnabled();
 });
 
@@ -281,15 +315,16 @@ test("measured against the board at phone size and on a desktop: choice rows 64,
     expect(new Set(await heights(".part-choice-row"))).toEqual(new Set([64]));
     // Get the audiobooks, Get the ebooks, Preferred language.
     expect(await heights(".part-group .part-row")).toEqual([52, 52, 52]);
-    // The head, the series, Not in your library, For the books you add, then the button.
-    await expect(sheet(page).getByRole("heading")).toHaveText(["Add to library", "The Crossing", /^Not in your library · \d+$/, "For the books you add"]);
+    // Format and language choices are above the book list.
+    await expect(sheet(page).getByRole("heading")).toHaveText(["Add to library", "The Crossing", "For the books you add", /^Not in your library · \d+$/]);
     const tops = await Promise.all(
       [
         sheet(page).getByRole("button", { name: "Close", exact: true }),
         sheet(page).getByRole("heading", { level: 1 }),
-        choices(page),
         sheet(page).getByRole("switch", { name: "Get the audiobooks" }),
         sheet(page).getByLabel("Preferred language"),
+        sheet(page).getByRole("group", { name: "Quick selection" }),
+        choices(page),
         sheet(page).getByRole("button", { name: /^Add / }),
       // Polled: on the resize to a desktop the page moves beside the Library's list and remounts with its sheet, and
       // WebKit (iPhone profile, #570) measured a part in between, with no box.

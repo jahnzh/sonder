@@ -26,6 +26,8 @@ import { addedElsewhere, addsBeforeGet, bookGuidance, bookModel, chosenRecording
 import { wantToReadNote } from "../status-lines";
 import type { Notify } from "./shared";
 import { KeepItems } from "./keep-item";
+import { LibraryBig } from "lucide-react";
+import { openSeriesPicker } from "./series-add-sheet";
 import { Cover } from "../parts/Cover";
 import "./book-page.css";
 
@@ -298,6 +300,7 @@ export function BookPage(props: Props) {
       else address.navigate({ name: "library" }, { replace: true });
     });
 
+  const seriesId = work.series[0]?.local ? null : model.series?.id;
   const audiobookAction =
     model.audiobook.action === "get" ? (
       <Button kind={model.main === "get-audiobook" ? "primary" : "secondary"} aria-label="Get an audiobook" onClick={getAudiobook}>
@@ -386,6 +389,17 @@ export function BookPage(props: Props) {
             {wantToRead.label}
           </Button>
         </div>
+      )}
+
+      {seriesId && (
+        <Button
+          className="book-page-add-series"
+          icon={<LibraryBig size={18} aria-hidden="true" />}
+          disabled={!online || busy}
+          onClick={() => openSeriesPicker(seriesId)}
+        >
+          {model.inLibrary ? "Add more from this series" : "Choose books from this series"}
+        </Button>
       )}
 
       <Group caption="Files">

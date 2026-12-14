@@ -44,6 +44,27 @@
   font: inherit;
   cursor: pointer;
 }
+/* Discover keeps browsing the series separate from choosing its books. */
+.library-series-item[data-action] {
+  display: flex;
+  align-items: center;
+  padding-right: var(--space-12);
+}
+.library-series-item[data-action] .library-series-row {
+  min-width: 0;
+  flex: 1;
+  padding-right: var(--space-8);
+  height: auto;
+  min-height: var(--height-bar);
+  padding-block: var(--space-8);
+}
+.library-series-item[data-action] .part-button {
+  padding-inline: var(--space-12);
+}
+.library-series-item[data-action] .library-series-line {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .library-series-row:hover {
   background: color-mix(in srgb, var(--raised) 55%, transparent);
 }
@@ -94,6 +115,9 @@
 }
 .library-series-cover > img {
   display: block;
+}
+.library-series-cover > .part-cover,
+.library-series-cover > img {
   width: 100%;
   height: 100%;
   object-fit: cover;

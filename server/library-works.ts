@@ -35,7 +35,7 @@ import { listEbookSetMembers } from "./ebook-set.ts";
 import { CONSENSUS_EBOOK_PREFIX, consensusEbookId, defaultEbookIds } from "./ebook-set-consensus.ts";
 import { listServedAlignmentSummaries, type slimAlignmentJob } from "./alignment-transitions.ts";
 import { getWorkMediaStates } from "./work-media-state.ts";
-import { addWorkToLibrary, removeWorkFromLibrary, workVisibleByRule, workVisibleTo } from "./work-library.ts";
+import { addWorkToLibrary, removeWorkFromLibrary, workVisibleByRule, savedSeriesIds, workVisibleTo } from "./work-library.ts";
 import { keepOffOnEveryDevice } from "./device-keep.ts";
 import { catalogueWorkOrLook, catalogueWorkToAdd } from "./discover-catalogue.ts";
 import { enqueueWorkSearches, retryWorkSearch, searchErrorFor } from "./series-acquisition.ts";
@@ -312,7 +312,7 @@ function workSeriesByWork(userId: number, workIds: string[]): Map<string, WorkSe
          WHERE provider='audiobookdb' AND series_name IS NOT NULL AND work_id IN (SELECT value FROM json_each(?))`,
     )
     .all(idList(workIds), userId, idList(workIds), idList(workIds)) as { workId: string; id: string | null; name: string; position: number | null; positionLabel: string | null }[];
-  const saved = savedSeries(userId);
+  const saved = savedSeriesIds(userId);
   const byWork = new Map<string, WorkSeries[]>();
   for (const row of rows) {
     const list = byWork.get(row.workId) ?? [];
@@ -408,8 +408,6 @@ function fileActivity(userId: number, added: ReadonlyMap<string, number>) {
   return { latest, downloads, audio };
 }
 
-const savedSeries = (userId: number) => new Set(sqlite.prepare("SELECT series_id FROM user_saved_series WHERE user_id=?").pluck().all(userId) as string[]);
-
 /** The user's earliest library row per work, for the works in their library. */
 function libraryRows(userId: number, workIds?: string[]) {
   const rows = sqlite
@@ -432,7 +430,7 @@ function buildWorks(userId: number, workIds: string[], hidden: Set<string>, file
   if (!workIds.length) return [];
   const built = buildStoredWorks(userId, workIds, hidden, files);
   // The fields the administrator edited by hand (#719) win over the stored and catalogue values, for every reader.
-  return edits ? applyWorkEdits(built, savedSeries(userId)) : built;
+  return edits ? applyWorkEdits(built, savedSeriesIds(userId)) : built;
 }
 
 /** `workIds` from the stored values only, before the edits made by hand. */
@@ -723,7 +721,7 @@ export function workMetadata(userId: number, workId: string) {
   const hidden = hiddenHardcoverPlaceholders(userId);
   if (!workVisibleTo(userId, workId, hidden)) return null;
   const raw = buildWorks(userId, [workId], hidden, [], { edits: false })[0];
-  return raw ? metadataOf(raw, savedSeries(userId)) : null;
+  return raw ? metadataOf(raw, savedSeriesIds(userId)) : null;
 }
 
 export function registerLibraryWorks(app: FastifyInstance) {

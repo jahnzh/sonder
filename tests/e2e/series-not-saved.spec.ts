@@ -94,6 +94,7 @@ test("a book's series line opens a series that is not saved; Back to the book; S
   await saveButton(page).click();
   const sheet = saveSheet(page);
   await expect(sheet.getByRole("heading", { name: /^Not in your library · 0$/ })).toBeVisible();
+  await expect(sheet.getByText("There are no missing books available to add.")).toBeVisible();
   const posted = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/series");
   await sheet.getByRole("button", { name: "Save series", exact: true }).click();
   const body = (await posted).postDataJSON();
@@ -219,20 +220,21 @@ test("measured against SeriesNotSaved and SeriesSave at phone size and on a desk
       sheet.evaluate((element, s) => [...element.querySelectorAll(s)].map((shown) => (shown as HTMLElement).clientHeight), selector);
     expect(new Set(await heights(".part-choice-row"))).toEqual(new Set([64]));
     expect(await heights(".part-group .part-row")).toEqual([52, 52, 52]);
-    // The caption Save series, the series, Not in your library, For the books you add, then the button.
-    await expect(sheet.getByRole("heading")).toHaveText(["Save series", "The Crossing", "Not in your library · 3", "For the books you add"]);
+    // Format and language choices are above the book list.
+    await expect(sheet.getByRole("heading")).toHaveText(["Save series", "The Crossing", "For the books you add", "Not in your library · 3"]);
     const tops = await Promise.all(
       [
         sheet.getByRole("button", { name: "Close", exact: true }),
         sheet.getByRole("heading", { level: 1 }),
-        sheet.getByRole("group", { name: /^Not in your library/ }),
         sheet.getByRole("switch", { name: "Get the audiobooks" }),
         sheet.getByLabel("Preferred language"),
+        sheet.getByRole("group", { name: "Quick selection" }),
+        sheet.getByRole("group", { name: /^Not in your library/ }),
         sheet.getByRole("button", { name: "Save series and add 1 book", exact: true }),
       ].map(async (locator) => (await box(locator)).y),
     );
     expect([...tops].sort((a, b) => a - b)).toEqual(tops);
-    await expect(sheet.getByText("What is found downloads to your server.", { exact: true })).toBeVisible();
+    await expect(sheet.getByText("Sonder searches for the selected formats and downloads matches to your server.", { exact: true })).toBeVisible();
     await noOverflow(page);
   };
   await page.goto("/#series/701");
@@ -241,7 +243,7 @@ test("measured against SeriesNotSaved and SeriesSave at phone size and on a desk
   await settled(page);
   await page.screenshot({ path: `${OUT}/series-not-saved-phone.png`, fullPage: true });
   await saveButton(page).click();
-  // The switch as the board shows it: Get the audiobooks on, and the note under the button.
+  // Turning on an audiobook search explains how the server handles matches.
   await sheet.getByRole("switch", { name: "Get the audiobooks" }).click();
   await sheetMeasure();
   await settled(page);
@@ -259,4 +261,42 @@ test("measured against SeriesNotSaved and SeriesSave at phone size and on a desk
   await settled(page);
   await page.screenshot({ path: `${OUT}/series-not-saved-desktop.png` });
   expect(await savedIds(page)).not.toContain("701");
+});
+
+test("choose a series from a catalogue book, retry, then add another title from the same book", async ({ page }) => {
+  await connectAudiobookDb(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const posts: string[][] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/series") posts.push(request.postDataJSON().bookIds);
+  });
+  await page.route("**/api/discover/series/sr-expanse?*", (route) =>
+    route.fulfill({ status: 502, json: { error: "Series temporarily unavailable." } }), { times: 1 });
+  await page.goto("/#book/work-abdb-bk-leviathan");
+  const book = page.getByRole("region", { name: "Book", exact: true });
+  await expect(book.getByRole("button", { name: "Add to library", exact: true })).toBeVisible();
+  await expect(book.getByRole("button", { name: "The Expanse · Book 1" })).toBeVisible();
+  await noOverflow(page);
+  await page.screenshot({ path: `${OUT}/book-choose-series-phone.png` });
+  await book.getByRole("button", { name: "Choose books from this series" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("alert")).toContainText("temporarily unavailable");
+  await dialog.getByRole("button", { name: "Retry" }).click();
+  await dialog.getByRole("button", { name: "Clear selection" }).click();
+  await dialog.getByRole("checkbox", { name: "Leviathan Wakes Book 1", exact: true }).click();
+  expect(posts).toEqual([]);
+  await dialog.getByRole("button", { name: "Save series and add 1 book", exact: true }).click();
+  await expect(page).toHaveURL(/#book\/work-abdb-bk-leviathan$/);
+  await expect(page.getByText("Series saved · Added 1 book", { exact: true })).toBeVisible();
+  await book.getByRole("button", { name: "Add more from this series" }).click();
+  await expect(dialog.getByRole("heading", { name: "The Expanse" })).toBeVisible();
+  await expect(dialog.getByRole("checkbox", { name: /Leviathan Wakes/ })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "First missing book" }).click();
+  await expect(dialog.getByRole("checkbox", { name: "Drive Book 0.1" })).toBeChecked();
+  await noOverflow(page);
+  await page.screenshot({ path: `${OUT}/book-series-picker-phone.png` });
+  await dialog.getByRole("button", { name: "Add 1 book", exact: true }).click();
+  await expect(page.getByText("Added 1 book", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/#book\/work-abdb-bk-leviathan$/);
+  expect(posts).toEqual([["bk-leviathan"], ["bk-drive"]]);
 });

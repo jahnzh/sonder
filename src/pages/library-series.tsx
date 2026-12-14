@@ -2,9 +2,10 @@
 // DesktopSeries.dc.html): the saved series of `GET /api/series` as rows of a Group (a stacked cover, the name and
 // "<author> · N of M finished"), then the Find a series row. A row opens `#series/<id>`; on a desktop the series stands
 // beside the list. The words and rows are in library-series-model.ts.
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { accountAnswer } from "../account-answer";
 import { api, userId } from "../lib";
+import { Cover } from "../parts/Cover";
 import { Group } from "../parts/Group";
 import { Chevron } from "../parts/icons";
 import { Row } from "../parts/Row";
@@ -62,15 +63,15 @@ export function useSavedSeries(revision: number, visit: string, online = true): 
   return { items, error };
 }
 
-function StackedCover({ covers }: { covers: (string | null)[] }) {
-  // The first number in front; with no cover, one empty raised square.
+export function SeriesCover({ covers, name }: { covers: (string | null)[]; name: string }) {
+  // The first number in front. Missing artwork uses the same initial as a compact book cover.
   const layers = covers.length ? covers : [null];
   return (
     <span className="library-series-stack" aria-hidden="true">
       {layers
         .map((cover, index) => (
           <span key={index} className="library-series-cover" data-layer={index}>
-            {cover && <img src={cover} alt="" loading="lazy" decoding="async" />}
+            {(cover || index === 0) && <Cover src={cover} title={name} compact lazy />}
           </span>
         ))
         .reverse()}
@@ -79,10 +80,10 @@ function StackedCover({ covers }: { covers: (string | null)[] }) {
 }
 
 /** One series row; Discover's series search lists its results with it too (#575). */
-export function SeriesListItem({ row, beside, onOpen }: { row: SeriesListRow; beside: boolean; onOpen: (id: string) => void }) {
+export function SeriesListItem({ row, beside, onOpen, action }: { row: SeriesListRow; beside: boolean; onOpen: (id: string) => void; action?: ReactNode }) {
   const id = useId();
   return (
-    <li className="library-series-item">
+    <li className="library-series-item" data-action={action ? "" : undefined}>
       <button
         type="button"
         className="library-series-row"
@@ -91,7 +92,7 @@ export function SeriesListItem({ row, beside, onOpen }: { row: SeriesListRow; be
         data-current={row.current ? "" : undefined}
         onClick={() => onOpen(row.id)}
       >
-        <StackedCover covers={row.covers} />
+        <SeriesCover covers={row.covers} name={row.name} />
         <span className="library-series-text">
           <span id={`${id}-name`} className="library-series-name type-body">
             {row.name}
@@ -101,12 +102,13 @@ export function SeriesListItem({ row, beside, onOpen }: { row: SeriesListRow; be
           </span>
         </span>
         {/* Beside the series (a desktop) the list has no chevron: the row opens nothing new, it shows its series. */}
-        {!beside && (
+        {!beside && !action && (
           <span className="library-series-end">
             <Chevron />
           </span>
         )}
       </button>
+      {action}
     </li>
   );
 }
