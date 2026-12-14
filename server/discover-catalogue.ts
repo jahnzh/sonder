@@ -225,16 +225,18 @@ export async function catalogueWorkToAdd(userId: number, workId: string): Promis
       return same[0].id;
     }
   }
+  const series = found.series?.[0];
   sqlite.transaction(() => {
     sqlite
       .prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES(?,?,?,?,'',?) ON CONFLICT DO NOTHING")
       .run(workId, found.title.slice(0, 500), author.slice(0, 300), found.description ?? "", found.year ?? 0);
     sqlite
       .prepare(
-        `INSERT INTO work_catalogue_links(work_id,provider,external_id,title,author,matched_by,linked_at)
-         VALUES(?,?,?,?,?,'manual',?) ON CONFLICT(work_id) DO NOTHING`,
+        `INSERT INTO work_catalogue_links(work_id,provider,external_id,title,author,series_id,series_name,series_position,series_sort,matched_by,linked_at)
+         VALUES(?,?,?,?,?,?,?,?,?,'manual',?) ON CONFLICT(work_id) DO NOTHING`,
       )
-      .run(workId, book.provider, book.id, found.title.slice(0, 500), author.slice(0, 300), Date.now());
+      .run(workId, book.provider, book.id, found.title.slice(0, 500), author.slice(0, 300),
+        series?.id ?? null, series?.name ?? null, series?.position ?? null, series?.sort ?? null, Date.now());
     sqlite
       .prepare("INSERT INTO work_catalogue_match(work_id,outcome,reason,candidates,checked_at) VALUES(?,'matched',NULL,1,?) ON CONFLICT(work_id) DO NOTHING")
       .run(workId, Date.now());

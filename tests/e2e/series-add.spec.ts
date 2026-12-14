@@ -179,7 +179,7 @@ test("the administrator's Get switches search for the chosen books and skip one 
   await sheet(page).getByRole("button", { name: "Add 2 books", exact: true }).click();
   await expect(sheet(page)).toHaveCount(0);
   await expect(page).toHaveURL(/#series\/701$/);
-  expect(sent).toEqual([{ id: "701", bookIds: ["501", "503"], searchAudio: true, searchEbooks: true, language: "en" }]);
+  expect(sent).toEqual([{ id: "701", bookIds: ["501", "503"], searchAudio: true, searchEbooks: true, language: "en", searchNewOnly: true }]);
   await expect.poll(async () => (await crossing(page)).works.find((work) => work.id === "501")?.acquisition?.audio?.skipReason ?? null).toBe("has_audio");
   await expect.poll(async () => (await crossing(page)).works.find((work) => work.id === "503")?.acquisition?.audio?.status ?? null).not.toBeNull();
   expect((await libraryBooks(page)).filter((book) => book.title === ALICE)).toHaveLength(1);

@@ -157,7 +157,7 @@ test("the switches are every account's that may Get; the note while one is on; t
   assert.deepEqual(on.switches, { audio: true, ebooks: true });
   assert.equal(on.note, GET_NOTE);
   assert.equal(GET_NOTE, "Sonder searches for the selected formats and downloads matches to your server.");
-  assert.deepEqual(on.body, { id: "77", bookIds: ["21", "5"], searchAudio: true, searchEbooks: true, language: "en" });
+  assert.deepEqual(on.body, { id: "77", bookIds: ["21", "5"], searchAudio: true, searchEbooks: true, language: "en", searchNewOnly: true });
   assert.equal(seriesAddModel(culture, facts({ getEbooks: true })).note, GET_NOTE);
   // An account that may not Get: no switches, and the request asks for no search even if the device has them on.
   const member = seriesAddModel(culture, facts({ mayGet: false, getAudio: true, getEbooks: true }));

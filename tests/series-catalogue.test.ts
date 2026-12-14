@@ -131,6 +131,9 @@ test("save from a book links it but searches only the newly chosen titles", asyn
   assert.equal(held.statusCode, 200, held.body);
   const result = await save(["bk-calibans-war", "bk-abaddons-gate"], true);
   assert.equal(result.statusCode, 200, result.body);
+  assert.equal(result.json().addedCount, 1);
+  const stale = await save(["bk-calibans-war"], true);
+  assert.equal(stale.json().addedCount, 0);
   const jobs = sqlite.prepare("SELECT book_id FROM series_acquisition_jobs WHERE user_id=(SELECT id FROM users WHERE username=?)").pluck().all(user);
   assert.deepEqual(jobs, ["bk-abaddons-gate"]);
   await call(cookie, "DELETE", "/api/series/sr-expanse", { bookIds: [] });

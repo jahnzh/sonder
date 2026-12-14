@@ -20,10 +20,10 @@ import { forgetSeriesAnswer, isNoConnection, keepSeriesAnswer, seriesAnswerKey, 
 import { tip } from "../tooltip-texts";
 import type { Book } from "../types";
 import { chosenRecording } from "./book-model";
-import { openAddSheet, openSaveSheet, SeriesAddSheet } from "./series-add-sheet";
+import { openAddSheet, openSeriesPicker, SeriesAddSheet } from "./series-add-sheet";
 import { SeriesRemoveDialog } from "./series-remove-dialog";
 import { SeriesBookSheet } from "./series-book-sheet";
-import type { SeriesAddSeries } from "./series-add-model";
+import type { SeriesAddResult, SeriesAddSeries } from "./series-add-model";
 import { DISMISS_LABEL, NEW_CARD_LINE, NEW_MARK, seriesPageModel, withoutNew, type SeriesPageSeries, type SeriesRow } from "./series-model";
 import { MATCH_SERIES_AUTOMATICALLY, seriesMatchLine, type SeriesMatchStatus } from "./metadata-compare-model";
 import "./series-page.css";
@@ -63,7 +63,7 @@ type Props = {
   /** Grows when a series was saved or removed: the page reads the series again. */
   revision: number;
   /** Save series saved the series: the app reads its saved series and library again. */
-  onSaved: (count: number, wasSaved: boolean, skipped: number) => void;
+  onSaved: (result: SeriesAddResult) => void;
   /** Opened directly from Discover or a book, with no series page beneath it. */
   pickerOnly?: boolean;
   /** The series was removed. */
@@ -350,10 +350,10 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
       onLanguage={changeLanguage}
       loadError={error}
       onRetry={() => void retryRefresh()}
-      onAdded={(count, skipped) => {
+      onAdded={(result) => {
         // A direct add leaves the sheet immediately. Never reuse the pre-add list on the next visit.
         lastRead.delete(key);
-        onSaved(count, saved, skipped);
+        onSaved(result);
       }}
     />
   );
@@ -375,13 +375,13 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
       )}
 
       {model?.save && (
-        <Button kind="primary" className="series-page-save" disabled={!online} onClick={() => openSaveSheet(seriesId)}>
+        <Button kind="primary" className="series-page-save" disabled={!online} onClick={() => openSeriesPicker(seriesId)}>
           {model.save.label}
         </Button>
       )}
 
       {model?.saved && !series?.local && [...model.books, ...model.related].some((row) => row.action?.kind === "add") && (
-        <Button className="series-page-save" disabled={!online || offline} onClick={() => openSaveSheet(seriesId)}>
+        <Button className="series-page-save" disabled={!online || offline} onClick={() => openSeriesPicker(seriesId)}>
           Choose books
         </Button>
       )}

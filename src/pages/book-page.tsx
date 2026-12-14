@@ -27,7 +27,7 @@ import { wantToReadNote } from "../status-lines";
 import type { Notify } from "./shared";
 import { KeepItems } from "./keep-item";
 import { LibraryBig } from "lucide-react";
-import { openSaveSheet } from "./series-add-sheet";
+import { openSeriesPicker } from "./series-add-sheet";
 import { Cover } from "../parts/Cover";
 import "./book-page.css";
 
@@ -396,7 +396,7 @@ export function BookPage(props: Props) {
           className="book-page-add-series"
           icon={<LibraryBig size={18} aria-hidden="true" />}
           disabled={!online || busy}
-          onClick={() => openSaveSheet(seriesId)}
+          onClick={() => openSeriesPicker(seriesId)}
         >
           {model.inLibrary ? "Add more from this series" : "Choose books from this series"}
         </Button>

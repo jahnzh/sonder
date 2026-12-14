@@ -346,3 +346,19 @@ test("a book detail's people and series are read in the shape AudiobookDB answer
   assert.deepEqual(book.series, [{ id: "z46nXft3TJ4j", name: "Dungeon Crawler Carl", position: "1", sort: 1 }]);
   assert.deepEqual(book.releaseIds, ["rel-1"]);
 });
+
+test("saving the series first, then adding one title keeps the link in both directions", async () => {
+  const save = await app.inject({ method: "POST", url: "/api/series", cookies: { sonder_session: reader }, payload: { id: "sr-expanse", bookIds: [] } });
+  assert.equal(save.statusCode, 200, save.body);
+  const url = "/api/works/work-abdb-bk-leviathan";
+  const add = await call(reader, "PUT", url + "/library");
+  assert.equal(add.statusCode, 200, add.body);
+  assert.deepEqual((await call(reader, "GET", url)).json().series, [
+    { id: "sr-expanse", name: "The Expanse", position: 1, positionLabel: "1", saved: true },
+  ]);
+  const page = (await call(reader, "GET", "/api/series/sr-expanse")).json();
+  const held = page.works.find((row: { id: string }) => row.id === "bk-leviathan");
+  assert.deepEqual([held.workId, held.owned, held.added], ["work-abdb-bk-leviathan", true, false]);
+  const preview = (await call(other, "GET", url)).json();
+  assert.equal(preview.series[0].saved, false);
+});

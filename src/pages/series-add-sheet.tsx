@@ -14,7 +14,7 @@ import { Switch } from "../parts/Switch";
 import { InfoMark } from "../parts/Tooltip";
 import { normalizeSeriesLanguage } from "../series-selection";
 import { tip } from "../tooltip-texts";
-import { ADD_SHEET_TITLE, SAVE_SHEET_TITLE, pickSeriesBooks, seriesAddModel, type SeriesAddManual, type SeriesAddOpening, type SeriesAddSeries } from "./series-add-model";
+import { ADD_SHEET_TITLE, SAVE_SHEET_TITLE, pickSeriesBooks, seriesAddModel, type SeriesAddManual, type SeriesAddOpening, type SeriesAddResult, type SeriesAddSeries } from "./series-add-model";
 import "./series-add-sheet.css";
 
 /** The Get switches as they were last set on this device; off the first time. */
@@ -48,7 +48,7 @@ export function openAddSheet(seriesId: string, bookId: string) {
 }
 
 /** Open the sheet with the series' default selection. */
-export function openSaveSheet(seriesId: string) {
+export function openSeriesPicker(seriesId: string) {
   askedFor.delete(seriesId);
   navigate({ name: "series-add", id: String(seriesId) });
 }
@@ -93,7 +93,7 @@ type Props = {
   loadError?: string;
   onRetry?: () => void;
   /** The page refreshes the series and library and reports the new books added. */
-  onAdded: (count: number, skipped: number) => void;
+  onAdded: (result: SeriesAddResult) => void;
 };
 
 export function SeriesAddSheet({ seriesId, series, saved, mayGet, online, language, onLanguage, loadError, onRetry, onAdded }: Props) {
@@ -122,10 +122,10 @@ export function SeriesAddSheet({ seriesId, series, saved, mayGet, online, langua
     setBusy(true);
     setError("");
     try {
-      const result = await api<{ needsAdmin?: { id: string }[] }>("/series", { method: "POST", body: JSON.stringify(model.body) });
+      const result = await api<{ addedCount?: number; needsAdmin?: { id: string }[] }>("/series", { method: "POST", body: JSON.stringify(model.body) });
       const blocked = new Set(result?.needsAdmin?.map((work) => work.id));
       const skipped = model.choices.filter((choice) => choice.chosen && blocked.has(choice.bookId)).length;
-      onAdded(model.selectedCount - skipped, skipped);
+      onAdded({ count: result?.addedCount ?? model.selectedCount - skipped, skipped, wasSaved: saved });
       goBackFrom({ name: "series-add", id: seriesId }, { name: "series", id: seriesId });
     } catch (reason) {
       // The server's message, above the button; the choice stays.

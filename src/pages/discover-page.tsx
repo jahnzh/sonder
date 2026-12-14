@@ -36,7 +36,7 @@ import {
   type SeriesResult,
 } from "./discover-model";
 import { SeriesListItem } from "./library-series";
-import { openSaveSheet } from "./series-add-sheet";
+import { openSeriesPicker } from "./series-add-sheet";
 import "./discover-page.css";
 
 /** Want to read's mark: a bookmark, filled while the book is on it. */
@@ -359,7 +359,7 @@ export function DiscoverPage({
               kind="secondary"
               aria-label={`Choose books from ${series.name} ${series.line}`.trim()}
               disabled={!online}
-              onClick={() => openSaveSheet(series.id)}
+              onClick={() => openSeriesPicker(series.id)}
             >
               Choose books
             </Button>

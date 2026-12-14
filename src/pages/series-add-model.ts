@@ -31,6 +31,8 @@ export type SeriesAddOpening = { from: "row"; bookId: string } | { from: "addres
  */
 export type SeriesAddManual = Readonly<Record<string, boolean>>;
 
+export type SeriesAddResult = { count: number; wasSaved: boolean; skipped: number };
+
 export type SeriesAddQuickPick = "first" | "all" | "clear";
 
 export type SeriesAddChoice = {
@@ -186,7 +188,7 @@ export function seriesAddModel(
       searchAudio,
       searchEbooks,
       language: normalizeSeriesLanguage(language) || DEFAULT_SERIES_LANGUAGE,
-      ...(searches && linked.length > 0 ? { searchNewOnly: true } : {}),
+      ...(searches ? { searchNewOnly: true } : {}),
     },
   };
 }

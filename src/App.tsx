@@ -747,8 +747,8 @@ function LibraryApp({
       books={books}
       revision={seriesRevision}
       beside={beside}
-      onSaved={(count, wasSaved, skipped) => {
-        const added = count === 1 ? "Added 1 book" : `Added ${count} books`;
+      onSaved={({ count, wasSaved, skipped }) => {
+        const added = count === 0 ? "No new books added" : count === 1 ? "Added 1 book" : `Added ${count} books`;
         const result = wasSaved ? added : count ? `Series saved · ${added}` : "Series saved";
         notify(skipped ? `${result} · Needs admin help (${skipped})` : result, skipped > 0);
         setSeriesRevision((value) => value + 1);
