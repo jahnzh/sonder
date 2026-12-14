@@ -585,3 +585,23 @@ for (const size of [
     await noOverflow(page);
     await page.screenshot({ path: `${OUT}/get-ebook-${size.name}.png` });
   });
+
+test("a refused torrent stays open for retry, and a pending download reports that it was requested", async ({ page }) => {
+  const book = await bookWithRecording(page, unique("Ebook transfer"));
+  let status = "error";
+  const asked = await libgen(page, {
+    search: () => ({ files: [edition(8, { source: "prowlarr", seeders: 5 })] }),
+    save: () => ({ acquisition: { status } }),
+  });
+  await page.goto(`/#book/${book.workId}`);
+  await files(page).getByRole("button", { name: "Get an ebook" }).click();
+  await rows(page).first().click();
+  await getButton(page).click();
+  await expect(sheet(page).getByRole("alert")).toContainText("The ebook download failed");
+  await expect(rows(page).first()).toBeChecked();
+  status = "downloading";
+  await getButton(page).click();
+  await expect(sheet(page)).toHaveCount(0);
+  await expect(page.getByText("Ebook download requested. Follow its progress on the Book page.")).toBeVisible();
+  expect(asked.posts).toHaveLength(2);
+});

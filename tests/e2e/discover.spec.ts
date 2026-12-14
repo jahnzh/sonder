@@ -146,10 +146,10 @@ test("banks: the server's group with the library first, AudiobookDB's and Open L
   // The Wasp Factory is on the server, and AudiobookDB's: listed once, under the server.
   await expect(discover(page).getByRole("button", { name: /^The Wasp Factory / })).toHaveCount(1);
   expect(asked.some((url) => url.startsWith("/api/discover/hardcover"))).toBe(false);
-  // The administrator's last row.
+  // Direct recording search is available before the catalogue lists.
   await expect(recordingRow(page)).toHaveAccessibleName("Search for a recording of “banks”");
   const lists = discover(page).getByRole("list");
-  await expect(lists.last()).toHaveAccessibleName("Search for a recording");
+  await expect(lists.first()).toHaveAccessibleName("Search for a recording");
   await noOverflow(page);
   await page.screenshot({ path: `${OUT}/discover-results-phone.png`, fullPage: true });
   await page.setViewportSize(DESKTOP);

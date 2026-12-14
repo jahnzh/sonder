@@ -303,9 +303,11 @@ for (const size of [
     await expect(rows(page)).toHaveCount(2);
     const field = (await sheet(page).locator(".get-sheet-field").boundingBox())!;
     const button = (await languageButton(page).boundingBox())!;
-    // The field and the button on one 44 high line, 8 apart, filling the column.
-    expect([field.height, button.height]).toEqual([44, 44]);
-    expect(Math.round(button.x - (field.x + field.width))).toBe(8);
+    // The field, explicit Search action and language picker share a 44px row with an 8px gap on each side.
+    const submit = (await sheet(page).getByRole("button", { name: "Search", exact: true }).boundingBox())!;
+    expect([field.height, submit.height, button.height]).toEqual([44, 44, 44]);
+    expect(Math.round(submit.x - (field.x + field.width))).toBe(8);
+    expect(Math.round(button.x - (submit.x + submit.width))).toBe(8);
     const column = (await sheet(page).locator(".part-sheet-column").boundingBox())!;
     expect(Math.round(button.x + button.width)).toBe(Math.round(column.x + column.width));
     // Load more after the last row, at least 44 high.

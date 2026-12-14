@@ -2,10 +2,11 @@
 // DiscoverSeries.dc.html): one search field with Books or Series under it. Before a search it lists the works on the
 // server outside the user's library; a book search asks the server, AudiobookDB (English audiobooks) and Open Library
 // (books without an audiobook) at once (#721 part c2) and shows each group when its answer arrives, a failed one with
-// its reason and Retry; every row opens its Book page, a series its Series page. The last row is
-// "Search for a recording". The query, the segment and the answers are kept in the history entry, so Back from a
-// book shows them; a reload runs the kept query again. What it shows for which answers is discover-model.ts.
-import { useEffect, useRef, useState, type FormEvent } from "react";
+// its reason and Retry; every row opens its Book page, a series its Series page. "Search for a recording" is
+// available as soon as there is a title or author to search. Back restores the search from its history entry.
+// A reload runs the query again. Discover-model.ts merges the providers' answers.
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { ChevronRight, Headphones, Loader2, Search } from "lucide-react";
 import { BookRow } from "../parts/BookRow";
 import { Button } from "../parts/Button";
 import { Group } from "../parts/Group";
@@ -20,6 +21,7 @@ import { writeAddress } from "../routes";
 import type { WorkResult } from "../types";
 import {
   bookResults,
+  discoverHandoff,
   keptOf,
   searchWords,
   seriesLine,
@@ -45,10 +47,10 @@ function WantToReadIcon({ on }: { on: boolean }) {
   );
 }
 
-/** The Library's plus (or Find a series) asked for the search: Discover shown next focuses its field on that segment. */
-let searchAsked: DiscoverSegment | null = null;
-export function askDiscoverSearch(segment: DiscoverSegment) {
-  searchAsked = segment;
+/** A search from the Library starts in Discover with the same words and segment. */
+let searchAsked: ReturnType<typeof discoverHandoff> | null = null;
+export function askDiscoverSearch(segment: DiscoverSegment, query?: string) {
+  searchAsked = discoverHandoff(segment, query);
 }
 
 /**
@@ -77,33 +79,31 @@ type State = {
   audiobookdb: Answer<CatalogueHit[]>;
   openlibrary: Answer<CatalogueHit[]>;
   series: Answer<SeriesResult[]>;
-  /** The server's reason when the series search failed. */
-  seriesError?: string;
 };
+type BookGroup = "works" | "audiobookdb" | "openlibrary";
+const BOOK_GROUPS: readonly BookGroup[] = ["works", "audiobookdb", "openlibrary"];
+type SearchGroup = BookGroup | "series";
+type Failure = Extract<Answer<never>, { state: "failed" }>;
 
 /** The entry's kept state, its answers only when they came in this load. */
-function initialState(): { state: State; rerun: boolean } {
+function initialState(): State {
   const data = pageData();
   const kept = keptOf(data);
-  const sameLoad = (data as { discoverLoad?: unknown } | null | undefined)?.discoverLoad === LOAD;
   const asked = searchAsked;
   if (!kept || asked)
-    return {
-      state: { segment: asked ?? "books", text: "", searched: null, works: waiting, audiobookdb: waiting, openlibrary: waiting, series: waiting },
-      rerun: false,
-    };
-  const keep = <T,>(value: T[] | undefined): Answer<T[]> => (sameLoad && value ? answered(value) : waiting);
+    return { ...(asked ?? discoverHandoff("books")), works: waiting, audiobookdb: waiting, openlibrary: waiting, series: waiting };
+  const saved = data as { discoverLoad?: string; discoverFailures?: Partial<Record<SearchGroup, Failure>> };
+  const sameLoad = saved.discoverLoad === LOAD;
+  const keep = <T,>(group: SearchGroup, value: T[] | undefined): Answer<T[]> =>
+    sameLoad ? saved.discoverFailures?.[group] ?? (value ? answered(value) : waiting) : waiting;
   return {
-    state: {
-      segment: kept.segment,
-      text: kept.text,
-      searched: kept.searched,
-      works: keep(kept.works),
-      audiobookdb: keep(kept.audiobookdb),
-      openlibrary: keep(kept.openlibrary),
-      series: keep(kept.series),
-    },
-    rerun: !!kept.searched && !sameLoad,
+    segment: kept.segment,
+    text: kept.text,
+    searched: kept.searched,
+    works: keep("works", kept.works),
+    audiobookdb: keep("audiobookdb", kept.audiobookdb),
+    openlibrary: keep("openlibrary", kept.openlibrary),
+    series: keep("series", kept.series),
   };
 }
 
@@ -111,7 +111,6 @@ export function DiscoverPage({
   admin,
   mayGet,
   online,
-  settingsRead,
   onBook,
   onSeries,
   onRecording,
@@ -122,8 +121,6 @@ export function DiscoverPage({
   /** The account may Get (src/access.ts): "Search for a recording". */
   mayGet: boolean;
   online: boolean;
-  /** The settings are read: whether the administrator has AudiobookDB's key is known. */
-  settingsRead: boolean;
   onBook: (workId: string) => void;
   onSeries: (id: string) => void;
   onRecording: (query: string) => void;
@@ -131,18 +128,18 @@ export function DiscoverPage({
   /** Says what a row's Want to read action did. */
   notify?: Notify;
 }) {
-  const [{ state: first, rerun }] = useState(initialState);
-  const [state, setState] = useState<State>(first);
+  const [state, setState] = useState(initialState);
   const [start, setStart] = useState<Answer<WorkResult[]>>(waiting);
   const field = useRef<HTMLInputElement>(null);
-  // Each search counts up; an answer for an earlier search than the latest is dropped.
-  const searchId = useRef(0);
+  const recordingHint = useId();
+  // Each source keeps its own request id, so retrying one leaves other requests in flight.
+  const requests = useRef({ works: 0, audiobookdb: 0, openlibrary: 0, series: 0 });
   const { segment, text, searched } = state;
 
   useEffect(() => {
-    if (!searchAsked) return;
+    const asked = searchAsked;
     searchAsked = null;
-    field.current?.focus();
+    if (asked && !asked.searched) field.current?.focus();
   }, []);
 
   // The entry keeps the query, the segment and the answers (#455): Back to it shows them as they were left.
@@ -151,6 +148,11 @@ export function DiscoverPage({
   useEffect(() => {
     if (location.hash !== writeAddress({ name: "discover" })) return;
     const done = <T,>(answer: Answer<T>) => (answer.state === "done" ? answer.value : undefined);
+    const failures: Partial<Record<SearchGroup, Failure>> = {};
+    for (const group of [...BOOK_GROUPS, "series"] as const) {
+      const answer = state[group];
+      if (answer.state === "failed") failures[group] = answer;
+    }
     setPageData({
       discover: {
         segment,
@@ -162,12 +164,13 @@ export function DiscoverPage({
         series: done(state.series),
       },
       discoverLoad: LOAD,
+      discoverFailures: failures,
     });
   }, [segment, text, searched, state.works, state.audiobookdb, state.openlibrary, state.series]);
 
   // Before a search: the works on the server that are not in the user's library.
   useEffect(() => {
-    if (!online) return;
+    if (!online || searched || segment !== "books") return;
     let active = true;
     api<{ works: WorkResult[] }>("/works")
       .then((answer) => active && setStart(answered(answer.works)))
@@ -175,75 +178,80 @@ export function DiscoverPage({
     return () => {
       active = false;
     };
-  }, [online]);
+  }, [online, searched, segment]);
 
-  type Group = "server" | "audiobookdb" | "openlibrary";
-  const searchBooks = (words: string, groups: readonly Group[] = ["server", "audiobookdb", "openlibrary"]) => {
-    const id = ++searchId.current;
-    const current = () => id === searchId.current;
+  const searchBooks = (words: string, groups: readonly BookGroup[] = BOOK_GROUPS) => {
     const q = encodeURIComponent(words);
     setState((s) => ({
       ...s,
       searched: words,
-      works: groups.includes("server") ? waiting : s.works,
+      works: groups.includes("works") ? waiting : s.works,
       audiobookdb: groups.includes("audiobookdb") ? waiting : s.audiobookdb,
       openlibrary: groups.includes("openlibrary") ? waiting : s.openlibrary,
     }));
     // The requests go at once; each group shows when its own answer arrives.
-    if (groups.includes("server"))
+    if (groups.includes("works")) {
+      const id = ++requests.current.works;
       api<{ works: WorkResult[] }>(`/works?q=${q}`)
-        .then((answer) => current() && setState((s) => ({ ...s, works: answered(answer.works) })))
-        .catch(() => current() && setState((s) => ({ ...s, works: { state: "failed" } })));
+        .then((answer) => id === requests.current.works && setState((s) => ({ ...s, works: answered(answer.works) })))
+        .catch(() => id === requests.current.works && setState((s) => ({ ...s, works: { state: "failed" } })));
+    }
     // A provider's failure keeps its reason (#716/#717); without a key (409) AudiobookDB is not set up.
     const failure = (error: unknown): Answer<CatalogueHit[]> =>
       error instanceof ApiError
         ? { state: "failed", reason: error.status >= 500 || error.status === 409 ? error.message : null, missingKey: error.status === 409 }
         : { state: "failed", reason: null };
-    for (const provider of ["audiobookdb", "openlibrary"] as const)
-      if (groups.includes(provider))
-        api<{ books?: CatalogueHit[] }>(`/discover/${provider}?q=${q}`)
-          .then((answer) => current() && setState((s) => ({ ...s, [provider]: answered(answer.books ?? []) })))
-          .catch((error: unknown) => current() && setState((s) => ({ ...s, [provider]: failure(error) })));
+    for (const provider of ["audiobookdb", "openlibrary"] as const) {
+      if (!groups.includes(provider)) continue;
+      const id = ++requests.current[provider];
+      api<{ books?: CatalogueHit[] }>(`/discover/${provider}?q=${q}`)
+        .then((answer) => id === requests.current[provider] && setState((s) => ({ ...s, [provider]: answered(answer.books ?? []) })))
+        .catch((error: unknown) => id === requests.current[provider] && setState((s) => ({ ...s, [provider]: failure(error) })));
+    }
   };
   const searchSeries = (words: string) => {
-    const id = ++searchId.current;
+    const id = ++requests.current.series;
     setState((s) => ({ ...s, searched: words, series: waiting }));
     api<SeriesResult[]>(`/discover/series?q=${encodeURIComponent(words)}`)
-      .then((answer) => id === searchId.current && setState((s) => ({ ...s, series: answered(answer) })))
-      .catch((reason: Error) => id === searchId.current && setState((s) => ({ ...s, series: { state: "failed" }, seriesError: reason.message })));
+      .then((answer) => id === requests.current.series && setState((s) => ({ ...s, series: answered(answer) })))
+      .catch((error: Error) => id === requests.current.series && setState((s) => ({ ...s, series: { state: "failed", reason: error.message } })));
   };
   const run = (seg: DiscoverSegment, words: string) => {
     if (seg === "books") searchBooks(words);
     else searchSeries(words);
   };
 
-  // A reload runs the kept query again, once the settings are read.
-  const reran = useRef(!rerun);
+  // Run a search carried from the Library, or resume any sources still missing from the history entry.
+  const started = useRef(false);
+  const pendingBooks = BOOK_GROUPS.filter((group) => state[group].state === "waiting");
   useEffect(() => {
-    if (reran.current || !settingsRead || !online || !searched) return;
-    reran.current = true;
-    run(segment, searched);
+    if (started.current || !online || !searched) return;
+    started.current = true;
+    if (segment === "books" && pendingBooks.length) searchBooks(searched, pendingBooks);
+    if (segment === "series" && state.series.state === "waiting") searchSeries(searched);
   });
 
+  const typedWords = searchWords(text);
+  const busy = online && !!searched && (segment === "books" ? pendingBooks.length > 0 : state.series.state === "waiting");
+  const canSubmit = online && !!typedWords && (!busy || typedWords !== searched);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const words = searchWords(text);
-    if (!words || !online) return;
+    if (!typedWords || !canSubmit) return;
+    started.current = true;
     field.current?.blur();
-    run(segment, words);
+    run(segment, typedWords);
+  };
+  const resetSearch = (next: DiscoverSegment, value: string, words: string | null) => {
+    started.current = false;
+    for (const group of [...BOOK_GROUPS, "series"] as const) requests.current[group]++;
+    setState({ segment: next, text: value, searched: words, works: waiting, audiobookdb: waiting, openlibrary: waiting, series: waiting });
   };
   const choose = (next: DiscoverSegment) => {
-    searchId.current++;
-    const words = searchWords(text);
-    setState((s) => ({ ...s, segment: next, searched: null, works: waiting, audiobookdb: waiting, openlibrary: waiting, series: waiting }));
-    // The words in the field are searched again in the other segment.
-    if (words && online) run(next, words);
+    resetSearch(next, text, typedWords);
   };
   const changeText = (value: string) => {
-    setState((s) =>
-      value.trim() ? { ...s, text: value } : { ...s, text: value, searched: null, works: waiting, audiobookdb: waiting, openlibrary: waiting, series: waiting },
-    );
-    if (!value.trim()) searchId.current++;
+    if (value.trim()) setState((s) => ({ ...s, text: value }));
+    else resetSearch(segment, value, null);
   };
 
   // Want to read on a row (#721 part c1): the row's own action, by work id, until the answers are read again.
@@ -304,38 +312,47 @@ export function DiscoverPage({
       </Button>
     </div>
   );
-  const recordingRow = searched && mayGet && (
+  const recordingRow = segment === "books" && typedWords && mayGet && online && (
     <Group label="Search for a recording">
-      <li className="part-book-row-item">
-        <button type="button" className="discover-recording" onClick={() => onRecording(searched)}>
+      <li>
+        <button
+          type="button"
+          className="discover-recording"
+          aria-label={`Search for a recording of “${typedWords}”`}
+          aria-describedby={recordingHint}
+          onClick={() => onRecording(typedWords)}
+        >
+          <span className="discover-recording-icon"><Headphones size={20} aria-hidden="true" /></span>
           <span className="discover-recording-text">
             <span className="type-body">Search for a recording</span>
-            <span className="discover-recording-line type-label">of “{searched}”</span>
+            <span id={recordingHint} className="discover-recording-line type-label">Compare recordings and check availability</span>
           </span>
-          <svg className="discover-chevron" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M9 6l6 6-6 6" />
-          </svg>
+          <ChevronRight className="discover-chevron" size={16} aria-hidden="true" />
         </button>
       </li>
     </Group>
   );
 
   let body: React.ReactNode = null;
-  if (!searched) {
+  if (!searched && segment === "books") {
     const list = start.state === "done" ? startRows(start.value) : [];
     body = list.length ? <Group caption="On the server, not in your library">{rows(list)}</Group> : null;
-  } else if (segment === "books") {
+  } else if (searched && segment === "books") {
     const results = bookResults({ server: state.works, audiobookdb: state.audiobookdb, openlibrary: state.openlibrary, mayGet });
     body = (
       <>
         {results.nothing ? (
           <div className="discover-nothing" role="status">
             <p className="discover-nothing-title type-body">No books found</p>
-            <p className="type-label">Nothing on the server, on AudiobookDB or on Open Library matches “{searched}”.</p>
+            <p className="type-label">
+              {results.audiobookdbMissingKey
+                ? `Nothing on the server or on Open Library matches “${searched}”.`
+                : `Nothing on the server, on AudiobookDB or on Open Library matches “${searched}”.`}
+            </p>
           </div>
         ) : (
           <>
-            {results.serverFailed && failed(SERVER_FAILED_LINE, () => searchBooks(searched, ["server"]))}
+            {results.serverFailed && failed(SERVER_FAILED_LINE, () => searchBooks(searched, ["works"]))}
             {!!results.server?.length && <Group caption="On the server">{rows(results.server)}</Group>}
             {results.audiobookdbFailed && failed(AUDIOBOOKDB_FAILED_LINE, () => searchBooks(searched, ["audiobookdb"]), results.audiobookdbFailed.reason)}
             {!!results.audiobookdb?.length && (
@@ -359,14 +376,13 @@ export function DiscoverPage({
             </button>
           </p>
         )}
-        {recordingRow}
       </>
     );
-  } else {
+  } else if (searched) {
     const found = state.series;
     body =
       found.state === "failed" ? (
-        failed(state.seriesError ? `${SERIES_FAILED_LINE} · ${state.seriesError.replace(/\.$/, "")}` : SERIES_FAILED_LINE, () => searchSeries(searched))
+        failed(found.reason ? `${SERIES_FAILED_LINE} · ${found.reason.replace(/\.$/, "")}` : SERIES_FAILED_LINE, () => searchSeries(searched))
       ) : found.state === "done" ? (
         found.value.length ? (
           <Group caption={`Series · ${found.value.length}`}>
@@ -386,22 +402,13 @@ export function DiscoverPage({
         )
       ) : null;
   }
-  const busy =
-    !!searched &&
-    (segment === "books"
-      ? [state.works, state.audiobookdb, state.openlibrary].some((answer) => answer.state === "waiting")
-      : state.series.state === "waiting");
-
   return (
     <section className="discover-page" aria-label="Discover">
       <PageHeader title="Discover" />
       <div className="discover-head">
         <form role="search" onSubmit={submit}>
           <label className="discover-field">
-            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="11" cy="11" r="7" />
-              <path d="M20 20l-3.5-3.5" />
-            </svg>
+            <Search size={18} aria-hidden="true" />
             <input
               ref={field}
               className="discover-input"
@@ -409,12 +416,15 @@ export function DiscoverPage({
               type="search"
               enterKeyHint="search"
               aria-label={segment === "books" ? "Search for a book" : "Search for a series"}
-              placeholder="Title or author"
+              placeholder={segment === "books" ? "Title or author" : "Series name or author"}
               value={text}
               maxLength={150}
               onChange={(event) => changeText(event.target.value)}
             />
           </label>
+          <Button kind="primary" type="submit" disabled={!canSubmit}>
+            Search
+          </Button>
         </form>
         <Segmented
           label="Search for"
@@ -430,7 +440,21 @@ export function DiscoverPage({
             {OFFLINE_SEARCH_LINE}
           </p>
         ) : null}
+        {online && !typedWords && text.trim() && <p className="discover-line type-label">Enter at least two characters.</p>}
+        {online && !text.trim() && (
+          <p className="discover-line type-label">
+            {segment === "books"
+              ? "Open a book to see its files, or use the bookmark to save it to Want to read."
+              : "Find a series to browse its books in order."}
+          </p>
+        )}
       </div>
+      {recordingRow}
+      {busy && (
+        <p className="discover-searching type-label" role="status">
+          <Loader2 size={16} className="spin" aria-hidden="true" /> Searching for “{searched}”…
+        </p>
+      )}
       <div className="discover-results" aria-busy={busy || undefined}>
         {body}
       </div>

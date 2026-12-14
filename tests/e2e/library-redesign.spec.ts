@@ -176,7 +176,7 @@ test("the Library against its boards at 390 by 844 and on a desktop: one tile pe
     expect(await box(page, button)).toMatchObject({ width: 44, height: 44 });
   }
   // The chips in the boards' order, each 44 high, All chosen; the heading names it.
-  await expect(chips(page).getByRole("button")).toHaveText(["All", "Series", "In progress", "Not started", "Finished", "On device", "Favorites"]);
+  await expect(chips(page).getByRole("button")).toHaveText(["All", "Series", "In progress", "Ready to listen", "Ready to read", "Not started", "Finished", "On device", "Favorites"]);
   for (const button of await chips(page).getByRole("button").all()) expect((await box(page, button)).height).toBe(44);
   await expect(chip(page, "All")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("heading", { level: 2, name: "All books", exact: true })).toBeVisible();

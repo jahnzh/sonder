@@ -7,7 +7,7 @@
 // chip under the heading that clears it.
 // What it shows is in library-filter.ts.
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Pause, Play, Search, Plus, X, Loader2 } from "lucide-react";
+import { ArrowRight, Compass, Pause, Play, Search, Plus, X, Loader2 } from "lucide-react";
 import { coverMarks, COVER_MARK_NAMES, type CoverMark, type CoverMarks } from "../cover-marks";
 import { BookRow } from "../parts/BookRow";
 import { Button } from "../parts/Button";
@@ -45,6 +45,7 @@ import {
   type ShelfFilter,
   type SortOrder,
 } from "./library-filter";
+import { LibraryActivity } from "./library-activity";
 import { SeriesList } from "./library-series";
 import { SERIES_CHIP, type SavedSeriesItem } from "./library-series-model";
 import type { Page } from "./shared";
@@ -104,8 +105,8 @@ export function LibraryPage({
   savedSeries: { items: SavedSeriesItem[] | undefined; error: string };
   openSeries: (id: string) => void;
   findSeries: () => void;
-  /** The plus, "Add a book" (#575): Discover with its field focused. */
-  findBook: () => void;
+  /** Opens Discover, searching for the library query if supplied. */
+  findBook: (query?: string) => void;
   /** A desktop's `#series/<id>`: the Series chip's list with this series beside it (DesktopSeries.dc.html). */
   beside?: { id: string; page: ReactNode } | null;
   /** The favourites by work. */
@@ -157,6 +158,9 @@ export function LibraryPage({
     setShelf(NO_SHELF);
   };
   const empty = emptyShelf(works.length, input);
+  const words = query.trim();
+  const showDiscoverSearch = !seriesShown && !!words;
+  const searchDiscover = () => findBook(words);
   return (
     <div className="library-page" data-searching={searching ? "" : undefined}>
       <header className="library-head">
@@ -165,6 +169,8 @@ export function LibraryPage({
           <Search size={20} aria-hidden="true" />
           <input
             type="search"
+            enterKeyHint="search"
+            maxLength={150}
             className="type-body"
             aria-label="Search your library"
             placeholder="Title or author"
@@ -174,6 +180,7 @@ export function LibraryPage({
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Escape") closeSearch();
+              if (e.key === "Enter" && showDiscoverSearch && !e.nativeEvent.isComposing) searchDiscover();
             }}
           />
         </label>
@@ -183,11 +190,18 @@ export function LibraryPage({
           ) : (
             <Button className="library-search-toggle" icon={<Search size={20} />} label="Search your library" onClick={() => setSearching(true)} />
           )}
-          <Button className="library-add" icon={<Plus size={20} />} label="Add a book" onClick={findBook}>
+          <Button className="library-add" icon={<Plus size={20} />} label="Add a book" onClick={() => findBook(seriesShown ? undefined : query)}>
             <span className="library-add-text">Add a book</span>
           </Button>
         </div>
       </header>
+      {showDiscoverSearch && (
+        <button type="button" className="library-find-discover" onClick={searchDiscover}>
+          <Compass size={20} aria-hidden="true" />
+          <span className="type-label">Search Discover for “{words}”</span>
+          <ArrowRight size={16} aria-hidden="true" />
+        </button>
+      )}
       {featured && decided && !seriesShown && <ContinueCard work={featured} books={books} onOpen={() => openWork(featured.workId)} />}
       {/* The chips come with what stands above them, never before it: drawn first and pushed down by the Continue
           block a moment later, a tap on one landed on that block (#841). The Series chip's list has no Continue
@@ -201,6 +215,7 @@ export function LibraryPage({
           ))}
         </div>
       )}
+      {decided && !seriesShown && <LibraryActivity works={works} openWork={openWork} />}
       {!decided && !seriesShown ? (
         <p className="library-reading type-label" role="status">
           <Loader2 size={16} className="spin" aria-hidden="true" /> Loading
@@ -272,12 +287,15 @@ export function LibraryPage({
             <div className="library-empty">
               <h3 className="type-heading">{empty.title}</h3>
               {empty.inUse.length > 0 && <p className="type-label">{empty.inUse.join(" · ")}</p>}
+              {empty.action === "find" && !words && (
+                <p className="library-empty-hint type-body">Find a title in Discover. Save it to Want to read or get an audiobook or ebook.</p>
+              )}
               {empty.action === "clear" ? (
-                <Button kind="primary" onClick={clear}>
+                <Button kind={words ? "secondary" : "primary"} onClick={clear}>
                   Clear filters
                 </Button>
-              ) : (
-                <Button kind="primary" onClick={findBook}>
+              ) : !words && (
+                <Button kind="primary" icon={<Compass size={18} />} onClick={() => findBook()}>
                   Find a book
                 </Button>
               )}

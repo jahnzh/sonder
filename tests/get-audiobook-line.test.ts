@@ -40,7 +40,7 @@ const text = (over: Partial<GetLineFacts>) => line(over)?.text;
 const REPLACES = /^Replaces the download on its way \(.+\)\.$/;
 const TORBOX = "Plays from TorBox right away.";
 const SERVER = "Downloads to your server first.";
-const EITHER = "Plays at once if TorBox has it, else downloads to your server.";
+const EITHER = "Sonder tries TorBox first, then your server if needed.";
 
 test("nothing chosen: no line, whatever else holds", () => {
   assert.equal(line({ chosen: null }), null);
@@ -86,7 +86,7 @@ test("the replace line comes first: before a cached row, TorBox not connected, a
     { chosen: prowlarr },
     { chosen: abb },
     { chosen: "magnet" as const },
-    { chosen: prowlarr, health: down },
+    { chosen: prowlarr, torboxConnected: false, health: down },
     { chosen: abb, torboxConnected: false, health: down },
     { chosen: cachedProwlarr, torboxConnected: false },
   ]) {
@@ -109,7 +109,7 @@ test("a media state that is not a download on its way replaces nothing", () => {
   );
   // A second recording for a book that already has one: the first stays, nothing is replaced.
   assert.deepEqual(line({ mediaState: { state: "available", holdReason: null, acquisition: null }, chosen: prowlarr }), {
-    text: SERVER,
+    text: EITHER,
     failed: false,
     replaceActive: false,
   });
@@ -128,29 +128,30 @@ test("TorBox not connected: every row downloads to the server first", () => {
     assert.deepEqual(line({ chosen, torboxConnected: false }), { text: SERVER, failed: false, replaceActive: false }, JSON.stringify(chosen));
 });
 
-test("a row TorBox checked and does not have downloads to the server first", () => {
-  assert.equal(text({ chosen: prowlarr }), SERVER);
-  // An AudioBookBay row merged with a Prowlarr copy has its info hash: it was checked too.
-  assert.equal(text({ chosen: abbMerged }), SERVER);
+test("a cache miss still tries TorBox first, even when the fallback is down", () => {
+  for (const chosen of [prowlarr, abbMerged]) {
+    assert.equal(text({ chosen }), EITHER);
+    assert.deepEqual(line({ chosen, health: down }), { text: EITHER, failed: false, replaceActive: false });
+  }
 });
 
 test("the torrent client's message in the failed colour when it is neither ok nor unconfigured", () => {
   for (const health of [down, auth, offline, error]) {
-    assert.deepEqual(line({ chosen: prowlarr, health }), { text: health.message, failed: true, replaceActive: false }, health.status);
+    assert.deepEqual(line({ chosen: prowlarr, torboxConnected: false, health }), { text: health.message, failed: true, replaceActive: false }, health.status);
     assert.deepEqual(line({ chosen: abb, torboxConnected: false, health }), { text: health.message, failed: true, replaceActive: false });
     assert.deepEqual(line({ chosen: "magnet", torboxConnected: false, health }), { text: health.message, failed: true, replaceActive: false });
   }
   // Ok, unconfigured and not read yet: the plain line.
-  for (const health of [ok, unconfigured, null, undefined]) assert.equal(text({ chosen: prowlarr, health }), SERVER, String(health?.status));
+  for (const health of [ok, unconfigured, null, undefined]) assert.equal(text({ chosen: prowlarr, torboxConnected: false, health }), SERVER, String(health?.status));
   // A failing client without a message of its own keeps the plain line rather than an empty one.
-  assert.equal(text({ chosen: prowlarr, health: { status: "error", message: " " } }), SERVER);
+  assert.equal(text({ chosen: prowlarr, torboxConnected: false, health: { status: "error", message: " " } }), SERVER);
 });
 
 test("an AudioBookBay row or a magnet link with TorBox connected: plays at once if TorBox has it", () => {
   assert.deepEqual(line({ chosen: abb }), { text: EITHER, failed: false, replaceActive: false });
   assert.equal(text({ chosen: sourceless }), EITHER);
   assert.equal(text({ chosen: "magnet" }), EITHER);
-  // TorBox checks it when it is got; the torrent client is needed only on a miss, so its trouble does not show here.
+  // TorBox checks it when it is got; the torrent client is only a fallback, so its trouble does not show here.
   assert.equal(text({ chosen: abb, health: down }), EITHER);
 });
 

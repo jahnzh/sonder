@@ -158,13 +158,14 @@ test("Load more asks AudioBookBay's next page with the words searched, merges a 
   assert.equal(view.rows.filter((row) => row.id === "b").length, 1);
   assert.equal(view.more, true);
   assert.equal(second.pages, 2);
-  // AudioBookBay's copy of Prowlarr's row (another id, its size within 1 %) is one row too, with Prowlarr's seeders.
+  // A similar title and size cannot verify that two uploads have the same seeders.
   const third = loadMore(second);
   assert.equal(third.asks[0].page, 3);
   const last = answered(third.state, "abb", third.asks[0].token, [release("p-abb", { narrator: "Pee", size: "905 MB" })], null);
   view = sheetView(last, on);
-  assert.equal(view.rows.length, 4);
-  assert.equal(view.rows.find((row) => row.first === "Pee")?.edge?.text, "3 seeders");
+  assert.equal(view.rows.length, 5);
+  assert.equal(view.rows.find((row) => row.first === "Pee")?.edge, null);
+  assert.equal(view.rows.find((row) => row.id === "p")?.edge?.text, "3 seeders");
   // No next page: Load more goes.
   assert.equal(view.more, false);
   assert.deepEqual(loadMore(last).asks, []);

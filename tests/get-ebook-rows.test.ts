@@ -63,6 +63,26 @@ test("each row names its source (#901): a Prowlarr release its indexer and seede
   assert.equal(LINE_TORRENT, "Downloaded as a torrent first. It joins the book when the download ends.");
 });
 
+test("ebook torrent rows distinguish confirmed cache hits, reported seeders and missing availability", () => {
+  const added = new Set<string>();
+  const unseeded = result(1, { source: "prowlarr", seeders: 0, cached: false });
+  assert.deepEqual(editionRow(unseeded, added).edge, { text: "May stall" });
+  assert.equal(editionRow(unseeded, added).disabled, false);
+  assert.match(editionRow(unseeded, added).second, / · 0 seeders$/);
+  const cached = result(2, { ...unseeded, md5: md5(2), cached: true });
+  assert.deepEqual(editionRow(cached, added).edge, { text: "Cached", now: true });
+  assert.deepEqual(editionRow(cached, new Set([editionId(cached)])).edge, { text: ALREADY_ADDED });
+  for (const seeders of [undefined, null, -1]) {
+    const unknown = editionRow(result(3, { source: "mam", seeders, cached: false }), added);
+    assert.deepEqual(unknown.edge, { text: "Availability unknown" });
+    assert.doesNotMatch(unknown.second, /seeders?$/);
+  }
+  const seeded = editionRow(result(4, { source: "mam", seeders: 1, cached: false }), added);
+  assert.equal(seeded.edge, null);
+  assert.match(seeded.second, / · 1 seeder$/);
+  assert.equal(editionRow(result(5, { source: "gutenberg" }), added).edge, null);
+});
+
 test("an edition the work already has reads Already added and is off", () => {
   const work = { ebooks: [{ id: `libgen-${md5(1)}` }, { id: "upload-abc" }] } as unknown as Pick<LibraryWork, "ebooks">;
   const added = addedEditions(work);

@@ -6,6 +6,7 @@
 // with the download's line; a refusal kept above the button; Get on a book outside the library sending the PUT first;
 // a failing source with its Retry, nothing found and fewer than two characters; the administrator-only address; and
 // the sheet measured against the board at phone size and on a desktop.
+import { expectRecordingFooter } from "./recording-footer";
 import { test, expect, type Locator, type Page, type Request } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
 import type { AudiobookRelease } from "../../src/types";
@@ -228,15 +229,9 @@ test("the footer links to the chosen recording's own page, follows the choice, a
   };
   await expectLink("Abby Voice", "On AudioBookBay", "https://audiobookbay.lu/abss/page-abb/");
   await page.screenshot({ path: `${OUT}/get-audiobook-source-link-phone.png` });
-  // Above the button: the link's 44 high row, then the sentence 8 above the button (the footer grew upward).
+  // Above the button: the link's 44 high row, then availability and the sentence 8 above the button (the footer grew upward).
   const sentence = foot.getByTestId("get-line");
-  const above = async () => {
-    const [l, t, b] = [await link.boundingBox(), await sentence.boundingBox(), await getButton(page).boundingBox()];
-    expect(l!.height).toBe(44);
-    expect(Math.round(l!.y + l!.height + 8)).toBe(Math.round(t!.y));
-    expect(Math.round(t!.y + t!.height + 8)).toBe(Math.round(b!.y));
-  };
-  await above();
+  await expectRecordingFooter(foot);
   await stays();
   // It follows the choice: its words and its address.
   await expectLink("Tracker Voice", "On Fixture Tracker", "https://tracker.example/details/1");
@@ -249,7 +244,7 @@ test("the footer links to the chosen recording's own page, follows the choice, a
     await expect(row(voice)).toHaveAttribute("aria-checked", "true");
     await expect(link).toHaveCount(0);
     await expect(foot.locator("a")).toHaveCount(0);
-    await expect(foot.locator(":scope > *")).toHaveCount(2);
+    await expect(foot.getByRole("button", { name: "Check availability" })).toBeVisible();
     const [t, b] = [await sentence.boundingBox(), await getButton(page).boundingBox()];
     expect(Math.round(t!.y + t!.height + 8)).toBe(Math.round(b!.y));
     await stays();
@@ -289,7 +284,8 @@ test("the footer links to the chosen recording's own page, follows the choice, a
   await expect.poll(() => asked.posts.length).toBe(1);
   const [a, l, t] = [await alert.boundingBox(), await link.boundingBox(), await sentence.boundingBox()];
   expect(Math.round(a!.y + a!.height + 8)).toBe(Math.round(l!.y));
-  expect(Math.round(l!.y + l!.height + 8)).toBe(Math.round(t!.y));
+  expect(l!.y).toBeLessThan(t!.y);
+  await expectRecordingFooter(foot);
   await stays();
 
   // On a short screen the footer grows over the list: with nothing chosen and the row at the bottom edge of the list,

@@ -1,9 +1,6 @@
 // What the Get sheets have in common (#604, spec #600 "The sheet"; boards GetAudiobook.dc.html, GetEbook.dc.html):
-// the book (cover 56, the title as the sheet's one heading, the author), the search field without a Search button,
-// a failing source's line with its Retry, and the marks of the Group's rows. The styles are the Get audiobook sheet's
-// (`get-sheet-*` in get-audiobook-sheet.css). Get ebook is built from these; Get audiobook keeps its own copies until
-// its language and Load more ticket (#602) has landed, so that ticket's files are not touched here.
-import { useLayoutEffect, type FormEvent } from "react";
+// book heading, search form, source failures and links, and scrolling the chosen row into view.
+import { useLayoutEffect, type FormEvent, type ReactNode } from "react";
 import { Button } from "../parts/Button";
 import type { LibraryWork } from "../types";
 import type { SourceLink } from "./get-source-link";
@@ -73,15 +70,21 @@ export function GetSheetBook({ work }: { work: (Pick<LibraryWork, "title" | "aut
   );
 }
 
-/** The search field: searched with the keyboard's search key or Enter; there is no Search button. */
-export function GetSheetSearch({ name, words, onWords, onSearch }: { name: string; words: string; onWords: (words: string) => void; onSearch: () => void }) {
+export function GetSheetSearch({ name, words, onWords, onSearch, submittingDisabled, children }: {
+  name: string;
+  words: string;
+  onWords: (words: string) => void;
+  onSearch: () => void;
+  submittingDisabled?: boolean;
+  children?: ReactNode;
+}) {
   return (
     <form
       className="get-sheet-search"
       role="search"
       onSubmit={(event: FormEvent) => {
         event.preventDefault();
-        onSearch();
+        if (!submittingDisabled) onSearch();
       }}
     >
       <label className="get-sheet-field">
@@ -96,6 +99,8 @@ export function GetSheetSearch({ name, words, onWords, onSearch }: { name: strin
           onChange={(event) => onWords(event.target.value)}
         />
       </label>
+      <Button type="submit" disabled={submittingDisabled}>Search</Button>
+      {children}
     </form>
   );
 }

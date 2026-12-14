@@ -269,6 +269,14 @@ test("a failed download got again by another account for another book leaves the
   assert.deepEqual(usersOf("both-failed"), [listener.id, second.id].sort());
 });
 
+test("a listener can check a recording without receiving source details or adding a download", async () => {
+  const answer = await call(listener.cookie, "POST", "/api/discover/prowlarr/availability", { id: `prowlarr-${"0".repeat(32)}` });
+  assert.equal(answer.statusCode, 200);
+  assert.deepEqual(answer.json(), { status: "expired" });
+  const mirror = await call(listener.cookie, "POST", "/api/discover/abb/availability", { slug: "unreachable" });
+  assert.deepEqual(mirror.json(), { status: "unknown" });
+});
+
 test("a preview's bytes and end are the account's that started it", async () => {
   const preview = "00000000-0000-4000-8000-000000000000";
   db.insert(s.torboxPreviews).values({ id: preview, userId: second.id, hash: "c".repeat(40), torrentId: 7, fileId: 1, fileName: "one.mp3", added: false, createdAt: Date.now(), endedAt: null }).run();

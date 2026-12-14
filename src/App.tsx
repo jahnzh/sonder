@@ -330,9 +330,9 @@ function LibraryApp({
     askDiscoverSearch("series");
     navigate("discover");
   };
-  // The Library's plus (spec #572, "The Library"): Discover with its field focused.
-  const findBook = () => {
-    askDiscoverSearch("books");
+  // The Library carries its search terms to Discover.
+  const findBook = (query?: string) => {
+    askDiscoverSearch("books", query);
     navigate("discover");
   };
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -773,6 +773,7 @@ function LibraryApp({
           <main className={`main-content page-${page}`}>
             {getSheet && mayGet && (
               <GetAudiobookSheet
+                notify={notify}
                 // Not the work's id alone: the Book page under it, a sibling, is keyed by that.
                 key={`get-audiobook:${getSheet}`}
                 workId={getSheet}
@@ -789,6 +790,7 @@ function LibraryApp({
             {recordingQuery !== null && mayGet && (
               // The Get sheet without a book (#576): the recording chosen makes the book.
               <GetAudiobookSheet
+                notify={notify}
                 key={`recording:${recordingQuery}`}
                 workId={null}
                 query={recordingQuery}
@@ -825,6 +827,7 @@ function LibraryApp({
                 mamConfigured={!!settings?.mamConfigured}
                 annasConfigured={!!settings?.annasConfigured}
                 zlibConfigured={!!settings?.zlibConfigured}
+                notify={notify}
                 onChanged={refresh}
               />
             )}
@@ -920,7 +923,6 @@ function LibraryApp({
                 admin={user.role === "admin"}
                 mayGet={mayGet}
                 online={online}
-                settingsRead={!!settings}
                 onBook={openBook}
                 onSeries={(id) => address.navigate({ name: "series", id: String(id) })}
                 onRecording={(words) => address.navigate({ name: "discover-get", query: words })}

@@ -139,8 +139,8 @@ const ids = (works: LibraryWork[]) => works.map((w) => w.workId);
 const under = (chip: LibraryChip, parts: Partial<ShelfInput> = {}) => ids(filterLibrary(fixture, input({ chip, ...parts })));
 
 test("the chips in the boards' order, All shown as All and its heading All books", () => {
-  assert.deepEqual([...LIBRARY_CHIPS].map(chipLabel), ["All", "Series", "In progress", "Not started", "Finished", "On device", "Favorites"]);
-  assert.deepEqual([...LIBRARY_CHIPS].map(shelfHeading), ["All books", "Series", "In progress", "Not started", "Finished", "On device", "Favorites"]);
+  assert.deepEqual([...LIBRARY_CHIPS].map(chipLabel), ["All", "Series", "In progress", "Ready to listen", "Ready to read", "Not started", "Finished", "On device", "Favorites"]);
+  assert.deepEqual([...LIBRARY_CHIPS].map(shelfHeading), ["All books", "Series", "In progress", "Ready to listen", "Ready to read", "Not started", "Finished", "On device", "Favorites"]);
 });
 
 test("each chip on the fixture", () => {
@@ -149,6 +149,10 @@ test("each chip on the fixture", () => {
   assert.deepEqual(under("Series"), ids(fixture));
   // In progress: a place past the start of a recording, and a place in the ebook read in the reader.
   assert.deepEqual(under("In progress"), ["w-listening", "w-reading"]);
+  // Readiness follows the actual Listen and Read buttons, excluding pending jobs and external PDFs.
+  assert.deepEqual(under("Ready to listen"), ["w-listening", "w-finished", "w-favorite"]);
+  assert.deepEqual(under("Ready to read"), ["w-epub", "w-reading"]);
+  assert.deepEqual(under("Ready to read", { query: "shelley" }), ["w-reading"]);
   // Not started: the EPUB-only, PDF-only, nothing-yet, downloading and favourite books.
   assert.deepEqual(under("Not started"), ["w-epub", "w-pdf", "w-nothing", "w-downloading", "w-favorite"]);
   assert.deepEqual(under("Finished"), ["w-finished"]);

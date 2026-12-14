@@ -18,7 +18,7 @@ import { Sheet } from "../parts/Sheet";
 import { InfoMark } from "../parts/Tooltip";
 import { tip } from "../tooltip-texts";
 import type { EbookResult } from "../types";
-import { addedEditions, editionSourceLink, getEditionLine, sourceOf } from "./get-ebook-rows";
+import { addedEditions, editionSourceLink, getEditionLine, isEbookTorrent, sourceOf } from "./get-ebook-rows";
 
 import {
   EBOOK_SOURCE_NAMES,
@@ -38,7 +38,7 @@ import {
   type EbookSearch,
   type EbookSourceId,
 } from "./get-ebook-state";
-import { GetSheetBook, GetSheetSearch, LeavingMark, RowChevron, SourceFailureLine, SourceLinkLine, useChosenRowInView } from "./get-sheet-parts";
+import { GetSheetBook, GetSheetSearch, LeavingMark, SourceFailureLine, SourceLinkLine, useChosenRowInView } from "./get-sheet-parts";
 import { GetImportRow } from "./get-import-row";
 import "./get-ebook-sheet.css";
 
@@ -52,7 +52,7 @@ export function libgenSearchUrl(mirror: string | null | undefined, words: string
 }
 
 /** The sentence for a refusal the server sent without one of its own. */
-export const NOT_SAVED = "This edition could not be got. Choose another or try again.";
+export const NOT_SAVED = "The ebook download failed. Choose another edition or try again.";
 
 /** What the sheet keeps in its history entry. */
 type Kept = { words: string; search: EbookSearch; chosen: string | null };
@@ -82,11 +82,12 @@ type Props = {
   /** Anna’s Archive's key and Z-Library's account are saved in Settings: they are asked too (#901). */
   annasConfigured?: boolean;
   zlibConfigured?: boolean;
+  notify: (text: string) => void;
   /** The library changed: the shell reads the books again. */
   onChanged: () => Promise<void> | void;
 };
 
-export function GetEbookSheet({ workId, online, libgenUrl, prowlarrConfigured, mamConfigured = false, annasConfigured, zlibConfigured, onChanged }: Props) {
+export function GetEbookSheet({ workId, online, libgenUrl, prowlarrConfigured, mamConfigured = false, annasConfigured, zlibConfigured, notify, onChanged }: Props) {
   const address = useAddress();
   const route: Route = { name: "get", workId, kind: "ebook" };
   const parent: Route = { name: "book", workId };
@@ -142,7 +143,11 @@ export function GetEbookSheet({ workId, online, libgenUrl, prowlarrConfigured, m
     }
     waiting.current = null;
     const { state, asks } = startEbookSearch(searchRef.current, text, sources());
-    if (asks.length) setChosen(null);
+    if (asks.length) {
+      setChosen(null);
+      setRefusal("");
+      setGetAgain(null);
+    }
     ask(state, asks);
   };
   const retry = (source: EbookSourceId) => {
@@ -199,24 +204,30 @@ export function GetEbookSheet({ workId, online, libgenUrl, prowlarrConfigured, m
 
   const added = addedEditions(work);
   const asked = Object.keys(search.sources) as EbookSourceId[];
+  const answered = asked.filter((source) => search.sources[source]?.status !== "searching").length;
   const view = ebookSheetView(search, { online, added });
   const chosenRow = view.rows.find((row) => row.id === chosen && !row.disabled) ?? null;
   const line = getEditionLine(chosenRow?.result ?? null, work);
 
   const get = async () => {
-    if (!chosenRow || !work) return;
+    if (!chosenRow || !work || getting || !online) return;
     setGetting(true);
     setRefusal("");
     setGetAgain(null);
     try {
       // A book not in the library is added first (#527's PUT); the add queues no search for the ebook got here (#965).
       if (!work.inLibrary) await api(`/works/${encodeURIComponent(workId)}/library`, { method: "PUT", body: JSON.stringify({ getting: "ebook" }) });
-      // A Prowlarr release answers with its download (#901): Activity shows it, and the edition joins the book when done.
-      await api("/ebooks", { method: "POST", body: JSON.stringify({ ...chosenRow.result, workId }) });
+      // Torrent sources return the download job. Direct sources return the edition that has been saved.
+      const answer = await api<{ acquisition?: { status: string } }>("/ebooks", { method: "POST", body: JSON.stringify({ ...chosenRow.result, workId }) });
+      const status = answer.acquisition?.status;
+      if (status === "error" || status === "cancelled") throw new Error(NOT_SAVED);
       await refreshLibraryWorks().catch(() => {});
       window.dispatchEvent(new Event("sonder:library-changed"));
       void onChanged();
-      if (live.current && location.hash === writeAddress(route)) address.goBack(parent);
+      if (live.current && location.hash === writeAddress(route)) {
+        address.goBack(parent);
+        notify(answer.acquisition && status !== "ready" ? "Ebook download requested. Follow its progress on the Book page." : "Ebook saved to this book.");
+      }
     } catch (error) {
       // Library Genesis limiting requests (#901): the sheet says when, and gets the edition then if it is still chosen.
       const wait = error instanceof ApiError && error.code === "source_limited" ? error.retryAfter : undefined;
@@ -249,7 +260,7 @@ export function GetEbookSheet({ workId, online, libgenUrl, prowlarrConfigured, m
   // departs from the board's order (the button, then its sentence under it) on purpose: the button under the thumb must
   // not move when a row is chosen, and under it the sentence would have to be kept room for (#889).
   const link = editionSourceLink(chosenRow?.result);
-  useChosenRowInView(`${chosenRow?.id}|${link?.href}|${line}|${refusal}`);
+  useChosenRowInView(`${chosenRow?.id}|${link?.href}|${line}|${refusal}|${getting}`);
   const footer = (
     <>
       {refusal && (
@@ -257,10 +268,11 @@ export function GetEbookSheet({ workId, online, libgenUrl, prowlarrConfigured, m
           {refusal}
         </p>
       )}
+      {getting && <p className="get-sheet-line" role="status">{isEbookTorrent(chosenRow?.result) ? "Requesting the ebook download…" : "Downloading the ebook…"}</p>}
       <SourceLinkLine link={link} />
       {line && <p className="get-sheet-line">{line}</p>}
       <div className="get-sheet-buttons">
-        <Button kind="primary" disabled={!chosenRow || getting || !online} onClick={() => void get()}>
+        <Button kind="primary" disabled={!chosenRow || !work || getting || !online} onClick={() => void get()}>
           Get this edition
         </Button>
       </div>
@@ -270,16 +282,16 @@ export function GetEbookSheet({ workId, online, libgenUrl, prowlarrConfigured, m
   return (
     <Sheet title="Get ebook" parent={parent} footer={footer}>
       <GetSheetBook work={work} />
-      <GetSheetSearch name="Search for an edition" words={words} onWords={setWords} onSearch={() => run(words)} />
+      <GetSheetSearch name="Search for an edition" words={words} onWords={setWords} onSearch={() => run(words)} submittingDisabled={getting} />
 
-      <div className="part-group-block get-sheet-recordings">
+      <div className="part-group-block get-sheet-recordings get-ebook-editions">
         <div className="part-group-caption-line">
           <h2 className="part-group-caption type-caption">Editions · {view.rows.length}</h2>
           <InfoMark name="Editions" text={tip("getEditions")} />
         </div>
         {view.searching && (
           <p className="get-sheet-notice type-label" role="status">
-            {SEARCHING_TEXT}
+            <span>{SEARCHING_TEXT}</span> {answered} of {asked.length} sources finished.
           </p>
         )}
         {view.notice && (
@@ -289,15 +301,27 @@ export function GetEbookSheet({ workId, online, libgenUrl, prowlarrConfigured, m
           </p>
         )}
         {view.rows.length > 0 && (
-          <ChoiceGroup
-            label="Editions"
-            value={chosenRow?.id ?? null}
-            onChange={(value) => {
-              setChosen(value);
-              setRefusal("");
-            }}
-            options={view.rows.map((row) => ({ value: row.id, label: row.first, detail: row.second, edge: row.edge, disabled: row.disabled }))}
-          />
+          <>
+            {view.rows.some((row) => !row.disabled) && (
+              <p className="get-sheet-notice type-label">
+                EPUBs open in Sonder. PDFs open in another app. Select an edition, then choose Get this edition.
+                {work && !work.inLibrary && " This also adds the book to your library."}
+              </p>
+            )}
+            <ChoiceGroup
+              label="Editions"
+              value={chosenRow?.id ?? null}
+              onChange={(value) => {
+                setChosen(value);
+                setRefusal("");
+                setGetAgain(null);
+              }}
+              options={view.rows.map((row) => ({ value: row.id, label: row.first, detail: row.second, edge: row.edge, disabled: row.disabled || getting }))}
+            />
+            {view.rows.some((row) => isEbookTorrent(row.result)) && (
+              <p className="part-group-note">Cached torrents and torrents with seeders are more likely to download.</p>
+            )}
+          </>
         )}
         {view.failures.map((failure) => (
           <SourceFailureLine
@@ -312,6 +336,9 @@ export function GetEbookSheet({ workId, online, libgenUrl, prowlarrConfigured, m
       </div>
 
       <div className="part-group-block">
+        {refusal && !getAgain && refusal !== NOT_SAVED && (
+          <p className="get-sheet-notice type-label">You can try again, choose another edition, or import a file.</p>
+        )}
         <ul className="part-group" role="list" aria-label="Other ways to get it">
           <GetImportRow kind="ebook" workId={workId} title={work?.title ?? ""} />
           <li className="part-row-item">

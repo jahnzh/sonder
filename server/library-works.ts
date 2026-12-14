@@ -370,6 +370,44 @@ function mediaStates(userId: number, workIds: string[]) {
   return byWork;
 }
 
+/**
+ * Only the account's own history, even for an administrator. Rank before filtering out completed downloads,
+ * so a successful or cancelled ebook transfer clears an earlier failure. Audio itself comes from mediaStates.
+ */
+function fileActivity(userId: number, added: ReadonlyMap<string, number>) {
+  const latest = new Map<string, number>();
+  const downloads = new Map<string, NonNullable<LibraryWork["ebookDownload"]>>();
+  const audio = new Map<string, NonNullable<LibraryWork["additionalAudio"]>>();
+  const rows = sqlite.prepare(`
+    WITH transfers AS (
+      SELECT a.work_id AS workId, a.kind, a.status, a.progress, a.updated_at AS updatedAt,
+             ROW_NUMBER() OVER (PARTITION BY a.work_id, a.kind ORDER BY a.updated_at DESC, a.rowid DESC) AS n
+      FROM user_acquisitions u JOIN acquisitions a ON a.id=u.acquisition_id
+      WHERE u.user_id=@userId AND a.work_id IN (SELECT value FROM json_each(@ids))
+    )
+    SELECT workId, kind, status, progress, updatedAt FROM transfers WHERE n=1
+    UNION ALL
+    SELECT work_id, 'search', NULL, NULL, MAX(updated_at) FROM work_search_jobs
+    WHERE user_id=@userId AND work_id IN (SELECT value FROM json_each(@ids)) GROUP BY work_id
+  `).all({ userId, ids: idList([...added.keys()]) }) as {
+    workId: string;
+    kind: string | null;
+    status: NonNullable<LibraryWork["ebookDownload"]>["status"] | "ready" | "cancelled" | null;
+    progress: number;
+    updatedAt: number;
+  }[];
+  for (const { workId, kind, status, progress, updatedAt } of rows) {
+    // A later add should not revive an earlier failure after Remove from library.
+    if (status === "error" && updatedAt < added.get(workId)!) continue;
+    latest.set(workId, Math.max(latest.get(workId) ?? 0, updatedAt));
+    if (status && status !== "ready" && status !== "cancelled") {
+      const transfers = kind === "ebook" ? downloads : audio;
+      transfers.set(workId, { status, progress });
+    }
+  }
+  return { latest, downloads, audio };
+}
+
 const savedSeries = (userId: number) => new Set(sqlite.prepare("SELECT series_id FROM user_saved_series WHERE user_id=?").pluck().all(userId) as string[]);
 
 /** The user's earliest library row per work, for the works in their library. */
@@ -416,6 +454,7 @@ function buildStoredWorks(userId: number, workIds: string[], hidden: Set<string>
   const ebooks = ebooksByWork(userId, workIds, files);
   const readingSync = readingSyncByWork(recordings, ebooks.byWork);
   const states = mediaStates(userId, workIds);
+  const activity = fileActivity(userId, added);
   const series = workSeriesByWork(userId, workIds);
   const hardcoverBlocks = hardcoverForWorks(userId, workIds);
   const wanted = wantToReadWorks(userId, workIds);
@@ -430,6 +469,10 @@ function buildStoredWorks(userId: number, workIds: string[], hidden: Set<string>
     );
     const hardcover = hardcoverBlocks.get(workId) ?? null;
     const completion = completions.get(workId);
+    const acquisitionUpdatedAt = activity.latest.get(workId);
+    const ebookDownload = activity.downloads.get(workId);
+    // An available media state deliberately omits any pending second recording (ADR 0011).
+    const additionalAudio = listed.length ? activity.audio.get(workId) : undefined;
     return [
       {
         workId,
@@ -451,6 +494,9 @@ function buildStoredWorks(userId: number, workIds: string[], hidden: Set<string>
         readingSync: readingSync.get(workId) ?? [],
         series: series.get(workId) ?? [],
         mediaState: states.get(workId) ?? null,
+        ...(acquisitionUpdatedAt != null ? { acquisitionUpdatedAt } : {}),
+        ...(ebookDownload ? { ebookDownload } : {}),
+        ...(additionalAudio ? { additionalAudio } : {}),
         hardcover,
         wantToRead: wanted.has(workId),
         // The searches Add to library queued for the user (#965), and another account's that waits or runs for a work in

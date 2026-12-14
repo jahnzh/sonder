@@ -155,6 +155,9 @@ const sync = (status: string, rebuild: string | null = null) =>
 
 test("a work is moving while an acquisition, a copy to the server or a reading sync of it moves", () => {
   assert.equal(workIsMoving(work()), false);
+  assert.equal(workIsMoving(work({ additionalAudio: { status: "preparing", progress: 0 } })), true);
+  assert.equal(workIsMoving(work({ ebookDownload: { status: "downloading", progress: 0.2 } })), true);
+  assert.equal(workIsMoving(work({ ebookDownload: { status: "error", progress: 0.2 } })), false);
   assert.equal(workIsMoving(work({ mediaState: { state: "queued", holdReason: null, acquisition: null } })), true);
   assert.equal(workIsMoving(work({ mediaState: { state: "failed", holdReason: null, acquisition: null } })), false);
   assert.equal(workIsMoving(work({ mediaState: { state: "missing", holdReason: "unreleased", acquisition: null } })), false);

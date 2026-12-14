@@ -98,6 +98,7 @@ const EVERY_ACCOUNT = [
  // Get.
  "POST /api/acquire", "POST /api/import", "POST /api/ebooks", "POST /api/ebooks/import", "POST /api/works/:id/ebook-set/fetch", "POST /api/works/:id/media/retry",
  "POST /api/works/:id/searches/:id/retry",
+ "POST /api/discover/abb/availability", "POST /api/discover/prowlarr/availability",
  "POST /api/discover/abb/add", "POST /api/discover/abb/preview", "POST /api/discover/prowlarr/add", "POST /api/discover/prowlarr/preview", "POST /api/discover/mam/add",
  "DELETE /api/discover/previews/:id", "POST /api/works/:id/pack", "POST /api/works/:id/packs/describe",
  "POST /api/series", "POST /api/series/:id/ack", "POST /api/series/:id/queue/resume", "POST /api/series/:id/queue/stop", "POST /api/series/:id/works/:id/releases/select",
