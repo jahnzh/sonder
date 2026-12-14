@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS server_downloads(recording_id TEXT PRIMARY KEY REFERE
 CREATE TABLE IF NOT EXISTS backup_runs(day TEXT PRIMARY KEY,file TEXT NOT NULL,status TEXT NOT NULL,bytes INTEGER,error TEXT,attempts INTEGER NOT NULL DEFAULT 1,started_at INTEGER NOT NULL,finished_at INTEGER,updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ebook_editions(id TEXT PRIMARY KEY,work_id TEXT NOT NULL REFERENCES works(id),format TEXT NOT NULL,source TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ebook_editions_work ON ebook_editions(work_id,id);
 CREATE TABLE IF NOT EXISTS hardcover_progress(book_id INTEGER PRIMARY KEY,account_id INTEGER NOT NULL,recording_id TEXT NOT NULL REFERENCES recordings(id),position REAL NOT NULL,duration REAL NOT NULL,updated_at INTEGER NOT NULL,error TEXT);
 CREATE TABLE IF NOT EXISTS hardcover_reads(book_id INTEGER PRIMARY KEY,account_id INTEGER NOT NULL,snapshot TEXT NOT NULL,fraction REAL,synced_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hardcover_recording_editions(recording_id TEXT PRIMARY KEY REFERENCES recordings(id),edition_id INTEGER NOT NULL);

@@ -111,7 +111,7 @@ export const ebookEditions = sqliteTable("ebook_editions", {
     .references(() => works.id),
   format: text("format").notNull(),
   source: text("source").notNull(),
-});
+}, (t) => [index("ebook_editions_work").on(t.workId, t.id)]);
 export const ebookProgress = sqliteTable("ebook_progress", {
   editionId: text("edition_id")
     .primaryKey()

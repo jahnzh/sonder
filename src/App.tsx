@@ -450,11 +450,11 @@ function LibraryApp({
       setSavedEbooks((cached?.value as SavedEbook[] | undefined) ?? []);
     }
   }, []);
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (worksAlreadyRequested = false) => {
     try {
       setLoadError("");
       setBooks(await loadBooks());
-      void refreshLibraryWorks();
+      if (!worksAlreadyRequested) void refreshLibraryWorks();
     } catch (e) {
       setLoadError((e as Error).message);
     } finally {
@@ -480,7 +480,7 @@ function LibraryApp({
   useEffect(() => {
     const before = worksBefore.current;
     worksBefore.current = deviceWorks;
-    if (recordingArrived(before, deviceWorks)) void refresh();
+    if (recordingArrived(before, deviceWorks)) void refresh(true);
   }, [deviceWorks, refresh]);
   // A download or a copy to the server that finishes joins the library: read it again, as the Downloads page did.
   const finishedOnServer = useRef<Set<string> | null>(null);
@@ -499,8 +499,9 @@ function LibraryApp({
         .catch(() => {}),
     [],
   );
+  // startLibraryWorks handles the same startup, foreground, online and change events.
   useEffect(() => {
-    void refresh();
+    void refresh(true);
     void refreshDownloads();
     void refreshSavedEbooks();
     void refreshOfflineEbooks();
@@ -511,15 +512,15 @@ function LibraryApp({
     const status = () => {
       setOnline(navigator.onLine);
       if (navigator.onLine) {
-        void refresh();
+        void refresh(true);
         refreshSettings();
       }
     };
-    const changed = () => void refresh();
+    const changed = () => void refresh(true);
     const downloadsChanged = () => void refreshDownloads();
     const visible = () => {
       if (document.visibilityState === "visible") {
-        void refresh();
+        void refresh(true);
         void refreshDownloads();
         void refreshSavedEbooks();
       }

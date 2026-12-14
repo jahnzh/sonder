@@ -424,9 +424,9 @@ export async function loadBooks() {
     books = await db.books.toArray();
     if (!books.length) throw error;
   }
-  const progress = await db.progress.toArray();
+  const progress = new Map((await db.progress.toArray()).map((p) => [p.recordingId, p]));
   return books.map((b) => {
-    const local = progress.find((p) => p.recordingId === b.recordingId);
+    const local = progress.get(b.recordingId);
     return local && local.updatedAt > (b.progress?.updatedAt || 0)
       ? { ...b, progress: local }
       : b;

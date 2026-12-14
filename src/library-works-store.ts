@@ -67,6 +67,7 @@ function readStore() {
 }
 
 let loading: Promise<void> | null = null;
+let loadingFor = 0;
 let again = false;
 /** The user whose library the server has answered for, or could not be reached for, at least once since the app opened. */
 let answeredFor = 0;
@@ -77,23 +78,24 @@ const known = () => publish({ ...snapshot });
 
 /**
  * Reads `GET /api/library` with the stored entity tag. "Not modified" leaves the store as it is; a new body
- * replaces the stored works and the tag in one transaction. Without a connection the stored works stay. A read
- * asked for while one is running runs once more after it.
+ * replaces the stored works and the tag in one transaction. Without a connection the stored works stay. Concurrent passive reads share the response. A mutation or account
+ * switch during a read always queues another pass.
  */
-export function refreshLibraryWorks(): Promise<void> {
+export function refreshLibraryWorks(afterChange = true): Promise<void> {
   if (loading) {
-    again = true;
+    if (afterChange || loadingFor !== userId()) again = true;
     return loading;
   }
   loading = (async () => {
-    const owner = userId();
     try {
       do {
+        loadingFor = userId();
         again = false;
         await loadOnce();
       } while (again);
     } finally {
       loading = null;
+      const owner = loadingFor;
       // Answered, refused or out of reach: what the device holds now is all there is to decide by.
       if (owner === userId() && answeredFor !== owner) {
         answeredFor = owner;
@@ -186,13 +188,13 @@ export function startLibraryWorks() {
   void readStore();
   if (started) return;
   started = true;
-  const read = () => void refreshLibraryWorks().catch(() => {});
+  const read = () => void refreshLibraryWorks(false).catch(() => {});
   read();
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") read();
   });
   window.addEventListener("online", read);
-  window.addEventListener("sonder:library-changed", read);
+  window.addEventListener("sonder:library-changed", () => void refreshLibraryWorks().catch(() => {}));
   setInterval(() => {
     if (document.visibilityState !== "visible" || !navigator.onLine || snapshot.owner !== userId()) return;
     if ([...snapshot.works.values()].some(workIsMoving)) read();
@@ -328,7 +330,7 @@ export function useLibraryDecided(): boolean {
   const waiting = own && placesRead && !decided;
   useEffect(() => {
     // Asked for when the app opened; asked again here in case that answer was another account's.
-    if (waiting) void refreshLibraryWorks().catch(() => {});
+    if (waiting) void refreshLibraryWorks(false).catch(() => {});
   }, [waiting, owner]);
   return decided;
 }

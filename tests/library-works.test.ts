@@ -584,3 +584,38 @@ test("recent activity and ebook transfer progress belong to the requesting accou
   assert.deepEqual((await work(SAM_TOKEN, "w-two")).additionalAudio, { status: "downloading", progress: 0.32 });
   assert.equal((await work(OWNER_TOKEN, "w-two")).additionalAudio, undefined);
 });
+
+test("catalogue, recording and copy queries stay bounded as tracks and editions grow", async () => {
+  const { listBooks } = await import("../server/app.ts");
+  const { listEbooks } = await import("../server/ebooks.ts");
+  const { recordingSources } = await import("../server/media-library.ts");
+  const { id, edition } = sqlite.prepare("SELECT id,edition_id AS edition FROM recordings LIMIT 1").get() as { id: string; edition: string };
+  function preparations() {
+    const prepare = sqlite.prepare;
+    let count = 0;
+    try {
+      sqlite.prepare = ((sql: string) => {
+        count++;
+        return prepare.call(sqlite, sql);
+      }) as typeof prepare;
+      listBooks(1);
+      listEbooks();
+      recordingSources(id);
+      return count;
+    } finally {
+      sqlite.prepare = prepare;
+    }
+  }
+  sqlite.exec("SAVEPOINT catalogue_cost");
+  try {
+    const before = preparations();
+    for (let n = 0; n < 25; n++) {
+      sqlite.prepare("INSERT INTO recordings(id,edition_id) VALUES(?,?)").run("extra" + n, edition);
+      sqlite.prepare("INSERT INTO tracks(id,recording_id,title,track_index,duration,source,source_type,chapters) VALUES(?,?,'Part',?,60,'remote','remote','[]')").run("part" + n, id, 900 + n);
+      sqlite.prepare("INSERT INTO ebook_editions SELECT ?,work_id,'epub','missing' FROM audio_editions WHERE id=?").run("file" + n, edition);
+    }
+    assert.equal(preparations(), before);
+  } finally {
+    sqlite.exec("ROLLBACK TO catalogue_cost; RELEASE catalogue_cost");
+  }
+});
