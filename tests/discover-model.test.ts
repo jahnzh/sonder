@@ -13,6 +13,7 @@ import {
   sameBook,
   searchWords,
   seriesLine,
+  seriesMatches,
   startRows,
   type Answer,
   type CatalogueHit,
@@ -192,6 +193,25 @@ test("a series line: author, its books, Saved, and AudiobookDB's id when two nam
     "Bea South · 1 book · AudiobookDB sr-crossing-b",
     "Iain M. Banks · 10 books",
   ]);
+});
+
+test("Books previews two matches, keeping the full Series list and disambiguating even a hidden namesake", () => {
+  const series: SeriesResult[] = [
+    { id: "1", name: "The Crossing", author: "Ada North", count: 4, cover: null, saved: true },
+    { id: "2", name: "Crossing Over", author: "Ivy West", count: 2, cover: null },
+    { id: "3", name: "The Crossing", author: "Bea South", count: 1, cover: null },
+  ];
+  const answer = { state: "done", value: series } as const;
+  const preview = seriesMatches(answer, "books");
+  assert.equal(preview.count, 3);
+  assert.deepEqual(preview.rows.map((row) => row.id), ["1", "2"]);
+  assert.equal(preview.rows[0].line, "Ada North · 4 books · Saved · AudiobookDB 1");
+  const updated = seriesMatches(answer, "books", [{ id: "2" }]);
+  assert.doesNotMatch(updated.rows[0].line, /Saved/);
+  assert.match(updated.rows[1].line, /Saved/);
+  assert.deepEqual(seriesMatches(answer, "series").rows.map((row) => row.id), ["1", "2", "3"]);
+  assert.deepEqual(seriesMatches({ state: "failed" }, "books"), { count: 0, rows: [] });
+  assert.deepEqual(seriesMatches({ state: "waiting" }, "books"), { count: 0, rows: [] });
 });
 
 test("the words a search sends, and what the history entry keeps", () => {

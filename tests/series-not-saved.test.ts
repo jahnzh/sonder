@@ -199,14 +199,13 @@ test("the Save series sheet's button: Save series and add N books, or Save serie
 
 test("the Save series request: the chosen books, plus every book already in the library, and the switches", () => {
   const model = seriesAddModel(hainish, sheetFacts({ manual: { "n:3": false, "b:9": true }, getAudio: true }));
-  assert.deepEqual(model.body, { id: "sr-hainish", bookIds: ["1", "21", "5", "9", "4"], searchAudio: true, searchEbooks: false, language: "en" });
+  assert.deepEqual(model.body, { id: "sr-hainish", bookIds: ["1", "21", "5", "9", "4"], searchAudio: true, searchEbooks: false, language: "en", searchNewOnly: true });
   // With nothing chosen the request still links the book in the library.
   const none = { "n:1": false, "n:2": false, "n:3": false, "n:5": false };
   assert.deepEqual(seriesAddModel(hainish, sheetFacts({ manual: none })).body.bookIds, ["4"]);
-  // A book the server says is in this account's library but this device has not read yet is linked too.
-  // (This device lists it as a choice, unticked here: the request still links it.)
-  const unread = seriesAddModel(hainish, sheetFacts({ manual: { ...none, "n:4": false }, library: new Map() }));
-  assert.ok(unread.choices.some((choice) => choice.bookId === "4" && !choice.chosen));
+  // The server's ownership is enough to link the book and exclude it from the choices.
+  const unread = seriesAddModel(hainish, sheetFacts({ manual: none, library: new Map() }));
+  assert.ok(unread.choices.every((choice) => choice.bookId !== "4"));
   assert.deepEqual(unread.body.bookIds, ["4"]);
   // Every work in the library, translations at one number too, is linked once.
   const both = new Map([...library, ["w22", libraryWork("w22")]]);

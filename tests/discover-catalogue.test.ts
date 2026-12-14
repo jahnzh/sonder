@@ -138,6 +138,9 @@ test("a look at a provider book opens its Book page and writes no work", async (
   assert.deepEqual([work.recordings, work.ebooks, work.series, work.hardcover], [[], [], [], null]);
   assert.deepEqual(work.mediaState, { state: "missing", holdReason: null, acquisition: null });
   assert.deepEqual(work.catalogue, { provider: "audiobookdb", id: "bk-excession" });
+  // A series can be opened from a catalogue book before Add has created any work.
+  const first = (await call(reader, "GET", "/api/works/work-abdb-bk-leviathan")).json();
+  assert.deepEqual(first.series, [{ id: "sr-expanse", name: "The Expanse", position: 1, positionLabel: "1", saved: false }]);
   // Open Library: the author's name from its own entry.
   const book = (await call(reader, "GET", "/api/works/work-ol-OL3000W")).json();
   assert.deepEqual([book.title, book.author, book.year, book.description, book.catalogue], ["The Bridge", "Iain Banks", 1986, "About The Bridge.", { provider: "openlibrary", id: "OL3000W" }]);

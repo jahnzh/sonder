@@ -4,7 +4,7 @@
 // user unticked, the button text, the switches for each role and the request body.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addButtonLabel, GET_NOTE, seriesAddModel, type SeriesAddSeries, type SeriesAddWork } from "../src/pages/series-add-model.ts";
+import { addButtonLabel, GET_NOTE, pickSeriesBooks, seriesAddModel, type SeriesAddSeries, type SeriesAddWork } from "../src/pages/series-add-model.ts";
 import type { LibraryWork } from "../src/types.ts";
 
 function libraryWork(workId: string, parts: Partial<LibraryWork> = {}): LibraryWork {
@@ -95,6 +95,37 @@ test("after a reload, the server's selected are chosen; from a row's Add, that b
   assert.deepEqual(seriesAddModel(culture, facts({ opening: { from: "row", bookId: "404" } })).body.bookIds, []);
 });
 
+test("quick picks replace the selection with the first or all missing released numbers, or clear it", () => {
+  const catalogue = series([
+    book("owned-fr", 1.5, { language: "fr", owned: true }),
+    book("owned-alternate", 1.5, { language: "en" }),
+    ...culture.works,
+  ]);
+  const opening = { from: "row", bookId: "4" } as const;
+  const options = facts({ opening, manual: { "b:9": true } });
+  const start = seriesAddModel(catalogue, options);
+  assert.deepEqual(start.body.bookIds, ["4", "9"]);
+
+  const first = pickSeriesBooks(start.choices, "first");
+  assert.deepEqual(seriesAddModel(catalogue, { ...options, manual: first }).body.bookIds, ["21"]);
+  assert.deepEqual(seriesAddModel(catalogue, { ...options, manual: first, language: "fr" }).body.bookIds, ["22"]);
+  const all = pickSeriesBooks(start.choices, "all");
+  assert.deepEqual(seriesAddModel(catalogue, { ...options, manual: all }).body.bookIds, ["21", "5"]);
+  const clear = pickSeriesBooks(start.choices, "clear");
+  assert.deepEqual(seriesAddModel(catalogue, { ...options, manual: clear }).body.bookIds, []);
+  const custom = seriesAddModel(catalogue, { ...options, manual: { ...clear, "n:4": true, "b:9": true } });
+  assert.deepEqual(custom.body.bookIds, ["4", "9"]);
+
+  const save = seriesAddModel(catalogue, { ...options, saved: false, manual: first, getAudio: true });
+  assert.equal(save.selectedCount, 1);
+  assert.deepEqual(save.body.bookIds, ["21", "owned-fr", "1"]);
+  assert.equal(save.body.searchNewOnly, true);
+  const saveOnly = seriesAddModel(catalogue, { ...options, saved: false, manual: clear });
+  assert.equal(saveOnly.selectedCount, 0);
+  assert.equal(saveOnly.button.label, "Save series");
+  assert.deepEqual(saveOnly.body.bookIds, ["owned-fr", "1"]);
+});
+
 test("a language change changes the book at a number and keeps a number the user unticked unticked", () => {
   const french = seriesAddModel(culture, facts({ language: "fr" }));
   // The French book stands at number 2, chosen as the number was.
@@ -125,7 +156,7 @@ test("the switches are every account's that may Get; the note while one is on; t
   const on = seriesAddModel(culture, facts({ getAudio: true, getEbooks: true }));
   assert.deepEqual(on.switches, { audio: true, ebooks: true });
   assert.equal(on.note, GET_NOTE);
-  assert.equal(GET_NOTE, "What is found downloads to your server.");
+  assert.equal(GET_NOTE, "Sonder searches for the selected formats and downloads matches to your server.");
   assert.deepEqual(on.body, { id: "77", bookIds: ["21", "5"], searchAudio: true, searchEbooks: true, language: "en" });
   assert.equal(seriesAddModel(culture, facts({ getEbooks: true })).note, GET_NOTE);
   // An account that may not Get: no switches, and the request asks for no search even if the device has them on.
@@ -133,6 +164,13 @@ test("the switches are every account's that may Get; the note while one is on; t
   assert.equal(member.switches, null);
   assert.equal(member.note, null);
   assert.deepEqual(member.body, { id: "77", bookIds: ["21", "5"], searchAudio: false, searchEbooks: false, language: "en" });
+});
+
+test("audio-only search explains the ebook fallback when an ebook-only book is selected", () => {
+  const only = series([book("1", 1, { audiobook: false, selected: true })]);
+  assert.equal(seriesAddModel(only, facts({ getAudio: true })).note, `${GET_NOTE} For books without an audiobook, Sonder searches for the ebook.`);
+  assert.equal(seriesAddModel(only, facts({ getAudio: true, getEbooks: true })).note, GET_NOTE);
+  assert.equal(seriesAddModel(only, facts({ getAudio: true, manual: { "n:1": false } })).note, GET_NOTE);
 });
 
 test("a book in the library is not offered; a number whose book is held offers nothing", () => {

@@ -30,7 +30,7 @@ import { CatalogueError, type Priority } from "./catalogue-provider.ts";
 import { languageCode } from "./release-language.ts";
 import { LINKED_ENTRIES, authorMatches, englishRelease, linkWork, normaliseTitle, titleMatches } from "./catalogue-links.ts";
 import { applyTitleEdits, handSeriesMembers, isLocalSeriesId, localSeriesHead, localSeriesIds } from "./work-metadata.ts";
-import { workVisibleTo } from "./work-library.ts";
+import { savedSeriesIds, workVisibleTo } from "./work-library.ts";
 import { ensurePlaceholder, isPlaceholderEdition } from "./placeholder-edition.ts";
 import { shareWork } from "./one-library.ts";
 import { fillSeriesCovers } from "./placeholder-cover.ts";
@@ -172,7 +172,6 @@ export async function searchCatalogueSeries(userId: number, query: string) {
   const saved = savedSeriesIds(userId);
   return found.map((series) => ({ id: series.id, name: series.name, author: series.author, count: series.count, cover: series.cover, saved: saved.has(series.id) }));
 }
-const savedSeriesIds = (userId: number) => new Set(sqlite.prepare("SELECT series_id FROM user_saved_series WHERE user_id=?").pluck().all(userId) as string[]);
 
 // ---- Works on the server for a series book ----
 type LocalWork = { id: string; title: string; author: string };
@@ -348,6 +347,8 @@ export async function saveCatalogueSeries(
   options?: {
     searchAudio?: boolean;
     searchEbooks?: boolean;
+    /** The picker links held books too, but asks for files only for books joining the library. */
+    searchNewOnly?: boolean;
     /** The series' language as the user chose it (#897), kept for the automatic pick; unchanged when absent. */
     language?: string;
     /** The reset (`series-resave.ts`): books saved with the Hardcover series, each with the work it had then. */
@@ -378,6 +379,7 @@ export async function saveCatalogueSeries(
       sqlite.prepare("UPDATE series_catalogue_works SET work_id=? WHERE series_id=? AND book_id=?").run(added.workId, id, work.id);
       const introduced = restore.get(work.id)?.introduced ?? !added.previouslyOwned;
       sqlite.prepare("INSERT OR IGNORE INTO user_saved_series_works(user_id,series_id,book_id,work_id,introduced) VALUES(?,?,?,?,?)").run(userId, id, work.id, added.workId, Number(introduced));
+      if (options?.searchNewOnly && added.previouslyOwned) continue;
       (work.audiobook ? audiobooks : ebookOnly).push({ bookId: work.id, workId: added.workId, unreleased: work.unreleased });
     }
     // A placeholder the work already had without a cover takes the catalogue's (#900).

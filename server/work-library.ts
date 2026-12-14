@@ -18,6 +18,8 @@ import { shareWork } from "./one-library.ts";
 import { ADMIN_USER_ID, getUserSetting, listUserIds, setUserSetting } from "./users.ts";
 import { CONSENSUS_EBOOK_PREFIX } from "./ebook-set-consensus.ts";
 
+export const savedSeriesIds = (userId: number) => new Set(sqlite.prepare("SELECT series_id FROM user_saved_series WHERE user_id=?").pluck().all(userId) as string[]);
+
 /** The work's audio editions, the oldest first, each with whether it is a placeholder. */
 function workEditions(workId: string) {
   return (

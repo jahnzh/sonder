@@ -207,6 +207,19 @@ export function seriesLine(series: SeriesResult, all: readonly SeriesResult[]): 
   );
 }
 
+/** Books leaves room for book results. Even a hidden namesake should disambiguate a visible match. */
+export function seriesMatches(answer: Answer<SeriesResult[]>, segment: DiscoverSegment, savedSeries?: readonly { id: string }[]) {
+  const all = answer.state === "done" ? answer.value : [];
+  const visible = segment === "books" ? all.slice(0, 2) : all;
+  return {
+    count: all.length,
+    rows: visible.map((series) => {
+      const saved = savedSeries?.some((item) => item.id === series.id) ?? series.saved;
+      return { ...series, line: seriesLine({ ...series, saved }, all) };
+    }),
+  };
+}
+
 /** What a search sends: at least two characters, at most 150, trimmed; null when it is too short to send. */
 export function searchWords(text: string): string | null {
   const words = text.trim();
