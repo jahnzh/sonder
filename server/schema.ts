@@ -76,6 +76,7 @@ export const alignmentModalRuns = sqliteTable("alignment_modal_runs", {
   startedAt: integer("started_at").notNull(),
   finishedAt: integer("finished_at"),
   error: text("error"),
+  holdUntil: integer("hold_until"),
 }, (t) => [
   index("alignment_modal_runs_month").on(t.billingMonth, t.status),
   index("alignment_modal_runs_job").on(t.jobId, t.status),

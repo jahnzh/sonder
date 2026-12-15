@@ -50,12 +50,13 @@ const { setBookJobClockForTests } = await import("../server/alignment-book-job.t
 const { createCtcProbeSession } = await import("../server/ebook-set-ctc-session.ts");
 const {
   getModalFallbackStatus,
+  runModalBookJob,
   reapOrphanModalRuns,
   resetModalStatusCache,
   setModalClockForTests,
   setModalTransportForTests,
 } = await import("../server/alignment-modal.ts");
-const { listOpenModalRuns } = await import("../server/alignment-modal-budget.ts");
+const { listOpenModalRuns, readModalLedgerSummary } = await import("../server/alignment-modal-budget.ts");
 
 db.insert(schema.works).values({ id: "modal-work", title: "Book", author: "Author", description: "", genre: "", year: 2026 }).run();
 db.insert(schema.ebookEditions).values({ id: "modal-ebook", workId: "modal-work", format: "epub", source: ebookPath }).run();
@@ -710,3 +711,85 @@ test("local GPU disabled mid-lease routes to Modal GPU before local CPU", async 
   assert.equal(fake.hosts.wsl.starts.length, 0);
   assert.equal(fake.hosts.lisa.starts.length, 0);
 });
+
+test("lost create response holds full credit and routes this and over-budget books to Lisa", async () => {
+  setModalEnv(true, { ALIGNMENT_MODAL_MONTHLY_CAP_USD: "0.5" });
+  fake.hosts.wsl.down = true;
+  modalCtrl.meteredCostUsd = 0;
+  modalCtrl.createError = new Error("lost create response");
+  for (let i = 0; i < 2; i++) {
+    const job = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+    assert.equal((await settled(job.id)).bookJob?.hostId, "lisa");
+  }
+  assert.equal(modalCtrl.createCalls, 1);
+  assert.equal(readModalLedgerSummary(now).inFlightReservedUsd, 0.375);
+});
+
+test("lost termination response retains the reservation without discarding a valid result", async () => {
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  modalCtrl.nextOptions = {
+    onPoll(sb) {
+      sb.handle.terminate = async () => { throw new Error("no shutdown response"); };
+    },
+  };
+  const job = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  assert.equal((await settled(job.id)).bookJob?.hostId, "modal");
+  assert.equal(listOpenModalRuns().length, 0);
+  assert.equal(readModalLedgerSummary(now).inFlightReservedUsd, 0.375);
+});
+
+test("startup cleanup retains full credit when it cannot reconnect to a sandbox", async () => {
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  modalCtrl.nextOptions = { onPoll: () => stopAlignments() };
+  const job = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  await processAlignments();
+  await waitSchedulerIdle();
+  transition.cancel(alignmentJob(job.id));
+  modalCtrl.sandboxes.clear();
+  assert.equal((await reapOrphanModalRuns()).reaped, 1);
+  assert.equal(listOpenModalRuns().length, 0);
+  assert.equal(readModalLedgerSummary(now).inFlightReservedUsd, 0.375);
+});
+
+test("a progress callback failure terminates the sandbox and preserves the original error", async () => {
+  setModalEnv(true);
+  const { recordingId, audio } = makeRecording();
+  const tracks = db.select().from(schema.tracks).all().filter(track => track.recordingId === recordingId);
+  const failure = new Error("progress unavailable");
+  await assert.rejects(runModalBookJob({
+    id: "callback", recordingId, workerJobId: "callback-worker", resume: false,
+    book: { sections: [], language: "eng" }, tracks,
+  }, {
+    wanted: () => true,
+    stopping: () => false,
+    localAudio: () => audio,
+    onStarting: () => true,
+    onProgress: () => { throw failure; },
+    onResult: async () => {},
+  }), failure);
+  assert.equal(modalCtrl.sandboxes.get("sb-fake-1")?.terminated, true);
+  assert.equal(listOpenModalRuns().length, 0);
+  assert.equal(readModalLedgerSummary(now).activeRuns, 0);
+});
+
+for (const missingId of [true, false]) {
+  test(`restart with ${missingId ? "missing sandbox ID" : "failed reconnect"} retains credit and falls back to Lisa`, async () => {
+    setModalEnv(true);
+    fake.hosts.wsl.down = true;
+    modalCtrl.nextOptions = { onPoll: () => stopAlignments() };
+    const job = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+    await processAlignments();
+    await waitSchedulerIdle();
+    assert.equal(listOpenModalRuns().length, 1);
+    if (missingId) sqlite.exec("UPDATE alignment_modal_runs SET sandbox_id=NULL");
+    modalCtrl.sandboxes.clear();
+    resetAlignmentRunnerForTests({ restart: true });
+    assert.equal((await settled(job.id)).bookJob?.hostId, "lisa");
+    assert.equal(modalCtrl.connectCalls, missingId ? 0 : 1);
+    assert.equal(modalCtrl.createCalls, 1);
+    assert.equal(listOpenModalRuns().length, 0);
+    assert.equal(readModalLedgerSummary(now).inFlightReservedUsd, 0.375);
+  });
+}

@@ -17,7 +17,7 @@ import {
   MODAL_HOST_ID,
   attachModalSandbox,
   billingCycleStart,
-  billingMonthKey,
+  matchesBillingCycle,
   evaluateModalBudget,
   findOpenModalRunForJob,
   finishModalRun,
@@ -29,6 +29,7 @@ import {
   reserveModalRun,
   type ModalBillingSnapshot,
   type ModalFallbackConfig,
+  type ModalRunStatus,
 } from "./alignment-modal-budget.ts";
 import { sqlite } from "./db.ts";
 import type * as schema from "./schema.ts";
@@ -151,6 +152,9 @@ const realModalTransport: ModalTransport = {
         { startTimestamp: billingCycleStart(now) },
         { signal: deadline },
       );
+      if (!matchesBillingCycle(summary.startTimestamp, summary.endTimestamp, now)) {
+        throw new Error("Modal billing summary does not cover the current UTC billing month.");
+      }
       const meteredCostUsd = parseModalUsd(summary.meteredCost);
       const billedCostUsd = parseModalUsd(summary.billedCost);
       if (meteredCostUsd === null || meteredCostUsd < 0)
@@ -244,11 +248,17 @@ function decodeResultPayload(bytes: Uint8Array): unknown {
 }
 
 async function safeTerminate(sandbox: ModalSandboxHandle | null, sendCancel = false) {
-  if (!sandbox) return;
+  if (!sandbox) return "uncertain" as const;
   if (sendCancel) {
     await sandbox.writeText(REMOTE_CANCEL_PATH, "1").catch(() => undefined);
   }
-  await sandbox.terminate().catch(() => undefined);
+  try {
+    await sandbox.terminate();
+    return "terminated" as const;
+  } catch (error) {
+    console.warn(`alignment: unconfirmed Modal shutdown, retaining full reservation: ${(error as Error).message}`);
+    return "uncertain" as const;
+  }
 }
 
 export type ModalBookRunHooks = {
@@ -298,31 +308,41 @@ export async function runModalBookJob(
   let sandbox: ModalSandboxHandle | null = null;
   let startedAt = clock.now();
 
+  const closeRun = async (
+    status: Exclude<ModalRunStatus, "starting" | "running">,
+    error?: string,
+    sendCancel = false,
+  ) => {
+    if (!runId) return;
+    const closingId = runId;
+    runId = null;
+    const shutdown = await safeTerminate(sandbox, sendCancel);
+    finishModalRun(closingId, status, { now: clock.now(), shutdown, error });
+  };
+
   const abortAndFallback = async (
     reason: string,
     status: "failed" | "cancelled" | "timed_out" = "failed",
     sendCancel = false,
   ): Promise<ModalBookRunOutcome> => {
-    await safeTerminate(sandbox, sendCancel);
-    if (runId) finishModalRun(runId, status, { now: clock.now(), error: reason });
+    await closeRun(status, reason, sendCancel);
     return { kind: "fallback", reason, markTried: true };
   };
 
   try {
     if (input.resume) {
       const open = findOpenModalRunForJob(input.id, input.workerJobId);
-      if (!open || !open.sandbox_id) {
-        if (open) finishModalRun(open.id, "failed", { now: clock.now(), error: "Modal sandbox id was not recorded before restart." });
+      if (!open) {
         return { kind: "fallback", reason: "Modal run could not be reconnected after restart.", markTried: true };
       }
       runId = open.id;
+      if (!open.sandbox_id) return abortAndFallback("Modal sandbox id was not recorded before restart.");
       startedAt = open.started_at;
       try {
         sandbox = await modalTransport().connectSandbox(config, open.sandbox_id);
       } catch (error) {
         const reason = `Modal sandbox ${open.sandbox_id} could not be reconnected: ${(error as Error).message}`;
-        finishModalRun(open.id, "failed", { now: clock.now(), error: reason });
-        return { kind: "fallback", reason, markTried: true };
+        return abortAndFallback(reason);
       }
     } else {
       // Pre-validate tracks, durations, and upload/audio bounds BEFORE making any cloud call.
@@ -388,7 +408,7 @@ export async function runModalBookJob(
       cachedStatus = null;
 
       if (hooks.stopping() || !hooks.wanted()) {
-        finishModalRun(runId, "cancelled", { now: clock.now(), error: "Job stopped before Modal sandbox creation." });
+        finishModalRun(runId, "cancelled", { shutdown: "not_started", now: clock.now(), error: "Job stopped before Modal sandbox creation." });
         return { kind: "stopped" };
       }
 
@@ -404,8 +424,7 @@ export async function runModalBookJob(
       }
 
       if (!hooks.onStarting()) {
-        await safeTerminate(sandbox, true);
-        finishModalRun(runId, "cancelled", { now: clock.now(), error: "Job became inactive before upload." });
+        await closeRun("cancelled", "Job became inactive before upload.", true);
         return { kind: "stopped" };
       }
 
@@ -414,8 +433,7 @@ export async function runModalBookJob(
       try {
         for (const item of uploads) {
           if (hooks.stopping() || !hooks.wanted()) {
-            await safeTerminate(sandbox, true);
-            finishModalRun(runId, "cancelled", { now: clock.now(), error: "Stopped during upload before Modal job start." });
+            await closeRun("cancelled", "Stopped during upload before Modal job start.", true);
             return { kind: "stopped" };
           }
           await sandbox.copyFromLocal(item.localPath, item.remotePath);
@@ -444,8 +462,7 @@ export async function runModalBookJob(
     for (;;) {
       if (hooks.stopping()) return { kind: "stopped" };
       if (!hooks.wanted()) {
-        await safeTerminate(sandbox, true);
-        finishModalRun(runId, "cancelled", { now: clock.now(), error: "Job paused, cancelled, or superseded." });
+        await closeRun("cancelled", "Job paused, cancelled, or superseded.", true);
         return { kind: "stopped" };
       }
       if (clock.now() >= hardDeadline) {
@@ -469,6 +486,9 @@ export async function runModalBookJob(
         await clock.sleep(pollIntervalMs);
         continue;
       }
+
+      // Shutdown can release the job claim while a poll is in flight. Leave it for restart.
+      if (hooks.stopping()) return { kind: "stopped" };
 
       let parsedJson: unknown;
       try {
@@ -537,12 +557,17 @@ export async function runModalBookJob(
 
       // Acknowledge and immediately terminate the Sandbox so billing stops at once.
       await sandbox.writeText(REMOTE_ACK_PATH, "1").catch(() => undefined);
-      await safeTerminate(sandbox);
-      finishModalRun(runId, "done", { now: clock.now() });
+      await closeRun("done");
       cachedStatus = null;
       await hooks.onResult(validated.data);
       return { kind: "done" };
     }
+  } catch (error) {
+    // A callback can fail while a sandbox is live. Preserve the original job failure.
+    await closeRun("failed", String(error), true).catch((cleanupError) => {
+      console.warn("alignment: Modal cleanup failed, leaving reservation for startup recovery", cleanupError);
+    });
+    throw error;
   } finally {
     coord.releaseRecording(input.recordingId, input.id);
     cachedStatus = null;
@@ -578,17 +603,19 @@ export async function reapOrphanModalRuns() {
       kept++;
       continue;
     }
+    let handle: ModalSandboxHandle | null = null;
     if (run.sandbox_id) {
       try {
-        const handle = await modalTransport().connectSandbox({ environment }, run.sandbox_id);
-        await safeTerminate(handle, true);
+        handle = await modalTransport().connectSandbox({ environment }, run.sandbox_id);
       } catch (error) {
         // Sandbox may already have exited or credentials may be absent; record in server logs.
         console.warn(`alignment: orphan Modal sandbox ${run.sandbox_id} terminate skipped: ${(error as Error).message}`);
       }
     }
+    const shutdown = await safeTerminate(handle, true);
     finishModalRun(run.id, expired ? "timed_out" : "orphaned", {
-      now,
+      shutdown,
+      now: clock.now(),
       error: expired ? "Modal sandbox exceeded maximum lifetime before restart." : "Orphaned Modal sandbox reaped on startup.",
     });
     reaped++;
