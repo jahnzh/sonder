@@ -62,6 +62,40 @@ STATES = ("queued", "decoding", "encoding", "anchoring", "aligning", "finishing"
 ENCODE_PROGRESS_S = 15.0
 
 
+def pipeline_decode_encode(env=None, device="cpu"):
+    """Whether `decode_and_encode` overlaps CPU range decoding with GPU encoding (#1012).
+    Defaults on for GPU hosts (where decode and encode use separate hardware) and off for CPU hosts
+    (where a CPU encode runs alone on every core once decode finishes)."""
+    env = os.environ if env is None else env
+    raw = str(env.get("ALIGNMENT_BOOK_PIPELINE_DECODE_ENCODE", "")).strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return not str(device).startswith("cpu")
+
+
+def pipelined_encode_progress(job, done_samples, planned_samples, every=None, clock=time.monotonic):
+    """`on_progress(encoded_core_samples)` for `encode_pipelined`: monotonically advances
+    `audioSecondsEncoded` of `audioSecondsTotal` even when tracks finish decoding out of order."""
+    from book_audio import SAMPLE_RATE
+    every = ENCODE_PROGRESS_S if every is None else every
+    total_seconds = int((done_samples + planned_samples) // SAMPLE_RATE)
+    written_at, written = clock(), int(done_samples // SAMPLE_RATE)
+    job.progress(audioSecondsEncoded=written, audioSecondsTotal=total_seconds)
+
+    def on_progress(encoded_core_samples):
+        nonlocal written_at, written
+        seconds = min(total_seconds, max(written, int((done_samples + encoded_core_samples) // SAMPLE_RATE)))
+        now = clock()
+        if seconds == written or (now - written_at < every and seconds < total_seconds):
+            return
+        written_at, written = now, seconds
+        job.progress(audioSecondsEncoded=seconds)
+
+    return on_progress
+
+
 def encode_progress(job, done_samples, work, every=None, clock=time.monotonic):
     """`on_progress(position, end)` for `encode_tracks`: records the audio encoded so far, in whole seconds of the
     recording (`audioSecondsEncoded` of `audioSecondsTotal`), at most every `every` seconds. `done_samples` are
@@ -722,9 +756,10 @@ class WorkerStages:
         return {"engine": self.engine, "sha256": digest}
 
     def decode_and_encode(self, job, session, should_stop):
-        from book_audio import (DecodeCancelled, decode_tracks, decode_workers, decoded_samples_bound, peak_bytes,
-                                plan_tracks)
-        from book_encode import FRAME_BYTES, EncodeCancelled, complete_emissions, emission_paths, encode_queue, encode_tracks
+        from book_audio import (DecodeCancelled, SAMPLE_RATE, decode_tracks, decode_workers, decoded_samples_bound,
+                                peak_bytes, plan_tracks)
+        from book_encode import (FRAME_BYTES, EncodeCancelled, complete_emissions, emission_paths, encode_pipelined,
+                                 encode_queue, encode_tracks)
         from ctc_cache import file_version
         from deadline import GateWaitStopped
         tracks = job.request["tracks"]
@@ -779,31 +814,10 @@ class WorkerStages:
             job.update(state="decoding")
             decoded = {}
 
-            def on_track(meta):
-                session.add_decoded(meta["index"], decoded_dir / meta["pcm"])
-                decoded[meta["index"]] = meta
-                job.progress(tracksDecoded=len(tracks) - len(missing) + len(decoded))
-
-            started = time.monotonic()
             workers = min(decode_workers(self.env), max(1, sum(len(plan["ranges"]) for plan in plans)))
-            try:
-                with self.cpu.claim(workers):
-                    decode_tracks([plan["track"] for plan in plans], decoded_dir, workers=workers,
-                                  should_stop=should_stop, on_track=on_track, plans=plans)
-            except DecodeCancelled:
-                raise Stopped()
-            job.timing("decode", time.monotonic() - started)
-            # The decoded audio is on disk now: the emissions still to come, exactly.
-            new_emissions = sum(emission_bytes(decoded[i]["samples"]) for i in missing)
-            self.reserve(job, session, should_stop, space_for_emissions(new_emissions))
-            job.update(state="encoding")
-            work = [{"index": i, "pcm": str(decoded_dir / decoded[i]["pcm"]), "samples": decoded[i]["samples"],
-                     "decode": decoded[i], "identity": identities[i]} for i in missing]
             done_samples = sum(int((read_json(emission_paths(emissions_dir, i)[1]) or {}).get("samples") or 0)
                                for i in range(len(tracks)) if i not in missing)
-            on_progress = encode_progress(job, done_samples, work)
             queue = encode_queue(self.device)
-            waited = time.monotonic()
             encoded = {"count": already_done, "repeats": 0}
 
             def on_encoded(info):
@@ -819,38 +833,85 @@ class WorkerStages:
                         self.recent_encodes.popitem(last=False)
                 job.progress(tracksEncoded=encoded["count"], repeatTrackEncodes=encoded["repeats"])
 
-            try:
-                with queue.hold(job.key, should_stop):
-                    job.timing("encodeQueue", time.monotonic() - waited)
-                    gate = self.admission
-                    # The first load of the resident model holds the lock the window endpoints load it
-                    # under (ctc_acoustic.resident_model), so it is a unit of background work like a
-                    # batch: it starts only when no window request runs or waits, and a window request
-                    # that arrives meanwhile waits at the gate, with its bound, not on the model lock.
-                    if gate is None:
-                        model = self.model_loader()
-                    else:
-                        try:
-                            with gate.hold_background(should_stop, on_wait=job.gate_wait):
-                                model = self.model_loader()
-                        except GateWaitStopped:
-                            raise EncodeCancelled()
-                    monitor = self.gpu_monitor() if self.gpu_monitor else None
-                    if monitor is not None:
-                        monitor.start()
-                    try:
-                        stats = encode_tracks(model, work, emissions_dir, None, should_stop=should_stop,
-                                              on_track=on_encoded, on_progress=on_progress,
-                                              admit=None if gate is None else lambda: gate.hold_background(
-                                                  should_stop, on_wait=job.gate_wait),
-                                              threads=self.encode_threads(model))
-                    finally:
+            gate = self.admission
+            admit = None if gate is None else (lambda: gate.hold_background(should_stop, on_wait=job.gate_wait))
+
+            if pipeline_decode_encode(self.env, self.device):
+                planned_samples = sum(round(plan["container"] * SAMPLE_RATE) for plan in plans)
+                on_progress = pipelined_encode_progress(job, done_samples, planned_samples)
+                decoded_count = {"count": already_done}
+
+                def on_track_decoded(_pos, _meta):
+                    decoded_count["count"] += 1
+                    job.progress(tracksDecoded=decoded_count["count"])
+
+                try:
+                    stats = encode_pipelined(
+                        self.model_loader, plans, decoded_dir, emissions_dir, identities,
+                        decode_workers=workers, should_stop=should_stop,
+                        on_track_decoded=on_track_decoded, on_track=on_encoded, on_progress=on_progress,
+                        admit=admit, threads_for_model=self.encode_threads,
+                        cpu=self.cpu, queue=queue, job_key=job.key,
+                        on_encode_start=lambda: job.update(state="encoding"),
+                        gpu_monitor=self.gpu_monitor,
+                    )
+                except (DecodeCancelled, EncodeCancelled):
+                    raise Stopped()
+                job.timing("decode", stats["decodeLeadSeconds"])
+                job.timing("encodeQueue", stats["encodeQueueSeconds"])
+                job.timing("encode", stats["encodeSeconds"])
+                job.update(encode=stats)
+            else:
+                def on_track(meta):
+                    session.add_decoded(meta["index"], decoded_dir / meta["pcm"])
+                    decoded[meta["index"]] = meta
+                    job.progress(tracksDecoded=len(tracks) - len(missing) + len(decoded))
+
+                started = time.monotonic()
+                try:
+                    with self.cpu.claim(workers):
+                        decode_tracks([plan["track"] for plan in plans], decoded_dir, workers=workers,
+                                      should_stop=should_stop, on_track=on_track, plans=plans)
+                except DecodeCancelled:
+                    raise Stopped()
+                job.timing("decode", time.monotonic() - started)
+                # The decoded audio is on disk now: the emissions still to come, exactly.
+                new_emissions = sum(emission_bytes(decoded[i]["samples"]) for i in missing)
+                self.reserve(job, session, should_stop, space_for_emissions(new_emissions))
+                job.update(state="encoding")
+                work = [{"index": i, "pcm": str(decoded_dir / decoded[i]["pcm"]), "samples": decoded[i]["samples"],
+                         "decode": decoded[i], "identity": identities[i]} for i in missing]
+                on_progress = encode_progress(job, done_samples, work)
+                waited = time.monotonic()
+                try:
+                    with queue.hold(job.key, should_stop):
+                        job.timing("encodeQueue", time.monotonic() - waited)
+                        # The first load of the resident model holds the lock the window endpoints load it
+                        # under (ctc_acoustic.resident_model), so it is a unit of background work like a
+                        # batch: it starts only when no window request runs or waits, and a window request
+                        # that arrives meanwhile waits at the gate, with its bound, not on the model lock.
+                        if gate is None:
+                            model = self.model_loader()
+                        else:
+                            try:
+                                with gate.hold_background(should_stop, on_wait=job.gate_wait):
+                                    model = self.model_loader()
+                            except GateWaitStopped:
+                                raise EncodeCancelled()
+                        monitor = self.gpu_monitor() if self.gpu_monitor else None
                         if monitor is not None:
-                            monitor.stop()
-                    job.timing("encode", stats["encodeSeconds"])
-                    job.update(encode={**stats, "gpuUtilization": monitor.mean() if monitor is not None else None})
-            except EncodeCancelled:
-                raise Stopped()
+                            monitor.start()
+                        try:
+                            stats = encode_tracks(model, work, emissions_dir, None, should_stop=should_stop,
+                                                  on_track=on_encoded, on_progress=on_progress,
+                                                  admit=admit, threads=self.encode_threads(model))
+                        finally:
+                            if monitor is not None:
+                                monitor.stop()
+                        job.timing("encode", stats["encodeSeconds"])
+                        job.update(encode={**stats, "gpuUtilization": monitor.mean() if monitor is not None else None})
+                except EncodeCancelled:
+                    raise Stopped()
         metas = []
         for index in range(len(tracks)):
             _, meta_path = emission_paths(emissions_dir, index)

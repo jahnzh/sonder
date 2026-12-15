@@ -184,6 +184,91 @@ def duration_check(decoded_seconds, container_seconds, tolerance=DURATION_TOLERA
             "differenceSeconds": difference, "ok": abs(difference) <= tolerance}
 
 
+def decode_range(plan, r, out, ffmpeg="ffmpeg", should_stop=None):
+    """Decode one planned range `r` of `plan` to `out`, enforcing its byte cap and exact non-final length.
+    Returns the decoded sample count."""
+    start, end = plan["ranges"][r]
+    cap = plan["caps"][r]
+    code, _, error = run_process(decode_command(plan["track"]["audio"], out, start, end, ffmpeg, cap), should_stop)
+    if code:
+        raise DecodeFailed((error or f"ffmpeg exited with {code}").strip()[-500:])
+    if out.stat().st_size >= cap:
+        raise DecodeFailed(f"Track {plan['track']['index']} decodes to more audio than its container's "
+                           f"{plan['container']:.2f} s allow; it was stopped at {cap} bytes.")
+    if end is not None:
+        fit_range(out, end - start)
+        return end - start
+    return out.stat().st_size // BYTES_PER_SAMPLE
+
+
+def decode_ranges(plans, folder, workers=None, should_stop=None, on_range=None, on_track_decoded=None,
+                  ffmpeg="ffmpeg"):
+    """Decode every planned `(track, range)` in recording order into `folder/<index>.part<r>.pcm` without
+    concatenating tracks. Calls `on_range(track_pos, r, path, samples)` as each range finishes and
+    `on_track_decoded(track_pos, meta)` once all ranges of a track have finished.
+
+    Unlike `decode_tracks`, the caller owns deleting completed `part<r>.pcm` files during normal streaming;
+    on error or cancellation any remaining part files are removed before re-raising.
+    """
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    workers = workers or decode_workers()
+    failed = threading.Event()
+    outer_stop = should_stop
+
+    def stop_now():
+        return failed.is_set() or (outer_stop is not None and outer_stop())
+
+    started = time.monotonic()
+    parts = [(t, r) for t, plan in enumerate(plans) for r in range(len(plan["ranges"]))]
+    remaining = {t: len(plan["ranges"]) for t, plan in enumerate(plans)}
+    track_samples = {t: 0 for t in range(len(plans))}
+    results = [None] * len(plans)
+
+    def part_path(t, r):
+        return folder / f"{plans[t]['track']['index']}.part{r}.pcm"
+
+    def run_part(item):
+        t, r = item
+        out = part_path(t, r)
+        samples = decode_range(plans[t], r, out, ffmpeg=ffmpeg, should_stop=stop_now)
+        return t, r, out, samples
+
+    ok = False
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(run_part, item) for item in parts]
+            try:
+                for future in concurrent.futures.as_completed(futures):
+                    t, r, out, samples = future.result()
+                    track_samples[t] += samples
+                    if on_range is not None:
+                        on_range(t, r, out, samples)
+                    remaining[t] -= 1
+                    if remaining[t] == 0:
+                        plan = plans[t]
+                        track = plan["track"]
+                        total_s = track_samples[t]
+                        meta = {"index": track["index"], "id": track.get("id"), "pcm": None, "samples": total_s,
+                                "ranges": len(plan["ranges"]), "method": "container-time",
+                                "durationCheck": duration_check(total_s / SAMPLE_RATE, plan["container"])}
+                        results[t] = meta
+                        if on_track_decoded is not None:
+                            on_track_decoded(t, meta)
+            except BaseException:
+                failed.set()
+                for future in futures:
+                    future.cancel()
+                raise
+        ok = True
+    finally:
+        if not ok:
+            for t, plan in enumerate(plans):
+                for r in range(len(plan["ranges"])):
+                    part_path(t, r).unlink(missing_ok=True)
+    return results, time.monotonic() - started
+
+
 def decode_tracks(tracks, folder, workers=None, should_stop=None, on_track=None, ffmpeg="ffmpeg",
                   ffprobe="ffprobe", range_seconds=RANGE_SECONDS, plans=None):
     """Decode `tracks` ([{"index", "audio", "duration"?}]) to `folder/<index>.pcm`.
@@ -213,18 +298,7 @@ def decode_tracks(tracks, folder, workers=None, should_stop=None, on_track=None,
 
     def decode_part(item):
         t, r = item
-        plan = plans[t]
-        start, end = plan["ranges"][r]
-        cap = plan["caps"][r]
-        out = part_path(t, r)
-        code, _, error = run_process(decode_command(plan["track"]["audio"], out, start, end, ffmpeg, cap), should_stop)
-        if code:
-            raise DecodeFailed((error or f"ffmpeg exited with {code}").strip()[-500:])
-        if out.stat().st_size >= cap:
-            raise DecodeFailed(f"Track {plan['track']['index']} decodes to more audio than its container's "
-                               f"{plan['container']:.2f} s allow; it was stopped at {cap} bytes.")
-        if end is not None:
-            fit_range(out, end - start)
+        decode_range(plans[t], r, part_path(t, r), ffmpeg=ffmpeg, should_stop=should_stop)
         return item
 
     def finish(t):
