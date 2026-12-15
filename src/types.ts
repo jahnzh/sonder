@@ -345,6 +345,8 @@ export type Download = {
   size: number;
   storage: "opfs" | "idb" | "chunks";
   completedAt: number;
+  /** Identifies the immutable set of chunks, even when the file is downloaded again in the same millisecond. */
+  generation?: string;
   mime?: string;
   blob?: Blob;
 };

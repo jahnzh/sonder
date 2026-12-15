@@ -147,12 +147,40 @@ export type PreparedBook = {
    * failure without a request, until `retry`.
    */
   part(index: number): Promise<string>;
+  /** One best-effort request. Never retries or remembers a refusal. */
+  prefetch?(index: number): Promise<void>;
   /** The reader asked to try again: the parts that failed are asked of the server anew when next wanted. */
   retry(): void;
 };
 
-type Kept = { at: number; book: Promise<PreparedBook> };
+type Kept = { at: number; book: Promise<PreparedBook>; bytes: number };
 const books = new Map<string, Kept>();
+
+const readers = new Map<string, number>();
+
+// Count the largest parts that could still be retained. The independent entry bound
+// also covers pending loads and tiny books. Mounted readers keep their own entries.
+function trimBooks() {
+  let bytes = 0, inactive = 0;
+  for (const [id, entry] of [...books].reverse()) {
+    if (readers.has(id)) continue;
+    if (inactive >= 4 || bytes + entry.bytes > 6_000_000) books.delete(id);
+    else {
+      bytes += entry.bytes;
+      inactive++;
+    }
+  }
+}
+
+export function pinPreparedBook(id: string) {
+  readers.set(id, (readers.get(id) ?? 0) + 1);
+  return () => {
+    const count = readers.get(id) ?? 0;
+    if (count <= 1) readers.delete(id);
+    else readers.set(id, count - 1);
+    trimBooks();
+  };
+}
 
 /** Told when a book's prepared text is no longer the server's: the reader that shows it loads it again. */
 export const PREPARED_CHANGED_EVENT = "sonder:prepared-changed";
@@ -202,7 +230,7 @@ async function loadManifest(id: string): Promise<PreparedManifest> {
   }
 }
 
-async function load(id: string): Promise<PreparedBook> {
+async function load(id: string, started: number): Promise<PreparedBook> {
   const manifest = await loadManifest(id);
   // The addresses Keep stores the parts under (`keep-text.ts`), so a kept part is found by the address read.
   const base = preparedBase(id, manifest.key);
@@ -210,6 +238,7 @@ async function load(id: string): Promise<PreparedBook> {
   const kept = (await keptTextKey(id).catch(() => null)) === manifest.key;
   const parts = new Map<number, Promise<string>>();
   const failed = new Set<number>();
+  const warming = new Map<number, Promise<string>>();
   /** The parts that arrived, oldest first. */
   const arrived: number[] = [];
   const one = async (index: number) => {
@@ -222,28 +251,43 @@ async function load(id: string): Promise<PreparedBook> {
     const answer = (await response.json().catch(() => ({}))) as { error?: string; code?: string };
     if (response.status === 404 && answer.code === "prepared_stale") {
       // The next open asks for the manifest again.
-      books.delete(id);
+      if (books.get(id)?.at === started) books.delete(id);
       throw new PreparedStaleError();
     }
     throw new ApiError(answer.error || "This part of the book could not be loaded.", response.status, answer.code, Number(response.headers.get("Retry-After")) || undefined);
   };
+  function remember(index: number) {
+    arrived.push(index);
+    while (arrived.length > PARTS_KEPT) parts.delete(arrived.shift()!);
+  }
   return {
     manifest,
     index: sentenceIndex(manifest),
     base,
+    async prefetch(index) {
+      const size = manifest.parts[index]?.bytes;
+      if (kept || !(size > 0 && size <= 120_000) || parts.has(index) || warming.has(index)) return;
+      const warm = one(index);
+      warming.set(index, warm);
+      try {
+        await warm;
+        if (!parts.has(index)) {
+          parts.set(index, warm);
+          remember(index);
+        }
+      } catch {
+        // An actual open still gets its full retry budget.
+      } finally {
+        warming.delete(index);
+      }
+    },
     part(index) {
       let part = parts.get(index);
       if (!part) {
-        part = patiently(() => one(index));
+        const demand = () => patiently(() => one(index));
+        part = warming.get(index)?.catch(demand) ?? demand();
         parts.set(index, part);
-        part.then(
-          () => {
-            arrived.push(index);
-            // The text of parts read long ago is let go: the browser's own cache answers for them again.
-            while (arrived.length > PARTS_KEPT) parts.delete(arrived.shift()!);
-          },
-          () => failed.add(index),
-        );
+        part.then(() => remember(index), () => failed.add(index));
       }
       return part;
     },
@@ -260,11 +304,22 @@ async function load(id: string): Promise<PreparedBook> {
  */
 export function preparedBook(id: string, now = Date.now()): Promise<PreparedBook> {
   const kept = books.get(id);
-  if (kept && now - kept.at < MANIFEST_FRESH_MS) return kept.book;
-  const book = load(id);
-  const entry = { at: now, book };
+  books.delete(id);
+  if (kept && now - kept.at < MANIFEST_FRESH_MS) {
+    books.set(id, kept);
+    return kept.book;
+  }
+  const book = load(id, now);
+  const entry = { at: now, book, bytes: 0 };
   books.set(id, entry);
-  book.catch(() => books.get(id) === entry && books.delete(id));
+  trimBooks();
+  void book.then(({ manifest }) => {
+    entry.bytes = manifest.parts.map((part) => part.bytes).sort((a, b) => b - a)
+      .slice(0, PARTS_KEPT).reduce((sum, bytes) => sum + bytes, 0);
+    trimBooks();
+  }, () => {
+    if (books.get(id) === entry) books.delete(id);
+  });
   return book;
 }
 

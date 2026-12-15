@@ -328,8 +328,10 @@ export class AlignmentScheduler {
 
 /** Claims from a previous server instance go first, so a restarted run finishes before new work starts. */
 export function claimOrder<T extends { id: string }>(jobs: T[], owner: string) {
+  if (!jobs.length) return [];
   const claimed = new Set(
-    (sqlite.prepare("SELECT id FROM alignment_jobs WHERE claim_owner IS NOT NULL AND claim_owner<>?").all(owner) as { id: string }[])
+    (sqlite.prepare("SELECT id FROM alignment_jobs WHERE id IN (SELECT value FROM json_each(?)) AND claim_owner<>?")
+      .all(JSON.stringify(jobs.map((job) => job.id)), owner) as { id: string }[])
       .map((row) => row.id),
   );
   return [...jobs.filter((job) => claimed.has(job.id)), ...jobs.filter((job) => !claimed.has(job.id))];

@@ -177,3 +177,50 @@ test("a part that could not be loaded stays failed without another request, unti
     globalThis.fetch = native;
   }
 });
+
+test("part warming caps bytes, shares demand and leaves the whole retry budget after failure", async (t) => {
+  let requests = 0;
+  const parts = [120_001, 120_000, 50].map((bytes, index) => ({ index, bytes, ranges: [] }));
+  t.mock.method(globalThis, "fetch", async (input: string) => {
+    if (input.endsWith("/prepared")) return Response.json({ key: "0123456789abcdef", parts, sections: [], sentences: 0, fingerprint: "f" });
+    requests++;
+    if (requests === 1) return new Response("", { status: 503 });
+    return new Response("text");
+  });
+  const book = await preparedBook("ed-prefetch");
+  await book.prefetch!(0);
+  assert.equal(requests, 0);
+  const warm = book.prefetch!(1);
+  assert.equal(await book.part(1), "text");
+  await warm;
+  assert.equal(requests, 2);
+  await Promise.all([book.prefetch!(2), book.prefetch!(2)]);
+  assert.equal(await book.part(2), "text");
+  assert.equal(requests, 3);
+});
+
+test("inactive editions are evicted while the open reader stays pinned", async (t) => {
+  const { pinPreparedBook } = await import("../src/prepared-book.ts");
+  t.mock.method(globalThis, "fetch", async () => Response.json({ key: "0123456789abcdef", parts: [], sections: [], sentences: 0, fingerprint: "f" }));
+  const release = pinPreparedBook("open");
+  try {
+    const open = await preparedBook("open");
+    const old = await preparedBook("old");
+    for (let n = 0; n < 5; n++) await preparedBook("recent" + n);
+    assert.equal(await preparedBook("open"), open);
+    assert.notEqual(await preparedBook("old"), old);
+  } finally {
+    release();
+  }
+});
+
+test("one oversized book leaves the inactive cache on close", async (t) => {
+  const { pinPreparedBook } = await import("../src/prepared-book.ts");
+  const parts = [{ index: 0, bytes: 6_000_001, ranges: [] }];
+  t.mock.method(globalThis, "fetch", async () => Response.json({ key: "0123456789abcdef", parts, sections: [], sentences: 0, fingerprint: "f" }));
+  const release = pinPreparedBook("oversize");
+  const open = await preparedBook("oversize");
+  assert.equal(await preparedBook("oversize"), open);
+  release();
+  assert.notEqual(await preparedBook("oversize"), open);
+});

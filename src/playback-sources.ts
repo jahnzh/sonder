@@ -1,4 +1,4 @@
-import { api, localDB } from "./lib";
+import { api, localDB, userId, accountDatabase, AccountChanged } from "./lib";
 import { deliveryPlan, sourcesFromCache, type DeliveryPlan } from "./delivery-plan";
 import type {
   Book,
@@ -28,6 +28,7 @@ export async function setPreferredSource(
   id: string,
   value: PlaybackSourceChoice,
 ) {
+  invalidateWarmSources();
   await localDB.preferences.put({ key: sourceKey(id), value });
 }
 export async function deviceFault(id: string) {
@@ -57,21 +58,67 @@ export async function cachedRecordingSources(
     }
   );
 }
+// Only a predicted file transition can consume a warm answer. Opening Sources
+// or changing a fault always gets a fresh read. No media bytes are requested.
+type WarmSources = {
+  owner: number;
+  recording: string;
+  track: string;
+  expires: number;
+  answer: Promise<RecordingSources>;
+};
+let warm: WarmSources | undefined;
+function invalidateWarmSources() {
+  warm = undefined;
+}
+if (typeof window !== "undefined" && window.addEventListener) {
+  for (const event of ["offline", "online", "sonder:downloads-changed", "sonder:library-changed", "sonder:authenticated"])
+    window.addEventListener(event, invalidateWarmSources);
+}
+
+const sourcesRequest = (recording: string) =>
+  api<RecordingSources>(`/recordings/${encodeURIComponent(recording)}/sources`);
+
+export function warmNextSources(book: Book, next: Track) {
+  const owner = userId();
+  if (!navigator.onLine || (warm?.track === next.id && warm.owner === owner && Date.now() < warm.expires)) return;
+  // Touch only the next file's record. playbackInput rechecks it and all
+  // preferences when it actually needs the file.
+  void localDB.downloads.get(next.id).catch(() => {});
+  const answer = sourcesRequest(book.recordingId);
+  warm = { owner, recording: book.recordingId, track: next.id, expires: Date.now() + 4000, answer };
+  void answer.catch(() => {
+    if (warm?.answer === answer) invalidateWarmSources();
+  });
+}
+
 // `onReachable` runs when the server answered the sources request.
 export async function getRecordingSources(
   book: Book,
   onReachable?: () => void,
+  entering?: Track,
 ): Promise<RecordingSources> {
-  const key = `recording-sources:${book.recordingId}`;
-  if (navigator.onLine)
+  const { owner, db } = accountDatabase();
+  const predicted = warm;
+  invalidateWarmSources();
+  if (navigator.onLine) {
     try {
-      const state = await api<RecordingSources>(
-        `/recordings/${encodeURIComponent(book.recordingId)}/sources`,
-      );
+      const ready = predicted && predicted.owner === owner && predicted.recording === book.recordingId &&
+        predicted.track === entering?.id && Date.now() < predicted.expires;
+      const state = await (ready
+        ? predicted.answer.catch((error) => {
+            if (owner !== userId() || !navigator.onLine) throw error;
+            return sourcesRequest(book.recordingId);
+          })
+        : sourcesRequest(book.recordingId));
+      if (owner !== userId()) throw new AccountChanged();
       onReachable?.();
-      await localDB.preferences.put({ key, value: state });
+      await db.preferences.put({ key: `recording-sources:${book.recordingId}`, value: state });
       return state;
-    } catch {}
+    } catch {
+      if (owner !== userId()) throw new AccountChanged();
+    }
+  }
   return cachedRecordingSources(book);
 }
 // Reads what the page knows about this play and returns its delivery plan
@@ -95,8 +142,8 @@ export async function playbackInput(
   let sources: RecordingSources;
   if (sourcesFromCache(known)) {
     sources = await cachedRecordingSources(book);
-    void getRecordingSources(book, onReachable);
-  } else sources = await getRecordingSources(book, onReachable);
+    void getRecordingSources(book, onReachable).catch(() => {});
+  } else sources = await getRecordingSources(book, onReachable, track);
   const plan = deliveryPlan({ ...known, online: navigator.onLine, sources, track });
   if ("error" in plan) throw new Error(plan.error);
   return plan;

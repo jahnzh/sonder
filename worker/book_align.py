@@ -15,12 +15,14 @@ Built from the #389 prototype (`scripts/arch-proto/longform.py` on `jahnzh/ctc-a
   non-first group are dropped before merging (the rule that keeps a window's uncommitted tail), so a
   sentence cut by a group end is taken from the neighbour.
 
-Everything here is numpy (and numba when it is installed); torch is not needed.
+The default is NumPy or Numba when installed. The Rust window kernel is an opt-in trial.
 """
 import bisect
+import os
 import re
 import time
 import unicodedata
+from functools import cache
 
 import numpy as np
 
@@ -204,8 +206,33 @@ try:  # numba is optional: the same kernel compiled, about 20 times faster than 
 except ImportError:  # pragma: no cover - depends on the host
     njit = None
 
+
+def _compile_kernel(function):
+    """Opt in only with a worker-owned, writable directory. Cache setup must not prevent alignment."""
+    from numba import config, __version__
+    from pathlib import Path
+    from tempfile import TemporaryFile
+
+    directory = os.environ.get("ALIGNMENT_BOOK_NUMBA_CACHE_DIR")
+    if directory:
+        path = Path(directory) / f"book-v1-numba-{__version__}"
+        previous = config.CACHE_DIR
+        try:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with TemporaryFile(dir=path):
+                pass
+            # Numba binds the cache locator at decoration. Leave other kernels' settings alone.
+            config.CACHE_DIR = str(path)
+            return njit(cache=True)(function)
+        except (OSError, RuntimeError):
+            pass
+        finally:
+            config.CACHE_DIR = previous
+    return njit(cache=False)(function)
+
+
 if njit is not None:
-    @njit(cache=False)
+    @_compile_kernel
     def _viterbi_numba(em, tok, first, last, blank, sep, delta, skip, force_end=False):
         W = em.shape[0]
         N = tok.shape[0]
@@ -342,14 +369,37 @@ if njit is not None:
         return end, starts, ends
 
 
+@cache
+def _native_viterbi():
+    """Only load a trial built beside this worker, once per process. See native-viterbi/README.md."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent / "native-viterbi/target/release/libsonder_viterbi.so"
+    try:
+        spec = importlib.util.spec_from_file_location("sonder_viterbi", path)
+        if spec is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.viterbi
+    except (OSError, ImportError, AttributeError):
+        return None
+
+
 def viterbi(em, tok, first, last, blank, sep, delta, skip, force_end=False, kernel=None):
     """(best final junction, start frame per sentence, end frame per sentence; -1 = skipped)."""
-    kernel = kernel or ("numba" if njit is not None else "numpy")
+    kernel = kernel or kernel_name()
     em = np.ascontiguousarray(em, dtype=np.float32)
     tok = np.ascontiguousarray(tok, dtype=np.int32)
     first = np.ascontiguousarray(first, dtype=np.int64)
     last = np.ascontiguousarray(last, dtype=np.int64)
     skip = np.ascontiguousarray(skip, dtype=np.float64)
+    if kernel == "rust":
+        native = _native_viterbi()
+        if native is None:
+            raise RuntimeError("the native Viterbi extension is unavailable")
+        return native(em, tok, first, last, blank, sep, float(delta), skip, bool(force_end))
     if kernel == "numba":
         if njit is None:
             raise RuntimeError("numba is not installed")
@@ -359,6 +409,8 @@ def viterbi(em, tok, first, last, blank, sep, delta, skip, force_end=False, kern
 
 
 def kernel_name():
+    if os.environ.get("ALIGNMENT_BOOK_NATIVE_VITERBI") == "1" and _native_viterbi() is not None:
+        return "rust"
     return "numba" if njit is not None else "numpy"
 
 

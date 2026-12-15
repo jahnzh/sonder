@@ -409,20 +409,14 @@ export function listEbooks() {
       workId: s.ebookEditions.workId,
       title: s.works.title,
       author: s.works.author,
+      source: s.ebookEditions.source,
       format: s.ebookEditions.format,
     })
     .from(s.ebookEditions)
     .innerJoin(s.works, eq(s.works.id, s.ebookEditions.workId))
     .all()
     .filter((b) => !b.id.startsWith("set-consensus:"))
-    .map((b) => {
-      const row = db
-        .select()
-        .from(s.ebookEditions)
-        .where(eq(s.ebookEditions.id, b.id))
-        .get()!;
-      return { ...b, ...ebookFile(row.source) };
-    });
+    .map(({ source, ...book }) => ({ ...book, ...ebookFile(source) }));
 }
 /** A file's size, or null when it is not there. */
 const sizeOnDisk = (path: string) => (existsSync(path) ? statSync(path).size : null);

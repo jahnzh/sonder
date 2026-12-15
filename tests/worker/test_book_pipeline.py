@@ -756,6 +756,71 @@ class Pipeline(PipelineFixture):
             final = self.wait(jobs)
         self.assertEqual(final["state"], "done", final)
         self.assertEqual(final["progress"]["audioSecondsEncoded"], 40)
+        folder = jobs.root / "book-1" / "emissions"
+        self.assertFalse((folder / "book.f16").exists())
+        self.assertEqual(Path(jobs.registry.get("book-1").emissions.filename), folder / "0.f16")
+        jobs.result("book-1")
+        self.assertEqual(jobs.registry.budget.reserved(), 0)
+
+    def test_another_edition_reuses_only_complete_tracks_and_rechecks_its_text(self):
+        self.env["ALIGNMENT_BOOK_EMISSION_CACHE_BYTES"] = str(1 << 20)
+        model = ContentModel()
+        jobs = self.jobs(model)
+        first = {**self.request, "tracks": self.tracks[:1]}
+        # The same audio moves to a different index and the edition has a different cut.
+        other = {**self.request, "tracks": self.tracks[::-1], "jobId": "other",
+                 "sentences": self.request["sentences"][:-1]}
+        with mock.patch.object(book_align, "plan_groups", lambda lf, should_stop=None:
+                               self.plan(lf.em.shape[0])):
+            jobs.start(first)
+            self.assertEqual(self.wait(jobs)["state"], "done")
+            first_path = jobs.root / "book-1" / "emissions" / "0.f16"
+            inode, size = first_path.stat().st_ino, first_path.stat().st_size
+            jobs.result("book-1")
+            self.assertFalse(first_path.exists())
+            self.assertEqual(jobs.registry.budget.reserved(), size)
+            jobs.start(other)
+            status = self.wait(jobs, "other")
+            self.assertEqual(status["state"], "done", status)
+            self.assertEqual(status["progress"]["tracksFromCache"], 1)
+            self.assertEqual((jobs.root / "other" / "emissions" / "1.f16").stat().st_ino, inode)
+            result = jobs.result("other")
+            self.assertEqual(result["sentences"], 19)
+            self.assertEqual(result["encode"]["audioSeconds"], 25)
+            self.assertEqual([t["id"] for t in result["tracks"]], ["t1", "t0"])
+            calls = model.calls
+            jobs.start(first)
+            status = self.wait(jobs)
+            self.assertEqual(status["state"], "done", status)
+            self.assertEqual(status["progress"]["tracksFromCache"], 1)
+            self.assertEqual(model.calls, calls)
+            self.assertNotIn("decode", jobs.result("book-1")["stageTimings"])
+            write_wav(Path(self.tracks[0]["audio"]), 40, seed=32)
+            jobs.start(first)
+            status = self.wait(jobs)
+            self.assertEqual(status["state"], "done", status)
+            self.assertEqual(status["progress"]["tracksFromCache"], 0)
+            self.assertGreater(model.calls, calls)
+            jobs.result("book-1")
+        jobs.shutdown()
+        self.env.pop("ALIGNMENT_BOOK_EMISSION_CACHE_BYTES")
+        restarted = self.jobs(model)
+        self.assertEqual(restarted.resume_all(), [])
+        self.assertEqual(book_session_folder_bytes(restarted.root), 0)
+
+    def test_disabled_cache_counts_repeated_encodes_without_retaining_files(self):
+        model = FakeModel()
+        jobs = self.jobs(model)
+        with mock.patch.object(book_align, "plan_groups", lambda lf, should_stop=None:
+                               self.plan(lf.em.shape[0])):
+            for attempt in range(2):
+                jobs.start({**self.request, "tracks": self.tracks[:1]})
+                status = self.wait(jobs)
+                self.assertEqual(status["state"], "done", status)
+                self.assertEqual(status["progress"]["repeatTrackEncodes"], attempt)
+                self.assertEqual(status["progress"]["tracksFromCache"], 0)
+                jobs.result("book-1")
+                self.assertEqual(jobs.registry.budget.reserved(), 0)
 
     def test_cancel_during_the_encode_releases_everything(self):
         model = FakeModel()
@@ -896,7 +961,21 @@ class StopGroups(PipelineFixture):
         self.assertEqual(seen["outputs"], [{0: (0, 5)}, {1: (10, 15)}, {2: (20, 25)}])
         self.assertIsNone(jobs.registry.get("book-1").pool)  # released once its processes exited
 
+    def test_reuse_keeps_one_pool_until_both_passes_finish(self):
+        import concurrent.futures
+        self.env["ALIGNMENT_BOOK_REUSE_POOL"] = "1"
+        with mock.patch.object(concurrent.futures, "ProcessPoolExecutor",
+                               wraps=concurrent.futures.ProcessPoolExecutor) as create:
+            jobs, seen = self.leftover_through("echo_piece")
+            status = self.wait(jobs)
+            self.assertEqual(status["state"], "done", status)
+            self.assertEqual(seen["outputs"], [{0: (0, 5)}, {1: (10, 15)}, {2: (20, 25)}])
+            self.assertEqual(create.call_count, 1)
+            self.assertIsNone(jobs.registry.get("book-1").pool)
+            self.assertEqual(jobs.stages.cpu.claimed(), 0)
+
     def test_cancel_stops_running_leftover_processes(self):
+        self.env["ALIGNMENT_BOOK_REUSE_POOL"] = "1"
         jobs, _ = self.leftover_through("sleep_ignoring_term")
         deadline = time.monotonic() + 120
         while len(self.started_pids()) < 2:

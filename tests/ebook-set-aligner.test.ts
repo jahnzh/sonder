@@ -14,6 +14,8 @@ test("compact consensus rows match complete baseline projections", () => {
   }
   for (const [index, texts] of cases.entries()) {
     const members = texts.map((lines, member) => lines.map((text, i) => ({text, norm: text, paragraphId: `${member}:${i}`, section: 0})));
-    assert.equal(JSON.stringify(buildConsensusRows(members)), JSON.stringify(reference(members)), `case ${index}`);
+    const expected = JSON.stringify(reference(members));
+    assert.equal(JSON.stringify(buildConsensusRows(members)), expected, `case ${index}`);
+    assert.equal(JSON.stringify(buildConsensusRows(members, Infinity, 0)), expected, `packed case ${index}`);
   }
 });

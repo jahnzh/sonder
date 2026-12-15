@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useState,
   useEffect,
   useCallback,
@@ -25,7 +27,7 @@ import {
   userStorageKey,
   bytes,
   downloadTrack,
-  getDownloadedBlob,
+  validatedDownloads,
   clock,
   listOfflineEbookCopies,
   listDeviceSaveRecords,
@@ -55,12 +57,11 @@ import { AppUpdate } from "./components/AppUpdate";
 import { type Page, Mark } from "./pages/shared";
 import { LibraryPage } from "./pages/library-page";
 import { askDiscoverSearch, DiscoverPage } from "./pages/discover-page";
-import { ActivityServer } from "./pages/activity-server";
 import { ActivityNow } from "./pages/activity-now";
 import { ActivityPlace } from "./pages/activity-place";
 import { useSideBySide } from "./pages/side-by-side";
 import { ActivityDevice } from "./pages/activity-device";
-import { SettingsPage } from "./pages/settings-page";
+import { readActivity } from "./activity-read";
 import { AudiobookPage } from "./pages/audiobook-page";
 import { MatchPage } from "./pages/match-page";
 import { EditPage } from "./pages/edit-page";
@@ -75,7 +76,7 @@ import { GetAudiobookSheet } from "./pages/get-audiobook-sheet";
 import { GetMagnetSheet } from "./pages/get-magnet-sheet";
 import { GetEbookSheet } from "./pages/get-ebook-sheet";
 import { deviceImports } from "./device-import";
-import { Gallery, isGalleryRoute } from "./gallery/Gallery";
+import { isGalleryRoute } from "./gallery/route";
 import { refreshLibraryWorks, startLibraryWorks, useLibraryDecided, useStoredWorksWithPlaces } from "./library-works-store";
 import { recordingArrived } from "./library-works-overlay";
 import { toggleFavoriteWork, WORK_FAVORITES_KEY } from "./favorites-by-work";
@@ -185,9 +186,9 @@ function useServerActivity(enabled: boolean, nowShown: boolean): ServerActivity 
       return;
     }
     let cancelled = false;
-    const load = () => {
+    const load = (force = false) => {
       if (document.visibilityState !== "visible") return;
-      api<ActivityResponse>("/activity")
+      readActivity(force)
         .then((activity) => !cancelled && setState({ activity, reached: true, error: null }))
         .catch((error) => {
           if (cancelled) return;
@@ -198,22 +199,26 @@ function useServerActivity(enabled: boolean, nowShown: boolean): ServerActivity 
           );
         });
     };
-    loadRef.current = load;
+    loadRef.current = () => load(true);
     load();
     const timer = setInterval(load, nowShown ? NOW_POLL_MS : ATTENTION_POLL_MS);
     const visible = () => document.visibilityState === "visible" && load();
-    window.addEventListener("online", load);
+    window.addEventListener("online", visible);
     document.addEventListener("visibilitychange", visible);
     return () => {
       cancelled = true;
       clearInterval(timer);
-      window.removeEventListener("online", load);
+      window.removeEventListener("online", visible);
       document.removeEventListener("visibilitychange", visible);
     };
   }, [enabled, nowShown]);
   const reload = useCallback(() => loadRef.current(), []);
   return useMemo(() => ({ ...state, reload }), [state, reload]);
 }
+const ActivityServer = lazy(() => import("./pages/activity-server").then(({ ActivityServer }) => ({ default: ActivityServer })));
+const Gallery = lazy(() => import("./gallery/Gallery").then(({ Gallery }) => ({ default: Gallery })));
+const SettingsPage = lazy(() => import("./pages/settings-page").then(({ SettingsPage }) => ({ default: SettingsPage })));
+
 /**
  * The address (src/routes.ts) and the history (src/navigation.ts), read once the user is known, so an
  * administrator's address survives the sign-in. The parts gallery is shown in place of the shell.
@@ -222,7 +227,7 @@ function SignedIn(props: { user: Account; needsPassword: boolean; onLogout: () =
   useState(() => startNavigation({ admin: props.user.role === "admin", mayGet: mayGetMedia(props.user) }));
   useEffect(() => startLibraryWorks(), []);
   const { route } = useAddress();
-  if (isGalleryRoute(route.name)) return <Gallery />;
+  if (isGalleryRoute(route.name)) return <Suspense fallback={null}><Gallery /></Suspense>;
   return <LibraryApp {...props} />;
 }
 const routeOf = (p: Page): Route => firstPage(p);
@@ -416,18 +421,18 @@ function LibraryApp({
     (text: string, error = false) => setNotice({ text, error }),
     [],
   );
+  const downloadRead = useRef(0);
   const refreshDownloads = useCallback(async () => {
-    const items = await localDB.downloads.toArray();
-    const valid: DownloadRecord[] = [];
-    for (const item of items) {
-      if (await getDownloadedBlob(item.trackId)) {
-        const { blob, ...metadata } = item;
-        valid.push(metadata);
-      }
-    }
+    const read = ++downloadRead.current;
+    const [valid, parts, records] = await Promise.all([
+      localDB.downloads.toArray().then(validatedDownloads),
+      localDB.downloadParts.toArray(),
+      listDeviceSaveRecords().catch(() => []),
+    ]);
+    if (read !== downloadRead.current) return;
     setDownloads(valid);
-    setDownloadParts(await localDB.downloadParts.toArray());
-    setSaveRecords(await listDeviceSaveRecords().catch(() => []));
+    setDownloadParts(parts);
+    setSaveRecords(records);
   }, []);
   const refreshOfflineEbooks = useCallback(async () => {
     const copies = await listOfflineEbookCopies();
@@ -450,11 +455,11 @@ function LibraryApp({
       setSavedEbooks((cached?.value as SavedEbook[] | undefined) ?? []);
     }
   }, []);
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (worksAlreadyRequested = false) => {
     try {
       setLoadError("");
       setBooks(await loadBooks());
-      void refreshLibraryWorks();
+      if (!worksAlreadyRequested) void refreshLibraryWorks();
     } catch (e) {
       setLoadError((e as Error).message);
     } finally {
@@ -480,7 +485,7 @@ function LibraryApp({
   useEffect(() => {
     const before = worksBefore.current;
     worksBefore.current = deviceWorks;
-    if (recordingArrived(before, deviceWorks)) void refresh();
+    if (recordingArrived(before, deviceWorks)) void refresh(true);
   }, [deviceWorks, refresh]);
   // A download or a copy to the server that finishes joins the library: read it again, as the Downloads page did.
   const finishedOnServer = useRef<Set<string> | null>(null);
@@ -499,8 +504,9 @@ function LibraryApp({
         .catch(() => {}),
     [],
   );
+  // startLibraryWorks handles the same startup, foreground, online and change events.
   useEffect(() => {
-    void refresh();
+    void refresh(true);
     void refreshDownloads();
     void refreshSavedEbooks();
     void refreshOfflineEbooks();
@@ -511,15 +517,15 @@ function LibraryApp({
     const status = () => {
       setOnline(navigator.onLine);
       if (navigator.onLine) {
-        void refresh();
+        void refresh(true);
         refreshSettings();
       }
     };
-    const changed = () => void refresh();
+    const changed = () => void refresh(true);
     const downloadsChanged = () => void refreshDownloads();
     const visible = () => {
       if (document.visibilityState === "visible") {
-        void refresh();
+        void refresh(true);
         void refreshDownloads();
         void refreshSavedEbooks();
       }
@@ -949,7 +955,7 @@ function LibraryApp({
                 part={address.route.name === "activity" ? address.route.part : address.route.name === "worker" ? "server" : "now"}
                 onPart={(part) => address.navigate({ name: "activity", part })}
                 alone={address.route.name === "worker" && !sideBySide}
-                server={<ActivityServer
+                server={<Suspense fallback={null}><ActivityServer
                   online={online}
                   worker={address.route.name === "worker" ? address.route.worker : null}
                   beside={sideBySide}
@@ -957,7 +963,7 @@ function LibraryApp({
                   onWorker={(worker) => address.navigate({ name: "worker", worker }, { replace: sideBySide })}
                   onUnknownWorker={showServer}
                   notify={notify}
-                />}
+                /></Suspense>}
                 now={<ActivityNow
                   now={nowState}
                   serverError={admin ? serverActivity.error : null}
@@ -1023,7 +1029,7 @@ function LibraryApp({
               />
             )}
             {shownPlace === "settings" && (
-              <SettingsPage
+              <Suspense fallback={null}><SettingsPage
                 user={user}
                 settings={settings}
                 onSaved={() => {
@@ -1040,7 +1046,7 @@ function LibraryApp({
                       .prompt()
                       .then(() => setInstallPrompt(null));
                 }}
-              />
+              /></Suspense>
             )}
             </>}
           </main>
@@ -1048,6 +1054,7 @@ function LibraryApp({
         {offlineLine && <OfflineLine />}
         <AppUpdate />
         <PlayerDock
+          works={deviceWorks}
           fallback={featured}
           isDownloaded={downloaded}
           hasPartialDownload={(book) =>

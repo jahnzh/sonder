@@ -6,10 +6,11 @@
 // request answers whatever the listing does, a refusal shows the server's message under the buttons); Prepare
 // again, Workers and Details; Unsynced passages last. What it shows is decided by src/pages/reading-sync-model.ts.
 //
-// The pair comes from the library by work on the device; the job from `GET /api/alignments?ebookId=<edition>` on
+// The pair comes from the library by work on the device; the job from `GET /api/alignments?ebookId=<edition>&summary=1` on
 // open and every 4 seconds while the page is visible; the pool's count from `GET /api/alignments/pool` for the
 // administrator on a stopped job.
 import { useEffect, useRef, useState } from "react";
+import { fetchSummary, invalidateSummary } from "../alignment-map-deps";
 import { api } from "../lib";
 import { useWork } from "../library-works-store";
 import { useAddress } from "../navigation";
@@ -81,7 +82,7 @@ function useListedJob(ebookId: string | null, recordingId: string | null): Listi
     const read = async () => {
       const started = ++reads.current;
       try {
-        const answer = await api<{ jobs: (ListedJob & { recordingId: string })[] }>(`/alignments?${new URLSearchParams({ ebookId })}`);
+        const answer = await fetchSummary(ebookId);
         const job = answer.jobs.find((entry) => entry.recordingId === recordingId) ?? null;
         if (live && started > shownAt.current) setListing({ job, failed: false });
       } catch {
@@ -114,10 +115,14 @@ function useListedJob(ebookId: string | null, recordingId: string | null): Listi
   return {
     ...listing,
     show: (job) => {
+      if (ebookId) invalidateSummary(ebookId);
       shownAt.current = reads.current;
       setListing({ job, failed: false });
     },
-    refresh: () => reader.current.read(),
+    refresh: () => {
+      if (ebookId) invalidateSummary(ebookId);
+      return reader.current.read();
+    },
   };
 }
 

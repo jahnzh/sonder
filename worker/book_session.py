@@ -15,7 +15,7 @@ the caller says so) is the job's folder deleted (except on worker stop) and its 
 together. A process still there after the bounded wait keeps the session "stuck": folder and reservation
 stay, and `SessionRegistry.retry_stuck` releases them once it is gone.
 
-Lock order: (`book_job.Job.end_lock` -> `book_job.BookJobs._lock` ->) `SessionRegistry._lock` -> `BookSession._lock` -> `DiskBudget._lock`. A lock is never taken
+Lock order: (`book_job.Job.end_lock` -> `book_job.BookJobs._lock` ->) `SessionRegistry._lock` -> `BookSession._lock` -> emission cache -> `DiskBudget._lock`. A lock is never taken
 while a later one in that order is held. The rule (#402 round 4): a lock that /health, a window request or
 the gate can wait on (`SessionRegistry._lock`, `DiskBudget._lock`, `deadline.Gate._lock`) guards memory
 only and is never held across file I/O, hashing, a process wait or a sleep. The locks held across such work
@@ -169,11 +169,18 @@ class DiskBudget:
 
     def __init__(self, total):
         self.total = int(total)
+        self.emission_cache = None
         # Arithmetic on the reservations only, never held across I/O: /health (reserved) waits on it.
         self._lock = threading.Lock()
         self._reserved = {}
         self._waiting = []  # keys waiting to raise their reservation, oldest first
         self._parked = set()  # keys whose bytes are released only after the waiters have run
+
+    def admit(self, reserve, key, nbytes):
+        """Discard optional cache entries before refusing a job or waiting for space."""
+        if self.emission_cache is not None:
+            return self.emission_cache.admit(reserve, key, nbytes)
+        return reserve(key, nbytes)
 
     def reserve(self, key, nbytes):
         """Reserve `nbytes` for `key`. True when reserved, False when it does not fit now (or an older
@@ -261,6 +268,7 @@ class BookSession:
         self._keep = 0  # bytes the end keeps reserved on top of what is left (a failed job's error record)
         self._busy = None
         self.digests = {}  # track index -> sha256 of the source audio
+        self.audio_versions = {}  # the file versions that were hashed
         self.decoded = {}  # track index -> PCM path
         self.emissions = None  # handle the aligner reads (numpy memmap), dropped on end
         self.pool = None  # process pool for locate and group alignment
@@ -288,7 +296,7 @@ class BookSession:
         try:
             while True:
                 self.check()
-                if self.budget.reserve(self.key, nbytes):
+                if self.budget.admit(self.budget.reserve, self.key, nbytes):
                     return
                 if should_wait is not None and not should_wait():
                     raise SessionEnded("cancelled")

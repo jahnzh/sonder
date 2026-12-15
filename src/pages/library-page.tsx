@@ -16,7 +16,7 @@ import { FileIcon, type FileKind } from "../parts/icons";
 import { PickerChoices, PickerDialog, PickerGroup, PickerRow, PickerRows } from "../parts/Picker";
 import { ProgressBar } from "../parts/ProgressBar";
 import { Segmented } from "../parts/Segmented";
-import { usePlayer } from "../player";
+import { useTransport } from "../player";
 import { SEARCH_KEY_EVENT } from "../keyboard";
 import type { Book, LibraryWork } from "../types";
 import { chosenRecording } from "./book-model";
@@ -415,7 +415,7 @@ function SortAndView({
  * recording (the player's own Pause while it plays). A book read in the reader opens its Book page.
  */
 function ContinueCard({ work, books, onOpen }: { work: LibraryWork; books: Book[]; onOpen: () => void }) {
-  const player = usePlayer();
+  const player = useTransport();
   const recording = chosenRecording(work);
   const book = recording ? books.find((b) => b.recordingId === recording.recordingId && b.tracks.length > 0) ?? null : null;
   const active = !!book && player.book?.id === book.id;

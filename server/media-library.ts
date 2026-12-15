@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { existsSync, statSync, realpathSync, unlinkSync } from "node:fs";
 import { join, relative, isAbsolute } from "node:path";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db, sqlite } from "./db.ts";
 import * as s from "./schema.ts";
@@ -64,23 +64,67 @@ function recordingTracks(id: string) {
     throw new Error("This recording could not be found.");
   return db.select().from(s.tracks).where(eq(s.tracks.recordingId, id)).all();
 }
+/** `faultsFor` (`media-library.ts`) for many recordings in one query. */
+function faultsByRecording(recordingIds: string[]) {
+  const rows = sqlite
+    .prepare(
+      `SELECT recording_id AS recordingId,scope,reason,note,updated_at AS updatedAt FROM media_faults
+       WHERE recording_id IN (SELECT value FROM json_each(?)) ORDER BY recording_id,scope`,
+    )
+    .all(JSON.stringify(recordingIds)) as ({ recordingId: string; scope: "recording" | "server" | "original" } & MediaFault)[];
+  const faults = new Map<string, NonNullable<Book["faults"]>>();
+  for (const { recordingId, scope, reason, note, updatedAt } of rows)
+    faults.set(recordingId, { ...faults.get(recordingId), [scope]: { reason, note, updatedAt } });
+  return faults;
+}
+
+/** One snapshot for a recording list. The work library also records every checked file for its ETag. */
+export function recordingMedia(
+  recordingIds: string[],
+  sizeOf: (path: string) => number | null = (path) => existsSync(path) ? statSync(path, { throwIfNoEntry: false })?.size ?? null : null,
+) {
+  const tracks = new Map<string, Track[]>();
+  for (const track of db.select().from(s.tracks).where(inArray(s.tracks.recordingId, recordingIds)).all()) {
+    const group = tracks.get(track.recordingId);
+    if (group) group.push(track);
+    else tracks.set(track.recordingId, [track]);
+  }
+  const copies = new Map(
+    (
+      sqlite
+        .prepare(
+          `SELECT c.track_id AS trackId,c.path,c.size FROM media_copies c JOIN tracks t ON t.id=c.track_id
+           WHERE t.recording_id IN (SELECT value FROM json_each(?))`,
+        )
+        .all(JSON.stringify(recordingIds)) as { trackId: string; path: string; size: number }[]
+    ).map((copy) => [copy.trackId, copy]),
+  );
+  // `hasServerMedia` (`downloads.ts`) without a query per track: a local track's file is there, or
+  // a copy's file is there with the copy's size.
+  const onServer = (track: Track) => {
+    if (track.sourceType === "local" && sizeOf(track.source) !== null) return true;
+    const copy = copies.get(track.id);
+    return !!copy && sizeOf(copy.path) === copy.size;
+  };
+  return { tracks, copies, onServer, faultsOf: faultsByRecording(recordingIds) };
+}
+
 export function recordingSources(id: string): RecordingSources {
-  const tracks = recordingTracks(id),
-    copies = db.select().from(s.mediaCopies).all();
+  if (!db.select({ id: s.recordings.id }).from(s.recordings).where(eq(s.recordings.id, id)).get())
+    throw new Error("This recording could not be found.");
+  const media = recordingMedia([id]);
+  const tracks = (media.tracks.get(id) ?? []).map((track) => ({
+    id: track.id,
+    server: media.onServer(track),
+    original: track.sourceType !== "local",
+  }));
   return {
     recordingId: id,
-    faults: faultsFor(id),
-    managedCopies: copies.filter((copy) =>
-      tracks.some((track) => track.id === copy.trackId),
-    ).length,
-    serverFiles: tracks.filter(hasServerMedia).length,
-    originalFiles: tracks.filter((track) => track.sourceType !== "local")
-      .length,
-    tracks: tracks.map((track) => ({
-      id: track.id,
-      server: hasServerMedia(track),
-      original: track.sourceType !== "local",
-    })),
+    faults: media.faultsOf.get(id) ?? {},
+    managedCopies: media.copies.size,
+    serverFiles: tracks.filter((track) => track.server).length,
+    originalFiles: tracks.filter((track) => track.original).length,
+    tracks,
   };
 }
 export function chooseMedia(

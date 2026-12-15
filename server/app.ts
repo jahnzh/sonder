@@ -28,7 +28,7 @@ import { db, sqlite, dataDir } from "./db.ts";
 import * as s from "./schema.ts";
 import { seed } from "./seed.ts";
 import { removeUserLibraryRow, setLibraryOrigin } from "./library-origin.ts";
-import { hardcoverForWork, hiddenHardcoverPlaceholders } from "./hardcover.ts";
+import { hardcoverForWorks, hiddenHardcoverPlaceholders } from "./hardcover.ts";
 import { matchedWorkForMedia } from "./same-book.ts";
 import { registerHardcoverRoutes } from "./hardcover-routes.ts";
 import { switchFromHardcover } from "./hardcover-switch.ts";
@@ -55,14 +55,14 @@ import { registerLibraryWorks, workMetadata } from "./library-works.ts";
 import { chapterOverrides, registerRecordingChapterRoutes } from "./recording-chapters.ts";
 import { registerMetadataMatchRoutes, retryMetadataMatch } from "./metadata-match.ts";
 import { registerDeviceKeep } from "./device-keep.ts";
-import { registerAlignment, autoQueueAlignmentsForWork, persistedPoolErrors, resumeAlignmentJob } from "./alignment.ts";
+import { registerAlignment, autoQueueAlignmentsForWork, resumeAlignmentJob } from "./alignment.ts";
 import { checkPoolHostsSetting, getAlignmentPoolCoordinator, getAlignmentPoolStatus } from "./alignment-pool.ts";
 import { hostRestartStates, restartPoolHost } from "./alignment-host-control.ts";
 import { activitySamplerLoop, registerActivity } from "./activity.ts";
 import { backgroundRunner, type BackgroundOptions } from "./background-runner.ts";
 import { databaseBackupLoop } from "./backups.ts";
 import { pauseState, setHostDisabled, setPaused } from "./activity-pause.ts";
-import {registerMediaLibrary,faultsFor,chooseMedia,sourceChoice,deliveredTracks} from "./media-library.ts";
+import {registerMediaLibrary,recordingMedia,chooseMedia,sourceChoice,deliveredTracks} from "./media-library.ts";
 import { audioFileMime } from "./media-response.ts";
 import { parseRange } from "./range.ts";
 import {
@@ -135,9 +135,8 @@ import { getWorkMediaStates } from "./work-media-state.ts";
 import { shareEdition, shareStoredWorksOnce, shareWork } from "./one-library.ts";
 const uploadDir = importedDir;
 export function listBooks(userId = 1): Book[] {
-  const allTracks = db.select().from(s.tracks).all();
-  const allProgress = db.select().from(s.userProgress).where(eq(s.userProgress.userId, userId)).all();
-  const lib = db.select().from(s.userLibrary).where(eq(s.userLibrary.userId, userId)).all();
+  const progress = new Map(db.select().from(s.userProgress).where(eq(s.userProgress.userId, userId)).all().map((p) => [p.recordingId, p]));
+  const lib = new Map(db.select().from(s.userLibrary).where(eq(s.userLibrary.userId, userId)).all().map((l) => [l.bookId, l]));
   const hidden = hiddenHardcoverPlaceholders(userId);
   const libraryWorkIds = sqlite
     .prepare(
@@ -149,50 +148,52 @@ export function listBooks(userId = 1): Book[] {
     userId,
     libraryWorkIds.map((row) => row.workId),
   );
-  return db
+  const rows = db
     .select({ work: s.works, edition: s.editions, recording: s.recordings })
     .from(s.editions)
     .innerJoin(s.works, eq(s.works.id, s.editions.workId))
     .innerJoin(s.recordings, eq(s.recordings.editionId, s.editions.id))
     .all()
-    .filter(({ edition }) => !hidden.has(edition.id))
-    .map(({ work, edition, recording }) => {
-      const saved = lib.find((l) => l.bookId === edition.id);
-      const faults=faultsFor(recording.id);
-      const { tracks, serverStored } = deliveredTracks(
-        allTracks.filter((t) => t.recordingId === recording.id),
-        faults,
-        undefined,
-        editedChapters.get(recording.id),
-      );
-      return {
-        serverStored,
-        faults,
-        hardcover: hardcoverForWork(userId, work.id),
-        id: edition.id,
-        workId: work.id,
-        editionId: edition.id,
-        recordingId: recording.id,
-        title: work.title,
-        author: work.author,
-        narrator: edition.narrator,
-        language: edition.language,
-        releaseTitle: edition.releaseTitle,
-        description: work.description,
-        genre: work.genre,
-        year: work.year,
-        cover: edition.cover,
-        rating: edition.rating,
-        sourceLabel: edition.sourceLabel,
-        tracks,
-        duration: tracks.reduce((v, t) => v + t.duration, 0),
-        inLibrary: !!saved,
-        status: (saved?.status || "unread") as Book["status"],
-        addedAt: saved?.addedAt || 0,
-        progress: allProgress.find((p) => p.recordingId === recording.id),
-        mediaState: saved ? (mediaStates.get(work.id) ?? null) : null,
-      };
-    });
+    .filter(({ edition }) => !hidden.has(edition.id));
+  const media = recordingMedia(rows.map(({ recording }) => recording.id));
+  const hardcover = hardcoverForWorks(userId, [...new Set(rows.map(({ work }) => work.id))]);
+  return rows.map(({ work, edition, recording }) => {
+    const saved = lib.get(edition.id);
+    const faults = media.faultsOf.get(recording.id) ?? {};
+    const { tracks, serverStored } = deliveredTracks(
+      media.tracks.get(recording.id) ?? [],
+      faults,
+      media.onServer,
+      editedChapters.get(recording.id),
+    );
+    return {
+      serverStored,
+      faults,
+      hardcover: hardcover.get(work.id),
+      id: edition.id,
+      workId: work.id,
+      editionId: edition.id,
+      recordingId: recording.id,
+      title: work.title,
+      author: work.author,
+      narrator: edition.narrator,
+      language: edition.language,
+      releaseTitle: edition.releaseTitle,
+      description: work.description,
+      genre: work.genre,
+      year: work.year,
+      cover: edition.cover,
+      rating: edition.rating,
+      sourceLabel: edition.sourceLabel,
+      tracks,
+      duration: tracks.reduce((v, t) => v + t.duration, 0),
+      inLibrary: !!saved,
+      status: (saved?.status || "unread") as Book["status"],
+      addedAt: saved?.addedAt || 0,
+      progress: progress.get(recording.id),
+      mediaState: saved ? (mediaStates.get(work.id) ?? null) : null,
+    };
+  });
 }
 const mime = (path: string) =>
   ({
@@ -444,7 +445,7 @@ export async function createApp(options?: {
     sqlite,
     getSetting,
     torrentHealth: () => getTorrentHealth(),
-    poolStatus: () => getAlignmentPoolStatus({ persistedErrors: persistedPoolErrors() }),
+    poolStatus: (persistedErrors: Partial<Record<string, string>>) => getAlignmentPoolStatus({ persistedErrors }),
     requireAdmin,
     userId: currentUserId,
     retryEbookSetMember,

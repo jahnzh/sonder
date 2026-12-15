@@ -14,11 +14,9 @@ import {
   alignmentKeepsPublishedMap,
   createAlignment,
   deleteAlignmentJob,
-  listAlignmentJobs,
-  listServedAlignmentJobs,
   removeProjectedMapsForWork,
 } from "./alignment.ts";
-import { project, rejectRebuild } from "./alignment-transitions.ts";
+import { alignmentIdForPair, findAlignmentJob, findServedAlignmentJob, listServedAlignmentSummaries, project, rejectRebuild } from "./alignment-transitions.ts";
 import { alignmentJobInFlight, alignmentMapUsable } from "../src/reading-types.ts";
 import {
   listEbookSetMembers,
@@ -329,18 +327,11 @@ export async function publishProjectedMaps(workId: string, consensusJob: Alignme
     // with no mapped text (for example from a wrong chapter pairing) must not
     // shadow it.
     // A Prepare again over a projected map keeps that map in use while it runs (#538): the projection waits for it.
-    const prepared = listServedAlignmentJobs().find(
-      (job) =>
-        job.ebookId === member.ebookId &&
-        job.recordingId === consensusJob.recordingId &&
-        (job.origin === "projected"
-          ? !!job.rebuild && alignmentJobInFlight(job.rebuild.status)
-          : job.status !== "cancelled" &&
-            job.status !== "error" &&
-            (alignmentJobInFlight(job.rebuild?.status ?? job.status) ||
-              job.coverage > 0)),
-    );
-    if (prepared) continue;
+    const [prepared] = listServedAlignmentSummaries({ ebookId: member.ebookId, recordingId: consensusJob.recordingId });
+    if (prepared && (prepared.origin === "projected"
+      ? prepared.rebuild && alignmentJobInFlight(prepared.rebuild.status)
+      : prepared.status !== "cancelled" && prepared.status !== "error" &&
+        (alignmentJobInFlight(prepared.rebuild?.status ?? prepared.status) || prepared.coverage > 0))) continue;
     const memberBook = await extractBook(member.ebookId);
     const memberSentenceIds = new Set(memberBook.sections.flatMap((section) => section.paragraphs.map((paragraph) => paragraph.id)));
     const memberSentences = memberSentenceIds.size;
@@ -354,7 +345,7 @@ export async function publishProjectedMaps(workId: string, consensusJob: Alignme
       // A projection of an earlier consensus map (an older engine, #277) that maps nothing for this
       // edition is dropped, unless it maps something now: then the empty one is written below and
       // rejected, and the member keeps its map (#379).
-      const stale = listServedAlignmentJobs().find((job) => job.id === projectedId);
+      const stale = findServedAlignmentJob(projectedId);
       if (!stale?.intervals.length || stale.fingerprint !== memberBook.fingerprint ||
         stale.audioFingerprint !== consensusJob.audioFingerprint) {
         if (stale && stale.generation !== consensusJob.generation) deleteAlignmentJob(stale.id);
@@ -364,14 +355,9 @@ export async function publishProjectedMaps(workId: string, consensusJob: Alignme
     // (ebook, recording) is unique: a cancelled or failed prepare of this
     // ebook still holds that slot, and the projection takes its place — unless
     // that row still keeps a usable published_map from a rebuild (#277).
-    for (const stale of listAlignmentJobs())
-      if (
-        stale.ebookId === member.ebookId &&
-        stale.recordingId === consensusJob.recordingId &&
-        stale.id !== projectedId &&
-        !alignmentKeepsPublishedMap(stale.id)
-      )
-        deleteAlignmentJob(stale.id);
+    const staleId = alignmentIdForPair(member.ebookId, consensusJob.recordingId);
+    if (staleId && staleId !== projectedId && !alignmentKeepsPublishedMap(staleId))
+      deleteAlignmentJob(staleId);
     const sectionsDone = [
       ...new Set(intervals.map((interval) => interval.section)),
     ].sort((a, b) => a - b);
@@ -395,7 +381,7 @@ export async function publishProjectedMaps(workId: string, consensusJob: Alignme
 function showRejectedConsensus(workId: string, consensusJob: AlignmentJob) {
   for (const member of listEbookSetMembers(workId).filter((member) => member.status === "accepted")) {
     const id = projectedJobId(workId, member.ebookId, consensusJob.recordingId);
-    const existing = listAlignmentJobs().find((job) => job.id === id);
+    const existing = findAlignmentJob(id);
     if (!existing || !(alignmentMapUsable(existing) || alignmentKeepsPublishedMap(id))) continue;
     rejectRebuild(existing, consensusJob);
   }

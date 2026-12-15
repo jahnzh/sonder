@@ -13,7 +13,7 @@ import { deviceEbookChoice, ebookDeviceCopySize } from "./ebook-device-copy";
 import { isKeptReaderFile, type ReaderFileRecord } from "./ebook-keep";
 import { loadReader, saveEpubOffline } from "./reading";
 import { KeepSaver, type KeepJob, type KeepTrigger, type LockManager, type SaverMessage } from "./keep-saver";
-import { accountDatabase, api, authDB, deleteDownloads, downloadTrack, getDownloadedBlob, listDeviceSaveRecords, listOfflineEbookCopies, listOfflineEbookEditionIds, localDB, removeOfflineEbook, writeDeviceSaveRecord } from "./lib";
+import { accountDatabase, api, authDB, deleteDownloads, downloadTrack, validatedDownloads, listDeviceSaveRecords, listOfflineEbookCopies, listOfflineEbookEditionIds, localDB, removeOfflineEbook, writeDeviceSaveRecord } from "./lib";
 import { deviceBook, type DeviceBook } from "./keep-device";
 import { keepText, keptTextSize, listKeptTexts, removeKeptText } from "./keep-text-store";
 import { removeKeptGuide, saveKeptGuide } from "./keep-guide";
@@ -101,9 +101,7 @@ export function startKeepSaver(account: number): KeepSaver {
     },
     read: async () => {
       const rows = await localDB.downloads.toArray();
-      const downloads = [];
-      // Today's size check: a file counts only while its stored bytes add up to its size.
-      for (const row of rows) if (await getDownloadedBlob(row.trackId)) downloads.push({ trackId: row.trackId, recordingId: row.recordingId, size: row.size });
+      const downloads = await validatedDownloads(rows);
       const works = (await db.works.toArray()) as LibraryWork[];
       return {
         works,
