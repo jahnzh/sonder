@@ -75,6 +75,27 @@ def pipeline_decode_encode(env=None, device="cpu"):
     return not str(device).startswith("cpu")
 
 
+def pipelined_encode_progress(job, done_samples, planned_samples, every=None, clock=time.monotonic):
+    """`on_progress(encoded_core_samples)` for `encode_pipelined`: monotonically advances
+    `audioSecondsEncoded` of `audioSecondsTotal` even when tracks finish decoding out of order."""
+    from book_audio import SAMPLE_RATE
+    every = ENCODE_PROGRESS_S if every is None else every
+    total_seconds = int((done_samples + planned_samples) // SAMPLE_RATE)
+    written_at, written = clock(), int(done_samples // SAMPLE_RATE)
+    job.progress(audioSecondsEncoded=written, audioSecondsTotal=total_seconds)
+
+    def on_progress(encoded_core_samples):
+        nonlocal written_at, written
+        seconds = min(total_seconds, max(written, int((done_samples + encoded_core_samples) // SAMPLE_RATE)))
+        now = clock()
+        if seconds == written or (now - written_at < every and seconds < total_seconds):
+            return
+        written_at, written = now, seconds
+        job.progress(audioSecondsEncoded=seconds)
+
+    return on_progress
+
+
 def encode_progress(job, done_samples, work, every=None, clock=time.monotonic):
     """`on_progress(position, end)` for `encode_tracks`: records the audio encoded so far, in whole seconds of the
     recording (`audioSecondsEncoded` of `audioSecondsTotal`), at most every `every` seconds. `done_samples` are
@@ -816,9 +837,8 @@ class WorkerStages:
             admit = None if gate is None else (lambda: gate.hold_background(should_stop, on_wait=job.gate_wait))
 
             if pipeline_decode_encode(self.env, self.device):
-                on_progress = encode_progress(
-                    job, done_samples, [{"samples": round(plan["container"] * SAMPLE_RATE)} for plan in plans],
-                )
+                planned_samples = sum(round(plan["container"] * SAMPLE_RATE) for plan in plans)
+                on_progress = pipelined_encode_progress(job, done_samples, planned_samples)
                 decoded_count = {"count": already_done}
 
                 def on_track_decoded(_pos, _meta):
@@ -830,8 +850,7 @@ class WorkerStages:
                         self.model_loader, plans, decoded_dir, emissions_dir, identities,
                         decode_workers=workers, should_stop=should_stop,
                         on_track_decoded=on_track_decoded, on_track=on_encoded, on_progress=on_progress,
-                        admit=admit,
-                        threads=None if not str(self.device).startswith("cpu") else self.cpu.free,
+                        admit=admit, threads_for_model=self.encode_threads,
                         cpu=self.cpu, queue=queue, job_key=job.key,
                         on_encode_start=lambda: job.update(state="encoding"),
                         gpu_monitor=self.gpu_monitor,

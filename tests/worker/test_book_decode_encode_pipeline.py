@@ -253,6 +253,109 @@ class PipelinedEncodeTests(unittest.TestCase):
                     )
             self.assertEqual(list((root / "pcm").glob("*.pcm")), [])
 
+    def test_decode_failure_during_active_encoding_propagates_as_decode_failed_not_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wav0, wav1 = root / "t0.wav", root / "t1.wav"
+            _write_wav(wav0, 22.0)
+            _write_wav(wav1, 22.0)
+            plans = book_audio.plan_tracks([
+                {"index": 0, "audio": str(wav0), "duration": 22.0},
+                {"index": 1, "audio": str(wav1), "duration": 22.0},
+            ], range_seconds=60.0)
+            identities = {0: {"engine": BOOK_ENGINE, "sha256": "a"}, 1: {"engine": BOOK_ENGINE, "sha256": "b"}}
+
+            encoded_first = threading.Event()
+            real_decode_range = book_audio.decode_range
+
+            def fail_after_encode(plan, r, out, ffmpeg="ffmpeg", should_stop=None):
+                if plan["track"]["index"] == 1:
+                    encoded_first.wait(10.0)
+                    raise book_audio.DecodeFailed("corrupt mid-run track 1")
+                return real_decode_range(plan, r, out, ffmpeg=ffmpeg, should_stop=should_stop)
+
+            with mock.patch.object(book_audio, "decode_range", fail_after_encode):
+                with self.assertRaises(book_audio.DecodeFailed):
+                    book_encode.encode_pipelined(
+                        DeterministicModel(on_batch=lambda _c, _s: encoded_first.set()),
+                        plans, root / "pcm", root / "em", identities,
+                        decode_workers=2, batch_size=1,
+                    )
+            self.assertEqual(list((root / "pcm").glob("*.pcm")), [])
+
+    def test_encoder_failure_stops_decoder_and_cleans_pcm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wav0, wav1 = root / "t0.wav", root / "t1.wav"
+            _write_wav(wav0, 22.0)
+            _write_wav(wav1, 22.0)
+            plans = book_audio.plan_tracks([
+                {"index": 0, "audio": str(wav0), "duration": 22.0},
+                {"index": 1, "audio": str(wav1), "duration": 22.0},
+            ], range_seconds=60.0)
+            identities = {0: {"engine": BOOK_ENGINE, "sha256": "a"}, 1: {"engine": BOOK_ENGINE, "sha256": "b"}}
+
+            decoder_saw_stop = threading.Event()
+            real_decode_range = book_audio.decode_range
+
+            def blocking_decode(plan, r, out, ffmpeg="ffmpeg", should_stop=None):
+                if plan["track"]["index"] == 1:
+                    while not (should_stop and should_stop()):
+                        time.sleep(0.02)
+                    decoder_saw_stop.set()
+                    raise book_audio.DecodeCancelled()
+                return real_decode_range(plan, r, out, ffmpeg=ffmpeg, should_stop=should_stop)
+
+            def boom(_calls, _shape):
+                raise RuntimeError("encoder exploded")
+
+            with mock.patch.object(book_audio, "decode_range", blocking_decode):
+                with self.assertRaisesRegex(RuntimeError, "encoder exploded"):
+                    book_encode.encode_pipelined(
+                        DeterministicModel(on_batch=boom), plans, root / "pcm", root / "em",
+                        identities, decode_workers=2, batch_size=4,
+                    )
+            self.assertTrue(decoder_saw_stop.is_set())
+            self.assertEqual(list((root / "pcm").glob("*.pcm")), [])
+
+    def test_mid_run_early_pcm_unlink_and_monotonic_progress_across_out_of_order_tracks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wav0, wav1 = root / "long.wav", root / "short.wav"
+            _write_wav(wav0, 90.0, freq=220.0)  # 3 ranges of 30 s
+            _write_wav(wav1, 22.0, freq=330.0)  # 1 range of 22 s
+            plans = book_audio.plan_tracks([
+                {"index": 0, "audio": str(wav0), "duration": 90.0},
+                {"index": 1, "audio": str(wav1), "duration": 22.0},
+            ], range_seconds=30.0)
+            identities = {0: {"engine": BOOK_ENGINE, "sha256": "a"}, 1: {"engine": BOOK_ENGINE, "sha256": "b"}}
+
+            pcm_dir = root / "pcm"
+            part0_gone_before_part2 = threading.Event()
+            real_decode_range = book_audio.decode_range
+
+            def staged_decode(plan, r, out, ffmpeg="ffmpeg", should_stop=None):
+                # Force track 1 to finish before track 0's range 2, and wait for part0 unlink before decoding part2.
+                if plan["track"]["index"] == 0 and r == 2:
+                    deadline = time.monotonic() + 10.0
+                    p0 = pcm_dir / "0.part0.pcm"
+                    while p0.exists() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    if not p0.exists():
+                        part0_gone_before_part2.set()
+                return real_decode_range(plan, r, out, ffmpeg=ffmpeg, should_stop=should_stop)
+
+            seen_progress = []
+            with mock.patch.object(book_audio, "decode_range", staged_decode):
+                book_encode.encode_pipelined(
+                    DeterministicModel(), plans, pcm_dir, root / "em", identities,
+                    decode_workers=3, batch_size=2,
+                    on_progress=lambda core_samples: seen_progress.append(core_samples),
+                )
+            self.assertTrue(part0_gone_before_part2.is_set(), "0.part0.pcm was not unlinked before range 2 finished")
+            self.assertGreater(len(seen_progress), 2)
+            self.assertEqual(seen_progress, sorted(seen_progress), "progress must be monotonically non-decreasing")
+
     def test_pipelined_yields_encode_queue_when_buffer_drains_and_another_job_waits(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
