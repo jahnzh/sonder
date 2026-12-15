@@ -112,3 +112,8 @@ export function sentenceCount(count: number) {
 export function noSentenceLine(words: string) {
   return `No sentence contains “${words.trim()}”.`;
 }
+
+/** Render another page only when the reader asks for it. A new query starts over. */
+export function searchPageSize(previous = 0) {
+  return previous + 60;
+}

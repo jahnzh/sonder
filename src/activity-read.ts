@@ -17,7 +17,10 @@ export function sharedActivity(read: () => Promise<ActivityResponse>, owner: () 
         return answer;
       },
       (error) => {
-        if (last?.response === response) last = undefined;
+        if (account !== owner()) throw new AccountChanged();
+        if (last && last.response !== response && last.account === account) return last.response;
+        // Keep the rejected promise as a target for superseded reads only.
+        if (last?.response === response) last.expires = 0;
         throw error;
       },
     );

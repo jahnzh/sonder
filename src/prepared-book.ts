@@ -164,8 +164,11 @@ function trimBooks() {
   let bytes = 0, inactive = 0;
   for (const [id, entry] of [...books].reverse()) {
     if (readers.has(id)) continue;
-    bytes += entry.bytes;
-    if (++inactive > 4 || (inactive > 1 && bytes > 6_000_000)) books.delete(id);
+    if (inactive >= 4 || bytes + entry.bytes > 6_000_000) books.delete(id);
+    else {
+      bytes += entry.bytes;
+      inactive++;
+    }
   }
 }
 

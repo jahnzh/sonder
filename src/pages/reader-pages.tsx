@@ -19,7 +19,7 @@ import { useWork } from "../library-works-store";
 import { localDB } from "../lib";
 import { loadReader, queueBookmark } from "../reading";
 import { minutesLeft } from "../reader-bands";
-import { noSentenceLine, searchBook, searchWords, sentenceCount } from "../reader-search";
+import { noSentenceLine, searchBook, searchPageSize, searchWords, sentenceCount } from "../reader-search";
 import {
   type Bookmark,
   type ReaderPage,
@@ -361,7 +361,7 @@ function SearchList({
 }) {
   // The words come back with the entry: Back from the reader, or a reload, shows them and searches again.
   const [words, setWords] = useState(() => readData().words ?? "");
-  const [limit, setLimit] = useState(60);
+  const [limit, setLimit] = useState(() => searchPageSize());
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => {
     field.current?.focus({ preventScroll: true });
@@ -378,7 +378,7 @@ function SearchList({
         enterKeyHint="search"
         value={words}
         onChange={(event) => {
-          setLimit(60);
+          setLimit(searchPageSize());
           setWords(event.target.value);
           writeData({ words: event.target.value });
         }}
@@ -409,7 +409,7 @@ function SearchList({
             ))}
           </ul>
           {limit < results.length && (
-            <Button onClick={() => setLimit((count) => count + 60)}>Show more results</Button>
+            <Button onClick={() => setLimit(searchPageSize)}>Show more results</Button>
           )}
         </section>
       ) : (

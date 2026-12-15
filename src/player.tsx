@@ -1,3 +1,4 @@
+import { continuesAtBoundary, type SleepTimer } from "./playback-warming";
 import {
   createContext,
   useContext,
@@ -200,7 +201,7 @@ export function PlayerProvider({
   // The device copy playing: a Blob URL, or the service worker's `?source=device` address (#783); null for a stream.
   const objectUrl = useRef<string | null>(null);
   // Wall-clock deadline in milliseconds, or follow the chapter being played.
-  const timer = useRef<{ kind: "clock"; deadline: number } | { kind: "chapter"; stopAt: number | null } | null>(null);
+  const timer = useRef<SleepTimer>(null);
   const clearSleep = useCallback(() => {
     timer.current = null;
     setSleepState(null);
@@ -1015,10 +1016,7 @@ export function PlayerProvider({
           remaining > 0 && remaining <= 2.5 && !failures.recent() && navigator.onLine) {
         const at = book.tracks.findIndex((entry) => entry.id === track.id);
         const following = at >= 0 ? book.tracks[at + 1] : undefined;
-        const sleep = timer.current;
-        const stopping = sleep?.kind === "clock" ? sleep.deadline <= Date.now() + remaining * 1000 :
-          sleep?.kind === "chapter" && (sleep.stopAt !== null || !following?.chapters?.[0]?.continuesPrevious);
-        if (following && !stopping) {
+        if (following && continuesAtBoundary(timer.current, !!following.chapters?.[0]?.continuesPrevious, Date.now() + remaining * 1000)) {
           warmedTrack = track.id;
           warmNextSources(book, following);
         }

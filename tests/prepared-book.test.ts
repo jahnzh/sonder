@@ -213,3 +213,14 @@ test("inactive editions are evicted while the open reader stays pinned", async (
     release();
   }
 });
+
+test("one oversized book leaves the inactive cache on close", async (t) => {
+  const { pinPreparedBook } = await import("../src/prepared-book.ts");
+  const parts = [{ index: 0, bytes: 6_000_001, ranges: [] }];
+  t.mock.method(globalThis, "fetch", async () => Response.json({ key: "0123456789abcdef", parts, sections: [], sentences: 0, fingerprint: "f" }));
+  const release = pinPreparedBook("oversize");
+  const open = await preparedBook("oversize");
+  assert.equal(await preparedBook("oversize"), open);
+  release();
+  assert.notEqual(await preparedBook("oversize"), open);
+});

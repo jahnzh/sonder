@@ -1,3 +1,4 @@
+import { mayWarmText, stablePlayback } from "./playback-warming";
 import { userStorageKey } from "./lib";
 import { alignmentJobNeedsPolling, warmMap } from "./alignment-map-lifecycle";
 import { alignmentMapDeps } from "./alignment-map-deps";
@@ -431,29 +432,23 @@ export async function saveEpubOffline(
   window.dispatchEvent(new CustomEvent(EBOOK_DEVICE_EVENT, { detail: { id: book.id } }));
 }
 
-function mayWarmText() {
-  const connection = (navigator as Navigator & {
-    connection?: { saveData?: boolean; metered?: boolean; type?: string; effectiveType?: string };
-  }).connection;
-  return navigator.onLine && !connection?.saveData && !connection?.metered &&
-    connection?.type !== "cellular" && !["slow-2g", "2g"].includes(connection?.effectiveType ?? "");
-}
+type WarmReadingTarget = {
+  workId: string;
+  recordingId: string;
+  selected: string | undefined;
+  choice: string | null;
+  trackId: string | undefined;
+  position: () => number;
+};
 
-export function warmPlaybackReading(
-  workId: string,
-  recordingId: string,
-  selected: string | undefined,
-  choice: string | null,
-  trackId: string | undefined,
-  position: () => number,
-): () => void {
+export function warmPlaybackReading({ workId, recordingId, selected, choice, trackId, position }: WarmReadingTarget): () => void {
   const owner = userId();
   let stopped = false;
   const cancelled = () => stopped || userId() !== owner;
   let poll: ReturnType<typeof setTimeout> | undefined;
   let warm: ReturnType<typeof setTimeout> | undefined;
   const start = async () => {
-    if (!mayWarmText()) return;
+    if (!mayWarmText(navigator)) return;
     // A recording outside the stored library can still have an EPUB.
     const ebookId = selected ?? chosenEbook(await api<LibraryWork>(`/works/${encodeURIComponent(workId)}`), choice)?.id;
     if (!ebookId || cancelled()) return;
@@ -465,8 +460,8 @@ export function warmPlaybackReading(
       warm = setTimeout(async () => {
         const book = await text;
         const now = position();
-        if (cancelled() || !book || !mayWarmText() || map.fingerprint !== book.manifest.fingerprint ||
-            now <= startAt || now - startAt > 9) return;
+        if (cancelled() || !book || !mayWarmText(navigator) || map.fingerprint !== book.manifest.fingerprint ||
+            !stablePlayback(startAt, now)) return;
         const hit = map.intervals.find((item) => item.trackId === trackId && item.start <= now && now < item.end);
         if (hit) await book.prefetch?.(book.index.partOf(hit.paragraphId));
       }, 2000);

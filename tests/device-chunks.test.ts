@@ -152,3 +152,13 @@ test("the legacy Blob and OPFS paths still check the complete file and serve byt
     assert.equal(w.lists(), 0);
   }
 });
+
+test("both validators reject a gap, overlap or empty chunk before serving any bytes", async () => {
+  for (const offset of [1, 3, null]) {
+    const w = worker();
+    if (offset === null) w.chunks[1].blob = new Blob([]);
+    else w.chunks[1].offset = offset;
+    assert.equal(completeChunks(w.chunks, w.item.size), false);
+    assert.equal((await w.get(undefined, "HEAD")).status, 404);
+  }
+});

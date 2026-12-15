@@ -142,7 +142,7 @@ export async function playbackInput(
   let sources: RecordingSources;
   if (sourcesFromCache(known)) {
     sources = await cachedRecordingSources(book);
-    void getRecordingSources(book, onReachable);
+    void getRecordingSources(book, onReachable).catch(() => {});
   } else sources = await getRecordingSources(book, onReachable, track);
   const plan = deliveryPlan({ ...known, online: navigator.onLine, sources, track });
   if ("error" in plan) throw new Error(plan.error);

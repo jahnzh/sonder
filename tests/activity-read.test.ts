@@ -38,3 +38,27 @@ test("Activity never reuses errors or another account's answer", async () => {
   await read();
   assert.equal(calls, 3);
 });
+
+test("a superseded failure follows the successful refresh, and a superseded success follows its failure", async () => {
+  for (const succeeds of [true, false]) {
+    let finish!: () => void, calls = 0;
+    const delayed = new Promise<void>((resolve) => { finish = resolve; });
+    const fresh = {} as ActivityResponse;
+    const read = sharedActivity(async () => {
+      if (++calls === 1) {
+        await delayed;
+        if (succeeds) throw new Error("stale error");
+        return {} as ActivityResponse;
+      }
+      if (!succeeds) throw new Error("new failure");
+      return fresh;
+    }, () => 1);
+    const slow = read();
+    if (succeeds) assert.equal(await read(true), fresh);
+    else await assert.rejects(read(true), /new failure/);
+    finish();
+    if (succeeds) assert.equal(await slow, fresh);
+    else await assert.rejects(slow, /new failure/);
+    assert.equal(calls, 2);
+  }
+});

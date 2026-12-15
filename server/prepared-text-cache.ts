@@ -68,8 +68,9 @@ export async function preparedCut(id: string) {
         entry.extractor === EXTRACTOR_VERSION && entry.icu === (process.versions.icu ?? "unknown") &&
         typeof entry.recut === "boolean" && fileStamp(await stat(preparedRecord(id).source)) === stamp)
       return { recut: entry.recut };
-  } catch {
+  } catch (error) {
     // This metadata only saves work. A missing or damaged entry cannot skip a migration.
+    if (!missing(error)) console.warn("Could not read the prepared EPUB metadata. Checking the original file.", (error as NodeJS.ErrnoException)?.code ?? "invalid entry");
   }
   return null;
 }

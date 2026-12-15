@@ -63,7 +63,10 @@ export function PlayerDock({
   const playingTrack = p.playing ? p.track?.id : undefined;
   useEffect(() => {
     if (!b?.workId || edition === null) return;
-    return warmPlaybackReading(b.workId, b.recordingId, edition, deviceChoice, playingTrack, () => position.current);
+    return warmPlaybackReading({
+      workId: b.workId, recordingId: b.recordingId, selected: edition,
+      choice: deviceChoice, trackId: playingTrack, position: () => position.current,
+    });
   }, [b?.workId, b?.recordingId, edition, deviceChoice, playingTrack]);
   if (!b) return null;
   const downloadJob = downloadJobs[b.recordingId];

@@ -5,6 +5,7 @@ import {
   SEARCH_BEFORE,
   noSentenceLine,
   searchBook,
+  searchPageSize,
   searchWords,
   sentenceCount,
   shortenAround,
@@ -117,4 +118,16 @@ test("a bookmark's line is its chapter and the day it was saved; the Chapters ma
   assert.equal(narratedLine(4), "Now · 4 min left");
   assert.equal(sectionOfSentence(book, "1:1")?.title, "Letter 2");
   assert.equal(sectionOfSentence(book, "9:9"), undefined);
+});
+
+test("a broad query has a complete count and reveals another page at a time", () => {
+  const all = searchBook([section(0, "Start", Array(150).fill("One word."))], "one");
+  let limit = searchPageSize();
+  assert.equal(all.length, 150);
+  assert.equal(all.slice(0, limit).length, 60);
+  limit = searchPageSize(limit);
+  assert.equal(all.slice(0, limit).length, 120);
+  limit = searchPageSize(limit);
+  assert.equal(all.slice(0, limit).length, 150);
+  assert.equal(searchPageSize(), 60);
 });
