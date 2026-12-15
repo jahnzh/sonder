@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS media_faults(recording_id TEXT NOT NULL REFERENCES re
 CREATE TABLE IF NOT EXISTS alignment_pool_retired(name TEXT PRIMARY KEY,job_id TEXT NOT NULL,recording_id TEXT NOT NULL,retired_at INTEGER NOT NULL);
 -- Where a deleted alignment job had staged its tracks: its row is gone, the record stays until the folder is removed.
 CREATE TABLE IF NOT EXISTS alignment_pool_orphans(host_id TEXT NOT NULL,folder TEXT NOT NULL,job_id TEXT NOT NULL,recording_id TEXT NOT NULL,deleted_at INTEGER NOT NULL,PRIMARY KEY(host_id,folder));
+-- Cloud GPU fallback ledger (#1001): every Modal sandbox run, its budget reservation and actual runtime estimate.
+CREATE TABLE IF NOT EXISTS alignment_modal_runs(id TEXT PRIMARY KEY,job_id TEXT NOT NULL,worker_job_id TEXT NOT NULL,sandbox_id TEXT,billing_month TEXT NOT NULL,workspace TEXT NOT NULL,gpu TEXT NOT NULL,status TEXT NOT NULL,reserved_usd REAL NOT NULL,estimated_usd REAL NOT NULL DEFAULT 0,started_at INTEGER NOT NULL,finished_at INTEGER,error TEXT);
+CREATE INDEX IF NOT EXISTS alignment_modal_runs_month ON alignment_modal_runs(billing_month,status);
+CREATE INDEX IF NOT EXISTS alignment_modal_runs_job ON alignment_modal_runs(job_id,status);
 `);
 // Existing alignment maps were all produced by the current aeneas worker.
 const alignmentColumns = new Set(

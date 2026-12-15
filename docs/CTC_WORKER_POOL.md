@@ -1354,6 +1354,10 @@ between repeats of one setting (15.5 to 18.5x on 300 s). So an hour's rate
 stands for the book to about 10 %. Emissions at different thread counts give
 the same argmax on every frame (at most one float16 step apart).
 
+## Optional credit-limited Modal GPU fallback (#1001)
+
+For whole-book alignment (`ALIGNMENT_BOOK_JOBS=1`), an opt-in, credit-limited Modal GPU Sandbox fallback can run when local GPU hosts are offline, disabled, or failed, before falling back to local CPU (`lisa`). Passage locating and ebook-candidate probes always stay local, and Modal defaults off and fails closed when unconfigured or over budget. See [docs/MODAL_FALLBACK.md](MODAL_FALLBACK.md) for safe setup, required `$0` net spend limits, and hard bounds.
+
 ## Probing gate (#278)
 
 The one-off CTC and Whisper probing comparison passed for all eight titles; the results are recorded in [PR #375](https://github.com/jahnzh/sonder/pull/375). The comparison scripts and Whisper prober have been retired.

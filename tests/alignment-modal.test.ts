@@ -1,0 +1,608 @@
+// End-to-end routing, budget, cloud worker lifecycle, and recovery tests for Modal fallback (#1001).
+// Uses real SQLite, in-process fake local pool workers (wsl GPU + lisa CPU), and a deterministic fake ModalTransport.
+import { after, beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { tempDir } from "./temp-dir.ts";
+import { readerFixture } from "./reader-fixture.ts";
+import { fakeBookWorkers, type FakeBookPool } from "./fake-book-worker.ts";
+import type { ModalSandboxHandle, ModalTransport } from "../server/alignment-modal.ts";
+
+const temp = tempDir("sonder-modal-fallback-");
+process.env.DATA_DIR = join(temp, "db");
+process.env.MEDIA_ROOT = join(temp, "media");
+process.env.REQUIRE_MEDIA_MOUNT = "false";
+process.env.NODE_ENV = "test";
+process.env.ALIGNMENT_WORKER_TOKEN = "test-token";
+process.env.ALIGNMENT_POOL_ENABLED = "1";
+process.env.ALIGNMENT_BOOK_JOBS = "1";
+mkdirSync(process.env.MEDIA_ROOT, { recursive: true });
+const ebookPath = join(process.env.MEDIA_ROOT, "book.epub");
+writeFileSync(
+  ebookPath,
+  await readerFixture({
+    bodies: ["<p>First sentence. Another sentence.</p>", "<p>Middle sentence. Last sentence.</p>"],
+  }),
+);
+
+const { db, sqlite } = await import("../server/db.ts");
+const schema = await import("../server/schema.ts");
+const alignment = await import("../server/alignment.ts");
+const {
+  createAlignment,
+  alignmentJob,
+  processAlignments,
+  stopAlignments,
+  resetAlignmentRunnerForTests,
+  alignmentSchedulerForTests,
+} = alignment;
+const transition = await import("../server/alignment-transitions.ts");
+const {
+  getAlignmentPoolCoordinator,
+  resetAlignmentPoolCoordinator,
+  setAlignmentPoolDepsForTests,
+} = await import("../server/alignment-pool.ts");
+const { BOOK_ENGINE } = await import("../server/alignment-engine.ts");
+const { setBookJobClockForTests } = await import("../server/alignment-book-job.ts");
+const { createCtcProbeSession } = await import("../server/ebook-set-ctc-session.ts");
+const {
+  getModalFallbackStatus,
+  reapOrphanModalRuns,
+  resetModalStatusCache,
+  setModalClockForTests,
+  setModalTransportForTests,
+} = await import("../server/alignment-modal.ts");
+const { listOpenModalRuns } = await import("../server/alignment-modal-budget.ts");
+
+db.insert(schema.works).values({ id: "modal-work", title: "Book", author: "Author", description: "", genre: "", year: 2026 }).run();
+db.insert(schema.ebookEditions).values({ id: "modal-ebook", workId: "modal-work", format: "epub", source: ebookPath }).run();
+
+let fake: FakeBookPool;
+let n = 0;
+let now = Date.UTC(2026, 11, 15, 14, 0, 0);
+
+const testClock = {
+  now: () => now,
+  sleep: async (ms: number) => {
+    now += ms;
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  },
+};
+setBookJobClockForTests(testClock);
+setModalClockForTests(testClock, 5_000);
+
+type FakeModalSandbox = {
+  id: string;
+  uploads: { localPath: string; remotePath: string }[];
+  writes: Record<string, string>;
+  terminated: boolean;
+  pollStep: number;
+  stages: string[];
+  exitCode: number | null;
+  holdAtStage?: string;
+  failMessage?: string;
+  resultEngine?: string;
+  corruptResult?: boolean;
+  onPoll?: (sb: FakeModalSandbox) => void | Promise<void>;
+  handle: ModalSandboxHandle;
+};
+
+class FakeModalController {
+  workspace = "sonder-starter";
+  meteredCostUsd = 2.5;
+  billedCostUsd = 0;
+  billingError: Error | null = null;
+  createError: Error | null = null;
+  billingCalls = 0;
+  createCalls = 0;
+  connectCalls = 0;
+  sandboxes = new Map<string, FakeModalSandbox>();
+  nextOptions: Partial<Pick<FakeModalSandbox, "stages" | "holdAtStage" | "failMessage" | "resultEngine" | "corruptResult" | "onPoll">> = {};
+
+  transport(): ModalTransport {
+    return {
+      fetchBillingSummary: async (_config, ts) => {
+        this.billingCalls++;
+        if (this.billingError) throw this.billingError;
+        return {
+          workspace: this.workspace,
+          meteredCostUsd: this.meteredCostUsd,
+          billedCostUsd: this.billedCostUsd,
+          checkedAt: ts,
+        };
+      },
+      createSandbox: async () => {
+        this.createCalls++;
+        if (this.createError) throw this.createError;
+        const id = `sb-fake-${this.createCalls}`;
+        const opts = { ...this.nextOptions };
+        this.nextOptions = {};
+        const sb = this.makeSandbox(id, opts);
+        this.sandboxes.set(id, sb);
+        return sb.handle;
+      },
+      connectSandbox: async (_config, sandboxId) => {
+        this.connectCalls++;
+        const sb = this.sandboxes.get(sandboxId);
+        if (!sb) throw new Error(`Sandbox ${sandboxId} not found`);
+        return sb.handle;
+      },
+    };
+  }
+
+  private makeSandbox(
+    id: string,
+    opts: Partial<Pick<FakeModalSandbox, "stages" | "holdAtStage" | "failMessage" | "resultEngine" | "corruptResult" | "onPoll">>,
+  ): FakeModalSandbox {
+    const sb: FakeModalSandbox = {
+      id,
+      uploads: [],
+      writes: {},
+      terminated: false,
+      pollStep: 0,
+      stages: opts.stages ?? ["decoding", "encoding", "aligning", "done"],
+      exitCode: null,
+      holdAtStage: opts.holdAtStage,
+      failMessage: opts.failMessage,
+      resultEngine: opts.resultEngine,
+      corruptResult: opts.corruptResult,
+      onPoll: opts.onPoll,
+      handle: null as unknown as ModalSandboxHandle,
+    };
+    sb.handle = {
+      sandboxId: id,
+      async copyFromLocal(localPath, remotePath) {
+        sb.uploads.push({ localPath, remotePath });
+      },
+      async writeText(remotePath, content) {
+        sb.writes[remotePath] = content;
+      },
+      async readText(remotePath) {
+        if (remotePath !== "/tmp/sonder-job/status.json") throw new Error(`ENOENT ${remotePath}`);
+        const req = JSON.parse(sb.writes["/tmp/sonder-job/request.json"] || "{}");
+        await sb.onPoll?.(sb);
+        const stage = sb.stages[Math.min(sb.pollStep, sb.stages.length - 1)];
+        if (sb.failMessage && stage === "encoding") {
+          return JSON.stringify({ jobId: req.jobId, engine: BOOK_ENGINE, state: "failed", error: sb.failMessage });
+        }
+        if (stage !== sb.holdAtStage && sb.pollStep < sb.stages.length - 1) {
+          sb.pollStep++;
+        }
+        return JSON.stringify({
+          jobId: req.jobId,
+          engine: BOOK_ENGINE,
+          state: stage,
+          progress: { tracksTotal: 1, tracksDecoded: 1, tracksEncoded: stage === "done" ? 1 : 0 },
+          stageTimings: { encode: 2.1, align: 0.4 },
+        });
+      },
+      async readBytes(remotePath) {
+        if (remotePath !== "/tmp/sonder-job/result.json.gz") throw new Error(`ENOENT ${remotePath}`);
+        if (sb.corruptResult) return Buffer.from("not-json");
+        const req = JSON.parse(sb.writes["/tmp/sonder-job/request.json"] || "{}");
+        const intervals = (req.sentences as { id: string; section: number }[]).map((s, idx) => ({
+          paragraphId: s.id,
+          section: s.section,
+          trackId: req.tracks[0].id,
+          start: idx * 5,
+          end: idx * 5 + 4,
+          confidence: 0.85,
+        }));
+        const payload = {
+          jobId: req.jobId,
+          engine: sb.resultEngine ?? BOOK_ENGINE,
+          outcome: "mapped",
+          intervals,
+          stageTimings: { decode: 1.0, encode: 2.1, align: 0.4, finish: 0.1 },
+          encode: { gpuUtilization: 84 },
+        };
+        return gzipSync(Buffer.from(JSON.stringify(payload)));
+      },
+      async poll() {
+        return sb.exitCode;
+      },
+      async terminate() {
+        sb.terminated = true;
+        sb.exitCode = 0;
+      },
+    };
+    return sb;
+  }
+}
+
+let modalCtrl: FakeModalController;
+
+function setModalEnv(enabled: boolean, overrides: Record<string, string | undefined> = {}) {
+  const keys = [
+    "ALIGNMENT_MODAL_ENABLED",
+    "ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED",
+    "ALIGNMENT_MODAL_WORKSPACE",
+    "ALIGNMENT_MODAL_MONTHLY_CAP_USD",
+    "ALIGNMENT_MODAL_TIMEOUT_SECONDS",
+    "ALIGNMENT_MODAL_MAX_CONCURRENT",
+    "ALIGNMENT_MODAL_MAX_UPLOAD_MIB",
+    "ALIGNMENT_MODAL_GPU",
+    "MODAL_TOKEN_ID",
+    "MODAL_TOKEN_SECRET",
+  ];
+  for (const key of keys) delete process.env[key];
+  if (enabled) {
+    process.env.ALIGNMENT_MODAL_ENABLED = "1";
+    process.env.ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED = "1";
+    process.env.ALIGNMENT_MODAL_WORKSPACE = "sonder-starter";
+    process.env.MODAL_TOKEN_ID = "ak-test";
+    process.env.MODAL_TOKEN_SECRET = "as-test";
+  }
+  for (const [k, v] of Object.entries(overrides)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  resetModalStatusCache();
+}
+
+function makeRecording(bytes = 1024, duration = 400) {
+  const i = ++n;
+  const audio = join(process.env.MEDIA_ROOT!, `audio-${i}.mp3`);
+  writeFileSync(audio, Buffer.alloc(bytes, 0x41));
+  db.insert(schema.editions).values({ id: `modal-ed-${i}`, workId: "modal-work", cover: "", narrator: "", rating: 0, sourceLabel: "", language: "en" }).run();
+  db.insert(schema.recordings).values({ id: `modal-rec-${i}`, editionId: `modal-ed-${i}` }).run();
+  db.insert(schema.tracks).values({ id: `modal-trk-${i}`, recordingId: `modal-rec-${i}`, title: "Part 1", index: 0, duration, chapters: [], source: audio, sourceType: "local" }).run();
+  return { recordingId: `modal-rec-${i}`, trackId: `modal-trk-${i}`, audio };
+}
+
+async function waitSchedulerIdle() {
+  for (let i = 0; i < 400 && alignmentSchedulerForTests().running().length > 0; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+async function settled(id: string, statuses = ["partial", "ready", "error", "cancelled", "paused"]) {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    const job = alignmentJob(id);
+    if (statuses.includes(job.status) && !alignmentSchedulerForTests().running().includes(id)) return job;
+    await processAlignments();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`job ${id} did not settle (status=${alignmentJob(id).status})`);
+}
+
+beforeEach(async () => {
+  stopAlignments();
+  await waitSchedulerIdle();
+  sqlite.exec("DELETE FROM alignment_jobs; DELETE FROM alignment_modal_runs;");
+  resetAlignmentRunnerForTests({ restart: true });
+  await fake?.close();
+  fake = await fakeBookWorkers(join(temp, `hosts-${++n}`));
+  resetAlignmentPoolCoordinator(fake.poolHosts(["wsl", "lisa"]));
+  setAlignmentPoolDepsForTests(fake.deps);
+  modalCtrl = new FakeModalController();
+  setModalTransportForTests(modalCtrl.transport());
+  setModalEnv(false);
+  now = Date.UTC(2026, 11, 15, 14, 0, 0);
+});
+
+after(async () => {
+  stopAlignments();
+  await waitSchedulerIdle();
+  await fake?.close();
+  setModalTransportForTests(null);
+  setModalClockForTests(null);
+  setBookJobClockForTests(null);
+  setModalEnv(false);
+  sqlite.close();
+});
+
+test("prefers local GPU when healthy and waits when local GPU is busy without calling Modal", async () => {
+  setModalEnv(true);
+  const rec1 = makeRecording();
+  const job1 = await createAlignment("modal-ebook", rec1.recordingId, undefined, "anchored");
+  const done1 = await settled(job1.id);
+  assert.equal(done1.status, "partial");
+  assert.equal(done1.bookJob?.hostId, "wsl");
+  assert.equal(modalCtrl.billingCalls, 0);
+  assert.equal(modalCtrl.createCalls, 0);
+
+  // When local GPU is healthy and busy, whole-book job requeues to wait for local GPU (no Modal, no lisa CPU).
+  fake.hosts.wsl.busy = true;
+  const rec2 = makeRecording();
+  const job2 = await createAlignment("modal-ebook", rec2.recordingId, undefined, "anchored");
+  await processAlignments();
+  const waiting = alignmentJob(job2.id);
+  assert.equal(waiting.status, "queued");
+  assert.equal(modalCtrl.billingCalls, 0);
+  assert.equal(modalCtrl.createCalls, 0);
+  assert.equal(fake.hosts.lisa.starts.length, 0);
+});
+
+test("uses Modal GPU when local GPU is offline before local CPU, validates result, and terminates sandbox", async () => {
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  const rec = makeRecording();
+  const job = await createAlignment("modal-ebook", rec.recordingId, undefined, "anchored");
+  const done = await settled(job.id);
+
+  assert.equal(done.status, "partial");
+  assert.equal(done.outcome, "mapped");
+  assert.equal(done.engine, BOOK_ENGINE);
+  assert.equal(done.bookJob?.hostId, "modal");
+  assert.ok(done.intervals.length >= 2);
+  assert.equal(modalCtrl.billingCalls, 1);
+  assert.equal(modalCtrl.createCalls, 1);
+  assert.equal(fake.hosts.lisa.starts.length, 0, "local CPU must not be used when Modal succeeds");
+
+  const sb = modalCtrl.sandboxes.get("sb-fake-1")!;
+  assert.equal(sb.uploads.length, 1);
+  assert.equal(sb.writes["/tmp/sonder-job/start.ready"], "1");
+  assert.equal(sb.writes["/tmp/sonder-job/ack"], "1");
+  assert.equal(sb.terminated, true);
+  assert.equal(listOpenModalRuns().length, 0);
+});
+
+test("falls over from failed local GPU to Modal GPU before local CPU", async () => {
+  setModalEnv(true);
+  fake.hosts.wsl.failAt = { stage: "encoding", error: "CUDA OOM" };
+  const rec = makeRecording();
+  const job = await createAlignment("modal-ebook", rec.recordingId, undefined, "anchored");
+  const done = await settled(job.id);
+
+  assert.equal(done.status, "partial");
+  assert.equal(done.bookJob?.hostId, "modal");
+  assert.equal(fake.hosts.wsl.starts.length, 1);
+  assert.equal(modalCtrl.createCalls, 1);
+  assert.equal(fake.hosts.lisa.starts.length, 0);
+});
+
+test("preserves local CPU fallback on Modal unconfigured, billing error, non-zero billedCost, exhausted budget, or cloud failure", async () => {
+  fake.hosts.wsl.down = true;
+
+  // 1. Default OFF -> goes directly to lisa CPU
+  setModalEnv(false);
+  const jOff = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  assert.equal((await settled(jOff.id)).bookJob?.hostId, "lisa");
+  assert.equal(modalCtrl.createCalls, 0);
+
+  // 2. Enabled without zero-net-spend confirmation -> fail closed -> lisa CPU
+  setModalEnv(true, { ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED: undefined });
+  const jUnconf = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  const dUnconf = await settled(jUnconf.id);
+  assert.equal(dUnconf.bookJob?.hostId, "lisa");
+  assert.match(dUnconf.poolErrors?.modal ?? "", /zero net spend/i);
+  assert.equal(modalCtrl.createCalls, 0);
+
+  // 3. Billing summary RPC fails -> fail closed -> lisa CPU
+  setModalEnv(true);
+  modalCtrl.billingError = new Error("gRPC unavailable");
+  const jBillErr = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  const dBillErr = await settled(jBillErr.id);
+  assert.equal(dBillErr.bookJob?.hostId, "lisa");
+  assert.match(dBillErr.poolErrors?.modal ?? "", /billing/i);
+  assert.equal(modalCtrl.createCalls, 0);
+  modalCtrl.billingError = null;
+
+  // 4. Non-zero billedCost -> hard stop -> lisa CPU
+  modalCtrl.billedCostUsd = 0.02;
+  const jBilled = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  const dBilled = await settled(jBilled.id);
+  assert.equal(dBilled.bookJob?.hostId, "lisa");
+  assert.match(dBilled.poolErrors?.modal ?? "", /non-zero net billed/i);
+  assert.equal(modalCtrl.createCalls, 0);
+  modalCtrl.billedCostUsd = 0;
+
+  // 5. Budget exhausted -> lisa CPU
+  modalCtrl.meteredCostUsd = 19.9;
+  const jExhaust = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  const dExhaust = await settled(jExhaust.id);
+  assert.equal(dExhaust.bookJob?.hostId, "lisa");
+  assert.match(dExhaust.poolErrors?.modal ?? "", /budget reached/i);
+  assert.equal(modalCtrl.createCalls, 0);
+  modalCtrl.meteredCostUsd = 1.0;
+
+  // 6. Modal worker fails mid-job -> sandbox terminated, no cloud retry, falls back to lisa CPU
+  modalCtrl.nextOptions = { failMessage: "GPU fault" };
+  const jFail = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  const dFail = await settled(jFail.id);
+  assert.equal(dFail.status, "partial");
+  assert.equal(dFail.bookJob?.hostId, "lisa");
+  assert.equal(modalCtrl.createCalls, 1, "must not auto-retry failed Modal job on Modal");
+  assert.equal(modalCtrl.sandboxes.get("sb-fake-1")?.terminated, true);
+  assert.match(dFail.poolErrors?.modal ?? "", /GPU fault/);
+});
+
+test("passage and ebook probes stay strictly local even when local GPU is offline and Modal is enabled", async () => {
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  const rec = makeRecording();
+  const session = createCtcProbeSession(rec.recordingId, { waitMs: 500, sleep: async () => {} });
+  try {
+    const scored = await session.score({
+      fragmentTexts: ["First sentence.", "Another sentence."],
+      language: "eng",
+      samples: [{ trackId: rec.trackId, time: 0, duration: 20 }],
+    });
+    assert.equal(scored.length, 1);
+    assert.ok(fake.hosts.lisa.uploads.length >= 1, "probe must stage on local lisa host");
+    assert.equal(modalCtrl.billingCalls, 0);
+    assert.equal(modalCtrl.createCalls, 0);
+  } finally {
+    await session.release();
+  }
+});
+
+test("cancelling a job running on Modal immediately terminates the sandbox and records cancellation", async () => {
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  const rec = makeRecording();
+  const job = await createAlignment("modal-ebook", rec.recordingId, undefined, "anchored");
+  let polls = 0;
+  modalCtrl.nextOptions = {
+    holdAtStage: "encoding",
+    onPoll: () => {
+      if (++polls === 2) {
+        transition.cancel(alignmentJob(job.id));
+      }
+    },
+  };
+  const ended = await settled(job.id, ["cancelled"]);
+  assert.equal(ended.status, "cancelled");
+  const sb = modalCtrl.sandboxes.get("sb-fake-1")!;
+  assert.equal(sb.writes["/tmp/sonder-job/cancel"], "1");
+  assert.equal(sb.terminated, true);
+  assert.equal(listOpenModalRuns().length, 0);
+});
+
+test("Modal timeout terminates the sandbox and falls back cleanly to local CPU", async () => {
+  setModalEnv(true, { ALIGNMENT_MODAL_TIMEOUT_SECONDS: "60" });
+  fake.hosts.wsl.down = true;
+  const rec = makeRecording();
+  const job = await createAlignment("modal-ebook", rec.recordingId, undefined, "anchored");
+  modalCtrl.nextOptions = {
+    holdAtStage: "encoding",
+    onPoll: () => {
+      // Jump the fake clock past the 60s timeout + 30s grace.
+      now += 120_000;
+    },
+  };
+  const done = await settled(job.id);
+  assert.equal(done.status, "partial");
+  assert.equal(done.bookJob?.hostId, "lisa");
+  assert.equal(modalCtrl.sandboxes.get("sb-fake-1")?.terminated, true);
+  assert.match(done.poolErrors?.modal ?? "", /timeout/i);
+});
+
+test("server restart reconnects to an in-flight Modal sandbox without launching a second one", async () => {
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  const rec = makeRecording();
+  const job = await createAlignment("modal-ebook", rec.recordingId, undefined, "anchored");
+  let polls = 0;
+  modalCtrl.nextOptions = {
+    holdAtStage: "encoding",
+    onPoll: () => {
+      if (++polls === 1) stopAlignments();
+    },
+  };
+  await processAlignments();
+  await waitSchedulerIdle();
+
+  assert.equal(modalCtrl.createCalls, 1);
+  const sb = modalCtrl.sandboxes.get("sb-fake-1")!;
+  assert.equal(sb.terminated, false, "graceful stop leaves active sandbox for restart reconnect");
+  assert.equal(listOpenModalRuns().length, 1);
+
+  // Restart server with a new scheduler claim owner and release the hold.
+  sb.holdAtStage = undefined;
+  sb.onPoll = undefined;
+  resetAlignmentRunnerForTests({ restart: true });
+  const done = await settled(job.id);
+
+  assert.equal(done.status, "partial");
+  assert.equal(done.bookJob?.hostId, "modal");
+  assert.equal(modalCtrl.createCalls, 1, "must reconnect instead of creating a second paid sandbox");
+  assert.equal(modalCtrl.connectCalls, 1);
+  assert.equal(sb.terminated, true);
+  assert.equal(listOpenModalRuns().length, 0);
+});
+
+test("reapOrphanModalRuns terminates sandboxes for cancelled or deleted jobs on startup", async () => {
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  const rec = makeRecording();
+  const job = await createAlignment("modal-ebook", rec.recordingId, undefined, "anchored");
+  modalCtrl.nextOptions = {
+    holdAtStage: "encoding",
+    onPoll: () => {
+      stopAlignments();
+    },
+  };
+  await processAlignments();
+  await waitSchedulerIdle();
+  assert.equal(listOpenModalRuns().length, 1);
+
+  // Simulate job cancelled while server was offline.
+  transition.cancel(alignmentJob(job.id));
+  const swept = await reapOrphanModalRuns();
+  assert.equal(swept.reaped, 1);
+  assert.equal(swept.kept, 0);
+  assert.equal(modalCtrl.sandboxes.get("sb-fake-1")?.terminated, true);
+  assert.equal(listOpenModalRuns().length, 0);
+});
+
+test("getModalFallbackStatus reports off by default, ready with live credits when configured, and fails closed on error", async () => {
+  setModalEnv(false);
+  const off = await getModalFallbackStatus({ fresh: true });
+  assert.equal(off.enabled, false);
+  assert.equal(off.ready, false);
+
+  setModalEnv(true, { ALIGNMENT_MODAL_MONTHLY_CAP_USD: "20" });
+  modalCtrl.meteredCostUsd = 3.25;
+  const ready = await getModalFallbackStatus({ fresh: true });
+  assert.equal(ready.enabled, true);
+  assert.equal(ready.ready, true);
+  assert.equal(ready.meteredCostUsd, 3.25);
+  assert.equal(ready.billedCostUsd, 0);
+  assert.equal(ready.remainingUsd, 16.75);
+
+  modalCtrl.billingError = new Error("timeout");
+  const broken = await getModalFallbackStatus({ fresh: true });
+  assert.equal(broken.enabled, true);
+  assert.equal(broken.ready, false);
+  assert.match(broken.reason ?? "", /Failed to verify Modal billing/);
+});
+
+test("enforces upload size bounds, result engine validation, and concurrency queueing before CPU fallback", async () => {
+  fake.hosts.wsl.down = true;
+
+  // 1. Oversized audio (> 1 MiB limit) skips Modal before any billing or sandbox call and runs on lisa CPU.
+  setModalEnv(true, { ALIGNMENT_MODAL_MAX_UPLOAD_MIB: "1" });
+  const big = makeRecording(2 * 1024 * 1024);
+  const jBig = await createAlignment("modal-ebook", big.recordingId, undefined, "anchored");
+  const dBig = await settled(jBig.id);
+  assert.equal(dBig.bookJob?.hostId, "lisa");
+  assert.equal(modalCtrl.billingCalls, 0);
+  assert.equal(modalCtrl.createCalls, 0);
+  assert.match(dBig.poolErrors?.modal ?? "", /upload limit/i);
+
+  // 2. Wrong engine returned by Modal sandbox is rejected, sandbox terminated, and falls back to lisa CPU.
+  setModalEnv(true);
+  modalCtrl.nextOptions = { resultEngine: "unexpected-engine-v9" };
+  const jBadEng = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  const dBadEng = await settled(jBadEng.id);
+  assert.equal(dBadEng.bookJob?.hostId, "lisa");
+  assert.equal(modalCtrl.sandboxes.get("sb-fake-1")?.terminated, true);
+  assert.match(dBadEng.poolErrors?.modal ?? "", /unexpected-engine-v9/);
+
+  // 3. Concurrency cap (maxConcurrent=1) holds a second job queued while Modal is busy and still has budget.
+  setModalEnv(true, { ALIGNMENT_MODAL_MAX_CONCURRENT: "1", ALIGNMENT_MODAL_MONTHLY_CAP_USD: "20" });
+  const recA = makeRecording();
+  const recB = makeRecording();
+  let releaseA: (() => void) | null = null;
+  const holdPromise = new Promise<void>((resolve) => { releaseA = resolve; });
+  let enteredA = false;
+  let signalEntered!: () => void;
+  const enteredPromise = new Promise<void>((resolve) => { signalEntered = resolve; });
+  modalCtrl.nextOptions = {
+    holdAtStage: "encoding",
+    onPoll: async (sb) => {
+      if (!enteredA) {
+        enteredA = true;
+        signalEntered();
+        await holdPromise;
+        sb.holdAtStage = undefined;
+      }
+    },
+  };
+  const jobA = await createAlignment("modal-ebook", recA.recordingId, undefined, "anchored");
+  await enteredPromise;
+  const jobB = await createAlignment("modal-ebook", recB.recordingId, undefined, "anchored");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(alignmentJob(jobB.id).status, "queued");
+  assert.equal(fake.hosts.lisa.starts.length, 2, "lisa only ran the first two fallback tests, not jobB");
+
+  releaseA!();
+  const [doneA, doneB] = await Promise.all([settled(jobA.id), settled(jobB.id)]);
+  assert.equal(doneA.bookJob?.hostId, "modal");
+  assert.equal(doneB.bookJob?.hostId, "modal");
+});

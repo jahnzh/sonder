@@ -362,11 +362,28 @@ export type AlignmentPoolHostWork = {
   /** Stuck requests or whole-book sessions. */
   stuck: number;
 };
+export type AlignmentModalStatus = {
+  enabled: boolean;
+  ready: boolean;
+  reason: string | null;
+  workspace: string | null;
+  gpu: string | null;
+  monthlyCapUsd: number;
+  maxConcurrent: number;
+  activeRuns: number;
+  reservedUsd: number;
+  localMonthUsd: number;
+  meteredCostUsd: number | null;
+  billedCostUsd: number | null;
+  remainingUsd: number | null;
+  billingMonth: string;
+};
 export type AlignmentPoolStatus = {
   enabled: boolean;
   engine: "ctc";
   checkedAt: number;
   hosts: AlignmentPoolHostStatus[];
+  modal?: AlignmentModalStatus;
 };
 // A sentence locator's blockIndex counts the "blocks" of a section. The server
 // (node-html-parser) and the reader (the browser DOM) count them with this one

@@ -14,7 +14,7 @@ docker compose build
 docker compose up -d --no-build
 ```
 
-Reading-sync alignment runs on the remote CTC pool hosts, not on this server; set them up with `scripts/install-ctc-workers.sh` (see [CTC pool setup](docs/CTC_WORKER_POOL.md)).
+Reading-sync alignment runs on the remote CTC pool hosts, not on this server; set them up with `scripts/install-ctc-workers.sh` (see [CTC pool setup](docs/CTC_WORKER_POOL.md) and the optional credit-limited [Modal GPU fallback](docs/MODAL_FALLBACK.md)).
 
 Open **https://sonder.pecori.no** and sign in as `admin` with `APP_PASSWORD` from `.env` (an empty username also signs in as admin). Caddy proxies this domain to the loopback-only app on port 3001; HTTPS cookies are enabled. The site block is recorded in `deploy/audiobooks.caddy`. For development, `npm run dev` starts the frontend at **http://localhost:5173** and the API at port 3001. Stop the production container before running development on the same API port. The server reads `.env` at startup.
 
