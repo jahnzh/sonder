@@ -33,6 +33,7 @@ import { matchSections } from "./alignment-pairings.ts";
 import { unsyncedPassages } from "./alignment-passages.ts";
 import { CTC_ENGINE, bookJobsEnabled, isBookEngine } from "./alignment-engine.ts";
 import { runBookJob } from "./alignment-book-job.ts";
+import { getModalFallbackStatus, modalFallbackEnabled, reapOrphanModalRuns } from "./alignment-modal.ts";
 import { untilAborted } from "./until-aborted.ts";
 // The pool's lease interface (ADR 0013), and its status for the Activity page.
 import {
@@ -40,6 +41,7 @@ import {
   getAlignmentPoolStatus,
   keptPoolStaging,
   PoolBusyError,
+  PoolNoFastHostError,
   poolEnabled,
   poolFailureMessage,
   setDisabledHostCheck,
@@ -1346,6 +1348,55 @@ async function leaseWorker(
   return transition.progress(current);
 }
 
+async function tryFastLeaseWorker(
+  job: AlignmentJob, tracks: ReturnType<typeof recordingContext>["tracks"], run: RunLease,
+) {
+  const diagnostics: Pick<AlignmentJob, "poolErrors"> = { poolErrors: job.poolErrors ? { ...job.poolErrors } : undefined };
+  try {
+    run.lease = await acquireWorkerLease({
+      id: job.id, recordingId: job.recordingId, mode: job.mode, tracks, localAudio,
+      kind: "job", assignment: job.pool, diagnostics, book: true, skipFallbackCpu: true,
+    });
+  } catch (error) {
+    if (ctcDispatchStopped(job)) return { kind: "stopped" as const };
+    if (error instanceof PoolBusyError) {
+      if (job.pool || error.triedHosts.length) job.pool = error.assignment;
+      if (diagnostics.poolErrors) job.poolErrors = diagnostics.poolErrors;
+      transition.requeue(job);
+      return { kind: "stopped" as const };
+    }
+    if (error instanceof PoolNoFastHostError) {
+      if (Object.keys(error.stagedHosts).length || error.triedHosts.length) {
+        const current = alignmentJob(job.id);
+        if (runStillCurrent(current.id, job.generation)) {
+          current.pool = error.assignment;
+          if (diagnostics.poolErrors) current.poolErrors = { ...current.poolErrors, ...diagnostics.poolErrors };
+          transition.progress(current);
+        }
+      }
+      return { kind: "noFastHost" as const, poolErrors: diagnostics.poolErrors };
+    }
+    const failed = (error as { poolAssignment?: AlignmentJob["pool"] } | null)?.poolAssignment;
+    if (failed?.stagedHosts) {
+      const current = alignmentJob(job.id);
+      if (runStillCurrent(current.id, job.generation)) {
+        current.pool = failed;
+        if (diagnostics.poolErrors) current.poolErrors = { ...current.poolErrors, ...diagnostics.poolErrors };
+        transition.progress(current);
+      }
+    }
+    return { kind: "noFastHost" as const, poolErrors: diagnostics.poolErrors };
+  }
+  if (ctcDispatchStopped(job)) return { kind: "stopped" as const };
+  const current = alignmentJob(job.id);
+  current.pool = run.lease.assignment;
+  current.ctcDevice = run.lease.device;
+  current.ctcPrecision = run.lease.precision;
+  current.poolErrors = diagnostics.poolErrors;
+  markRunLeased();
+  return { kind: "leased" as const, job: transition.progress(current) };
+}
+
 /**
  * A finished job (or one that is gone) has no further use for its staged audio; a paused or queued one may. Either
  * way the audio stays on the hosts (removing it is #421).
@@ -1441,6 +1492,14 @@ async function runAlignmentJobSteps(pending: AlignmentJob, run: RunLease) {
     if (isBookEngine(job.engine))
       return await runBookJob(job, book, context.tracks, {
         lease: (current, options) => leaseWorker(current, context.tracks, run, { book: true, ...options }),
+        tryFastLease: (current) => tryFastLeaseWorker(current, context.tracks, run),
+        releaseLease: async () => {
+          const held = run.lease;
+          run.lease = null;
+          if (held) await held.release("retryable");
+        },
+        requeue: (current) => { transition.requeue(current); },
+        localAudio,
         current: () => run.lease,
         stopping: () => stopping,
         finished: finishConsensus,
@@ -1688,6 +1747,10 @@ export async function resumeAlignmentJob(id: string) {
 export function registerAlignment(app: FastifyInstance) {
   activeApps++;
   stopping = false;
+  // Always reap any open Modal runs on startup, even if Modal was turned off after a crash.
+  void reapOrphanModalRuns().catch((error) => {
+    console.warn(`alignment: orphan Modal sandbox sweep failed: ${(error as Error).message}`);
+  });
   registerPoolStagingRoutes(app, { requireAdmin });
   const writeMeta = new WeakMap<object, AlignmentWriteMeta>();
   app.addHook("onResponse", async (req, reply) => {
@@ -1847,10 +1910,15 @@ export function registerAlignment(app: FastifyInstance) {
           .optional(),
       })
       .parse(req.query);
-    return getAlignmentPoolStatus({
-      fresh: fresh === "1" || fresh === "true",
-      persistedErrors: persistedPoolErrors(),
-    });
+    const isFresh = fresh === "1" || fresh === "true";
+    const [poolStatus, modalStatus] = await Promise.all([
+      getAlignmentPoolStatus({
+        fresh: isFresh,
+        persistedErrors: persistedPoolErrors(),
+      }),
+      getModalFallbackStatus({ fresh: isFresh }),
+    ]);
+    return { ...poolStatus, modal: modalStatus };
   });
   app.get("/api/alignments", (req) => {
     const { ebookId, summary } = z
@@ -1871,7 +1939,7 @@ export function registerAlignment(app: FastifyInstance) {
       .map((job) => rebuildForViewer(job, admin));
     return {
       available: workerConfigured(),
-      localOnly: true,
+      localOnly: !modalFallbackEnabled(),
       jobs: listed,
     };
   });

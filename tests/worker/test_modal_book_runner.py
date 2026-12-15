@@ -1,0 +1,215 @@
+import gzip
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+WORKER_DIR = Path(__file__).resolve().parents[2] / "worker"
+if str(WORKER_DIR) not in sys.path:
+    sys.path.insert(0, str(WORKER_DIR))
+
+from book_job import BOOK_ENGINE, Stopped, write_reserved
+from modal_book_runner import run_modal_job
+
+
+class StubStages:
+    """Fast deterministic stages for testing modal_book_runner without torch or ffmpeg."""
+
+    def __init__(self, delay_s=0.0, fail=None):
+        self.engine = BOOK_ENGINE
+        self.delay_s = delay_s
+        self.fail = fail
+        self.cancelled = False
+
+    def encode_position(self, _key):
+        return None
+
+    def run(self, job, session, should_stop):
+        job.update(state="decoding")
+        job.progress(tracksTotal=len(job.request["tracks"]), tracksDecoded=len(job.request["tracks"]))
+        if self.delay_s:
+            deadline = time.monotonic() + self.delay_s
+            while time.monotonic() < deadline:
+                if should_stop():
+                    self.cancelled = True
+                    raise Stopped()
+                time.sleep(0.02)
+        if should_stop():
+            self.cancelled = True
+            raise Stopped()
+        if self.fail:
+            raise RuntimeError(self.fail)
+        job.update(state="aligning")
+        result = {
+            "jobId": job.key,
+            "engine": self.engine,
+            "outcome": "mapped",
+            "intervals": [
+                {
+                    "paragraphId": s["id"],
+                    "section": s["section"],
+                    "trackId": job.request["tracks"][0]["id"],
+                    "start": idx * 4.0,
+                    "end": idx * 4.0 + 3.0,
+                    "confidence": 0.85,
+                }
+                for idx, s in enumerate(job.request["sentences"])
+            ],
+            "stageTimings": {"decode": 0.1, "encode": 0.2, "align": 0.1},
+            "encode": {"gpuUtilization": 80},
+        }
+        write_reserved(job, session, job.folder / "result.json", result, should_stop)
+
+
+def sample_request(audio_path, job_id="job-modal-1"):
+    return {
+        "jobId": job_id,
+        "recordingId": "rec-1",
+        "audioFingerprint": "fp-1",
+        "language": "eng",
+        "sentences": [
+            {"id": "p0", "section": 0, "text": "Hello world."},
+            {"id": "p1", "section": 0, "text": "Second sentence."},
+        ],
+        "tracks": [{"id": "t0", "audio": str(audio_path), "duration": 60.0}],
+    }
+
+
+class ModalBookRunnerTests(unittest.TestCase):
+    def test_happy_path_writes_gzipped_result_and_wipes_temporary_audio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "job"
+            models = Path(tmp) / "models"
+            (models / "alignment" / "models").mkdir(parents=True)
+            audio = work / "audio" / "0000.mp3"
+            audio.parent.mkdir(parents=True)
+            audio.write_bytes(b"fake-audio-bytes")
+            (work / "request.json").write_text(json.dumps(sample_request(audio)), encoding="utf-8")
+            (work / "start.ready").write_text("1", encoding="utf-8")
+
+            # Acknowledge once status reports done so runner exits cleanly.
+            def ack_when_done():
+                for _ in range(200):
+                    status_file = work / "status.json"
+                    if status_file.exists():
+                        data = json.loads(status_file.read_text(encoding="utf-8"))
+                        if data.get("state") == "done":
+                            self.assertFalse((work / "audio").exists(), "audio must be wiped as soon as result is ready")
+                            (work / "ack").write_text("1", encoding="utf-8")
+                            return
+                    time.sleep(0.02)
+
+            watcher = threading.Thread(target=ack_when_done, daemon=True)
+            watcher.start()
+
+            code = run_modal_job(
+                work_dir=work,
+                models_root=models,
+                wait_start_seconds=5,
+                deadline_seconds=30,
+                ack_wait_seconds=5,
+                stages_factory=lambda _root: StubStages(),
+                poll_s=0.05,
+            )
+            watcher.join(timeout=5)
+            self.assertEqual(code, 0)
+            result = json.loads(gzip.decompress((work / "result.json.gz").read_bytes()).decode("utf-8"))
+            self.assertEqual(result["jobId"], "job-modal-1")
+            self.assertEqual(result["engine"], BOOK_ENGINE)
+            self.assertEqual(len(result["intervals"]), 2)
+            # Temporary audio, media cache, and request.json must be removed on exit.
+            self.assertFalse((work / "audio").exists())
+            self.assertFalse((work / "media").exists())
+            self.assertFalse((work / "request.json").exists())
+
+    def test_cancel_sentinel_stops_job_and_cleans_temp_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "job"
+            audio = work / "audio" / "0000.mp3"
+            audio.parent.mkdir(parents=True)
+            audio.write_bytes(b"fake-audio")
+            (work / "request.json").write_text(json.dumps(sample_request(audio)), encoding="utf-8")
+            (work / "start.ready").write_text("1", encoding="utf-8")
+            stages = StubStages(delay_s=5.0)
+
+            def trigger_cancel():
+                time.sleep(0.15)
+                (work / "cancel").write_text("1", encoding="utf-8")
+
+            threading.Thread(target=trigger_cancel, daemon=True).start()
+            code = run_modal_job(
+                work_dir=work,
+                wait_start_seconds=5,
+                deadline_seconds=30,
+                ack_wait_seconds=1,
+                stages_factory=lambda _root: stages,
+                poll_s=0.05,
+            )
+            self.assertEqual(code, 0)
+            status = json.loads((work / "status.json").read_text(encoding="utf-8"))
+            self.assertEqual(status["state"], "cancelled")
+            self.assertTrue(stages.cancelled)
+            self.assertFalse((work / "audio").exists())
+            self.assertFalse((work / "media").exists())
+
+    def test_deadline_cancels_long_running_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "job"
+            audio = work / "audio" / "0000.mp3"
+            audio.parent.mkdir(parents=True)
+            audio.write_bytes(b"fake-audio")
+            (work / "request.json").write_text(json.dumps(sample_request(audio)), encoding="utf-8")
+            (work / "start.ready").write_text("1", encoding="utf-8")
+            stages = StubStages(delay_s=5.0)
+            fake_now = [0.0]
+
+            def clock():
+                return fake_now[0]
+
+            def sleep(seconds):
+                fake_now[0] += max(0.25, seconds)
+                time.sleep(0.02)
+
+            code = run_modal_job(
+                work_dir=work,
+                wait_start_seconds=5,
+                deadline_seconds=1.0,
+                ack_wait_seconds=1,
+                stages_factory=lambda _root: stages,
+                poll_s=0.05,
+                clock=clock,
+                sleep=sleep,
+            )
+            self.assertEqual(code, 3)
+            status = json.loads((work / "status.json").read_text(encoding="utf-8"))
+            self.assertEqual(status["state"], "failed")
+            self.assertIn("runtime limit", status["error"])
+            self.assertFalse((work / "audio").exists())
+
+    def test_wait_start_timeout_exits_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "job"
+            fake_now = [0.0]
+
+            def sleep(seconds):
+                fake_now[0] += max(1.0, seconds)
+
+            code = run_modal_job(
+                work_dir=work,
+                wait_start_seconds=2.0,
+                deadline_seconds=10,
+                ack_wait_seconds=1,
+                poll_s=0.5,
+                clock=lambda: fake_now[0],
+                sleep=sleep,
+            )
+            self.assertEqual(code, 2)
+            status = json.loads((work / "status.json").read_text(encoding="utf-8"))
+            self.assertEqual(status["state"], "failed")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,212 @@
+import { beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { tempDir } from "./temp-dir.ts";
+
+const temp = tempDir("sonder-modal-budget-");
+process.env.DATA_DIR = join(temp, "db");
+process.env.MEDIA_ROOT = join(temp, "media");
+process.env.REQUIRE_MEDIA_MOUNT = "false";
+process.env.NODE_ENV = "test";
+
+const { sqlite } = await import("../server/db.ts");
+const {
+  HARD_MAX_MONTHLY_CAP_USD,
+  HARD_MAX_TIMEOUT_SECONDS,
+  attachModalSandbox,
+  billingCycleStart,
+  billingMonthKey,
+  estimateRunCostUsd,
+  evaluateModalBudget,
+  findOpenModalRunForJob,
+  finishModalRun,
+  listOpenModalRuns,
+  parseModalUsd,
+  readModalConfig,
+  readModalLedgerSummary,
+  reserveModalRun,
+  worstCaseJobCostUsd,
+} = await import("../server/alignment-modal-budget.ts");
+
+function validEnv(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return {
+    ALIGNMENT_MODAL_ENABLED: "1",
+    ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED: "1",
+    ALIGNMENT_MODAL_WORKSPACE: "sonder-starter",
+    MODAL_TOKEN_ID: "ak-test",
+    MODAL_TOKEN_SECRET: "as-test",
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  sqlite.exec("DELETE FROM alignment_modal_runs");
+});
+
+test("Modal fallback defaults off and fails closed when unconfigured or over hard bounds", () => {
+  assert.deepEqual(readModalConfig({}), { enabled: false });
+  assert.deepEqual(readModalConfig({ ALIGNMENT_MODAL_ENABLED: "0" }), { enabled: false });
+
+  // Missing zero-net-spend confirmation
+  const noZero = readModalConfig(validEnv({ ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED: undefined }));
+  assert.equal(noZero.enabled, true);
+  assert.equal(noZero.ok, false);
+  assert.match(noZero.reason, /zero net spend/i);
+
+  // Missing workspace lock
+  const noWs = readModalConfig(validEnv({ ALIGNMENT_MODAL_WORKSPACE: "" }));
+  assert.equal(noWs.enabled && !noWs.ok, true);
+
+  // Missing credentials (no env tokens and no modal.toml)
+  const noCreds = readModalConfig(
+    validEnv({ MODAL_TOKEN_ID: undefined, MODAL_TOKEN_SECRET: undefined }),
+    () => false,
+  );
+  assert.equal(noCreds.enabled, true);
+  assert.equal(noCreds.ok, false);
+  assert.match(noCreds.reason, /credentials/i);
+
+  // Accepts credentials via modal config file
+  const fileCreds = readModalConfig(
+    validEnv({ MODAL_TOKEN_ID: undefined, MODAL_TOKEN_SECRET: undefined, MODAL_CONFIG_PATH: "/tmp/mock.toml" }),
+    (p) => p === "/tmp/mock.toml",
+  );
+  assert.equal(fileCreds.enabled && fileCreds.ok, true);
+
+  // Disallowed / multi-GPU strings fail closed
+  for (const gpu of ["H100", "L4:2", "A100-80GB"]) {
+    const bad = readModalConfig(validEnv({ ALIGNMENT_MODAL_GPU: gpu }));
+    assert.equal(bad.enabled && !bad.ok, true, `expected ${gpu} to fail closed`);
+  }
+
+  // Monthly cap above $25 hard ceiling (must stay below $30 Starter credits)
+  const overCap = readModalConfig(validEnv({ ALIGNMENT_MODAL_MONTHLY_CAP_USD: String(HARD_MAX_MONTHLY_CAP_USD + 1) }));
+  assert.equal(overCap.enabled && !overCap.ok, true);
+
+  // Timeout above 30 min hard ceiling
+  const overTimeout = readModalConfig(validEnv({ ALIGNMENT_MODAL_TIMEOUT_SECONDS: String(HARD_MAX_TIMEOUT_SECONDS + 1) }));
+  assert.equal(overTimeout.enabled && !overTimeout.ok, true);
+
+  // Concurrency above hard ceiling
+  const overConc = readModalConfig(validEnv({ ALIGNMENT_MODAL_MAX_CONCURRENT: "3" }));
+  assert.equal(overConc.enabled && !overConc.ok, true);
+
+  // Valid config produces bounded defaults
+  const ok = readModalConfig(validEnv());
+  assert.equal(ok.enabled && ok.ok, true);
+  if (ok.enabled && ok.ok) {
+    assert.equal(ok.config.workspace, "sonder-starter");
+    assert.equal(ok.config.gpu, "L4");
+    assert.equal(ok.config.monthlyCapUsd, 20);
+    assert.equal(ok.config.timeoutSeconds, 900);
+    assert.equal(ok.config.maxConcurrent, 1);
+  }
+});
+
+test("parseModalUsd and UTC billing cycle helpers reject malformed values", () => {
+  assert.equal(parseModalUsd("0"), 0);
+  assert.equal(parseModalUsd("0.00"), 0);
+  assert.equal(parseModalUsd("14.2500"), 14.25);
+  assert.equal(parseModalUsd("-30.00"), -30);
+  for (const bad of ["", "NaN", "Infinity", "$5.00", "1e2", "1.2.3", null, undefined, 5]) {
+    assert.equal(parseModalUsd(bad), null, `expected ${String(bad)} to be rejected`);
+  }
+  const ts = Date.UTC(2026, 11, 15, 18, 30, 0);
+  assert.equal(billingMonthKey(ts), "2026-12");
+  assert.equal(billingCycleStart(ts).toISOString(), "2026-12-01T00:00:00.000Z");
+});
+
+test("evaluateModalBudget halts on workspace mismatch, any non-zero billedCost, lag-adjusted spend, or concurrency", () => {
+  const parsed = readModalConfig(validEnv({ ALIGNMENT_MODAL_MONTHLY_CAP_USD: "20", ALIGNMENT_MODAL_TIMEOUT_SECONDS: "900" }));
+  assert.equal(parsed.enabled && parsed.ok, true);
+  const config = (parsed as { enabled: true; ok: true; config: any }).config;
+  const reservation = worstCaseJobCostUsd("L4", 900); // $0.375
+  assert.equal(reservation, 0.375);
+
+  const emptyLedger = { billingMonth: "2026-12", activeRuns: 0, inFlightReservedUsd: 0, recentSettledUsd: 0, localMonthUsd: 0 };
+
+  // Workspace mismatch fails closed
+  const wrongWs = evaluateModalBudget(config, { workspace: "paid-prod", meteredCostUsd: 0, billedCostUsd: 0, checkedAt: 0 }, emptyLedger);
+  assert.equal(wrongWs.allowed, false);
+  assert.equal(!wrongWs.allowed && wrongWs.kind, "workspace");
+
+  // Non-zero net billedCost halts immediately even if meteredCost looks low
+  const billed = evaluateModalBudget(config, { workspace: "sonder-starter", meteredCostUsd: 1, billedCostUsd: 0.01, checkedAt: 0 }, emptyLedger);
+  assert.equal(billed.allowed, false);
+  assert.equal(!billed.allowed && billed.kind, "billed");
+
+  // Exhausted when metered + recent lag buffer + reservation > monthlyCapUsd
+  const lagExhausted = evaluateModalBudget(
+    config,
+    { workspace: "sonder-starter", meteredCostUsd: 19.2, billedCostUsd: 0, checkedAt: 0 },
+    { ...emptyLedger, recentSettledUsd: 0.5 },
+  );
+  assert.equal(lagExhausted.allowed, false);
+  assert.equal(!lagExhausted.allowed && lagExhausted.kind, "exhausted");
+
+  // Concurrency busy when budget still has room
+  const busy = evaluateModalBudget(
+    config,
+    { workspace: "sonder-starter", meteredCostUsd: 5, billedCostUsd: 0, checkedAt: 0 },
+    { ...emptyLedger, activeRuns: 1, inFlightReservedUsd: reservation, localMonthUsd: reservation },
+  );
+  assert.equal(busy.allowed, false);
+  assert.equal(!busy.allowed && busy.kind, "busy");
+
+  // Allowed when within budget and concurrency
+  const allowed = evaluateModalBudget(
+    config,
+    { workspace: "sonder-starter", meteredCostUsd: 10, billedCostUsd: 0, checkedAt: 0 },
+    emptyLedger,
+  );
+  assert.equal(allowed.allowed, true);
+  if (allowed.allowed) {
+    assert.equal(allowed.reservationUsd, reservation);
+    assert.equal(allowed.remainingUsd, 10);
+  }
+});
+
+test("atomic ledger reservation enforces concurrency, billing lag protection, and reconciliation", () => {
+  const parsed = readModalConfig(validEnv({
+    ALIGNMENT_MODAL_MONTHLY_CAP_USD: "1.0",
+    ALIGNMENT_MODAL_TIMEOUT_SECONDS: "900",
+    ALIGNMENT_MODAL_MAX_CONCURRENT: "2",
+  }));
+  assert.equal(parsed.enabled && parsed.ok, true);
+  const config = (parsed as { enabled: true; ok: true; config: any }).config;
+  const now = Date.UTC(2026, 11, 15, 12, 0, 0);
+  const billing = { workspace: "sonder-starter", meteredCostUsd: 0, billedCostUsd: 0, checkedAt: now };
+
+  // Reserve 1 ($0.375)
+  const r1 = reserveModalRun(config, billing, { jobId: "j1", workerJobId: "j1-g1", now });
+  assert.equal(r1.ok, true);
+  if (!r1.ok) throw new Error("expected r1");
+  assert.equal(findOpenModalRunForJob("j1", "j1-g1")?.id, r1.run.id);
+
+  // Reserve 2 ($0.375 -> total reserved $0.75 <= $1.00)
+  const r2 = reserveModalRun(config, billing, { jobId: "j2", workerJobId: "j2-g1", now: now + 1000 });
+  assert.equal(r2.ok, true);
+  if (!r2.ok) throw new Error("expected r2");
+  assert.equal(listOpenModalRuns().length, 2);
+
+  // Reserve 3 would push effective spend to $1.125 > $1.00 -> exhausted (checked before concurrency)
+  const r3 = reserveModalRun(config, billing, { jobId: "j3", workerJobId: "j3-g1", now: now + 2000 });
+  assert.equal(r3.ok, false);
+  assert.equal(!r3.ok && r3.kind, "exhausted");
+
+  // Run 1 failed before sandbox creation -> estimated cost is $0
+  const finished1 = finishModalRun(r1.run.id, "failed", { now: now + 60_000, error: "create failed" });
+  assert.equal(finished1?.estimated_usd, 0);
+
+  // Run 2 attached a sandbox and ran for 120 seconds -> estimated cost ~ $0.05
+  attachModalSandbox(r2.run.id, "sb-test-2");
+  const finished2 = finishModalRun(r2.run.id, "done", { now: now + 121_000 });
+  assert.equal(finished2?.estimated_usd, estimateRunCostUsd("L4", 120_000));
+  assert.ok((finished2?.estimated_usd ?? 0) > 0 && (finished2?.estimated_usd ?? 1) < r2.run.reserved_usd);
+
+  const summary = readModalLedgerSummary(now + 122_000);
+  assert.equal(summary.activeRuns, 0);
+  assert.equal(summary.inFlightReservedUsd, 0);
+  assert.equal(summary.recentSettledUsd, finished2?.estimated_usd);
+  assert.equal(summary.localMonthUsd, finished2?.estimated_usd);
+});

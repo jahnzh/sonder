@@ -1,0 +1,69 @@
+# Credit-limited Modal GPU fallback (#1001)
+
+Sonder can optionally fall back to a serverless Modal GPU Sandbox for whole-book alignment when your local GPU (`wsl`) is offline, disabled, or failed, before falling back to local CPU (`lisa`).
+
+**Default:** off (`ALIGNMENT_MODAL_ENABLED` unset). Passage locating and ebook-candidate probes always stay local.
+
+## Routing order (whole-book jobs only)
+
+1. **Local GPU (`wsl`)** — Always tried first. If local GPU is healthy and busy, the job waits for it rather than spending cloud credits.
+2. **Modal GPU (`modal`, opt-in)** — Used only when no local GPU can take the job (offline, unhealthy, disabled, stuck, or failed this job), and only if all billing, workspace, budget, concurrency, and size guards pass.
+3. **Local CPU (`lisa`)** — Preserved on every Modal error, refusal, misconfiguration, billing check failure, timeout, or exhausted budget.
+
+## Spend protection (defense in depth)
+
+Modal's Starter plan includes **$30/month** in free compute credits, and requires a payment method for GPUs. Sonder layers account-level and server-level safeguards so cloud fallback fails closed rather than incurring out-of-pocket charges:
+
+1. **Modal account controls (required before enabling)**
+   - Create or use a dedicated **Starter** workspace.
+   - In Modal billing settings (`https://modal.com/settings`), set:
+     - **Net spend limit:** `$0` (hard cap on charges above free credits; do not enable Modal fallback if Modal will not accept `$0`).
+     - **Usage budget:** `$25/month` (safety buffer below the `$30` free allowance to absorb billing reporting lag).
+2. **Explicit server attestation & workspace lock**
+   - `ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED=1` must be set explicitly.
+   - `ALIGNMENT_MODAL_WORKSPACE=<workspace>` must match the live workspace returned by Modal's `WorkspaceNameLookup` RPC before every job.
+3. **Live billing verification before every job**
+   - Sonder queries Modal's `WorkspaceBillingSummary` for the current UTC billing month before reserving a run.
+   - Fails closed if the RPC fails, times out, or returns unparseable values.
+   - Immediately halts Modal fallback if `billedCost > 0` (any non-zero net billed spend).
+4. **Hard caps and local SQLite ledger (`alignment_modal_runs`)**
+   - Monthly cap defaults to `$20` and is hard-capped at `$25` (`ALIGNMENT_MODAL_MONTHLY_CAP_USD`), keeping at least `$5` below the `$30` allowance.
+   - Each job atomically reserves its worst-case runtime cost (`timeoutSeconds * conservativeGpuRate`) inside SQLite before creating a Sandbox, and keeps finished runs from the last 15 minutes added to Modal's `meteredCost` to cover billing aggregation lag.
+   - GPU selection is restricted to a pinned allowlist (`T4`, `L4`, `A10G`, `L40S`; default `L4`), concurrency is bounded (`1..2`, default `1`), runtime is bounded (`60..1800s`, default `900s`), idle timeout is bounded (`60..600s`, default `180s`), and cloud retries are disabled (at most one Modal attempt per job per round).
+5. **Temporary cloud data & orphan cleanup**
+   - Sandboxes run with `blockNetwork: true` using a pre-published image carrying the SHA-256-verified Wav2Vec2 Base weights under `/opt/sonder-models`.
+   - Audio and ebook text are staged only into the Sandbox's ephemeral `/tmp/sonder-job` directory (no persistent Modal Volume). The runner deletes uploaded audio as soon as `result.json.gz` is written, wipes all temporary files on exit, and Sonder terminates the Sandbox immediately upon reading the result, on cancel/pause, on timeout, or during startup orphan cleanup (`reapOrphanModalRuns`).
+
+## Safe setup steps (owner activation)
+
+1. In the Modal dashboard, configure your dedicated Starter workspace with a **$0 net spend limit** and **$25 usage budget**.
+2. Authenticate locally (never paste tokens into chat or commit them):
+   ```bash
+   modal token new
+   ```
+   Or create a workspace token pair (`MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`) for the container's `.env`.
+3. Build and publish the pinned GPU worker image once (contains PyTorch 2.8.0+cu128, ffmpeg, Sonder's `worker/*.py`, and the verified Wav2Vec2 Base weights — no user media):
+   ```bash
+   ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED=1 \
+   ALIGNMENT_MODAL_WORKSPACE=<your-starter-workspace> \
+   python3 worker/modal_image.py
+   ```
+4. Add the opt-in settings to `.env` (requires `ALIGNMENT_POOL_ENABLED=1` and `ALIGNMENT_BOOK_JOBS=1`):
+   ```env
+   ALIGNMENT_MODAL_ENABLED=1
+   ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED=1
+   ALIGNMENT_MODAL_WORKSPACE=<your-starter-workspace>
+   MODAL_TOKEN_ID=ak-...
+   MODAL_TOKEN_SECRET=as-...
+   # Optional bounded tuning:
+   # ALIGNMENT_MODAL_GPU=L4
+   # ALIGNMENT_MODAL_MONTHLY_CAP_USD=20
+   # ALIGNMENT_MODAL_TIMEOUT_SECONDS=900
+   # ALIGNMENT_MODAL_IDLE_TIMEOUT_SECONDS=180
+   # ALIGNMENT_MODAL_MAX_CONCURRENT=1
+   # ALIGNMENT_MODAL_MAX_UPLOAD_MIB=1536
+   # ALIGNMENT_MODAL_MAX_AUDIO_HOURS=48
+   # ALIGNMENT_MODAL_APP=sonder-alignment
+   # ALIGNMENT_MODAL_IMAGE=sonder-alignment-worker:latest
+   ```
+5. Verify via the admin pool status endpoint (`GET /api/alignments/pool?fresh=1`): inspect the `modal` object to confirm `ready: true`, `billedCostUsd: 0`, and your expected `workspace` and `remainingUsd`.

@@ -541,6 +541,18 @@ export class PoolBusyError extends Error {
   }
 }
 
+/** No local non-CPU host can take a whole-book job right now; caller may try cloud GPU fallback before CPU. */
+export class PoolNoFastHostError extends Error {
+  stagedHosts: Record<PoolHostId, string> = {};
+  constructor(readonly triedHosts: PoolHostId[] = []) {
+    super("No local GPU alignment host is available.");
+  }
+
+  get assignment() {
+    return unstagedAssignment(this.triedHosts, this.stagedHosts);
+  }
+}
+
 type CtcHealth = {
   ready: boolean;
   mediaRoot: string;
@@ -784,6 +796,12 @@ export type WorkerLeaseRequest = {
    * reading the staged files. Any other host, and every later take, stages as usual.
    */
   unstagedFirstHost?: boolean;
+  /**
+   * Whole-book jobs only (#1001): try local non-CPU hosts only and throw `PoolNoFastHostError` when none can take
+   * the job (while still throwing `PoolBusyError` if a healthy local GPU is busy), so cloud GPU fallback runs before
+   * local CPU fallback.
+   */
+  skipFallbackCpu?: boolean;
 };
 
 export type WorkerLease = {
@@ -913,7 +931,7 @@ class PoolWorkerLease implements WorkerLease {
       this.held = await takeHost(this.request, this.tried, this.diagnostics,
         this.request.kind === "job" ? (hostId, jobMediaRoot) => { this.staged[hostId] = jobMediaRoot; } : undefined, unstagedOn);
     } catch (error) {
-      if (error instanceof PoolBusyError) error.stagedHosts = this.stagedHosts();
+      if (error instanceof PoolBusyError || error instanceof PoolNoFastHostError) error.stagedHosts = this.stagedHosts();
       // No lease is handed out when the first take fails: the hosts staging began on travel with the error.
       else if (error instanceof Error) Object.assign(error, { poolAssignment: this.assignment });
       throw error;
@@ -1027,7 +1045,10 @@ async function takeHost(
     }
     return false;
   };
-  for (const host of [...first, ...rest.filter((host) => !fallbackOnly(host)), ...rest.filter(fallbackOnly)]) {
+  const candidates = request.skipFallbackCpu && bookJob
+    ? [...first, ...rest.filter((host) => !fallbackOnly(host))]
+    : [...first, ...rest.filter((host) => !fallbackOnly(host)), ...rest.filter(fallbackOnly)];
+  for (const host of candidates) {
     signal?.throwIfAborted();
     if (roundOver()) break;
     const id = host.id;
@@ -1098,6 +1119,10 @@ async function takeHost(
     }
   }
   signal?.throwIfAborted();
+  if (request.skipFallbackCpu && bookJob) {
+    if (fasterHostBusy && !roundOver()) throw new PoolBusyError(attempted);
+    throw new PoolNoFastHostError(attempted);
+  }
   if (busy && !roundOver()) throw new PoolBusyError(attempted);
   throw new Error(POOL_FAILURE_MESSAGE);
 }

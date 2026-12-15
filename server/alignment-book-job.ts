@@ -28,7 +28,9 @@ import { wordCount } from "./alignment-anchors.ts";
 import { bookProgress, bookResult, bookWorker, type BookAnswer, type BookProgress, type BookResult, type BookStartRequest } from "./alignment-book-worker.ts";
 import { BOOK_ENGINES, isBookEngine } from "./alignment-engine.ts";
 import { unsyncedPassages } from "./alignment-passages.ts";
-import { getAlignmentPoolCoordinator, hostDisabled, storedStaging, type AlignmentJobPoolState, type PoolHostId, type WorkerLease } from "./alignment-pool.ts";
+import { getAlignmentPoolCoordinator, hostDisabled, clearPoolStaging, storedStaging, type AlignmentJobPoolState, type PoolHostId, type WorkerLease } from "./alignment-pool.ts";
+import { MODAL_HOST_ID, modalFallbackEnabled, runModalBookJob } from "./alignment-modal.ts";
+import { hasModalAttemptForWorkerJob } from "./alignment-modal-budget.ts";
 import { retireStagingName } from "./alignment-pool-sweep.ts";
 import * as transition from "./alignment-transitions.ts";
 import { sqlite } from "./db.ts";
@@ -64,6 +66,18 @@ export type BookRun = {
    * the run must stop (the job was requeued, failed, paused, cancelled or replanned meanwhile).
    */
   lease(job: AlignmentJob, options: { firstHost?: PoolHostId; unstagedFirstHost?: boolean; heldHostDisabled?: boolean }): Promise<AlignmentJob | null>;
+  /**
+   * Whole-book Modal routing (#1001): tries local non-CPU hosts only. Returns `"noFastHost"` when no local GPU
+   * can take the job so Modal fallback can run before local CPU; `"stopped"` when requeued (local GPU busy) or
+   * the job stopped meanwhile.
+   */
+  tryFastLease?(job: AlignmentJob): Promise<{ kind: "leased"; job: AlignmentJob } | { kind: "noFastHost"; poolErrors?: AlignmentJob["poolErrors"] } | { kind: "stopped" }>;
+  /** Releases any held local pool lease before trying Modal fallback after a failed local GPU host. */
+  releaseLease?(): Promise<void>;
+  /** Requeues a job when Modal is busy at its concurrency limit (and still has budget). */
+  requeue?(job: AlignmentJob): void;
+  /** Resolves a track's local server audio file path for Modal upload. */
+  localAudio?(track: Track): string | null;
   current(): WorkerLease | null;
   stopping(): boolean;
   /** A finished or failed consensus job regenerates its members' projections. */
@@ -72,6 +86,75 @@ export type BookRun = {
 
 const TERMINAL = new Set(["done", "failed", "cancelled"]);
 
+const modalAlreadyTried = (job: Pick<AlignmentJob, "id" | "pool">, workerJobId: string) =>
+  (job.pool?.triedHosts?.includes(MODAL_HOST_ID) ?? false) || hasModalAttemptForWorkerJob(job.id, workerJobId);
+
+/** Attempts the opt-in Modal cloud GPU fallback (#1001); returns handled=false when local CPU should take over. */
+async function tryModalFallback(
+  current: AlignmentJob, book: BookText, tracks: Track[], run: BookRun, workerJobId: string, resume: boolean,
+): Promise<{ handled: true } | { handled: false; job: AlignmentJob }> {
+  const id = current.id, generation = current.generation;
+  if (!run.localAudio) return { handled: false, job: current };
+  let written = "";
+  const outcome = await runModalBookJob({
+    id,
+    recordingId: current.recordingId,
+    audioFingerprint: current.audioFingerprint,
+    workerJobId,
+    book,
+    tracks,
+    resume,
+  }, {
+    wanted: () => wanted(storedJob(id), generation),
+    stopping: run.stopping,
+    localAudio: run.localAudio,
+    onStarting: () => {
+      const job = storedJob(id);
+      if (!wanted(job, generation)) return false;
+      job!.ctcDevice = "cuda";
+      job!.ctcPrecision = "float16";
+      job!.bookJob = { id: workerJobId, hostId: MODAL_HOST_ID, state: "starting", resumed: 0, startedAt: Date.now() };
+      if (job!.poolErrors) {
+        delete job!.poolErrors[MODAL_HOST_ID];
+        if (!Object.keys(job!.poolErrors).length) delete job!.poolErrors;
+      }
+      transition.progress(job!);
+      return true;
+    },
+    onProgress: (progress, firstAnswer) => {
+      written = recordProgress(id, generation, MODAL_HOST_ID, progress, written, firstAnswer);
+    },
+    onResult: async (result) => {
+      publish(id, generation, book, tracks, result);
+      const job = storedJob(id);
+      if (job && job.generation === generation) await run.finished(job);
+    },
+  });
+  if (outcome.kind === "done" || outcome.kind === "stopped") return { handled: true };
+  const latest = storedJob(id);
+  if (!wanted(latest, generation) || run.stopping()) return { handled: true };
+  const job = latest!;
+  if (outcome.kind === "busy") {
+    if (run.requeue) run.requeue(job);
+    else transition.requeue(job);
+    return { handled: true };
+  }
+  if (outcome.kind === "failed") {
+    transition.fail(job, outcome.error, "error");
+    await run.finished(job);
+    return { handled: true };
+  }
+  // Modal declined or failed: record the reason and fall back cleanly to local processing.
+  delete job.bookJob;
+  job.poolErrors = { ...job.poolErrors, [MODAL_HOST_ID]: outcome.reason };
+  if (outcome.markTried) {
+    const tried = [...new Set([...(job.pool?.triedHosts ?? []), MODAL_HOST_ID])];
+    clearPoolStaging(job, tried);
+  }
+  transition.progress(job);
+  return { handled: false, job };
+}
+
 /** Runs a started (processing) job as one whole-book job; returns when it is published, failed or stopped. */
 export async function runBookJob(started: AlignmentJob, book: BookText, tracks: Track[], run: BookRun) {
   const id = started.id, generation = started.generation;
@@ -79,9 +162,34 @@ export async function runBookJob(started: AlignmentJob, book: BookText, tracks: 
   // A job this generation started, or sent a start for, in an earlier server process is polled again on its host.
   // That host is leased without staging: the worker's job there may be reading the staged files (HIGH 1).
   const stored = started.bookJob?.id === workerJobId && !TERMINAL.has(started.bookJob.state) ? started.bookJob : undefined;
-  let job = await run.lease(started, stored ? { firstHost: stored.hostId, unstagedFirstHost: true } : {});
-  if (!job) return;
-  if (stored && run.current()!.hostId !== stored.hostId) {
+  let job: AlignmentJob | null = null;
+  if (stored?.hostId === MODAL_HOST_ID) {
+    const resumed = await tryModalFallback(started, book, tracks, run, workerJobId, true);
+    if (resumed.handled) return;
+    job = await run.lease(resumed.job, {});
+    if (!job) return;
+  } else if (!stored && modalFallbackEnabled() && !modalAlreadyTried(started, workerJobId) && run.tryFastLease) {
+    const fast = await run.tryFastLease(started);
+    if (fast.kind === "stopped") return;
+    if (fast.kind === "leased") {
+      job = fast.job;
+    } else {
+      const latest = storedJob(id);
+      if (!wanted(latest, generation) || run.stopping()) return;
+      if (fast.poolErrors && Object.keys(fast.poolErrors).length) {
+        latest!.poolErrors = { ...latest!.poolErrors, ...fast.poolErrors };
+        transition.progress(latest!);
+      }
+      const modal = await tryModalFallback(latest!, book, tracks, run, workerJobId, false);
+      if (modal.handled) return;
+      job = await run.lease(modal.job, {});
+      if (!job) return;
+    }
+  } else {
+    job = await run.lease(started, stored ? { firstHost: stored.hostId, unstagedFirstHost: true } : {});
+    if (!job) return;
+  }
+  if (stored && stored.hostId !== MODAL_HOST_ID && run.current()!.hostId !== stored.hostId) {
     // The stored host could not be leased: its worker's job is cancelled before this host starts the same job.
     await cancelWorkerJob({
       id, generation, recordingId: job.recordingId, hostId: stored.hostId,
@@ -106,12 +214,44 @@ export async function runBookJob(started: AlignmentJob, book: BookText, tracks: 
       delete job.bookJob;
       job.poolErrors = { ...job.poolErrors, [lease.hostId]: end.reason };
       transition.progress(job);
+      if (lease.device !== "cpu" && modalFallbackEnabled() && !modalAlreadyTried(job, workerJobId) && run.releaseLease) {
+        // Release the disabled local GPU without counting it as tried, then try Modal GPU before local CPU (#1001).
+        const keptTried = lease.triedHosts.filter((host) => host !== lease.hostId);
+        clearPoolStaging(job, keptTried);
+        transition.progress(job);
+        await run.releaseLease();
+        const modal = await tryModalFallback(job, book, tracks, run, workerJobId, false);
+        if (modal.handled) return;
+        const moved = await run.lease(modal.job, {});
+        if (!moved) return;
+        job = moved;
+        continue;
+      }
       const moved = await run.lease(job, { heldHostDisabled: true });
       if (!moved) return;
       job = moved;
       continue;
     }
-    if (end.kind === "failed" || !lease.canFailover) {
+    if (end.kind === "failed") {
+      transition.fail(job, end.error, "error");
+      return run.finished(job);
+    }
+    // Before falling back from a failed local GPU host to a local CPU host, try opt-in Modal GPU (#1001).
+    if (lease.device !== "cpu" && modalFallbackEnabled() && !modalAlreadyTried(job, workerJobId) && run.releaseLease) {
+      const tried = [...new Set([...lease.triedHosts, lease.hostId])];
+      delete job.bookJob;
+      job.error = end.error;
+      clearPoolStaging(job, tried);
+      transition.progress(job);
+      await run.releaseLease();
+      const modal = await tryModalFallback(job, book, tracks, run, workerJobId, false);
+      if (modal.handled) return;
+      const moved = await run.lease(modal.job, {});
+      if (!moved) return;
+      job = moved;
+      continue;
+    }
+    if (!lease.canFailover) {
       transition.fail(job, end.error, "error");
       return run.finished(job);
     }

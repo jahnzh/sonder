@@ -61,6 +61,25 @@ export const alignmentPoolOrphans = sqliteTable("alignment_pool_orphans", {
   recordingId: text("recording_id").notNull(),
   deletedAt: integer("deleted_at").notNull(),
 }, (table) => [primaryKey({ columns: [table.hostId, table.folder] })]);
+/** Cloud GPU fallback run ledger (#1001): atomic budget reservation and orphan sandbox recovery. */
+export const alignmentModalRuns = sqliteTable("alignment_modal_runs", {
+  id: text("id").primaryKey(),
+  jobId: text("job_id").notNull(),
+  workerJobId: text("worker_job_id").notNull(),
+  sandboxId: text("sandbox_id"),
+  billingMonth: text("billing_month").notNull(),
+  workspace: text("workspace").notNull(),
+  gpu: text("gpu").notNull(),
+  status: text("status").notNull(),
+  reservedUsd: real("reserved_usd").notNull(),
+  estimatedUsd: real("estimated_usd").notNull().default(0),
+  startedAt: integer("started_at").notNull(),
+  finishedAt: integer("finished_at"),
+  error: text("error"),
+}, (t) => [
+  index("alignment_modal_runs_month").on(t.billingMonth, t.status),
+  index("alignment_modal_runs_job").on(t.jobId, t.status),
+]);
 export const tracks = sqliteTable("tracks", {
   chapters: text("chapters", { mode: "json" })
     .$type<{ title: string; start: number; end?: number }[]>()
