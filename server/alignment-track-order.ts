@@ -12,12 +12,13 @@ import { eq } from "drizzle-orm";
 import { db, sqlite } from "./db.ts";
 import * as s from "./schema.ts";
 import {
-  listServedAlignmentJobs,
+  findServedAlignmentJob,
+  flushAlignmentMapFiles,
+  listServedAlignmentSummaries,
   publish as transitionPublish,
-  refreshRecordingAudioFingerprint,
+  refreshRecordingAudioFingerprintInTx,
 } from "./alignment-transitions.ts";
 import {
-  alignmentMapPublishes,
   alignmentMapUsable,
   type AlignmentInterval,
   type AlignmentJob,
@@ -25,7 +26,6 @@ import {
 
 export const MIN_TRACK_INTERVALS = 5;
 export const MIN_INTERNAL_MONOTONICITY = 0.85;
-export const MIN_PER_TRACK_MONOTONICITY = 0.6;
 
 export type TrackOrderCandidate = {
   id: string;
@@ -98,16 +98,10 @@ export function planTrackOrderFromAlignment(
     if (!list || list.length < MIN_TRACK_INTERVALS) continue;
 
     list.sort((a, b) => a.start - b.start);
-    let trackForward = 0;
-    const trackPairs = list.length - 1;
     for (let i = 1; i < list.length; i++) {
-      if (comparePos(list[i].pos, list[i - 1].pos) >= 0) trackForward++;
+      if (comparePos(list[i].pos, list[i - 1].pos) >= 0) forwardPairs++;
     }
-    if (trackPairs > 0 && trackForward / trackPairs < MIN_PER_TRACK_MONOTONICITY) {
-      return null;
-    }
-    totalPairs += trackPairs;
-    forwardPairs += trackForward;
+    totalPairs += list.length - 1;
 
     const sortedPositions = list.map((entry) => entry.pos).sort(comparePos);
     const median = sortedPositions[Math.floor(sortedPositions.length / 2)];
@@ -151,13 +145,16 @@ export type ReorderResult =
 /**
  * Atomically applies an alignment-derived track order to `tracks.track_index` and refreshes
  * `audioFingerprint` on every alignment job of `recordingId` that matched the pre-reorder fingerprint.
+ * On-disk `map.json` files are written after the SQLite transaction commits so a rollback never leaves
+ * stale files on disk and the write lock is not held across large file writes.
  */
 export function applyAlignmentTrackOrder(
   recordingId: string,
   intervals: readonly TrackOrderInterval[],
   computeAudioFingerprint: (recordingId: string) => string,
 ): ReorderResult {
-  return sqlite.transaction(() => {
+  let mapsToWrite: AlignmentJob[] = [];
+  const result = sqlite.transaction(() => {
     const tracks = db
       .select({ id: s.tracks.id, index: s.tracks.index })
       .from(s.tracks)
@@ -175,7 +172,8 @@ export function applyAlignmentTrackOrder(
       updateTrack.run(index, planned[index], recordingId);
     }
     const newFingerprint = computeAudioFingerprint(recordingId);
-    const refreshedJobs = refreshRecordingAudioFingerprint(recordingId, oldFingerprint, newFingerprint);
+    const refreshed = refreshRecordingAudioFingerprintInTx(recordingId, oldFingerprint, newFingerprint);
+    mapsToWrite = refreshed.mapsToWrite;
 
     return {
       reordered: true,
@@ -183,9 +181,14 @@ export function applyAlignmentTrackOrder(
       previousOrder,
       oldFingerprint,
       newFingerprint,
-      refreshedJobs,
+      refreshedJobs: refreshed.updated,
     } as const;
   }).immediate();
+
+  if (result.reordered && mapsToWrite.length) {
+    flushAlignmentMapFiles(mapsToWrite);
+  }
+  return result;
 }
 
 type OrderLog = {
@@ -194,9 +197,9 @@ type OrderLog = {
 };
 
 /**
- * Publishes `job` via the alignment transitions module and, when the map actually publishes
- * (not rejected by #379), automatically reorders inverted multi-track recordings and refreshes
- * `job.audioFingerprint` in place.
+ * Publishes `job` via the alignment transitions module and, when the published map is usable
+ * (not rejected by #379), automatically reorders inverted multi-track recordings and syncs
+ * `published.audioFingerprint` in place when it matched the pre-reorder fingerprint.
  */
 export function publishAlignmentWithTrackOrder(
   job: AlignmentJob,
@@ -207,7 +210,7 @@ export function publishAlignmentWithTrackOrder(
   const published = transitionPublish(job, status);
   if (
     computeAudioFingerprint &&
-    alignmentMapPublishes(published) &&
+    alignmentMapUsable(published) &&
     published.intervals.length >= MIN_TRACK_INTERVALS * 2
   ) {
     try {
@@ -217,7 +220,9 @@ export function publishAlignmentWithTrackOrder(
         computeAudioFingerprint,
       );
       if (result.reordered) {
-        published.audioFingerprint = result.newFingerprint;
+        if (published.audioFingerprint === result.oldFingerprint) {
+          published.audioFingerprint = result.newFingerprint;
+        }
         log.info?.(
           `alignment track order: reordered ${result.order.length} tracks for ${published.recordingId} on publish (refreshed ${result.refreshedJobs} job fingerprint(s))`,
         );
@@ -232,28 +237,36 @@ export function publishAlignmentWithTrackOrder(
 }
 
 /**
- * Scans existing published maps once (e.g. on server startup) and reorders any multi-track
- * recording whose tracks are inverted relative to its best usable alignment map. Idempotent.
+ * Scans existing published maps of multi-track recordings once (e.g. on server startup) using
+ * lightweight summaries and loading only one full map per multi-track recording at a time. Idempotent.
  */
 export function backfillAlignmentTrackOrders(
   computeAudioFingerprint: (recordingId: string) => string,
   log: OrderLog = console,
 ): { checked: number; reordered: number } {
-  const bestByRecording = new Map<string, { coverage: number; intervals: AlignmentInterval[] }>();
-  for (const job of listServedAlignmentJobs()) {
-    if (!alignmentMapUsable(job) || job.intervals.length < MIN_TRACK_INTERVALS * 2) continue;
-    const prev = bestByRecording.get(job.recordingId);
-    if (!prev || job.coverage > prev.coverage) {
-      bestByRecording.set(job.recordingId, { coverage: job.coverage, intervals: job.intervals });
+  const multiTrackRecordings = sqlite
+    .prepare("SELECT recording_id FROM tracks GROUP BY recording_id HAVING COUNT(*) > 1")
+    .pluck()
+    .all() as string[];
+  if (!multiTrackRecordings.length) return { checked: 0, reordered: 0 };
+
+  const bestIdByRecording = new Map<string, { id: string; coverage: number }>();
+  for (const summary of listServedAlignmentSummaries(multiTrackRecordings)) {
+    if (!alignmentMapUsable(summary) || summary.intervalCount < MIN_TRACK_INTERVALS * 2) continue;
+    const prev = bestIdByRecording.get(summary.recordingId);
+    if (!prev || summary.coverage > prev.coverage) {
+      bestIdByRecording.set(summary.recordingId, { id: summary.id, coverage: summary.coverage });
     }
   }
 
   let checked = 0;
   let reordered = 0;
-  for (const [recordingId, map] of bestByRecording) {
+  for (const [recordingId, best] of bestIdByRecording) {
     checked++;
     try {
-      const result = applyAlignmentTrackOrder(recordingId, map.intervals, computeAudioFingerprint);
+      const job = findServedAlignmentJob(best.id);
+      if (!job || !alignmentMapUsable(job)) continue;
+      const result = applyAlignmentTrackOrder(recordingId, job.intervals, computeAudioFingerprint);
       if (result.reordered) {
         reordered++;
         log.info?.(

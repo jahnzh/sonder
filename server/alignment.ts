@@ -1655,12 +1655,6 @@ async function runAlignmentJobSteps(pending: AlignmentJob, run: RunLease) {
       job.warning ||=
         "Timings are estimated from the supplied text. Sections without matching narration are left unsynced.";
       publishAlignmentWithTrackOrder(job, "partial", audioFingerprint);
-      // publish writes map.json for a published map; a rejected rebuild must not overwrite the kept one.
-      if (alignmentMapUsable(job)) {
-        const path = join(folder, "map.json");
-        writeFileSync(path + ".part", JSON.stringify(job));
-        renameSync(path + ".part", path);
-      }
     }
   } catch (error) {
     if (error instanceof StaleAlignmentRun) return;

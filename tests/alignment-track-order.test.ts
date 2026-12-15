@@ -35,6 +35,54 @@ function makeIntervals(trackId: string, section: number, startPara: number, coun
   }));
 }
 
+function seedRecording(
+  tag: string,
+  title: string,
+  tracks: { id: string; title: string; index: number }[],
+) {
+  const audioDir = join(temp, `audio-${tag}`);
+  mkdirSync(audioDir, { recursive: true });
+
+  const workId = `w-${tag}`;
+  const editionId = `ed-${tag}`;
+  const recordingId = `rec-${tag}`;
+  const ebookId = `eb-${tag}`;
+
+  db.insert(schema.works).values({
+    id: workId, title, author: "Tolkien",
+    description: "", genre: "Fantasy", year: 1955,
+  }).run();
+  db.insert(schema.editions).values({
+    id: editionId, workId,
+    cover: "", narrator: "", rating: 0, sourceLabel: "", language: "en",
+  }).run();
+  db.insert(schema.recordings).values({ id: recordingId, editionId }).run();
+  db.insert(schema.ebookEditions).values({
+    id: ebookId, workId, format: "epub", source: join(temp, `${tag}.epub`),
+  }).run();
+
+  for (const track of tracks) {
+    const file = join(audioDir, `${track.id}.mp3`);
+    writeFileSync(file, `fake-audio-${track.id}`);
+    db.insert(schema.tracks).values({
+      id: track.id, recordingId, title: track.title, index: track.index,
+      duration: 600, chapters: [], source: file, sourceType: "local",
+    }).run();
+  }
+
+  return { workId, editionId, recordingId, ebookId };
+}
+
+function orderedTrackIds(recordingId: string) {
+  return db
+    .select({ id: schema.tracks.id, index: schema.tracks.index })
+    .from(schema.tracks)
+    .where(eq(schema.tracks.recordingId, recordingId))
+    .all()
+    .sort((a, b) => a.index - b.index)
+    .map((row) => row.id);
+}
+
 test("reorders alphabetically inverted multi-track recordings by continuous EPUB order and parks unmapped tracks at the end", () => {
   const tracks = [
     { id: "app-p2", index: 0 },
@@ -59,8 +107,7 @@ test("reorders alphabetically inverted multi-track recordings by continuous EPUB
     ...makeIntervals("synopsis", 7, 0, 8),
   ];
 
-  const planned = planTrackOrderFromAlignment(tracks, intervals);
-  assert.deepEqual(planned, [
+  assert.deepEqual(planTrackOrderFromAlignment(tracks, intervals), [
     "synopsis",
     "ch1",
     "ch2",
@@ -85,13 +132,13 @@ test("returns null when anchored tracks are already monotonic in EPUB order", ()
   assert.equal(planTrackOrderFromAlignment(tracks, intervals), null);
 });
 
-test("returns null when internal track continuity is noisy/non-monotonic", () => {
+test("enforces the 0.85 overall internal monotonicity guard without letting one tiny noisy track veto a clean book", () => {
   const tracks = [
     { id: "t2", index: 0 },
     { id: "t1", index: 1 },
   ];
-  // Scrambled non-monotonic matches inside tracks (not continuous with EPUB)
-  const intervals = [
+  // 2/4 forward on t2 + 5/5 forward on t1 = 7/9 (0.778) < 0.85 -> must refuse reorder.
+  const noisy = [
     { paragraphId: "20:10", section: 20, trackId: "t2", start: 1, end: 2, confidence: 0.5 },
     { paragraphId: "12:1", section: 12, trackId: "t2", start: 3, end: 4, confidence: 0.5 },
     { paragraphId: "25:5", section: 25, trackId: "t2", start: 5, end: 6, confidence: 0.5 },
@@ -99,7 +146,25 @@ test("returns null when internal track continuity is noisy/non-monotonic", () =>
     { paragraphId: "22:3", section: 22, trackId: "t2", start: 9, end: 10, confidence: 0.5 },
     ...makeIntervals("t1", 5, 0, 6),
   ];
-  assert.equal(planTrackOrderFromAlignment(tracks, intervals), null);
+  assert.equal(planTrackOrderFromAlignment(tracks, noisy), null);
+
+  // Same 2/4 tiny noisy front-matter track alongside two clean 20-interval chapters: 40/42 (0.952) >= 0.85 -> allowed.
+  const cleanBookWithSmallNoisyIntro = [
+    { paragraphId: "3:4", section: 3, trackId: "intro", start: 1, end: 2, confidence: 0.5 },
+    { paragraphId: "2:1", section: 2, trackId: "intro", start: 3, end: 4, confidence: 0.5 },
+    { paragraphId: "4:2", section: 4, trackId: "intro", start: 5, end: 6, confidence: 0.5 },
+    { paragraphId: "2:5", section: 2, trackId: "intro", start: 7, end: 8, confidence: 0.5 },
+    { paragraphId: "3:9", section: 3, trackId: "intro", start: 9, end: 10, confidence: 0.5 },
+    ...makeIntervals("ch1", 10, 0, 20),
+    ...makeIntervals("ch2", 11, 0, 20),
+  ];
+  assert.deepEqual(
+    planTrackOrderFromAlignment(
+      [{ id: "ch2", index: 0 }, { id: "ch1", index: 1 }, { id: "intro", index: 2 }],
+      cleanBookWithSmallNoisyIntro,
+    ),
+    ["intro", "ch1", "ch2"],
+  );
 });
 
 test("returns null for single-track recordings or fewer than two anchored tracks", () => {
@@ -116,42 +181,20 @@ test("returns null for single-track recordings or fewer than two anchored tracks
   );
 });
 
-test("applyAlignmentTrackOrder updates tracks.track_index, refreshes job audioFingerprint & map.json, and avoids stale rebuilds", () => {
-  const audioDir = join(temp, "audio");
-  mkdirSync(audioDir, { recursive: true });
-  const files = ["app.mp3", "ch1.mp3", "ch2.mp3", "syn.mp3"].map((name) => {
-    const file = join(audioDir, name);
-    writeFileSync(file, `fake-audio-${name}`);
-    return file;
-  });
+test("applyAlignmentTrackOrder updates tracks.track_index, refreshes job + kept published_map + map.json, and is idempotent", () => {
+  const { recordingId, ebookId } = seedRecording("rotk", "Return of the King", [
+    { id: "tr-app", title: "Appendix A.mp3", index: 0 },
+    { id: "tr-ch1", title: "Book V Ch 01.mp3", index: 1 },
+    { id: "tr-ch2", title: "Book V Ch 02.mp3", index: 2 },
+    { id: "tr-syn", title: "Synopsis.mp3", index: 3 },
+  ]);
 
-  db.insert(schema.works).values({
-    id: "w-rotk", title: "Return of the King", author: "Tolkien",
-    description: "", genre: "Fantasy", year: 1955,
-  }).run();
-  db.insert(schema.editions).values({
-    id: "ed-rotk", workId: "w-rotk",
-    cover: "", narrator: "", rating: 0, sourceLabel: "", language: "en",
-  }).run();
-  db.insert(schema.recordings).values({ id: "rec-rotk", editionId: "ed-rotk" }).run();
+  // Also add a second ebook with an in-flight rebuild (`status: "queued"` + kept `published_map`).
   db.insert(schema.ebookEditions).values({
-    id: "eb-rotk", workId: "w-rotk", format: "epub", source: join(temp, "rotk.epub"),
+    id: "eb-rotk-2", workId: "w-rotk", format: "epub", source: join(temp, "rotk-2.epub"),
   }).run();
 
-  const initialTracks = [
-    { id: "tr-app", title: "Appendix A.mp3", index: 0, source: files[0] },
-    { id: "tr-ch1", title: "Book V Ch 01.mp3", index: 1, source: files[1] },
-    { id: "tr-ch2", title: "Book V Ch 02.mp3", index: 2, source: files[2] },
-    { id: "tr-syn", title: "Synopsis.mp3", index: 3, source: files[3] },
-  ];
-  for (const t of initialTracks) {
-    db.insert(schema.tracks).values({
-      id: t.id, recordingId: "rec-rotk", title: t.title, index: t.index,
-      duration: 600, chapters: [], source: t.source, sourceType: "local",
-    }).run();
-  }
-
-  const oldFp = audioFingerprint("rec-rotk");
+  const oldFp = audioFingerprint(recordingId);
   const intervals = [
     ...makeIntervals("tr-app", 30, 0, 10),
     ...makeIntervals("tr-ch1", 10, 0, 15),
@@ -159,15 +202,11 @@ test("applyAlignmentTrackOrder updates tracks.track_index, refreshes job audioFi
     ...makeIntervals("tr-syn", 7, 0, 8),
   ];
 
-  const job = transition.putAlignmentJob({
-    id: "job-rotk",
+  const baseJob = {
     generation: "gen-1",
-    ebookId: "eb-rotk",
-    recordingId: "rec-rotk",
-    status: "partial",
-    progress: 1,
+    recordingId,
     engine: "ctc-wav2vec2-base-960h-torchaudio-2.8-book-v2",
-    outcome: "partial",
+    outcome: "partial" as const,
     error: null,
     warning: null,
     intervals,
@@ -179,83 +218,61 @@ test("applyAlignmentTrackOrder updates tracks.track_index, refreshes job audioFi
     updatedAt: Date.now() - 1000,
     coverage: 0.85,
     pairings: [],
-    mode: "anchored",
+    mode: "anchored" as const,
+  };
+
+  transition.putAlignmentJob({ ...baseJob, id: "job-rotk", ebookId, status: "partial", progress: 1 });
+  const keptJob = transition.putAlignmentJob({
+    ...baseJob, id: "job-rotk-rebuilding", ebookId: "eb-rotk-2", status: "partial", progress: 1,
+  });
+  // Queue a rebuild on job-rotk-rebuilding so `data.status === "queued"` while `published_map` holds the usable map.
+  transition.queueRebuild(keptJob, {
+    ...keptJob, generation: "gen-2", status: "queued", progress: 0, intervals: [], coverage: 0,
   });
 
-  // Also seed a kept published_map to confirm both data and published_map refresh cleanly.
-  sqlite.prepare("UPDATE alignment_jobs SET published_map=? WHERE id=?").run(JSON.stringify(job), job.id);
-
-  const result = applyAlignmentTrackOrder("rec-rotk", intervals, audioFingerprint);
+  const result = applyAlignmentTrackOrder(recordingId, intervals, audioFingerprint);
   assert.equal(result.reordered, true);
   assert.deepEqual(result.order, ["tr-syn", "tr-ch1", "tr-ch2", "tr-app"]);
+  assert.equal(result.refreshedJobs, 2);
+  assert.deepEqual(orderedTrackIds(recordingId), ["tr-syn", "tr-ch1", "tr-ch2", "tr-app"]);
 
-  const orderedRows = db
-    .select()
-    .from(schema.tracks)
-    .where(eq(schema.tracks.recordingId, "rec-rotk"))
-    .all()
-    .sort((a, b) => a.index - b.index);
-  assert.deepEqual(
-    orderedRows.map((row) => [row.id, row.index]),
-    [["tr-syn", 0], ["tr-ch1", 1], ["tr-ch2", 2], ["tr-app", 3]],
-  );
-
-  // audioFingerprint changed, and both stored job data, published_map, and map.json now match the new fingerprint.
-  const newFp = audioFingerprint("rec-rotk");
+  const newFp = audioFingerprint(recordingId);
   assert.notEqual(newFp, oldFp);
-  const updatedJob = transition.alignmentJob("job-rotk");
-  assert.equal(updatedJob.audioFingerprint, newFp);
 
-  const keptRaw = sqlite.prepare("SELECT published_map FROM alignment_jobs WHERE id=?").pluck().get("job-rotk") as string;
+  // Primary published job refreshed in DB and map.json.
+  assert.equal(transition.alignmentJob("job-rotk").audioFingerprint, newFp);
+  const diskPrimary = JSON.parse(readFileSync(join(process.env.MEDIA_ROOT!, "alignment", "job-rotk", "map.json"), "utf8"));
+  assert.equal(diskPrimary.audioFingerprint, newFp);
+
+  // Rebuilding job refreshed in both `data`, `published_map`, AND on-disk `map.json`.
+  assert.equal(transition.alignmentJob("job-rotk-rebuilding").audioFingerprint, newFp);
+  const keptRaw = sqlite.prepare("SELECT published_map FROM alignment_jobs WHERE id=?").pluck().get("job-rotk-rebuilding") as string;
   assert.equal(JSON.parse(keptRaw).audioFingerprint, newFp);
+  const diskKept = JSON.parse(readFileSync(join(process.env.MEDIA_ROOT!, "alignment", "job-rotk-rebuilding", "map.json"), "utf8"));
+  assert.equal(diskKept.audioFingerprint, newFp);
 
-  const diskMap = JSON.parse(readFileSync(join(process.env.MEDIA_ROOT!, "alignment", "job-rotk", "map.json"), "utf8"));
-  assert.equal(diskMap.audioFingerprint, newFp);
-
-  // Running again (or via backfill) is a clean idempotent no-op.
-  assert.equal(applyAlignmentTrackOrder("rec-rotk", intervals, audioFingerprint).reordered, false);
+  // Running again (or via backfill) is an idempotent no-op.
+  assert.equal(applyAlignmentTrackOrder(recordingId, intervals, audioFingerprint).reordered, false);
   assert.equal(backfillAlignmentTrackOrders(audioFingerprint).reordered, 0);
 });
 
 test("publishAlignmentWithTrackOrder reorders tracks on usable publish and skips reorder when rebuild is rejected (#379)", () => {
-  const audioDir = join(temp, "audio-pub");
-  mkdirSync(audioDir, { recursive: true });
-  const files = ["ch2.mp3", "ch1.mp3"].map((name) => {
-    const file = join(audioDir, name);
-    writeFileSync(file, `fake-${name}`);
-    return file;
-  });
+  const { recordingId, ebookId } = seedRecording("pub", "Two Towers", [
+    { id: "pub-t2", title: "Ch 2.mp3", index: 0 },
+    { id: "pub-t1", title: "Ch 1.mp3", index: 1 },
+  ]);
 
-  db.insert(schema.works).values({
-    id: "w-pub", title: "Two Towers", author: "Tolkien",
-    description: "", genre: "Fantasy", year: 1954,
-  }).run();
-  db.insert(schema.editions).values({
-    id: "ed-pub", workId: "w-pub",
-    cover: "", narrator: "", rating: 0, sourceLabel: "", language: "en",
-  }).run();
-  db.insert(schema.recordings).values({ id: "rec-pub", editionId: "ed-pub" }).run();
-  db.insert(schema.ebookEditions).values({
-    id: "eb-pub", workId: "w-pub", format: "epub", source: join(temp, "tt.epub"),
-  }).run();
-
-  db.insert(schema.tracks).values([
-    { id: "pub-t2", recordingId: "rec-pub", title: "Ch 2.mp3", index: 0, duration: 600, chapters: [], source: files[0], sourceType: "local" },
-    { id: "pub-t1", recordingId: "rec-pub", title: "Ch 1.mp3", index: 1, duration: 600, chapters: [], source: files[1], sourceType: "local" },
-  ]).run();
-
-  const fp = audioFingerprint("rec-pub");
+  const fp = audioFingerprint(recordingId);
   const goodIntervals = [
     ...makeIntervals("pub-t2", 20, 0, 10),
     ...makeIntervals("pub-t1", 10, 0, 10),
   ];
 
-  // Case 1: Rejected rebuild (kept map has 0.90 coverage, candidate has 0.10 coverage) -> must NOT reorder!
   const keptJob = transition.putAlignmentJob({
     id: "job-pub",
     generation: "gen-old",
-    ebookId: "eb-pub",
-    recordingId: "rec-pub",
+    ebookId,
+    recordingId,
     status: "processing",
     progress: 0.9,
     engine: "ctc-wav2vec2-base-960h-torchaudio-2.8-book-v2",
@@ -277,6 +294,7 @@ test("publishAlignmentWithTrackOrder reorders tracks on usable publish and skips
     keptJob.id,
   );
 
+  // Case 1: Rejected rebuild -> must NOT reorder.
   const worseCandidate = {
     ...keptJob,
     intervals: [...makeIntervals("pub-t2", 20, 0, 5), ...makeIntervals("pub-t1", 10, 0, 5)],
@@ -285,57 +303,59 @@ test("publishAlignmentWithTrackOrder reorders tracks on usable publish and skips
   const rejected = publishAlignmentWithTrackOrder(worseCandidate, "partial", audioFingerprint);
   assert.equal(rejected.status, "error");
   assert.equal(rejected.outcome, "rejected");
-  const stillInverted = db.select().from(schema.tracks).where(eq(schema.tracks.recordingId, "rec-pub")).all().sort((a, b) => a.index - b.index);
-  assert.deepEqual(stillInverted.map((r) => r.id), ["pub-t2", "pub-t1"]);
+  assert.deepEqual(orderedTrackIds(recordingId), ["pub-t2", "pub-t1"]);
 
-  // Case 2: Usable publish succeeds -> auto-reorders tracks and updates job.audioFingerprint!
+  // Case 2: Usable publish succeeds -> auto-reorders tracks and updates job.audioFingerprint.
   transition.putAlignmentJob({ ...keptJob, status: "processing" });
   sqlite.prepare("UPDATE alignment_jobs SET published_map=NULL WHERE id=?").run(keptJob.id);
-  const candidate = {
-    ...keptJob,
-    intervals: goodIntervals,
-    coverage: 0.92,
-  };
-  const published = publishAlignmentWithTrackOrder(candidate, "partial", audioFingerprint);
+  const published = publishAlignmentWithTrackOrder(
+    { ...keptJob, intervals: goodIntervals, coverage: 0.92 },
+    "partial",
+    audioFingerprint,
+  );
   assert.equal(published.status, "partial");
-  const fixed = db.select().from(schema.tracks).where(eq(schema.tracks.recordingId, "rec-pub")).all().sort((a, b) => a.index - b.index);
-  assert.deepEqual(fixed.map((r) => r.id), ["pub-t1", "pub-t2"]);
-  assert.equal(published.audioFingerprint, audioFingerprint("rec-pub"));
-  assert.equal(transition.alignmentJob("job-pub").audioFingerprint, audioFingerprint("rec-pub"));
+  assert.deepEqual(orderedTrackIds(recordingId), ["pub-t1", "pub-t2"]);
+  assert.equal(published.audioFingerprint, audioFingerprint(recordingId));
+  assert.equal(transition.alignmentJob("job-pub").audioFingerprint, audioFingerprint(recordingId));
 });
 
-test("backfillAlignmentTrackOrders picks highest-coverage map per recording and reorders inverted recordings once", () => {
-  const audioDir = join(temp, "audio-bf");
-  mkdirSync(audioDir, { recursive: true });
-  const files = ["syn-end.mp3", "ch1.mp3"].map((name) => {
-    const file = join(audioDir, name);
-    writeFileSync(file, `fake-${name}`);
-    return file;
+test("backfillAlignmentTrackOrders skips single-track recordings, picks highest-coverage map, and reorders inverted recordings once", () => {
+  const single = seedRecording("single", "Single M4B", [
+    { id: "m4b-0", title: "Book.m4b", index: 0 },
+  ]);
+  transition.putAlignmentJob({
+    id: "job-single",
+    generation: "gen-s",
+    ebookId: single.ebookId,
+    recordingId: single.recordingId,
+    status: "partial",
+    progress: 1,
+    engine: "ctc-wav2vec2-base-960h-torchaudio-2.8-book-v2",
+    outcome: "partial",
+    error: null,
+    warning: null,
+    intervals: makeIntervals("m4b-0", 1, 0, 20),
+    sectionsDone: [],
+    elapsedSeconds: 30,
+    fingerprint: "epub-fp-s",
+    audioFingerprint: audioFingerprint(single.recordingId),
+    createdAt: Date.now() - 1000,
+    updatedAt: Date.now() - 1000,
+    coverage: 0.95,
+    pairings: [],
+    mode: "anchored",
   });
 
-  db.insert(schema.works).values({
-    id: "w-bf", title: "Backfill Book", author: "Author",
-    description: "", genre: "Fiction", year: 2020,
-  }).run();
-  db.insert(schema.editions).values({
-    id: "ed-bf", workId: "w-bf",
-    cover: "", narrator: "", rating: 0, sourceLabel: "", language: "en",
-  }).run();
-  db.insert(schema.recordings).values({ id: "rec-bf", editionId: "ed-bf" }).run();
-  db.insert(schema.ebookEditions).values({
-    id: "eb-bf", workId: "w-bf", format: "epub", source: join(temp, "bf.epub"),
-  }).run();
-  db.insert(schema.tracks).values([
-    { id: "bf-ch1", recordingId: "rec-bf", title: "Chapter 1.mp3", index: 0, duration: 500, chapters: [], source: files[1], sourceType: "local" },
-    { id: "bf-syn", recordingId: "rec-bf", title: "Synopsis.mp3", index: 1, duration: 120, chapters: [], source: files[0], sourceType: "local" },
-  ]).run();
-
-  const oldFp = audioFingerprint("rec-bf");
+  const multi = seedRecording("bf", "Backfill Book", [
+    { id: "bf-ch1", title: "Chapter 1.mp3", index: 0 },
+    { id: "bf-syn", title: "Synopsis.mp3", index: 1 },
+  ]);
+  const oldFp = audioFingerprint(multi.recordingId);
   transition.putAlignmentJob({
     id: "job-bf",
     generation: "gen-bf",
-    ebookId: "eb-bf",
-    recordingId: "rec-bf",
+    ebookId: multi.ebookId,
+    recordingId: multi.recordingId,
     status: "partial",
     progress: 1,
     engine: "ctc-wav2vec2-base-960h-torchaudio-2.8-book-v2",
@@ -359,12 +379,11 @@ test("backfillAlignmentTrackOrders picks highest-coverage map per recording and 
 
   const logs: string[] = [];
   const first = backfillAlignmentTrackOrders(audioFingerprint, { info: (m) => logs.push(m) });
+  // Only multi-track recordings are checked (rotk + pub + bf = 3, excluding single).
   assert.equal(first.reordered, 1);
   assert.equal(logs.length, 1);
-
-  const ordered = db.select().from(schema.tracks).where(eq(schema.tracks.recordingId, "rec-bf")).all().sort((a, b) => a.index - b.index);
-  assert.deepEqual(ordered.map((r) => r.id), ["bf-syn", "bf-ch1"]);
-  assert.equal(transition.alignmentJob("job-bf").audioFingerprint, audioFingerprint("rec-bf"));
+  assert.deepEqual(orderedTrackIds(multi.recordingId), ["bf-syn", "bf-ch1"]);
+  assert.equal(transition.alignmentJob("job-bf").audioFingerprint, audioFingerprint(multi.recordingId));
 
   // Second backfill is a complete no-op.
   assert.equal(backfillAlignmentTrackOrders(audioFingerprint, { info: (m) => logs.push(m) }).reordered, 0);
