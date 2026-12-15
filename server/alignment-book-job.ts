@@ -33,6 +33,7 @@ import { MODAL_HOST_ID, modalFallbackEnabled, runModalBookJob } from "./alignmen
 import { hasModalAttemptForWorkerJob } from "./alignment-modal-budget.ts";
 import { retireStagingName } from "./alignment-pool-sweep.ts";
 import * as transition from "./alignment-transitions.ts";
+import { publishAlignmentWithTrackOrder } from "./alignment-track-order.ts";
 import { sqlite } from "./db.ts";
 import type * as schema from "./schema.ts";
 
@@ -78,6 +79,8 @@ export type BookRun = {
   requeue?(job: AlignmentJob): void;
   /** Resolves a track's local server audio file path for Modal upload. */
   localAudio?(track: Track): string | null;
+  /** Computes the recording's audio fingerprint so post-publish track reordering keeps maps current (#1010). */
+  audioFingerprint?(recordingId: string): string;
   current(): WorkerLease | null;
   stopping(): boolean;
   /** A finished or failed consensus job regenerates its members' projections. */
@@ -125,7 +128,7 @@ async function tryModalFallback(
       written = recordProgress(id, generation, MODAL_HOST_ID, progress, written, firstAnswer);
     },
     onResult: async (result) => {
-      publish(id, generation, book, tracks, result);
+      publish(id, generation, book, tracks, result, run.audioFingerprint);
       const job = storedJob(id);
       if (job && job.generation === generation) await run.finished(job);
     },
@@ -512,7 +515,7 @@ async function driveOnHost(host: HostRun): Promise<HostEnd> {
       return ending({ kind: "hostFailed", error: `The alignment worker on ${lease.hostId} used engine ${result.data.engine}, expected one of ${BOOK_ENGINES.join(", ")}.` });
     // The fetch ended the worker's job.
     mayExist = false;
-    publish(id, generation, host.book, host.tracks, result.data);
+    publish(id, generation, host.book, host.tracks, result.data, run.audioFingerprint);
     const job = storedJob(id);
     if (job && job.generation === generation) await run.finished(job);
     return { kind: "done" };
@@ -600,14 +603,17 @@ function recordProgress(
   return key;
 }
 
-function publish(id: string, generation: string | undefined, book: BookText, tracks: Track[], result: BookResult) {
+function publish(
+  id: string, generation: string | undefined, book: BookText, tracks: Track[], result: BookResult,
+  computeAudioFingerprint?: (recordingId: string) => string,
+) {
   const job = storedJob(id);
   // Paused, cancelled or planned again while the result was fetched: nothing publishes.
   if (!wanted(job, generation)) return;
   if (job!.bookJob) job!.bookJob = { ...job!.bookJob, state: "done" };
   const mapped = applyBookResult(job!, book, new Set(tracks.map((track) => track.id)), result);
   if ("error" in mapped) transition.fail(job!, mapped.error, mapped.outcome);
-  else transition.publish(job!, "partial");
+  else publishAlignmentWithTrackOrder(job!, "partial", computeAudioFingerprint);
 }
 
 /**
