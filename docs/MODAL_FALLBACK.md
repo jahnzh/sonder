@@ -29,7 +29,7 @@ Modal's Starter plan includes **$30/month** in free compute credits, and require
 4. **Hard caps and local SQLite ledger (`alignment_modal_runs`)**
    - Monthly cap defaults to `$20` and is hard-capped at `$25` (`ALIGNMENT_MODAL_MONTHLY_CAP_USD`), keeping at least `$5` below the `$30` allowance.
    - Each job atomically reserves its worst-case runtime cost (`timeoutSeconds * conservativeGpuRate`) inside SQLite before creating a Sandbox, and keeps finished runs from the last 15 minutes added to Modal's `meteredCost` to cover billing aggregation lag.
-   - GPU selection is restricted to a pinned allowlist (`T4`, `L4`, `A10G`, `L40S`; default `L4`), concurrency is bounded (`1..2`, default `1`), runtime is bounded (`60..1800s`, default `900s`), idle timeout is bounded (`60..600s`, default `180s`), and cloud retries are disabled (at most one Modal attempt per job per round).
+   - GPU selection is restricted to a pinned allowlist (`T4`, `L4`, `A10G`, `L40S`; default `L4`), concurrency is bounded (`1..10`, default `10`, matching Modal Starter's GPU container limit; also set `ALIGNMENT_PARALLEL_BOOKS` to admit multiple books at once), runtime is bounded (`60..1800s`, default `900s`), idle timeout is bounded (`60..600s`, default `180s`), and cloud retries are disabled (at most one Modal attempt per job per round).
 5. **Temporary cloud data & orphan cleanup**
    - Sandboxes run with `blockNetwork: true` using a pre-published image carrying the SHA-256-verified Wav2Vec2 Base weights under `/opt/sonder-models`.
    - Audio and ebook text are staged only into the Sandbox's ephemeral `/tmp/sonder-job` directory (no persistent Modal Volume). The runner deletes uploaded audio as soon as `result.json.gz` is written, wipes all temporary files on exit, and Sonder terminates the Sandbox immediately upon reading the result, on cancel/pause, on timeout, or during startup orphan cleanup (`reapOrphanModalRuns`).
@@ -60,7 +60,8 @@ Modal's Starter plan includes **$30/month** in free compute credits, and require
    # ALIGNMENT_MODAL_MONTHLY_CAP_USD=20
    # ALIGNMENT_MODAL_TIMEOUT_SECONDS=900
    # ALIGNMENT_MODAL_IDLE_TIMEOUT_SECONDS=180
-   # ALIGNMENT_MODAL_MAX_CONCURRENT=1
+   # ALIGNMENT_MODAL_MAX_CONCURRENT=10
+   # ALIGNMENT_PARALLEL_BOOKS=10
    # ALIGNMENT_MODAL_MAX_UPLOAD_MIB=1536
    # ALIGNMENT_MODAL_MAX_AUDIO_HOURS=48
    # ALIGNMENT_MODAL_APP=sonder-alignment
