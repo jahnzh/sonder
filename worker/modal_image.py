@@ -52,7 +52,7 @@ def build_image(worker_dir):
         raise FileNotFoundError(f"Missing worker files for Modal image: {', '.join(missing)}")
 
     image = (
-        modal.Image.debian_slim(python_version="3.10")
+        modal.Image.debian_slim(python_version="3.11")
         .apt_install("ffmpeg")
         .pip_install("numpy==1.26.4", "psutil==7.1.3")
         .pip_install(

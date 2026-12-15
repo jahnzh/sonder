@@ -88,7 +88,7 @@ test("Modal fallback defaults off and fails closed when unconfigured or over har
   assert.equal(overTimeout.enabled && !overTimeout.ok, true);
 
   // Concurrency above hard ceiling
-  const overConc = readModalConfig(validEnv({ ALIGNMENT_MODAL_MAX_CONCURRENT: "3" }));
+  const overConc = readModalConfig(validEnv({ ALIGNMENT_MODAL_MAX_CONCURRENT: "11" }));
   assert.equal(overConc.enabled && !overConc.ok, true);
 
   // Valid config produces bounded defaults
@@ -99,7 +99,7 @@ test("Modal fallback defaults off and fails closed when unconfigured or over har
     assert.equal(ok.config.gpu, "L4");
     assert.equal(ok.config.monthlyCapUsd, 20);
     assert.equal(ok.config.timeoutSeconds, 900);
-    assert.equal(ok.config.maxConcurrent, 1);
+    assert.equal(ok.config.maxConcurrent, 10);
   }
 });
 
@@ -117,7 +117,7 @@ test("parseModalUsd and UTC billing cycle helpers reject malformed values", () =
 });
 
 test("evaluateModalBudget halts on workspace mismatch, any non-zero billedCost, lag-adjusted spend, or concurrency", () => {
-  const parsed = readModalConfig(validEnv({ ALIGNMENT_MODAL_MONTHLY_CAP_USD: "20", ALIGNMENT_MODAL_TIMEOUT_SECONDS: "900" }));
+  const parsed = readModalConfig(validEnv({ ALIGNMENT_MODAL_MONTHLY_CAP_USD: "20", ALIGNMENT_MODAL_TIMEOUT_SECONDS: "900", ALIGNMENT_MODAL_MAX_CONCURRENT: "1" }));
   assert.equal(parsed.enabled && parsed.ok, true);
   const config = (parsed as { enabled: true; ok: true; config: any }).config;
   const reservation = worstCaseJobCostUsd("L4", 900); // $0.375
