@@ -27,48 +27,129 @@ self.addEventListener("activate", (event) => {
     })(),
   );
 });
-function getRecord(store, key) {
-  return new Promise((resolve) => {
+// Share the connection during playback. A device reset or database upgrade must always be able to proceed.
+let mediaConnection;
+function mediaDatabase() {
+  return mediaConnection ??= new Promise((resolve, reject) => {
     const req = indexedDB.open("sonder");
-    req.onerror = () => resolve(null);
+    req.onerror = () => {
+      mediaConnection = undefined;
+      reject(req.error);
+    };
     req.onsuccess = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(store)) {
+      db.onversionchange = db.onclose = () => {
+        mediaConnection = undefined;
+        chunkTables.clear();
         db.close();
-        resolve(null);
-        return;
-      }
-      const tx = db.transaction(store, "readonly");
-      const get = tx.objectStore(store).get(key);
+      };
+      resolve(db);
+    };
+  });
+}
+async function getRecord(store, key) {
+  try {
+    const db = await mediaDatabase();
+    if (!db.objectStoreNames.contains(store)) return null;
+    return await new Promise((resolve) => {
+      const get = db.transaction(store).objectStore(store).get(key);
       get.onsuccess = () => resolve(get.result || null);
       get.onerror = () => resolve(null);
-      tx.oncomplete = () => db.close();
+    });
+  } catch {
+    return null;
+  }
+}
+// A completed copy is immutable. Keep only its offsets, never the Blobs. A new download gets a fresh
+// generation, including a same-size replacement. Older saves have a completion timestamp instead.
+const chunkTables = new Map();
+function sameCopy(a, b) {
+  return !!a && a.storage === "chunks" && a.trackId === b.trackId && a.recordingId === b.recordingId &&
+    a.size === b.size && a.completedAt === b.completedAt && a.generation === b.generation;
+}
+
+// Read the generation and the requested data in one snapshot. A stream can outlive a deletion,
+// a sign-out or a fault report, so check them again when it comes back for another chunk.
+async function readChunks(item, read) {
+  const db = await mediaDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(["downloads", "downloadChunks", "preferences"], "readonly");
+    const copy = tx.objectStore("downloads").get(item.trackId);
+    const auth = tx.objectStore("preferences").get("auth");
+    const fault = tx.objectStore("preferences").get(`device-fault:${item.recordingId}`);
+    const result = read(tx.objectStore("downloadChunks"));
+    tx.onabort = () => reject(tx.error);
+    tx.oncomplete = () => {
+      if (!sameCopy(copy.result, item) || fault.result?.value ||
+          (auth.result?.value?.required && !auth.result.value.authenticated)) {
+        reject(new Error("The device copy is no longer available."));
+      } else resolve(result.result);
     };
   });
 }
-function getChunks(trackId) {
-  return new Promise((resolve) => {
-    const req = indexedDB.open("sonder");
-    req.onerror = () => resolve([]);
-    req.onsuccess = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains("downloadChunks")) {
-        db.close();
-        resolve([]);
-        return;
+
+async function chunkOffsets(item) {
+  const id = item.trackId;
+  const known = chunkTables.get(id);
+  if (known && sameCopy(known.item, item)) {
+    // Even an unrelated missing chunk makes a device copy incomplete.
+    const count = await readChunks(item, (store) => store.index("trackId").count(id));
+    if (count === known.offsets.length - 1) return known.offsets;
+  }
+  chunkTables.delete(id);
+  // An index lookup for one track returns rows in primary-key order ([trackId, offset]).
+  const chunks = await readChunks(item, (store) => store.index("trackId").getAll(id));
+  const offsets = [0];
+  for (const chunk of chunks) {
+    if (chunk.offset !== offsets.at(-1) || !chunk.blob?.size) throw new Error("Incomplete device copy.");
+    offsets.push(chunk.offset + chunk.blob.size);
+  }
+  if (!chunks.length || offsets.at(-1) !== item.size) throw new Error("Incomplete device copy.");
+  if (chunkTables.size >= 16) chunkTables.delete(chunkTables.keys().next().value);
+  chunkTables.set(id, { item, offsets });
+  return offsets;
+}
+
+// Fetch only the intersecting chunks, one at a time as the audio element consumes the response.
+// The first lookup precedes the response, so a missing piece still allows normal source fallback.
+async function chunkStream(item, offsets, start, stop) {
+  let index = offsets.findIndex((offset) => offset > start) - 1;
+  async function next() {
+    const offset = offsets[index];
+    const end = offsets[++index];
+    const chunk = await readChunks(item, (store) => store.get([item.trackId, offset]));
+    if (chunk?.blob?.size !== end - offset) {
+      chunkTables.delete(item.trackId);
+      throw new Error("Incomplete device copy.");
+    }
+    return chunk.blob.slice(Math.max(0, start - offset), Math.min(stop, end) - offset).stream().getReader();
+  }
+  let reader = await next();
+  let cancelled = false;
+  return new ReadableStream({
+    async pull(controller) {
+      for (;;) {
+        const result = await reader.read();
+        if (cancelled) return;
+        if (!result.done) {
+          controller.enqueue(result.value);
+          return;
+        }
+        if (offsets[index] >= stop) {
+          controller.close();
+          return;
+        }
+        reader = await next();
+        if (cancelled) return reader.cancel();
       }
-      const tx = db.transaction("downloadChunks", "readonly");
-      const items = tx
-        .objectStore("downloadChunks")
-        .index("trackId")
-        .getAll(trackId);
-      items.onsuccess = () => resolve(items.result || []);
-      items.onerror = () => resolve([]);
-      tx.oncomplete = () => db.close();
-    };
+    },
+    cancel(reason) {
+      cancelled = true;
+      return reader.cancel(reason);
+    },
   });
 }
-function rangeResponse(file, request) {
+async function rangeResponse(file, request) {
   const size = file.size;
   const header = request.headers.get("range");
   let start = 0,
@@ -111,16 +192,23 @@ function rangeResponse(file, request) {
   if (status === 206)
     headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
   return new Response(
-    request.method === "HEAD" ? null : file.slice(start, end + 1).stream(),
+    request.method === "HEAD" ? null :
+      file.streamRange ? await file.streamRange(start, end + 1) : file.slice(start, end + 1).stream(),
     { status, headers },
   );
 }
 async function localMedia(trackId, request) {
-  const auth = await getRecord("preferences", "auth");
-  if (auth?.value?.required && !auth.value.authenticated) return null;
   const item = await getRecord("downloads", trackId);
-  if (!item) return null;
-  if ((await getRecord("preferences", `device-fault:${item.recordingId}`))?.value) return null;
+  if (!item) {
+    chunkTables.delete(trackId);
+    return null;
+  }
+  // Chunk reads make both checks in the transaction that reads the data.
+  if (item.storage !== "chunks") {
+    const auth = await getRecord("preferences", "auth");
+    if (auth?.value?.required && !auth.value.authenticated) return null;
+    if ((await getRecord("preferences", `device-fault:${item.recordingId}`))?.value) return null;
+  }
   try {
     let file;
     if (item.storage === "opfs") {
@@ -131,19 +219,12 @@ async function localMedia(trackId, request) {
         await directory.getFileHandle(`${trackId}.audio`)
       ).getFile();
     } else if (item.storage === "chunks") {
-      const chunks = (await getChunks(trackId)).sort(
-        (a, b) => a.offset - b.offset,
-      );
-      let offset = 0;
-      for (const chunk of chunks) {
-        if (chunk.offset !== offset) return null;
-        offset += chunk.blob.size;
-      }
-      if (offset !== item.size) return null;
-      file = new Blob(
-        chunks.map((chunk) => chunk.blob),
-        { type: item.mime || "audio/mpeg" },
-      );
+      const offsets = await chunkOffsets(item);
+      return await rangeResponse({
+        size: item.size,
+        type: item.mime,
+        streamRange: (start, stop) => chunkStream(item, offsets, start, stop),
+      }, request);
     } else file = item.blob;
     if (!file || file.size !== item.size) return null;
     return rangeResponse(
@@ -279,6 +360,8 @@ self.addEventListener("fetch", (event) => {
   );
 });
 self.addEventListener("message", (event) => {
-  if (event.data === "clear-stream-cache")
+  if (event.data === "clear-stream-cache") {
+    chunkTables.clear();
     event.waitUntil(caches.delete(SEGMENTS));
+  }
 });

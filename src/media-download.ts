@@ -129,7 +129,9 @@ export async function downloadInChunks(
       "rw",
       localDB.downloadParts,
       localDB.downloadChunks,
+      localDB.downloads,
       async () => {
+        await localDB.downloads.delete(track.id);
         await localDB.downloadChunks.where("trackId").equals(track.id).delete();
         part = { ...part, loaded: 0, total: 0, version: null };
         await localDB.downloadParts.put(part);
@@ -348,6 +350,7 @@ export async function downloadInChunks(
           storage: "chunks",
           mime: part.mime,
           completedAt: Date.now(),
+          generation: crypto.randomUUID(),
         });
         await localDB.downloadParts.delete(track.id);
       },
