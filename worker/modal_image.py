@@ -43,11 +43,19 @@ WORKER_FILES = (
 )
 
 
+NATIVE_VITERBI_FILES = (
+    "native-viterbi/Cargo.toml",
+    "native-viterbi/Cargo.lock",
+    "native-viterbi/src/lib.rs",
+)
+
+
 def build_image(worker_dir):
     import modal
 
     worker_dir = Path(worker_dir).resolve()
-    missing = [name for name in WORKER_FILES if not (worker_dir / name).is_file()]
+    required = WORKER_FILES + NATIVE_VITERBI_FILES
+    missing = [name for name in required if not (worker_dir / name).is_file()]
     if missing:
         raise FileNotFoundError(f"Missing worker files for Modal image: {', '.join(missing)}")
 
@@ -68,10 +76,37 @@ def build_image(worker_dir):
             "ALIGNMENT_CTC_DEVICE": "cuda",
             "ALIGNMENT_CTC_PRECISION": "float16",
             "ALIGNMENT_BOOK_MODEL": "wav2vec2-base",
+            "ALIGNMENT_BOOK_NATIVE_VITERBI": "1",
+            "ALIGNMENT_BOOK_ALIGN_WORKERS": "4",
         })
     )
-    for name in WORKER_FILES:
+    for name in required:
         image = image.add_local_file(str(worker_dir / name), f"/worker/{name}", copy=True)
+    # Compile the pinned Rust Viterbi kernel (worker/native-viterbi) in a single self-cleaning layer so runtime
+    # Sandboxes load libsonder_viterbi.so in <1ms with zero JIT overhead and no toolchain left in the image.
+    image = image.run_commands(
+        "set -eu; "
+        "apt-get update && apt-get install -y --no-install-recommends curl ca-certificates build-essential; "
+        "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.88.0; "
+        "export PATH=\"$HOME/.cargo/bin:$PATH\"; "
+        "PYO3_PYTHON=\"$(command -v python3)\" cargo build --release --locked --manifest-path /worker/native-viterbi/Cargo.toml; "
+        "cp /worker/native-viterbi/target/release/libsonder_viterbi.so /tmp/libsonder_viterbi.so; "
+        "rm -rf /worker/native-viterbi/target /root/.cargo /root/.rustup; "
+        "mkdir -p /worker/native-viterbi/target/release; "
+        "mv /tmp/libsonder_viterbi.so /worker/native-viterbi/target/release/libsonder_viterbi.so; "
+        "apt-get purge -y --auto-remove curl build-essential && rm -rf /var/lib/apt/lists/*; "
+        "ALIGNMENT_BOOK_NATIVE_VITERBI=1 python3 -c "
+        "\"import numpy as np, book_align; "
+        "assert book_align.kernel_name() == 'rust', book_align.kernel_name(); "
+        "em = np.zeros((4, 3), dtype=np.float32); "
+        "tok = np.array([1, 2], dtype=np.int32); "
+        "first = np.array([0], dtype=np.int64); "
+        "last = np.array([2], dtype=np.int64); "
+        "skip = np.array([0.0], dtype=np.float64); "
+        "_, starts, ends = book_align.viterbi(em, tok, first, last, 0, 1, 0.0, skip, kernel='rust'); "
+        "assert len(starts) == 1 and len(ends) == 1; "
+        "print('Verified Rust Viterbi kernel in Modal image.')\""
+    )
     # Bake the pinned SHA-256-verified Wav2Vec2 Base weights into the image so runtime Sandboxes run with blockNetwork=True.
     return image.run_commands(
         "MEDIA_ROOT=/opt/sonder-models python3 -c "

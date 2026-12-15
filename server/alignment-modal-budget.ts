@@ -6,7 +6,7 @@
  * 2. Requires explicit owner confirmation that a $0 net spend limit is configured on the Modal workspace
  *    (`ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED=1`) plus an explicit workspace name lock (`ALIGNMENT_MODAL_WORKSPACE`).
  * 3. Hard-caps the monthly usage budget at $25 (leaving at least a $5 safety margin below $30), per-job timeout at
- *    30 minutes, concurrency at 2, and GPU selection to a pinned allowlist with conservative hourly rates.
+ *    30 minutes, concurrency at 10, and GPU selection to a pinned allowlist with conservative hourly rates.
  * 4. Fails closed if Modal's live `WorkspaceBillingSummary` cannot be read, if the token's workspace mismatches, if
  *    Modal reports any non-zero `billedCost`, or if `max(metered + in-flight + recent-unsettled, localLedger) +
  *    worstCaseJobCost` exceeds the monthly cap.

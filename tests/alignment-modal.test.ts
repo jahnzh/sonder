@@ -100,6 +100,7 @@ class FakeModalController {
   billingCalls = 0;
   createCalls = 0;
   connectCalls = 0;
+  lastCreateInput: { command: string[]; tags: Record<string, string> } | null = null;
   sandboxes = new Map<string, FakeModalSandbox>();
   nextOptions: Partial<Pick<FakeModalSandbox, "stages" | "holdAtStage" | "failMessage" | "resultEngine" | "corruptResult" | "onPoll" | "onUpload">> = {};
 
@@ -115,8 +116,9 @@ class FakeModalController {
           checkedAt: ts,
         };
       },
-      createSandbox: async () => {
+      createSandbox: async (input) => {
         this.createCalls++;
+        this.lastCreateInput = { command: input.command, tags: input.tags };
         if (this.createError) throw this.createError;
         const id = `sb-fake-${this.createCalls}`;
         const opts = { ...this.nextOptions };
@@ -344,6 +346,9 @@ test("uses Modal GPU when local GPU is offline before local CPU, validates resul
   assert.equal(sb.writes["/tmp/sonder-job/start.ready"], "1");
   assert.equal(sb.writes["/tmp/sonder-job/ack"], "1");
   assert.equal(sb.terminated, true);
+  const waitIdx = modalCtrl.lastCreateInput?.command.indexOf("--wait-start-seconds") ?? -1;
+  assert.ok(waitIdx > 0, "runner command must include --wait-start-seconds");
+  assert.equal(modalCtrl.lastCreateInput?.command[waitIdx + 1], "540");
   assert.equal(listOpenModalRuns().length, 0);
 });
 
