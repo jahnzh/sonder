@@ -361,6 +361,7 @@ function SearchList({
 }) {
   // The words come back with the entry: Back from the reader, or a reload, shows them and searches again.
   const [words, setWords] = useState(() => readData().words ?? "");
+  const [limit, setLimit] = useState(60);
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => {
     field.current?.focus({ preventScroll: true });
@@ -377,6 +378,7 @@ function SearchList({
         enterKeyHint="search"
         value={words}
         onChange={(event) => {
+          setLimit(60);
           setWords(event.target.value);
           writeData({ words: event.target.value });
         }}
@@ -389,7 +391,7 @@ function SearchList({
             {sentenceCount(results.length)}
           </h2>
           <ul className="reader-pages-card" role="list" aria-label="Sentences">
-            {results.map((result) => (
+            {results.slice(0, limit).map((result) => (
               <li key={result.id}>
                 <button
                   type="button"
@@ -406,6 +408,9 @@ function SearchList({
               </li>
             ))}
           </ul>
+          {limit < results.length && (
+            <Button onClick={() => setLimit((count) => count + 60)}>Show more results</Button>
+          )}
         </section>
       ) : (
         <p className="reader-pages-note type-body" role="status">

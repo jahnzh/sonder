@@ -18,7 +18,7 @@ import { anchorResult, workerMetadata, type WorkerMetadata } from "./alignment-w
 import { db, sqlite } from "./db.ts";
 import { isSpareEdition } from "./ebook-chosen.ts";
 import * as s from "./schema.ts";
-import { extractBook, ebookRecord } from "./reader.ts";
+import { extractBook, ebookRecord, ebookFingerprint } from "./reader.ts";
 import { ensureMediaStorage, mediaRoot } from "./storage.ts";
 import { hasServerMedia, requestServerDownload } from "./downloads.ts";
 import {
@@ -1938,9 +1938,33 @@ export function registerAlignment(app: FastifyInstance) {
     // later /map fetch — including after a rebuild — until the cache is gone.
     reply.header("Cache-Control", "private, no-store");
     const { id } = req.params as { id: string };
-    // The old map stays usable until its rebuild publishes (#277).
-    const job = rebuildForViewer(servedAlignmentJob(id), currentUser(req).role === "admin"),
-      book = await extractBook(job.ebookId);
+    const pair = sqlite.prepare("SELECT ebook_id, recording_id FROM alignment_jobs WHERE id=?").get(id) as
+      { ebook_id: string; recording_id: string } | undefined;
+    if (!pair) throw Object.assign(new Error("This reading-sync job could not be found."), { statusCode: 404 });
+    const fingerprint = await ebookFingerprint(pair.ebook_id);
+    const audio = audioFingerprint(pair.recording_id);
+    const admin = currentUser(req).role === "admin";
+    const asked = req.headers["x-sonder-map-version"];
+    let mapVersion: string | undefined;
+    if (asked) {
+      // Only a previously served, validated response carries this digest. Include both the kept map and the
+      // working rebuild, viewer projection and *current* sources. Hash bytes without decoding any intervals.
+      const row = sqlite.prepare(`SELECT CAST(data AS BLOB) AS data, CAST(published_map AS BLOB) AS kept,
+        engine, outcome, stage_timings FROM alignment_jobs WHERE id=? AND ebook_id=? AND recording_id=?`)
+        .get(id, pair.ebook_id, pair.recording_id) as {
+          data: Buffer; kept: Buffer | null; engine: string; outcome: string | null; stage_timings: string | null;
+        } | undefined;
+      if (row) {
+        const hash = createHash("sha256").update(JSON.stringify([
+          "map-v1", id, admin, fingerprint, audio, row.engine, row.outcome, row.stage_timings, row.data.length,
+        ])).update(row.data);
+        if (row.kept) hash.update(row.kept);
+        mapVersion = hash.digest("hex");
+        if (asked === mapVersion) return { unchanged: mapVersion };
+      }
+    }
+    // Read after the async source check: a rebuild may have published while the file was being read.
+    const job = rebuildForViewer(servedAlignmentJob(id), admin);
     if (job.status === "cancelled")
       throw Object.assign(
         new Error("This alignment was cancelled. Rebuild it before using it."),
@@ -1952,8 +1976,8 @@ export function registerAlignment(app: FastifyInstance) {
         { statusCode: 410, code: "alignment_language_not_supported" },
       );
     if (
-      job.fingerprint !== book.fingerprint ||
-      job.audioFingerprint !== audioFingerprint(job.recordingId)
+      job.ebookId !== pair.ebook_id || job.recordingId !== pair.recording_id ||
+      job.fingerprint !== fingerprint || job.audioFingerprint !== audio
     )
       throw Object.assign(
         new Error(
@@ -1961,7 +1985,7 @@ export function registerAlignment(app: FastifyInstance) {
         ),
         { statusCode: 410, code: "alignment_stale" },
       );
-    return job;
+    return mapVersion ? { ...job, mapVersion } : job;
   });
   app.post("/api/alignments/:id/anchors", async (req) => {
     const { id } = req.params as { id: string };

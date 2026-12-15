@@ -116,7 +116,13 @@ test("the state route carries a recut book's saved places over before it answers
   const locator = { cfi: "epubcfi(/6/2!/4/2)", section: 0, paragraphId: "0:2", quote: "A quoted line stands here.", progression: 0.4 };
   const user = (await call("GET", "/api/auth/status", first)).json().user.id;
   sqlite.prepare("INSERT INTO user_reader_checkpoints(user_id,edition_id,data) VALUES(?,?,?)").run(user, "ed-recut", JSON.stringify({ locator, revision: 3, eventId: "event-one-1", deviceId: "device-1", updatedAt: 1_700_000_000_000, origin: "reading" }));
-  // The state route is asked first, before any other route has read the book.
+  // Preparation keeps the alternate cut but the first state request still has to migrate the places.
+  const { ensurePrepared } = await import("../server/prepared-text-cache.ts");
+  const { invalidateParsedBook } = await import("../server/reader.ts");
+  const { cutCounts } = await import("../server/epub-cut-runner.ts");
+  await ensurePrepared("ed-recut");
+  invalidateParsedBook("ed-recut");
+  const before = cutCounts.started;
   const state = (await call("GET", "/api/reader/ed-recut/state", first)).json();
   const whole = (await call("GET", "/api/reader/ed-recut", first)).json();
   const text = new Map<string, string>(whole.sections.flatMap((section: { paragraphs: { id: string; text: string }[] }) => section.paragraphs.map((sentence) => [sentence.id, sentence.text])));
@@ -124,6 +130,10 @@ test("the state route carries a recut book's saved places over before it answers
   assert.equal(text.get(state.checkpoint.locator.paragraphId), "A quoted line stands here.");
   assert.equal(state.checkpoint.revision, 4);
   assert.deepEqual(state.checkpoint, whole.checkpoint);
+  assert.equal(cutCounts.started, before + 1);
+  invalidateParsedBook("ed-recut");
+  assert.deepEqual((await call("GET", "/api/reader/ed-recut/state", first)).json(), state);
+  assert.equal(cutCounts.started, before + 1, "a migrated alternate cut needs no further extraction");
 });
 
 test("a signed-out request, a missing edition and a PDF are refused as the reader's own route refuses them", async () => {
@@ -133,5 +143,61 @@ test("a signed-out request, a missing edition and a PDF are refused as the reade
     const state = await call("GET", `/api/reader/${id}/state`, first);
     assert.equal(state.statusCode, whole.statusCode, id);
     assert.notEqual(state.statusCode, 200, id);
+  }
+});
+
+test("concurrent cuts share one worker, retry failures and discard invalidated or replaced files", async () => {
+  const { extractBook, invalidateParsedBook } = await import("../server/reader.ts");
+  const { cutCounts } = await import("../server/epub-cut-runner.ts");
+  const id = "ed-concurrent";
+  const source = join(temp, "media", "ebooks", "concurrent.epub");
+  db.insert(s.ebookEditions).values({ id, workId: "work-state", format: "epub", source }).run();
+  writeFileSync(source, "broken");
+  const before = cutCounts.started;
+  const failures = await Promise.allSettled([extractBook(id), extractBook(id)]);
+  assert.deepEqual(failures.map((result) => result.status), ["rejected", "rejected"]);
+  await assert.rejects(extractBook(id));
+  assert.equal(cutCounts.started, before + 2, "a failure is shared and then dropped");
+
+  const original = await preparedFixture({ chapters: { "a.xhtml": "<p>A sentence.</p>" } });
+  const next = await preparedFixture({ chapters: { "a.xhtml": "<p>The new book.</p>" } });
+  writeFileSync(source, original);
+  const [first, second] = await Promise.all([extractBook(id), extractBook(id)]);
+  assert.equal(first, second);
+  assert.equal(cutCounts.started, before + 3);
+  invalidateParsedBook(id);
+  const invalid = extractBook(id);
+  invalidateParsedBook(id);
+  const replaced = extractBook(id);
+  writeFileSync(source, next);
+  const current = extractBook(id);
+  await Promise.all([assert.rejects(invalid, /changed/), assert.rejects(replaced, /changed/)]);
+  const book = await current;
+  assert.notEqual(first.fingerprint, book.fingerprint);
+  assert.equal(await extractBook(id), book);
+});
+
+test("prepared state checks the cut version, skips extraction and still reads the current title and account", async () => {
+  const { ensurePrepared } = await import("../server/prepared-text-cache.ts");
+  const { invalidateParsedBook } = await import("../server/reader.ts");
+  const { cutCounts } = await import("../server/epub-cut-runner.ts");
+  const { readFileSync } = await import("node:fs");
+  const { dir } = await ensurePrepared("ed-state");
+  const entryFile = join(dir, "entry.json");
+  const entry = JSON.parse(readFileSync(entryFile, "utf8"));
+  assert.match(entry.fingerprint, /^[a-f0-9]{64}$/);
+  assert.equal(entry.recut, false);
+  const started = cutCounts.started;
+  invalidateParsedBook("ed-state");
+  sqlite.prepare("UPDATE works SET title='Updated title' WHERE id='work-state'").run();
+  const state = (await call("GET", "/api/reader/ed-state/state", second)).json();
+  assert.equal(state.title, "Updated title");
+  assert.equal(state.checkpoint, null);
+  assert.equal(cutCounts.started, started);
+  for (const [index, bad] of [{ icu: "unknown" }, { extractor: -1 }, { fingerprint: "changed" }].entries()) {
+    invalidateParsedBook("ed-state");
+    writeFileSync(entryFile, JSON.stringify({ ...entry, ...bad }));
+    assert.equal((await call("GET", "/api/reader/ed-state/state", first)).statusCode, 200);
+    assert.equal(cutCounts.started, started + index + 1);
   }
 });

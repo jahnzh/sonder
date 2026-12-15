@@ -1,14 +1,14 @@
 // Prepared reader text on disk, and the routes that serve it.
 //
 // One folder per prepared book under MEDIA_ROOT/prepared-text, named `<edition>-<key>`: the manifest, the parts
-// (`p<n>.html`) and the pictures. The key (preparedKey) is made from the EPUB file's size and time and from the
+// (`p<n>.html`) and the pictures. The key (preparedKey) is made from the EPUB file's fingerprint, size and time and from the
 // versions of everything that makes the output, so a changed file or changed code gives a new folder and new
 // addresses, and what was served under an address never changes (it is cached for good).
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { createHash, randomBytes } from "node:crypto";
 import { open, readFile, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { EXTRACTOR_VERSION, ebookRecord, extractBook } from "./reader.ts";
+import { EXTRACTOR_VERSION, ebookRecord, ebookFingerprint, parsedBook, fileStamp } from "./reader.ts";
 import { mediaMountProblem, mediaRoot } from "./storage.ts";
 import { Worker } from "node:worker_threads";
 import { PREPARED_TEXT_VERSION, pictureType, type PreparedBookInput } from "./prepared-text.ts";
@@ -22,18 +22,15 @@ export const preparedDir = () => resolve(process.env.PREPARED_TEXT_DIR || join(m
 export const maxCacheBytes = () => (Number(process.env.PREPARED_TEXT_CACHE_MB) > 0 ? Number(process.env.PREPARED_TEXT_CACHE_MB) : 2048) * 1024 * 1024;
 export const short = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 /**
- * Names one prepared output of an EPUB file. It covers everything the output is made from that can change under a
- * kept folder: the file (its size and time, the stamp extractBook itself goes by), the preparing code
- * (PREPARED_TEXT_VERSION), the extractor's cut (EXTRACTOR_VERSION) and the ICU data `Intl.Segmenter` cuts sentences
- * with, which a new Node can change. It does not see a file replaced by another of the same size and time; the
- * manifest's `fingerprint` is of the file's content and shows that.
+ * A replaced file, even one with the same size and modification time, must get a new immutable URL.
+ * A change of extractor or of ICU can also change sentence IDs without changing the file.
  */
 export const preparedKey = (
   file: { size: number; mtimeMs: number },
-  versions: { prepared?: number; extractor?: number; icu?: string } = {},
+  versions: { fingerprint?: string; prepared?: number; extractor?: number; icu?: string } = {},
 ) =>
   short(
-    [versions.prepared ?? PREPARED_TEXT_VERSION, versions.extractor ?? EXTRACTOR_VERSION, versions.icu ?? process.versions.icu, file.size, file.mtimeMs].join("|"),
+    [versions.prepared ?? PREPARED_TEXT_VERSION, versions.extractor ?? EXTRACTOR_VERSION, versions.icu ?? process.versions.icu, file.size, file.mtimeMs, versions.fingerprint].join("|"),
   );
 /** How often a book was prepared by this process, for the tests. */
 export const preparedCounts = { built: 0, running: 0, mostAtOnce: 0, started: 0, stopped: 0 };
@@ -56,8 +53,25 @@ function preparedRecord(id: string) {
 /** The edition's row, its key and the folder its prepared text is kept in (whether it is there or not). */
 export async function located(id: string) {
   const record = preparedRecord(id);
-  const key = preparedKey(await stat(record.source));
-  return { record, key, dir: join(preparedDir(), `${short(id)}-${key}`) };
+  const info = await stat(record.source);
+  const fingerprint = await ebookFingerprint(id);
+  const key = preparedKey(info, { fingerprint });
+  return { record, key, fingerprint, stamp: fileStamp(info), dir: join(preparedDir(), `${short(id)}-${key}`) };
+}
+
+/** A small, versioned record of the cut. An older or unreadable record falls back to the reader's normal cut. */
+export async function preparedCut(id: string) {
+  const { key, dir, fingerprint, stamp } = await located(id);
+  try {
+    const entry = JSON.parse(await readFile(join(dir, "entry.json"), "utf8"));
+    if (entry.id === id && entry.key === key && entry.fingerprint === fingerprint &&
+        entry.extractor === EXTRACTOR_VERSION && entry.icu === (process.versions.icu ?? "unknown") &&
+        typeof entry.recut === "boolean" && fileStamp(await stat(preparedRecord(id).source)) === stamp)
+      return { recut: entry.recut };
+  } catch {
+    // This metadata only saves work. A missing or damaged entry cannot skip a migration.
+  }
+  return null;
 }
 
 /** The book's sentences are sent to the preparing thread this many at a time, with the event loop let round between. */
@@ -212,18 +226,22 @@ export async function buildPrepared(id: string, log?: Log, options: { ahead?: bo
   }
 }
 async function buildInSlot(id: string, log: Log | undefined, ahead: boolean, slot: ReturnType<typeof threadSlot>) {
-  const { record, key, dir } = await located(id);
+  const { record, key, dir, fingerprint, stamp } = await located(id);
   const problem = process.env.PREPARED_TEXT_DIR ? null : mediaMountProblem();
   if (problem) throw Object.assign(new Error(problem), { statusCode: 503 });
   await slot.granted;
   const temp = `${dir}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
   try {
-    // The sentences are cut here, on the server's thread, where extractBook keeps them for the reader's routes.
-    const { sections, ...book } = await extractBook(id);
+    const { book, recut } = await parsedBook(id);
+    const checkSource = async () => {
+      if (book.fingerprint !== fingerprint || fileStamp(await stat(preparedRecord(id).source)) !== stamp)
+        throw Object.assign(new Error("The EPUB changed during preparation."), { statusCode: 503 });
+    };
+    await checkSource();
     try {
       await prepareOffThread(
-        { source: record.source, temp, key, base: `/api/reader/${encodeURIComponent(id)}/prepared/${key}`, book: { id: book.id, fingerprint: book.fingerprint, language: book.language } },
-        sections,
+        { source: record.source, temp, key, cut: { stamp, recut: !!recut, extractor: EXTRACTOR_VERSION, icu: process.versions.icu ?? "unknown" }, base: `/api/reader/${encodeURIComponent(id)}/prepared/${key}`, book: { id: book.id, fingerprint: book.fingerprint, language: book.language } },
+        book.sections,
       );
     } catch (error) {
       // Why a thread was stopped is for the log, said where the book is named; the reader gets the plain sentence.
@@ -231,6 +249,7 @@ async function buildInSlot(id: string, log: Log | undefined, ahead: boolean, slo
       if (cause) log?.warn({ id, cause }, "prepared text: the preparing of a book was stopped");
       throw error;
     }
+    await checkSource();
     try {
       await rename(temp, dir);
     } catch (error) {

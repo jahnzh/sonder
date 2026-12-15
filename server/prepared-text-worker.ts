@@ -1,7 +1,7 @@
 // The thread that prepares one book's text (#827). Preparing parses, places and writes a whole chapter in one go and
 // then packs the whole book, which holds a thread for up to a second at a time on a large book; on the server's own
 // thread nothing is answered meanwhile, audio included. So server/prepared-text-cache.ts starts this file as a
-// worker thread for each book: it is given the book's sentences (extractBook's, cut on the main thread), reads the
+// worker thread for each book: it is given the book's sentences (extractBook's, cut by the EPUB worker), reads the
 // EPUB, and writes the prepared folder's files into the temp folder it is told. It opens no database.
 import { parentPort, workerData } from "node:worker_threads";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -15,6 +15,7 @@ export type PrepareJob = {
   base: string;
   key: string;
   book: Omit<PreparedBookInput, "sections">;
+  cut?: { stamp: string; recut: boolean; extractor: number; icu: string };
 };
 /** The book's sentences arrive in pieces, so that sending them never holds the server's thread for long. */
 export type PrepareMessage =
@@ -44,7 +45,7 @@ async function run(): Promise<PrepareAnswer> {
   const text = JSON.stringify(manifest);
   await writeFile(join(job.temp, "manifest.json"), text);
   bytes += Buffer.byteLength(text);
-  await writeFile(join(job.temp, "entry.json"), JSON.stringify({ id: job.book.id, key: job.key, version: PREPARED_TEXT_VERSION, bytes, preparedAt: Date.now() }));
+  await writeFile(join(job.temp, "entry.json"), JSON.stringify({ id: job.book.id, key: job.key, fingerprint: job.book.fingerprint, ...job.cut, version: PREPARED_TEXT_VERSION, bytes, preparedAt: Date.now() }));
   return { ok: true, bytes };
 }
 parentPort!.on("message", (message: PrepareMessage) => {

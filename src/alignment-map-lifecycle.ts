@@ -9,7 +9,7 @@ export type MapLifecycleDeps = {
   /** Job summaries for one ebook (no intervals). */
   fetchSummary(ebookId: string): Promise<{ jobs: AlignmentJob[]; available: boolean }>;
   /** The full map of one job. Must bypass HTTP caches. */
-  fetchMap(jobId: string): Promise<AlignmentJob>;
+  fetchMap(jobId: string, cached?: AlignmentJob, expected?: AlignmentJob): Promise<AlignmentJob>;
   store: {
     get(key: string): Promise<AlignmentJob | undefined>;
     put(key: string, value: AlignmentJob): Promise<void>;
@@ -41,6 +41,8 @@ export type WarmTarget = {
   /** The current ebook's fingerprint, awaited only once a map may be needed. */
   fingerprint(): Promise<string | undefined>;
   isCancelled(): boolean;
+  /** The map available to warm the current reading position. */
+  onReady?(map: AlignmentJob): void;
 };
 
 export const mapCacheKey = (ebookId: string, recordingId: string) =>
@@ -139,12 +141,14 @@ export async function warmMap(
       const cached = await deps.store.get(cacheKey);
       const ebookFingerprint = await fingerprint();
       if (isCancelled()) return null;
-      if (!cachedMapMatches(cached, job, ebookFingerprint)) {
+      if (cachedMapMatches(cached, job, ebookFingerprint)) {
+        target.onReady?.(cached);
+      } else {
         if (cachedMapStale(cached, job, ebookFingerprint))
           await deps.store.delete(cacheKey);
         let map: AlignmentJob;
         try {
-          map = await deps.fetchMap(job.id);
+          map = await deps.fetchMap(job.id, undefined, job);
         } catch (error) {
           // The server refused the map (its sources changed): a cached
           // copy must not be used offline either.
@@ -153,6 +157,7 @@ export async function warmMap(
         }
         if (isCancelled()) return null;
         await deps.store.put(cacheKey, map);
+        if (!isCancelled() && cachedMapMatches(map, job, ebookFingerprint)) target.onReady?.(map);
       }
     }
     return job;
@@ -193,9 +198,10 @@ export function createAlignmentMapLifecycle(deps: MapLifecycleDeps) {
           return job;
         }
         const cached = await deps.store.get(cacheKey);
-        const run = `${job.id}:${job.updatedAt}:${ebook.fingerprint}`;
+        const run = JSON.stringify([job.id, job.updatedAt, ebook.fingerprint, job.audioFingerprint]);
         const stale = cachedMapStale(cached, job, ebook.fingerprint);
-        if (cachedMapMatches(cached, job, ebook.fingerprint)) {
+        const matches = cachedMapMatches(cached, job, ebook.fingerprint);
+        if (matches) {
           // The audio may have changed in place without a new job run; let the
           // server confirm the map once per reader session.
           onMap(cached, validated.has(run));
@@ -203,7 +209,7 @@ export function createAlignmentMapLifecycle(deps: MapLifecycleDeps) {
         } else if (stale) await deps.store.delete(cacheKey);
         let map: AlignmentJob;
         try {
-          map = await deps.fetchMap(job.id);
+          map = await deps.fetchMap(job.id, matches ? cached : undefined, job);
         } catch (error) {
           if (!isCurrent()) return;
           if (gone(deps.statusOf(error))) {
@@ -218,7 +224,7 @@ export function createAlignmentMapLifecycle(deps: MapLifecycleDeps) {
         }
         if (!isCurrent()) return;
         validated.add(run);
-        await deps.store.put(cacheKey, map);
+        if (map !== cached) await deps.store.put(cacheKey, map);
         onMap(map, true);
         return job;
       } catch (error) {

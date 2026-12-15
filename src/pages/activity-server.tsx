@@ -1,3 +1,4 @@
+import { readActivity } from "../activity-read";
 // Activity › Server (#519, spec #513 "Server"; boards ActivityServer.dc.html, ActivityServerEmpty.dc.html,
 // ActivityServerOffline.dc.html, ActivityServerPaused.dc.html, DesktopActivityServer.dc.html): the administrator's
 // queues with a switch each, Prepare for all books, the workers and the torrent client, in three groups.
@@ -208,14 +209,14 @@ export function ActivityServer({
   const [seeding, setSeeding] = useState<MamSeeding[]>([]);
   const [error, setError] = useState("");
   const alive = useRef(true);
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     // MyAnonamouse's torrents (#911), beside the activity; an older server has no such route and shows none.
     void api<{ torrents?: MamSeeding[] }>("/mam/seeding").then(
       (answer) => alive.current && setSeeding(Array.isArray(answer?.torrents) ? answer.torrents : []),
       () => {},
     );
     try {
-      const answer = await api<ActivityResponse>("/activity");
+      const answer = await readActivity(force);
       if (!alive.current) return;
       setActivity(answer);
       setError("");
@@ -265,7 +266,7 @@ export function ActivityServer({
     activity
       ? list.flatMap(([id, info]) => {
           const process = processOf(id);
-          return process ? [<QueueRow key={id} process={process} info={info} activity={activity} onChanged={load} />] : [];
+          return process ? [<QueueRow key={id} process={process} info={info} activity={activity} onChanged={() => load(true)} />] : [];
         })
       : [];
   const torrent = processOf("torrent-client");
@@ -278,7 +279,7 @@ export function ActivityServer({
     return (
       <div className="activity-server" data-testid="activity-server" aria-busy={!activity && !error ? true : undefined}>
         {chosen && activity ? (
-          <WorkerPage process={chosen} items={activity.items} beside={false} onChanged={load} />
+          <WorkerPage process={chosen} items={activity.items} beside={false} onChanged={() => load(true)} />
         ) : (
           <WorkerHeading hostId={worker} beside={false} />
         )}
@@ -336,7 +337,7 @@ export function ActivityServer({
       </div>
       {chosen && activity && (
         <div className="activity-server-worker">
-          <WorkerPage process={chosen} items={activity.items} beside onChanged={load} />
+          <WorkerPage process={chosen} items={activity.items} beside onChanged={() => load(true)} />
         </div>
       )}
     </div>

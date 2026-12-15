@@ -14,7 +14,7 @@ import { Group } from "../parts/Group";
 import { Row } from "../parts/Row";
 import { InfoMark } from "../parts/Tooltip";
 import { backName } from "../parts/back-name";
-import { usePlayer } from "../player";
+import { useTransport } from "../player";
 import { useDeviceEbookChoice, useEbookDeviceCopy } from "../ebook-device-copy";
 import { ebookSearchTarget } from "./ebook-page";
 import { keepOffAndRemove, removeBookFiles, useDeviceBook, useKeepRecord } from "../keep-runtime";
@@ -120,7 +120,7 @@ function ExpandIcon() {
 export function BookPage(props: Props) {
   const { workId, admin, mayGet, online, books, downloads, downloadParts, running, favorites, notify } = props;
   const address = useAddress();
-  const p = usePlayer();
+  const p = useTransport();
   const { work, status, reload } = useWork(workId);
   const deviceChoice = useDeviceEbookChoice(workId);
   // Keep on this device is the work's Keep record on this device (#550); undefined while it is read.

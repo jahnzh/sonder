@@ -208,7 +208,7 @@ test("the manifest, its parts and its pictures are served to a signed-in reader,
   assert.equal(manifestResponse.headers["cache-control"], "private, no-cache");
   const manifest = manifestResponse.json();
   assert.equal(manifest.id, "ed-routes");
-  assert.equal(manifest.key, preparedKey(statSync(join(temp, "media", "ebooks", "ed_routes.epub"))));
+  assert.equal(manifest.key, preparedKey(statSync(join(temp, "media", "ebooks", "ed_routes.epub")), { fingerprint: manifest.fingerprint }));
   assert.equal(manifest.parts.length, 1);
   assert.deepEqual(manifest.problems, []);
   const base = `/api/reader/ed-routes/prepared/${manifest.key}`;

@@ -7,14 +7,14 @@ import { join } from "node:path";
 import type { BackgroundProcess } from "./background-runner.ts";
 import { sqlite } from "./db.ts";
 import { ensurePrepared, maxCacheBytes, preparedDir, preparedKey, short, type Log } from "./prepared-text-cache.ts";
-import { bookWithPlaces } from "./reader.ts";
+import { bookWithPlaces, fileStamp, ebookFingerprint } from "./reader.ts";
 import { requireAdmin } from "./users.ts";
 
 type AheadLog = Required<Log>;
 const HOUR = 3_600_000;
 /** A book prepared ahead is not prepared into a cache this full: what does not fit is prepared when it is opened. */
 const FULL_SHARE = 0.9;
-/** Between two books of a sweep, so the cutting of the sentences (on the server's thread) comes in separate bursts. */
+/** Between two books of a sweep, to leave time for foreground requests. */
 const PAUSE_MS = 500;
 /**
  * Books are prepared ahead by default; `PREPARED_TEXT_AHEAD=0` leaves every book to its first open. Tests prepare on
@@ -65,7 +65,8 @@ async function statOrNull(path: string) {
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** Every EPUB edition with where its prepared text is kept; `folder` is null while its file is not on the drive. */
-async function library() {
+async function library(kept: Awaited<ReturnType<typeof folders>>) {
+  const byId = new Map(kept.map((entry) => [entry.id, entry]));
   const rows = sqlite
     .prepare(
       `SELECT e.id AS id, e.source AS source, (SELECT MAX(json_extract(c.data,'$.updatedAt')) FROM user_reader_checkpoints c WHERE c.edition_id=e.id) AS readAt
@@ -75,7 +76,13 @@ async function library() {
   const editions: { id: string; prefix: string; folder: string | null; size: number; readAt: number; prepared: boolean }[] = [];
   for (const row of rows) {
     const info = await statOrNull(row.source);
-    const folder = info ? `${short(row.id)}-${preparedKey(info)}` : null;
+    // Reuse only the fingerprint of the same source version. A rename can change ctime alone.
+    const entry = byId.get(row.id);
+    let fingerprint = entry?.fingerprint;
+    if (info && entry?.stamp && fileStamp(info) !== entry.stamp) {
+      fingerprint = await ebookFingerprint(row.id).catch(() => undefined);
+    }
+    const folder = info ? `${short(row.id)}-${preparedKey(info, { fingerprint })}` : null;
     editions.push({
       id: row.id,
       prefix: `${short(row.id)}-`,
@@ -96,17 +103,17 @@ async function folders() {
     if (!missingFile(error)) throw error;
     return [];
   }
-  const kept: { name: string; bytes: number }[] = [];
+  const kept: { name: string; bytes: number; id: string; fingerprint?: string; stamp?: string }[] = [];
   for (const name of names) {
     if (name.includes(".tmp-")) continue;
-    const bytes = await readFile(join(preparedDir(), name, "entry.json"), "utf8").then(
-      (text) => Number((JSON.parse(text) as { bytes?: number }).bytes) || 0,
+    const entry = await readFile(join(preparedDir(), name, "entry.json"), "utf8").then(
+      (text) => JSON.parse(text) as { bytes?: number; id: string; fingerprint?: string; stamp?: string },
       (error) => {
         if (!missingFile(error)) throw error;
         return null;
       },
     );
-    if (bytes !== null) kept.push({ name, bytes });
+    if (entry) kept.push({ name, bytes: Number(entry.bytes) || 0, id: entry.id, fingerprint: entry.fingerprint, stamp: entry.stamp });
   }
   return kept;
 }
@@ -132,7 +139,7 @@ async function sweep({ log, maxBytes = maxCacheBytes(), pauseMs = PAUSE_MS }: { 
   // The folders are listed before the editions are read: a book that arrives in between is then in the editions
   // and not yet among the folders, never the other way round.
   const kept = await folders();
-  const editions = await library();
+  const editions = await library(kept);
   // Only a folder whose edition has left the library is removed here. An edition that is in the library keeps every
   // folder it has: the one of a file that is away (the drive may be coming back), and an older output of a changed
   // file or of older preparing code, which goes when the new one is in place (buildPrepared) and serves until then.
@@ -234,8 +241,8 @@ export async function aheadIdle() {
 
 /** What the administrator and the deploy procedure read: how much of the library is prepared, and what is not. */
 export async function preparedStatus() {
-  const editions = await library();
   const kept = await folders();
+  const editions = await library(kept);
   const current = new Set(editions.flatMap((edition) => (edition.folder ? [edition.folder] : [])));
   return {
     ahead: aheadOn(),

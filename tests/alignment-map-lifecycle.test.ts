@@ -530,3 +530,14 @@ test("a map's identity is the same for a cached copy and the server's answer, an
     mapIdentityOf(fullMap({ intervals: [{ paragraphId: "p", section: 0, trackId: "t2", start: 0, end: 1, confidence: 1 }] })),
   );
 });
+
+test("warming offers a usable map for prefetch on both a fresh fetch and a cache hit", async () => {
+  const t = setup();
+  const ready: AlignmentJob[] = [];
+  const target = warmTarget(t, { onReady: (map) => ready.push(map) });
+  await t.lifecycle.warm(target);
+  await t.lifecycle.warm(target);
+  assert.equal(ready.length, 2);
+  assert.equal(ready[0], ready[1]);
+  assert.equal(t.log.maps, 1);
+});
