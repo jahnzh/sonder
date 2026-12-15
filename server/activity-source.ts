@@ -22,7 +22,7 @@ export type ActivityDeps = {
   sqlite: import("better-sqlite3").Database;
   getSetting: (key: string) => string | undefined;
   torrentHealth: () => Promise<TorrentHealth>;
-  poolStatus: () => Promise<AlignmentPoolStatus>;
+  poolStatus: (persistedErrors: Partial<Record<string, string>>) => Promise<AlignmentPoolStatus>;
   requireAdmin: (req: any) => unknown;
   /** The user who made the request; the covers of the items are read from their library (#514). */
   userId?: (req: any) => number;
@@ -149,7 +149,11 @@ export type ReportContext = {
 };
 
 /** What a source's `load` is asked for besides the database: whose library the covers are read from (#514). */
-export type LoadContext = { userId: number };
+export type LoadContext = {
+  userId: number;
+  /** Sources may skip enrichment of finished items older than this. */
+  finishedSince?: number;
+};
 
 /** The book an item concerns, read with its row: the work, its audio edition (never a placeholder's) and cover. */
 export type ItemWork = {

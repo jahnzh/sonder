@@ -75,7 +75,10 @@ export function bookJobStalled(
 }
 
 /** The recording's length in seconds, for an older worker's quiet encode (`quietLimit`). */
-const AUDIO_SECONDS_SQL = "(SELECT SUM(t.duration) FROM tracks t WHERE t.recording_id = a.recording_id) AS audio_seconds";
+const AUDIO_SECONDS_SQL = `CASE WHEN json_extract(m.metadata,'$.status')='processing'
+  THEN (SELECT SUM(t.duration) FROM tracks t WHERE t.recording_id = a.recording_id) END AS audio_seconds`;
+// A malformed row alone needs its original JSON to report the parse error.
+const WORKING_DATA_SQL = "COALESCE(m.metadata,(SELECT data FROM alignment_jobs WHERE id=m.id)) AS data";
 
 export const ALIGNMENT_ACTIVITY_STATES: Record<AlignmentJob["status"], ActivityState> = {
   queued: "queued",
@@ -130,7 +133,8 @@ const ITEM_PREFIX = "alignment:";
 /** Retry or Resume of a reading sync: refused unless the stored job offers it, then the reading sync route's resume. */
 const resumeJob = (name: "retry" | "resume"): ActivityAction => async (id, { deps, log }) => {
   const rowId = id.slice(ITEM_PREFIX.length);
-  const row = deps.sqlite.prepare(`SELECT a.data, a.updated_at, ${AUDIO_SECONDS_SQL} FROM alignment_jobs a WHERE a.id = ?`).get(rowId) as
+  const row = deps.sqlite.prepare(`SELECT ${WORKING_DATA_SQL}, a.updated_at, ${AUDIO_SECONDS_SQL}
+    FROM alignment_jobs a JOIN alignment_working m ON m.id=a.id WHERE a.id = ?`).get(rowId) as
     { data: string; updated_at: number; audio_seconds: number | null } | undefined;
   if (!row) throw activityFailure(404, "This reading sync could not be found.");
   const job = parseAlignment(row.data, rowId);
@@ -149,6 +153,8 @@ export type AlignmentRow = {
   recording_id: string;
   title: string | null;
   data: string;
+  parsed?: ParsedAlignment;
+  sequence?: number;
   updated_at: number;
   /** The recording's length in seconds (its tracks'), null when it has none. */
   audio_seconds?: number | null;
@@ -163,6 +169,8 @@ type ParsedAlignment = {
   error: string | null;
   createdAt: number | null;
   hostId: string | null;
+  dispatched?: boolean;
+  poolErrors?: AlignmentJob["poolErrors"];
   outcome: string | null;
   /** Queued automatically to replace a map of an older engine (#277). */
   rebuild: boolean;
@@ -220,6 +228,7 @@ function parseAlignment(data: string, rowId: string): ParsedAlignment {
       error: typeof job.error === "string" && job.error ? job.error : null,
       createdAt: typeof job.createdAt === "number" ? job.createdAt : null,
       hostId: typeof job.pool?.hostId === "string" ? job.pool.hostId : null,
+      dispatched: !!job.pool?.jobMediaRoot, poolErrors: job.poolErrors,
       outcome: typeof job.outcome === "string" ? job.outcome : null,
       rebuild: !!job.rebuildOf,
       projected: job.origin === "projected", background: job.origin === "backfill", unreadable: false,
@@ -231,6 +240,23 @@ function parseAlignment(data: string, rowId: string): ParsedAlignment {
       error: `The job record could not be read: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
+}
+
+/** Newest report wins per host. A successful dispatch clears older failures on that host. */
+export function workingPoolErrors(rows: Pick<AlignmentRow, "id" | "updated_at" | "data" | "parsed" | "sequence">[]) {
+  const errors: Partial<Record<string, string>> = {};
+  const settled = new Set<string>();
+  for (const row of [...rows].sort((a, b) => b.updated_at - a.updated_at || (a.sequence ?? 0) - (b.sequence ?? 0))) {
+    const job = row.parsed ?? parseAlignment(row.data, row.id);
+    for (const [hostId, reason] of Object.entries(job.poolErrors ?? {})) {
+      if (!settled.has(hostId) && reason) {
+        errors[hostId] = reason;
+        settled.add(hostId);
+      }
+    }
+    if (job.hostId && job.dispatched) settled.add(job.hostId);
+  }
+  return errors;
 }
 
 const HOST_PREFIX = "alignment-host:";
@@ -279,16 +305,24 @@ export const alignmentSource = defineSource<AlignmentRow[], AlignmentProbe>({
   kind: "alignment",
   process: { id: "alignment", label: "Reading sync queue" },
   stuckAfterMs: ALIGNMENT_STUCK_AFTER_MS,
-  load: (sqlite, { userId }) => {
+  load: (sqlite, { userId, finishedSince }) => {
     const rows = sqlite.prepare(
-      `SELECT a.id, a.ebook_id, a.recording_id, w.title, a.data, a.updated_at, w.id AS work_id,
+      `SELECT a.id, a.ebook_id, a.recording_id, w.title, ${WORKING_DATA_SQL}, a.updated_at, a.rowid AS sequence, w.id AS work_id,
               b.work_id AS ebook_work_id, b.format AS ebook_format, ${AUDIO_SECONDS_SQL}
-         FROM alignment_jobs a LEFT JOIN recordings r ON r.id = a.recording_id
+         FROM alignment_jobs a INDEXED BY alignment_listing JOIN alignment_working m ON m.id=a.id
+         LEFT JOIN recordings r ON r.id = a.recording_id
          LEFT JOIN audio_editions e ON e.id = r.edition_id LEFT JOIN works w ON w.id = e.work_id
          LEFT JOIN ebook_editions b ON b.id = a.ebook_id`,
     ).all() as Array<Omit<AlignmentRow, "work" | "spare"> & {
       work_id: string | null; ebook_work_id: string | null; ebook_format: string | null;
     }>;
+    // A finished job can still clear an older host error. Keep it for the probe, but skip
+    // the covers, library membership and chosen editions that the page will never show.
+    for (const row of rows) {
+      row.parsed = parseAlignment(row.data, row.id);
+      if (finishedSince !== undefined && row.updated_at < finishedSince && alignmentActivityState(row.parsed).state === "done")
+        row.work_id = row.ebook_work_id = null;
+    }
     const read = readEbookIdsByWork(sqlite, rows.flatMap((row) => row.ebook_work_id ?? []));
     // The consensus text of an ebook set is no edition; an EPUB of a work that nobody reads is a spare one (#718).
     const marked = rows.map(({ ebook_work_id: ebookWork, ebook_format: format, ...row }) => ({
@@ -297,13 +331,13 @@ export const alignmentSource = defineSource<AlignmentRow[], AlignmentProbe>({
     }));
     return withWorks(sqlite, userId, marked, (row) => row.work_id);
   },
-  probe: async (deps): Promise<AlignmentProbe> => {
-    const status = await deps.poolStatus();
+  probe: async (deps, rows): Promise<AlignmentProbe> => {
+    const status = await deps.poolStatus(workingPoolErrors(rows));
     return { ...status, restarts: deps.workerHosts?.restarts() };
   },
   report(rows, probe, { now }) {
     const drafts = rows.map((row) => {
-      const job = parseAlignment(row.data, row.id);
+      const job = row.parsed ?? parseAlignment(row.data, row.id);
       const { state, unknown } = alignmentActivityState(job);
       const consensus = row.ebook_id.startsWith("set-consensus:");
       return {

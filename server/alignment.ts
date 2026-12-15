@@ -1,3 +1,4 @@
+import { workingPoolErrors } from "./alignment-activity.ts";
 import { isHostDisabled, isPaused } from "./activity-pause.ts";
 import { backgroundRunner } from "./background-runner.ts";
 import type { FastifyInstance } from "fastify";
@@ -85,8 +86,8 @@ import {
   alignmentJob,
   alignmentKeepsPublishedMap,
   findServedAlignmentJob,
-  listAlignmentJobs,
   listServedAlignmentJobs,
+  listServedAlignmentSummaries,
   slimAlignmentJob,
   servedAlignmentJob,
 } from "./alignment-transitions.ts";
@@ -183,8 +184,6 @@ export function audioFingerprint(recordingId: string, stable = true) {
     .digest("hex");
   return stable ? `audio-v2:${hash}` : hash;
 }
-const jobs = listAlignmentJobs;
-const servedJobs = listServedAlignmentJobs;
 export async function alignmentOptions(ebookId: string, recordingId: string) {
   const book = await extractBook(ebookId),
     { edition, tracks } = recordingContext(recordingId);
@@ -247,9 +246,8 @@ export async function createAlignment(
   // Projected/ready rows are overwritten; an in-flight backfill must not swallow
   // explicit pairings from a manual prepare. A manual prepare, a fingerprint change,
   // or an active engine rebuild (#277) supersedes the existing job instead of returning it.
-  const existing = jobs().find(
-    (job) => job.ebookId === ebookId && job.recordingId === recordingId,
-  );
+  const existingId = transition.alignmentIdForPair(ebookId, recordingId);
+  const existing = existingId === undefined ? undefined : alignmentJob(existingId);
   const explicitPrepare = Boolean(pairings?.length) || mode === "chapters";
   const manualPrepare = origin !== "backfill";
   const fingerprintChanged = !!existing && existing.fingerprint !== book.fingerprint;
@@ -458,9 +456,7 @@ async function backfillDecision(
 ): Promise<BackfillDecision> {
   // Use the served view so a failed/cancelled rebuild that still holds published_map
   // counts as ready and is not re-queued (which would dropKeptMap).
-  const existing = servedJobs().find(
-    (job) => job.ebookId === ebookId && job.recordingId === recordingId,
-  );
+  const [existing] = listServedAlignmentSummaries({ ebookId, recordingId });
   if (existing) {
     const runStatus = existing.rebuild?.status ?? existing.status;
     if (alignmentJobActive(runStatus)) return "inProgress";
@@ -587,14 +583,16 @@ export async function queueEngineRebuilds(log: AutoQueueLog = console): Promise<
   // Without the pool a CTC job fails at once; keep the old maps rather than queue rebuilds that cannot run.
   if ((target === CTC_ENGINE || isBookEngine(target)) && !poolEnabled()) return result;
   const projectedWorks = new Set<string>();
-  for (const old of jobs()) {
-    if (!engineIsOlder(old.engine, target)) continue;
-    if (old.origin === "projected") {
+  for (const row of transition.workingJobs()) {
+    if (!engineIsOlder(row.engine, target)) continue;
+    if (row.origin === "projected") {
       const workId = db.select({ workId: s.ebookEditions.workId }).from(s.ebookEditions)
-        .where(eq(s.ebookEditions.id, old.ebookId)).get()?.workId;
+        .where(eq(s.ebookEditions.id, row.ebookId)).get()?.workId;
       if (workId) projectedWorks.add(workId);
       continue;
     }
+    const old = transition.findAlignmentJob(row.id);
+    if (!old || !engineIsOlder(old.engine, target) || old.origin === "projected") continue;
     const inFlight = alignmentJobInFlight(old.status);
     if (!inFlight && !REBUILT_STATUSES.includes(old.status)) continue;
     // Nothing automatic queues an alignment for an ebook whose ebook-set check is pending (#325 review); a job
@@ -632,7 +630,7 @@ export async function queueEngineRebuilds(log: AutoQueueLog = console): Promise<
       // publishes. One that already published (the server stopped before it projected) projects now.
       try {
         const consensusJobId = getEbookSetPresentation(workId).consensus?.jobId;
-        const consensus = consensusJobId ? jobs().find((job) => job.id === consensusJobId) : undefined;
+        const consensus = consensusJobId ? transition.findAlignmentJob(consensusJobId) : undefined;
         if (!consensus || engineIsOlder(consensus.engine, target) || !alignmentMapUsable(consensus)) continue;
         await onConsensusAlignmentFinished(workId, consensus);
         result.projections++;
@@ -908,22 +906,9 @@ async function processAnchored(
   const remoteWorkFolder = lease.outputDir;
   const workerOutputPath = (fileName: string) => join(remoteWorkFolder, fileName);
   const generation = job.generation;
-  const live = () => {
-    const current = alignmentJob(job.id);
-    return (
-      !stopping &&
-      alignmentJobActive(current.status) &&
-      current.generation === generation
-    );
-  };
+  const live = () => !stopping && runStillCurrent(job.id, generation);
   // Work finished after a pause is still kept; a cancel or rebuild must not publish.
-  const current = () => {
-    const latest = alignmentJob(job.id);
-    return (
-      latest.generation === generation &&
-      alignmentJobInFlight(latest.status)
-    );
-  };
+  const current = () => runStillCurrent(job.id, generation, true);
   const paragraphs = book.sections.flatMap((section) =>
     section.paragraphs.map((paragraph) => ({
       ...paragraph,
@@ -1307,9 +1292,13 @@ async function processAnchored(
 let stopping = false,
   activeApps = 0;
 
+function runStillCurrent(id: string, generation?: string, allowPaused = false) {
+  const current = transition.workingRun(id);
+  return !!current && (current.generation ?? undefined) === generation &&
+    (allowPaused ? alignmentJobInFlight(current.status) : alignmentJobActive(current.status));
+}
 function ctcDispatchStopped(job: AlignmentJob) {
-  const current = jobs().find((row) => row.id === job.id);
-  return stopping || !current || !alignmentJobActive(current.status) || current.generation !== job.generation;
+  return stopping || !runStillCurrent(job.id, job.generation);
 }
 
 /** A run's worker lease; the run releases it once, on every exit. */
@@ -1363,10 +1352,9 @@ async function leaseWorker(
  */
 function leaseOutcome(id: string): LeaseRelease {
   try {
-    const row = sqlite.prepare("SELECT json_extract(data,'$.status') AS status FROM alignment_jobs WHERE id=?")
-      .get(id) as { status: string } | undefined;
+    const row = transition.workingRun(id);
     if (!row) return "finished";
-    return ["ready", "partial", "error", "cancelled"].includes(row.status) ? "finished" : "retryable";
+    return ["ready", "partial", "error", "cancelled"].includes(row.status ?? "") ? "finished" : "retryable";
   } catch (error) {
     // The database may already be closed during shutdown.
     console.warn(`alignment: could not read job ${id} to release its worker lease: ${(error as Error).message}`);
@@ -1487,13 +1475,7 @@ async function runAlignmentJobSteps(pending: AlignmentJob, run: RunLease) {
     while (true) {
       try {
         for (const [pairIndex, pair] of job.pairings.entries()) {
-          const current = alignmentJob(job.id);
-          if (
-            stopping ||
-            !alignmentJobActive(current.status) ||
-            current.generation !== generation
-          )
-            break;
+          if (stopping || !runStillCurrent(job.id, generation)) break;
           if (job.sectionsDone.includes(pair.section)) continue;
           const section = book.sections.find(
             (section) => section.index === pair.section,
@@ -1543,17 +1525,10 @@ async function runAlignmentJobSteps(pending: AlignmentJob, run: RunLease) {
               SECTION_TIMEOUT_MS,
               "Local alignment could not process this section. Check its chapter pairing and retry.",
               lease.workerUrl,
-              () => {
-                const current = alignmentJob(job.id);
-                return !stopping && alignmentJobActive(current.status) && current.generation === generation;
-              },
+              () => !stopping && runStillCurrent(job.id, generation),
             );
           }
-          if (
-            !alignmentJobActive(alignmentJob(job.id).status) ||
-            alignmentJob(job.id).generation !== generation
-          )
-            break;
+          if (!runStillCurrent(job.id, generation)) break;
           const result = sectionResult.parse(raw);
           if (result.engine !== CTC_ENGINE)
             throw new Error("The alignment worker did not use the requested CTC engine.");
@@ -1628,7 +1603,7 @@ async function runAlignmentJobSteps(pending: AlignmentJob, run: RunLease) {
     }
   } catch (error) {
     if (error instanceof StaleAlignmentRun) return;
-    const current = jobs().find((job) => job.id === pending.id);
+    const current = transition.findAlignmentJob(pending.id);
     if (
       current &&
       !stopping &&
@@ -1646,7 +1621,7 @@ async function runAlignmentJobSteps(pending: AlignmentJob, run: RunLease) {
 const scheduler: AlignmentScheduler = new AlignmentScheduler({
   candidates: () =>
     // New work first, then rebuilds oldest engine first (#277); a previous instance's claims ahead of both.
-    claimOrder(rebuildAdmissionOrder(jobs().filter((job) => alignmentJobActive(job.status))), scheduler.owner).map((job) => ({
+    claimOrder(rebuildAdmissionOrder(transition.workingJobs("active")), scheduler.owner).map((job) => ({
       id: job.id,
       generation: job.generation,
       recordingId: job.recordingId,
@@ -1656,9 +1631,7 @@ const scheduler: AlignmentScheduler = new AlignmentScheduler({
   // Paused: start no new job. Jobs already running finish; the next one waits.
   held: () => stopping || !process.env.ALIGNMENT_WORKER_TOKEN || isPaused("alignment"),
   // A removed job is no longer active.
-  stillActive: (id) =>
-    !!sqlite.prepare("SELECT 1 FROM alignment_jobs WHERE id=?").get(id) &&
-    alignmentJobActive(alignmentJob(id).status),
+  stillActive: (id) => alignmentJobActive(transition.workingRun(id)?.status),
 });
 // The staging sweep keeps the folder of a job whose run is still in flight here, also between its leases (#421).
 setPoolSweepRunCheck((jobId) => scheduler.running().includes(jobId));
@@ -1693,19 +1666,11 @@ type AlignmentWriteMeta = {
   jobStatus?: AlignmentJob["status"];
 };
 export function persistedPoolErrors(): Partial<Record<PoolHostId, string>> {
-  const errors: Partial<Record<PoolHostId, string>> = {};
-  const settled = new Set<string>();
-  for (const job of jobs()) {
-    for (const [hostId, reason] of Object.entries(job.poolErrors ?? {})) {
-      if (!settled.has(hostId) && reason) {
-        errors[hostId as PoolHostId] = reason;
-        settled.add(hostId);
-      }
-    }
-    if (job.pool?.hostId && job.pool.jobMediaRoot && !settled.has(job.pool.hostId))
-      settled.add(job.pool.hostId);
-  }
-  return errors;
+  const rows = sqlite.prepare(
+    `SELECT a.id, a.updated_at, a.rowid AS sequence, m.metadata AS data FROM alignment_jobs a INDEXED BY alignment_listing
+     JOIN alignment_working m ON m.id=a.id WHERE m.metadata IS NOT NULL`,
+  ).all() as { id: string; updated_at: number; data: string }[];
+  return workingPoolErrors(rows);
 }
 /**
  * Resume or retry of a reading sync job, for `PATCH /api/alignments/<id>` and Activity's Retry and Resume (#515). A
@@ -1745,8 +1710,9 @@ export function registerAlignment(app: FastifyInstance) {
     );
   });
   try {
-    for (const job of jobs()) {
-      if (job.audioFingerprint.startsWith("audio-v2:")) continue;
+    for (const row of transition.workingJobs()) {
+      if (!row.audioFingerprint || row.audioFingerprint.startsWith("audio-v2:")) continue;
+      const job = alignmentJob(row.id);
       try {
         // Upgrade only maps whose complete original source fingerprint still
         // validates; never bless a changed file just because it has a new format.
@@ -1852,7 +1818,7 @@ export function registerAlignment(app: FastifyInstance) {
   });
   app.get("/api/alignments/backfill", (req) => {
     requireAdmin(req);
-    const all = jobs();
+    const all = transition.workingJobs();
     const count = (...statuses: string[]) =>
       all.filter((job) => statuses.includes(job.status)).length;
     const next = all.find((job) => alignmentJobActive(job.status));
@@ -1865,7 +1831,7 @@ export function registerAlignment(app: FastifyInstance) {
         partial: count("partial"),
         failed: count("error"),
       },
-      next: next ? slimJob(next) : null,
+      next: next ? slimJob(alignmentJob(next.id)) : null,
     };
   });
   app.post("/api/alignments/backfill", async (req) => {
@@ -1900,14 +1866,13 @@ export function registerAlignment(app: FastifyInstance) {
     // jobs[0] (reader e2e fixtures, older clients) see sectionsDone progress.
     // A row whose rebuild runs lists the map it keeps serving, with the rebuild's state under `rebuild`.
     const admin = currentUser(req).role === "admin";
-    const listed = servedJobs()
-      .filter((job) => !ebookId || job.ebookId === ebookId)
+    const listed = (slim ? listServedAlignmentSummaries({ ebookId }) : listServedAlignmentJobs(ebookId))
       .sort((a, b) => Number(a.origin === "projected") - Number(b.origin === "projected"))
       .map((job) => rebuildForViewer(job, admin));
     return {
       available: workerConfigured(),
       localOnly: true,
-      jobs: slim ? listed.map(slimJob) : listed,
+      jobs: listed,
     };
   });
   app.get("/api/alignments/options", async (req) => {
