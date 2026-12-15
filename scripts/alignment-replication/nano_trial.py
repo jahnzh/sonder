@@ -29,7 +29,10 @@ def run_on_device(force_cpu, available, run):
             return run("cuda"), None
         reason = "CUDA unavailable"
     except RuntimeError as error:
-        if not any(key in str(error).lower() for key in ("cuda", "cublas", "cudnn", "cusparse")):
+        message = str(error).lower()
+        device_errors = ("cuda out of memory", "cuda error", "cuda driver", "cuda initialization",
+                         "cuda-capable device", "nvidia driver", "cublas", "cudnn", "cusparse")
+        if not any(key in message for key in device_errors):
             raise
         reason = str(error).splitlines()[0].partition(". ")[0]
     print(f"{reason}. Running Nano on CPU.", file=sys.stderr, flush=True)
@@ -86,6 +89,18 @@ def sample_files(args):
     return audio, DEMO_TEXT, 30, None
 
 
+def score_sample(reference, gold, result, processor, logits, mask, chunk_index):
+    from gate_ctc import UNRELATED, score
+
+    if reference["sentences"] != [row["text"] for row in gold["sentences"]]:
+        raise ValueError("Reference and gold utterances differ.")
+    timing = score(sentence_intervals(reference, result), gold["sentences"])
+    unrelated = processor.align_word_timestamps(
+        " ".join(UNRELATED), logits, mask, language="en", audio_chunk_index=chunk_index)
+    return dict(timing=timing, unrelated_timed_words=len(unrelated["chunks"]),
+                unrelated_error=unrelated["alignment_error"])
+
+
 def measure(device, wave, text, args, processor, reference):
     import torch
     from transformers import AutoModelForSpeechSeq2Seq
@@ -122,17 +137,8 @@ def measure(device, wave, text, args, processor, reference):
         if device == "cuda":
             report["peak_allocated_bytes"] = torch.cuda.max_memory_allocated()
         if reference:
-            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "worker"))
-            from gate_ctc import UNRELATED, score
-
-            unrelated = processor.align_word_timestamps(
-                " ".join(UNRELATED), logits, mask, language="en", audio_chunk_index=inputs["audio_chunk_index"])
-            report["unrelated_timed_words"] = len(unrelated["chunks"])
-            report["unrelated_error"] = unrelated["alignment_error"]
             gold = json.loads((args.labelled / "gold.json").read_text())
-            if reference["sentences"] != [row["text"] for row in gold["sentences"]]:
-                raise ValueError("Reference and gold utterances differ.")
-            report["timing"] = score(sentence_intervals(reference, result), gold["sentences"])
+            report.update(score_sample(reference, gold, result, processor, logits, mask, inputs["audio_chunk_index"]))
     return report
 
 
@@ -160,6 +166,8 @@ def main():
     os.environ.update(HF_HOME=str(ROOT / "hf"), HF_HUB_DISABLE_TELEMETRY="1",
                       HF_HUB_DISABLE_XET="1", TOKENIZERS_PARALLELISM="false")
     ROOT.mkdir(parents=True, exist_ok=True)
+    if args.labelled:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "worker"))
     audio, text, duration, reference = sample_files(args)
     if not audio.is_file():
         parser.error("Expected a local audio file.")

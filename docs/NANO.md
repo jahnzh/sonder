@@ -4,7 +4,7 @@ Nano times words you already know were spoken. It can return convincing times fo
 
 ## On the configured hosts
 
-On WSL or lisa, run the installed launcher. It uses the local model cache offline.
+On WSL or lisa, run the installed launcher. It sets `HF_HUB_OFFLINE=1` and forwards arguments to the checkout command below using the host’s isolated Python. WSL uses the CUDA environment for both devices. Lisa uses CPU-only wheels.
 
 ```sh
 python3 ~/sonder-replication/nano-trial/try-nano.py
@@ -15,7 +15,7 @@ python3 ~/sonder-replication/nano-trial/try-nano.py --labelled ~/sonder-replicat
 
 The first command runs an 11-second public demo. For a local excerpt supply the exact spoken words in UTF-8 and at most 35 seconds of audio. JSON includes the text and word times relative to the clip. Add `start_seconds` to get recording times. Choose a new output path and keep it private.
 
-With no visible CUDA device the trial uses CPU float32 with up to four threads. On a CUDA runtime error such as running out of memory, it loads a fresh CPU model and retries once. Other errors propagate. Use `--cpu` to skip the GPU probe. The JSON fields `device` and `fallback` identify the final device and reason for an automatic switch. Fallback runs on the same machine. If WSL is off, run the command on lisa. The production pool has its [own host selection](CTC_WORKER_POOL.md).
+With no visible CUDA device the trial uses CPU float32 with up to four threads. On a CUDA runtime error such as running out of memory, it loads a fresh CPU model and retries once. Other errors propagate. Use `--cpu` to skip the GPU probe. The JSON fields `device` and `fallback` identify the final device and reason for automatic CPU selection. Fallback runs on the same machine. If WSL is off, run the command on lisa. The production pool has its [own host selection](CTC_WORKER_POOL.md).
 
 ## Reproduce from a checkout
 
@@ -40,8 +40,8 @@ The same 390.19 seconds of labelled speech on both hosts contain 128 utterances 
 | --- | ---: | ---: | ---: |
 | WSL RTX 3070 Ti, bfloat16 | 0.576 s | 678 | 3 |
 | WSL CPU, CUDA hidden | 16.19 s | 24.1 | 2 |
-| lisa Xeon E5-2470 v2 CPU | 77.19 s | 5.1 | 1 |
+| lisa Xeon E5-2470 v2 CPU | 67.71 s | 5.8 | 1 |
 
 The table uses medians after a warmup, including feature extraction, encoder and forced alignment. It excludes model load, audio decoding and scoring. Timing varies with load. These are short-sample results for known text. They do not measure transcription or predict whole-book throughput. With GPU memory capped at 4% for the demo process, the CUDA allocation failed and the CPU retry timed all 21 words.
 
-All three runs timed every word. Median absolute sentence endpoint error was 20.2 ms, maximum 161.6 ms. Saved CTC section results on the same sample had 34.6 ms median and 194.3 ms maximum. Both meet the 250 ms sentence target. Nano also timed 67 words from the unrelated control on WSL. The saved CTC results left that passage unsynced. The JSON `timing.passed` covers timing alone. Nano has no discovery check here and does not pass the full [CTC qualification](../worker/gate_ctc.py). Keep it limited to trusted excerpts.
+All three runs timed every word. On each device the median absolute sentence endpoint error was 20.2 ms, maximum 161.6 ms. Saved CTC section results on the same sample had 34.6 ms median and 194.3 ms maximum. Both meet the 250 ms sentence target. Nano also timed 67 words from the unrelated control on each device. The saved CTC results left that passage unsynced. The JSON `timing.passed` covers timing alone. Nano has no discovery check here and does not pass the full [CTC qualification](../worker/gate_ctc.py). Keep it limited to trusted excerpts.

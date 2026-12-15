@@ -5,7 +5,8 @@ import unittest
 from unittest.mock import Mock, call
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/alignment-replication"))
-from nano_trial import run_on_device, sentence_intervals
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "worker"))
+from nano_trial import run_on_device, score_sample, sentence_intervals
 
 
 class Devices(unittest.TestCase):
@@ -25,6 +26,10 @@ class Devices(unittest.TestCase):
         self.assertEqual(run_on_device(False, lambda: True, run), ("result", "CUDA out of memory"))
         self.assertEqual(run.call_args_list, [call("cuda"), call("cpu")])
 
+    def test_cuda_library_failure(self):
+        run = Mock(side_effect=[RuntimeError("CUBLAS_STATUS_ALLOC_FAILED"), "result"])
+        self.assertEqual(run_on_device(False, lambda: True, run), ("result", "CUBLAS_STATUS_ALLOC_FAILED"))
+
     def test_no_loop_on_cpu_failure(self):
         run = Mock(side_effect=RuntimeError("CUDA driver failed"))
         with self.assertRaisesRegex(RuntimeError, "driver failed"):
@@ -32,7 +37,7 @@ class Devices(unittest.TestCase):
         self.assertEqual(run.call_args_list, [call("cuda"), call("cpu")])
 
     def test_model_errors_stay_visible(self):
-        run = Mock(side_effect=RuntimeError("invalid model"))
+        run = Mock(side_effect=RuntimeError("invalid model with tensors on cuda:0 and cpu"))
         with self.assertRaisesRegex(RuntimeError, "invalid model"):
             run_on_device(False, lambda: True, run)
         run.assert_called_once_with("cuda")
@@ -59,3 +64,17 @@ class Intervals(unittest.TestCase):
         self.result["chunks"][1]["text"] = "changed"
         with self.assertRaisesRegex(ValueError, "tokens"):
             sentence_intervals(self.reference, self.result)
+
+    def test_timing_success_does_not_hide_an_unrelated_match(self):
+        sentences = [str(i) for i in range(128)]
+        self.reference["sentences"] = sentences
+        gold = dict(sentences=[dict(index=i, text=text, start=i * 2, end=i * 2 + 2)
+                               for i, text in enumerate(sentences)])
+        processor = Mock()
+        processor.align_word_timestamps.return_value = dict(chunks=[{}, {}], alignment_error=None)
+        report = score_sample(self.reference, gold, self.result, processor, None, None, None)
+        self.assertTrue(report["timing"]["passed"])
+        self.assertEqual(report["unrelated_timed_words"], 2)
+        gold["sentences"][0]["text"] = "wrong"
+        with self.assertRaisesRegex(ValueError, "utterances differ"):
+            score_sample(self.reference, gold, self.result, processor, None, None, None)
