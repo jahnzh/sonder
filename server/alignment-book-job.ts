@@ -30,6 +30,7 @@ import { BOOK_ENGINES, isBookEngine } from "./alignment-engine.ts";
 import { unsyncedPassages } from "./alignment-passages.ts";
 import { getAlignmentPoolCoordinator, hostDisabled, clearPoolStaging, storedStaging, type AlignmentJobPoolState, type PoolHostId, type WorkerLease } from "./alignment-pool.ts";
 import { MODAL_HOST_ID, modalFallbackEnabled, runModalBookJob } from "./alignment-modal.ts";
+import { hasModalAttemptForWorkerJob } from "./alignment-modal-budget.ts";
 import { retireStagingName } from "./alignment-pool-sweep.ts";
 import * as transition from "./alignment-transitions.ts";
 import { sqlite } from "./db.ts";
@@ -85,8 +86,8 @@ export type BookRun = {
 
 const TERMINAL = new Set(["done", "failed", "cancelled"]);
 
-const modalAlreadyTried = (job: Pick<AlignmentJob, "pool">) =>
-  job.pool?.triedHosts?.includes(MODAL_HOST_ID) ?? false;
+const modalAlreadyTried = (job: Pick<AlignmentJob, "id" | "pool">, workerJobId: string) =>
+  (job.pool?.triedHosts?.includes(MODAL_HOST_ID) ?? false) || hasModalAttemptForWorkerJob(job.id, workerJobId);
 
 /** Attempts the opt-in Modal cloud GPU fallback (#1001); returns handled=false when local CPU should take over. */
 async function tryModalFallback(
@@ -167,7 +168,7 @@ export async function runBookJob(started: AlignmentJob, book: BookText, tracks: 
     if (resumed.handled) return;
     job = await run.lease(resumed.job, {});
     if (!job) return;
-  } else if (!stored && modalFallbackEnabled() && !modalAlreadyTried(started) && run.tryFastLease) {
+  } else if (!stored && modalFallbackEnabled() && !modalAlreadyTried(started, workerJobId) && run.tryFastLease) {
     const fast = await run.tryFastLease(started);
     if (fast.kind === "stopped") return;
     if (fast.kind === "leased") {
@@ -213,6 +214,19 @@ export async function runBookJob(started: AlignmentJob, book: BookText, tracks: 
       delete job.bookJob;
       job.poolErrors = { ...job.poolErrors, [lease.hostId]: end.reason };
       transition.progress(job);
+      if (lease.device !== "cpu" && modalFallbackEnabled() && !modalAlreadyTried(job, workerJobId) && run.releaseLease) {
+        // Release the disabled local GPU without counting it as tried, then try Modal GPU before local CPU (#1001).
+        const keptTried = lease.triedHosts.filter((host) => host !== lease.hostId);
+        clearPoolStaging(job, keptTried);
+        transition.progress(job);
+        await run.releaseLease();
+        const modal = await tryModalFallback(job, book, tracks, run, workerJobId, false);
+        if (modal.handled) return;
+        const moved = await run.lease(modal.job, {});
+        if (!moved) return;
+        job = moved;
+        continue;
+      }
       const moved = await run.lease(job, { heldHostDisabled: true });
       if (!moved) return;
       job = moved;
@@ -223,7 +237,7 @@ export async function runBookJob(started: AlignmentJob, book: BookText, tracks: 
       return run.finished(job);
     }
     // Before falling back from a failed local GPU host to a local CPU host, try opt-in Modal GPU (#1001).
-    if (lease.device !== "cpu" && modalFallbackEnabled() && !modalAlreadyTried(job) && run.releaseLease) {
+    if (lease.device !== "cpu" && modalFallbackEnabled() && !modalAlreadyTried(job, workerJobId) && run.releaseLease) {
       const tried = [...new Set([...lease.triedHosts, lease.hostId])];
       delete job.bookJob;
       job.error = end.error;

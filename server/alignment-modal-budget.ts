@@ -433,6 +433,18 @@ export function findOpenModalRunForJob(jobId: string, workerJobId: string) {
   ).get(jobId, workerJobId) as ModalRunRow | undefined;
 }
 
+/**
+ * True if this job generation (`workerJobId`) has already attempted a Modal run (started, failed, timed out,
+ * cancelled, etc.). Stored durably in SQLite so local-pool requeues (`PoolBusyError`) can never strip the record
+ * and cause an unbounded cloud retry loop; Resume creates a new generation and starts a fresh round.
+ */
+export function hasModalAttemptForWorkerJob(jobId: string, workerJobId: string) {
+  const row = sqlite.prepare(
+    "SELECT 1 FROM alignment_modal_runs WHERE job_id=? AND worker_job_id=? LIMIT 1",
+  ).get(jobId, workerJobId);
+  return !!row;
+}
+
 export function listOpenModalRuns() {
   return sqlite.prepare(
     "SELECT * FROM alignment_modal_runs WHERE status IN ('starting','running') ORDER BY started_at ASC",

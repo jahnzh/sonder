@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 from book_job import BookJobs, WorkerStages, write_json
-from book_model import SEW_D_TINY, book_engine, book_model_name
+from book_model import WAV2VEC2_BASE, book_engine
 
 STATUS_POLL_S = 1.0
 
@@ -45,14 +45,11 @@ def _prepare_model_link(media_root, models_root):
 
 
 def _default_stages(media_root):
-    model_name = book_model_name()
-    engine = book_engine(model_name)
+    # Modal fallback sandboxes are CUDA-only with pre-baked Wav2Vec2 Base weights.
+    engine = book_engine(WAV2VEC2_BASE)
     device = os.environ.get("ALIGNMENT_CTC_DEVICE", "cuda")
 
     def loader():
-        if model_name == SEW_D_TINY:
-            from ctc_sewd import resident_sewd
-            return resident_sewd(Path(media_root) / "alignment")
         from ctc_acoustic import resident_model
         return resident_model(Path(media_root) / "alignment")
 

@@ -43,6 +43,7 @@ const {
   getAlignmentPoolCoordinator,
   resetAlignmentPoolCoordinator,
   setAlignmentPoolDepsForTests,
+  setDisabledHostCheck,
 } = await import("../server/alignment-pool.ts");
 const { BOOK_ENGINE } = await import("../server/alignment-engine.ts");
 const { setBookJobClockForTests } = await import("../server/alignment-book-job.ts");
@@ -86,6 +87,7 @@ type FakeModalSandbox = {
   resultEngine?: string;
   corruptResult?: boolean;
   onPoll?: (sb: FakeModalSandbox) => void | Promise<void>;
+  onUpload?: (sb: FakeModalSandbox) => void | Promise<void>;
   handle: ModalSandboxHandle;
 };
 
@@ -99,7 +101,7 @@ class FakeModalController {
   createCalls = 0;
   connectCalls = 0;
   sandboxes = new Map<string, FakeModalSandbox>();
-  nextOptions: Partial<Pick<FakeModalSandbox, "stages" | "holdAtStage" | "failMessage" | "resultEngine" | "corruptResult" | "onPoll">> = {};
+  nextOptions: Partial<Pick<FakeModalSandbox, "stages" | "holdAtStage" | "failMessage" | "resultEngine" | "corruptResult" | "onPoll" | "onUpload">> = {};
 
   transport(): ModalTransport {
     return {
@@ -134,7 +136,7 @@ class FakeModalController {
 
   private makeSandbox(
     id: string,
-    opts: Partial<Pick<FakeModalSandbox, "stages" | "holdAtStage" | "failMessage" | "resultEngine" | "corruptResult" | "onPoll">>,
+    opts: Partial<Pick<FakeModalSandbox, "stages" | "holdAtStage" | "failMessage" | "resultEngine" | "corruptResult" | "onPoll" | "onUpload">>,
   ): FakeModalSandbox {
     const sb: FakeModalSandbox = {
       id,
@@ -149,11 +151,13 @@ class FakeModalController {
       resultEngine: opts.resultEngine,
       corruptResult: opts.corruptResult,
       onPoll: opts.onPoll,
+      onUpload: opts.onUpload,
       handle: null as unknown as ModalSandboxHandle,
     };
     sb.handle = {
       sandboxId: id,
       async copyFromLocal(localPath, remotePath) {
+        await sb.onUpload?.(sb);
         sb.uploads.push({ localPath, remotePath });
       },
       async writeText(remotePath, content) {
@@ -281,6 +285,7 @@ beforeEach(async () => {
   modalCtrl = new FakeModalController();
   setModalTransportForTests(modalCtrl.transport());
   setModalEnv(false);
+  setDisabledHostCheck(null);
   now = Date.UTC(2026, 11, 15, 14, 0, 0);
 });
 
@@ -288,6 +293,7 @@ after(async () => {
   stopAlignments();
   await waitSchedulerIdle();
   await fake?.close();
+  setDisabledHostCheck(null);
   setModalTransportForTests(null);
   setModalClockForTests(null);
   setBookJobClockForTests(null);
@@ -605,4 +611,102 @@ test("enforces upload size bounds, result engine validation, and concurrency que
   const [doneA, doneB] = await Promise.all([settled(jobA.id), settled(jobB.id)]);
   assert.equal(doneA.bookJob?.hostId, "modal");
   assert.equal(doneB.bookJob?.hostId, "modal");
+});
+
+test("failed Modal attempt is never retried in the same round even when local CPU is busy and requeues", async () => {
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  fake.hosts.lisa.busy = true;
+  modalCtrl.nextOptions = { failMessage: "CUDA error" };
+
+  const rec = makeRecording();
+  const job = await createAlignment("modal-ebook", rec.recordingId, undefined, "anchored");
+  await processAlignments();
+  await waitSchedulerIdle();
+
+  assert.equal(modalCtrl.createCalls, 1);
+  assert.equal(alignmentJob(job.id).status, "queued");
+
+  // Re-pumping while lisa is still busy must NOT retry Modal a second time.
+  await processAlignments();
+  await waitSchedulerIdle();
+  assert.equal(modalCtrl.createCalls, 1, "failed Modal attempt must not retry on subsequent scheduler ticks");
+
+  // Once lisa frees up, the job runs locally on lisa.
+  fake.hosts.lisa.busy = false;
+  const done = await settled(job.id);
+  assert.equal(done.status, "partial");
+  assert.equal(done.bookJob?.hostId, "lisa");
+  assert.equal(modalCtrl.createCalls, 1);
+});
+
+test("server stop during upload terminates the unstarted Modal sandbox and reap works even when Modal is disabled", async () => {
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  const rec1 = makeRecording();
+  // Two tracks so stopping during track 1's upload triggers the stop check before track 2 / start.ready.
+  const audio2 = join(process.env.MEDIA_ROOT!, "audio-extra.mp3");
+  writeFileSync(audio2, Buffer.alloc(512, 0x42));
+  db.insert(schema.tracks).values({
+    id: `${rec1.trackId}-2`, recordingId: rec1.recordingId, title: "Part 2", index: 1, duration: 200,
+    chapters: [], source: audio2, sourceType: "local",
+  }).run();
+  modalCtrl.nextOptions = {
+    onUpload: () => {
+      stopAlignments();
+    },
+  };
+  await createAlignment("modal-ebook", rec1.recordingId, undefined, "anchored");
+  await processAlignments();
+  await waitSchedulerIdle();
+
+  const sb1 = modalCtrl.sandboxes.get("sb-fake-1")!;
+  assert.equal(sb1.terminated, true, "unstarted sandbox must be terminated when server stops during upload");
+  assert.equal(sb1.writes["/tmp/sonder-job/start.ready"], undefined);
+  assert.equal(listOpenModalRuns().length, 0);
+
+  // Now leave an active sandbox open, turn Modal OFF, and verify reapOrphanModalRuns still terminates it.
+  resetAlignmentRunnerForTests({ restart: true });
+  const rec2 = makeRecording();
+  modalCtrl.nextOptions = {
+    holdAtStage: "encoding",
+    onPoll: () => {
+      stopAlignments();
+    },
+  };
+  await createAlignment("modal-ebook", rec2.recordingId, undefined, "anchored");
+  await processAlignments();
+  await waitSchedulerIdle();
+  assert.equal(listOpenModalRuns().length, 1);
+
+  setModalEnv(false);
+  const swept = await reapOrphanModalRuns();
+  assert.equal(swept.reaped, 1);
+  assert.equal(modalCtrl.sandboxes.get("sb-fake-2")?.terminated, true);
+  assert.equal(listOpenModalRuns().length, 0);
+});
+
+test("local GPU disabled mid-lease routes to Modal GPU before local CPU", async () => {
+  setModalEnv(true);
+  const rec = makeRecording();
+  // Simulate local GPU being disabled right as the job is about to start on WSL (after lease, before POST /book-jobs).
+  let wslDisabled = false;
+  setDisabledHostCheck((hostId) => hostId === "wsl" && wslDisabled);
+  fake.hosts.wsl.onBook = () => {
+    // Won't be called once disabled; trigger disable right after health check passes via staging hook.
+  };
+  const origUpload = fake.deps.uploadFile;
+  setAlignmentPoolDepsForTests({
+    ...fake.deps,
+    async uploadFile(localPath, remotePath, sshTarget, opts) {
+      await origUpload(localPath, remotePath, sshTarget, opts);
+      if (sshTarget.includes("wsl")) wslDisabled = true;
+    },
+  });
+  const job = await createAlignment("modal-ebook", rec.recordingId, undefined, "anchored");
+  const done = await settled(job.id);
+  assert.equal(done.status, "partial");
+  assert.equal(done.bookJob?.hostId, "modal");
+  assert.equal(fake.hosts.wsl.starts.length, 0);
+  assert.equal(fake.hosts.lisa.starts.length, 0);
 });

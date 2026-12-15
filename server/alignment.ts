@@ -1747,11 +1747,10 @@ export async function resumeAlignmentJob(id: string) {
 export function registerAlignment(app: FastifyInstance) {
   activeApps++;
   stopping = false;
-  if (modalFallbackEnabled()) {
-    void reapOrphanModalRuns().catch((error) => {
-      console.warn(`alignment: orphan Modal sandbox sweep failed: ${(error as Error).message}`);
-    });
-  }
+  // Always reap any open Modal runs on startup, even if Modal was turned off after a crash.
+  void reapOrphanModalRuns().catch((error) => {
+    console.warn(`alignment: orphan Modal sandbox sweep failed: ${(error as Error).message}`);
+  });
   registerPoolStagingRoutes(app, { requireAdmin });
   const writeMeta = new WeakMap<object, AlignmentWriteMeta>();
   app.addHook("onResponse", async (req, reply) => {

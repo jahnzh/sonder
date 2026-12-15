@@ -75,7 +75,7 @@ def build_image(worker_dir):
     # Bake the pinned SHA-256-verified Wav2Vec2 Base weights into the image so runtime Sandboxes run with blockNetwork=True.
     return image.run_commands(
         "MEDIA_ROOT=/opt/sonder-models python3 -c "
-        "\"from pathlib import Path; import urllib.request, shutil; "
+        "\"from pathlib import Path; import urllib.request; "
         "from ctc_acoustic import CHECKPOINT, checkpoint_path, verify_checkpoint; "
         "p = checkpoint_path(Path('/opt/sonder-models/alignment')); "
         "p.parent.mkdir(parents=True, exist_ok=True); "
@@ -106,15 +106,18 @@ def main(argv=None):
         return 2
 
     import modal
-    active_workspace = modal.config._profile
-    # Verify the authenticated workspace matches ALIGNMENT_MODAL_WORKSPACE before building anything.
-    client = modal.Client.from_env()
-    lookup = client.stub.WorkspaceNameLookup(modal.api_pb2.Empty()) if hasattr(modal, "api_pb2") else None
-    actual = (getattr(lookup, "username", "") or getattr(lookup, "workspace_name", "") or "").strip() if lookup else ""
-    if actual and actual != expected_workspace:
+    # Fail closed: verify the authenticated workspace matches ALIGNMENT_MODAL_WORKSPACE before building anything.
+    try:
+        workspace = modal.Workspace.from_context()
+        workspace.hydrate()
+        actual = (workspace.name or "").strip()
+    except Exception as error:  # noqa: BLE001
+        print(f"Refusing to build: could not verify Modal workspace ({error}).", file=sys.stderr)
+        return 2
+    if not actual or actual != expected_workspace:
         print(
-            f"Refusing to build: Modal token belongs to workspace '{actual}', expected '{expected_workspace}' "
-            f"(profile '{active_workspace}').",
+            f"Refusing to build: Modal token belongs to workspace '{actual or '<unknown>'}', "
+            f"expected '{expected_workspace}'.",
             file=sys.stderr,
         )
         return 2

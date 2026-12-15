@@ -69,7 +69,7 @@ export type ModalSandboxCreateInput = {
 export type ModalTransport = {
   fetchBillingSummary(config: ModalFallbackConfig, now: number): Promise<ModalBillingSnapshot>;
   createSandbox(input: ModalSandboxCreateInput): Promise<ModalSandboxHandle>;
-  connectSandbox(config: ModalFallbackConfig, sandboxId: string): Promise<ModalSandboxHandle>;
+  connectSandbox(options: { environment?: string }, sandboxId: string): Promise<ModalSandboxHandle>;
 };
 
 const defaultClock = {
@@ -96,10 +96,10 @@ export function resetModalStatusCache() {
   cachedStatus = null;
 }
 
-async function createSdkClient(config: ModalFallbackConfig) {
+async function createSdkClient(options: { environment?: string }) {
   const { ModalClient } = await import("modal");
   return new ModalClient({
-    ...(config.environment ? { environment: config.environment } : {}),
+    ...(options.environment ? { environment: options.environment } : {}),
   });
 }
 
@@ -124,7 +124,8 @@ function wrapSandbox(
   return {
     sandboxId: sandbox.sandboxId,
     copyFromLocal: (localPath, remotePath) => sandbox.filesystem.copyFromLocal(localPath, remotePath),
-    writeText: (remotePath, content) => sandbox.filesystem.writeText(remotePath, content),
+    // modal@0.12.0 SandboxFilesystem.writeText expects (data, remotePath).
+    writeText: (remotePath, content) => sandbox.filesystem.writeText(content, remotePath),
     readText: (remotePath) => sandbox.filesystem.readText(remotePath),
     readBytes: (remotePath) => sandbox.filesystem.readBytes(remotePath),
     poll: () => sandbox.poll(),
@@ -175,7 +176,9 @@ const realModalTransport: ModalTransport = {
       const sandbox = await client.sandboxes.create(app, image, {
         gpu: config.gpu,
         cpu: config.cpu,
+        cpuLimit: config.cpu,
         memoryMiB: config.memoryMiB,
+        memoryLimitMiB: config.memoryMiB,
         timeoutMs: config.timeoutSeconds * 1000,
         idleTimeoutMs: config.idleTimeoutSeconds * 1000,
         blockNetwork: true,
@@ -185,6 +188,7 @@ const realModalTransport: ModalTransport = {
           ALIGNMENT_CTC_DEVICE: "cuda",
           ALIGNMENT_CTC_PRECISION: "float16",
           ALIGNMENT_BOOK_MODEL: "wav2vec2-base",
+          ALIGNMENT_BOOK_ALIGN_WORKERS: "2",
           PYTHONUNBUFFERED: "1",
         },
       });
@@ -196,8 +200,8 @@ const realModalTransport: ModalTransport = {
     }
   },
 
-  async connectSandbox(config, sandboxId) {
-    const client = await createSdkClient(config);
+  async connectSandbox(options, sandboxId) {
+    const client = await createSdkClient(options);
     try {
       const sandbox = await client.sandboxes.fromId(sandboxId);
       return wrapSandbox(sandbox, client);
@@ -294,6 +298,16 @@ export async function runModalBookJob(
   let sandbox: ModalSandboxHandle | null = null;
   let startedAt = clock.now();
 
+  const abortAndFallback = async (
+    reason: string,
+    status: "failed" | "cancelled" | "timed_out" = "failed",
+    sendCancel = false,
+  ): Promise<ModalBookRunOutcome> => {
+    await safeTerminate(sandbox, sendCancel);
+    if (runId) finishModalRun(runId, status, { now: clock.now(), error: reason });
+    return { kind: "fallback", reason, markTried: true };
+  };
+
   try {
     if (input.resume) {
       const open = findOpenModalRunForJob(input.id, input.workerJobId);
@@ -386,9 +400,7 @@ export async function runModalBookJob(
         });
         attachModalSandbox(runId, sandbox.sandboxId);
       } catch (error) {
-        const reason = `sandbox: could not start Modal sandbox (${(error as Error).message}).`;
-        finishModalRun(runId, "failed", { now: clock.now(), error: reason });
-        return { kind: "fallback", reason, markTried: true };
+        return abortAndFallback(`sandbox: could not start Modal sandbox (${(error as Error).message}).`);
       }
 
       if (!hooks.onStarting()) {
@@ -398,12 +410,12 @@ export async function runModalBookJob(
       }
 
       // Stream audio files and request.json into the ephemeral Sandbox, then drop the start sentinel.
+      // If the server stops before start.ready is written, terminate immediately so an unstarted Sandbox never leaks.
       try {
         for (const item of uploads) {
-          if (hooks.stopping()) return { kind: "stopped" };
-          if (!hooks.wanted()) {
+          if (hooks.stopping() || !hooks.wanted()) {
             await safeTerminate(sandbox, true);
-            finishModalRun(runId, "cancelled", { now: clock.now(), error: "Cancelled during upload." });
+            finishModalRun(runId, "cancelled", { now: clock.now(), error: "Stopped during upload before Modal job start." });
             return { kind: "stopped" };
           }
           await sandbox.copyFromLocal(item.localPath, item.remotePath);
@@ -420,10 +432,7 @@ export async function runModalBookJob(
         await sandbox.writeText(REMOTE_REQUEST_PATH, JSON.stringify(request));
         await sandbox.writeText(REMOTE_START_PATH, "1");
       } catch (error) {
-        const reason = `upload: could not stage book on Modal (${(error as Error).message}).`;
-        await safeTerminate(sandbox, true);
-        finishModalRun(runId, "failed", { now: clock.now(), error: reason });
-        return { kind: "fallback", reason, markTried: true };
+        return abortAndFallback(`upload: could not stage book on Modal (${(error as Error).message}).`, "failed", true);
       }
     }
 
@@ -440,10 +449,7 @@ export async function runModalBookJob(
         return { kind: "stopped" };
       }
       if (clock.now() >= hardDeadline) {
-        const reason = `timeout: Modal sandbox exceeded its ${config.timeoutSeconds}s runtime limit.`;
-        await safeTerminate(sandbox, true);
-        finishModalRun(runId, "timed_out", { now: clock.now(), error: reason });
-        return { kind: "fallback", reason, markTried: true };
+        return abortAndFallback(`timeout: Modal sandbox exceeded its ${config.timeoutSeconds}s runtime limit.`, "timed_out", true);
       }
 
       let rawStatus: string | null = null;
@@ -455,16 +461,10 @@ export async function runModalBookJob(
         lastPollError = (error as Error).message;
         const exitCode = await sandbox.poll().catch(() => null);
         if (exitCode !== null) {
-          const reason = `sandbox: Modal container exited prematurely (code ${exitCode}; ${lastPollError}).`;
-          await safeTerminate(sandbox);
-          finishModalRun(runId, "failed", { now: clock.now(), error: reason });
-          return { kind: "fallback", reason, markTried: true };
+          return abortAndFallback(`sandbox: Modal container exited prematurely (code ${exitCode}; ${lastPollError}).`);
         }
         if (++consecutivePollErrors >= MAX_CONSECUTIVE_POLL_ERRORS) {
-          const reason = `sandbox: Modal status could not be read across repeated polls (${lastPollError}).`;
-          await safeTerminate(sandbox, true);
-          finishModalRun(runId, "failed", { now: clock.now(), error: reason });
-          return { kind: "fallback", reason, markTried: true };
+          return abortAndFallback(`sandbox: Modal status could not be read across repeated polls (${lastPollError}).`, "failed", true);
         }
         await clock.sleep(pollIntervalMs);
         continue;
@@ -475,10 +475,7 @@ export async function runModalBookJob(
         parsedJson = JSON.parse(rawStatus);
       } catch (error) {
         if (++consecutivePollErrors >= MAX_CONSECUTIVE_POLL_ERRORS) {
-          const reason = `sandbox: Modal status JSON stayed unreadable (${(error as Error).message}).`;
-          await safeTerminate(sandbox, true);
-          finishModalRun(runId, "failed", { now: clock.now(), error: reason });
-          return { kind: "fallback", reason, markTried: true };
+          return abortAndFallback(`sandbox: Modal status JSON stayed unreadable (${(error as Error).message}).`, "failed", true);
         }
         await clock.sleep(pollIntervalMs);
         continue;
@@ -490,16 +487,10 @@ export async function runModalBookJob(
       }
       const progress = parsed.data;
       if (progress.state === "failed") {
-        const reason = `worker: Modal alignment failed: ${progress.error || "no reason given"}`;
-        await safeTerminate(sandbox);
-        finishModalRun(runId, "failed", { now: clock.now(), error: reason });
-        return { kind: "fallback", reason, markTried: true };
+        return abortAndFallback(`worker: Modal alignment failed: ${progress.error || "no reason given"}`);
       }
       if (progress.state === "cancelled") {
-        const reason = "worker: Modal alignment was cancelled inside the sandbox.";
-        await safeTerminate(sandbox);
-        finishModalRun(runId, "cancelled", { now: clock.now(), error: reason });
-        return { kind: "fallback", reason, markTried: true };
+        return abortAndFallback("worker: Modal alignment was cancelled inside the sandbox.", "cancelled");
       }
 
       hooks.onProgress(progress, firstAnswer);
@@ -519,10 +510,7 @@ export async function runModalBookJob(
             }
           }
           if (!finalParsed?.success || finalParsed.data.state !== "done") {
-            const reason = `sandbox: Modal container exited while in state ${progress.state} (code ${exitCode}).`;
-            await safeTerminate(sandbox);
-            finishModalRun(runId, "failed", { now: clock.now(), error: reason });
-            return { kind: "fallback", reason, markTried: true };
+            return abortAndFallback(`sandbox: Modal container exited while in state ${progress.state} (code ${exitCode}).`);
           }
         } else {
           await clock.sleep(pollIntervalMs);
@@ -536,24 +524,15 @@ export async function runModalBookJob(
         const bytes = await sandbox.readBytes(REMOTE_RESULT_PATH);
         resultBody = decodeResultPayload(bytes);
       } catch (error) {
-        const reason = `result: could not read Modal alignment result (${(error as Error).message}).`;
-        await safeTerminate(sandbox);
-        finishModalRun(runId, "failed", { now: clock.now(), error: reason });
-        return { kind: "fallback", reason, markTried: true };
+        return abortAndFallback(`result: could not read Modal alignment result (${(error as Error).message}).`);
       }
 
       const validated = bookResult.safeParse(resultBody);
       if (!validated.success || validated.data.jobId !== input.workerJobId) {
-        const reason = "result: Modal returned an alignment result this server cannot read.";
-        await safeTerminate(sandbox);
-        finishModalRun(runId, "failed", { now: clock.now(), error: reason });
-        return { kind: "fallback", reason, markTried: true };
+        return abortAndFallback("result: Modal returned an alignment result this server cannot read.");
       }
       if (!isBookEngine(validated.data.engine)) {
-        const reason = `result: Modal used engine ${validated.data.engine}, expected one of ${BOOK_ENGINES.join(", ")}.`;
-        await safeTerminate(sandbox);
-        finishModalRun(runId, "failed", { now: clock.now(), error: reason });
-        return { kind: "fallback", reason, markTried: true };
+        return abortAndFallback(`result: Modal used engine ${validated.data.engine}, expected one of ${BOOK_ENGINES.join(", ")}.`);
       }
 
       // Acknowledge and immediately terminate the Sandbox so billing stops at once.
@@ -571,13 +550,16 @@ export async function runModalBookJob(
 }
 
 /**
- * Startup recovery: terminates any Modal Sandboxes left open by jobs that are no longer active or have exceeded
- * their lifetime, and reconciles their ledger entries so no orphaned container can keep billing.
+ * Startup recovery: terminates any Modal Sandboxes left open by jobs that are no longer active, have exceeded
+ * their lifetime, or remain open after Modal was disabled, and reconciles their ledger entries.
  */
 export async function reapOrphanModalRuns() {
   const openRuns = listOpenModalRuns();
   if (!openRuns.length) return { reaped: 0, kept: 0 };
   const state = readModalConfig();
+  const environment = state.enabled && state.ok
+    ? state.config.environment
+    : process.env.ALIGNMENT_MODAL_ENVIRONMENT?.trim() || undefined;
   const now = clock.now();
   let reaped = 0;
   let kept = 0;
@@ -585,7 +567,8 @@ export async function reapOrphanModalRuns() {
     const row = sqlite.prepare(
       "SELECT json_extract(metadata,'$.status') AS status, json_extract(metadata,'$.bookJob.id') AS book_job_id, json_extract(metadata,'$.bookJob.hostId') AS host_id FROM alignment_working WHERE id=?",
     ).get(run.job_id) as { status: string | null; book_job_id: string | null; host_id: string | null } | undefined;
-    const stillActiveOnModal = !!row
+    const stillActiveOnModal = state.enabled && state.ok
+      && !!row
       && (row.status === "queued" || row.status === "copying" || row.status === "processing")
       && row.book_job_id === run.worker_job_id
       && row.host_id === MODAL_HOST_ID;
@@ -595,9 +578,9 @@ export async function reapOrphanModalRuns() {
       kept++;
       continue;
     }
-    if (run.sandbox_id && state.enabled && state.ok) {
+    if (run.sandbox_id) {
       try {
-        const handle = await modalTransport().connectSandbox(state.config, run.sandbox_id);
+        const handle = await modalTransport().connectSandbox({ environment }, run.sandbox_id);
         await safeTerminate(handle, true);
       } catch (error) {
         // Sandbox may already have exited or credentials may be absent; record in server logs.
@@ -621,9 +604,20 @@ export async function getModalFallbackStatus(options: { fresh?: boolean } = {}):
     return cachedStatus.status;
   }
   const ledger = readModalLedgerSummary(now);
+  const store = (fields: Omit<AlignmentModalStatus, "activeRuns" | "reservedUsd" | "localMonthUsd" | "billingMonth">): AlignmentModalStatus => {
+    const status: AlignmentModalStatus = {
+      ...fields,
+      activeRuns: ledger.activeRuns,
+      reservedUsd: ledger.inFlightReservedUsd,
+      localMonthUsd: ledger.localMonthUsd,
+      billingMonth: ledger.billingMonth,
+    };
+    cachedStatus = { at: now, status };
+    return status;
+  };
   const state = readModalConfig();
   if (!state.enabled) {
-    const status: AlignmentModalStatus = {
+    return store({
       enabled: false,
       ready: false,
       reason: "Modal cloud fallback is off (default).",
@@ -631,19 +625,13 @@ export async function getModalFallbackStatus(options: { fresh?: boolean } = {}):
       gpu: null,
       monthlyCapUsd: 0,
       maxConcurrent: 0,
-      activeRuns: ledger.activeRuns,
-      reservedUsd: ledger.inFlightReservedUsd,
-      localMonthUsd: ledger.localMonthUsd,
       meteredCostUsd: null,
       billedCostUsd: null,
       remainingUsd: null,
-      billingMonth: ledger.billingMonth,
-    };
-    cachedStatus = { at: now, status };
-    return status;
+    });
   }
   if (!state.ok) {
-    const status: AlignmentModalStatus = {
+    return store({
       enabled: true,
       ready: false,
       reason: state.reason,
@@ -651,16 +639,10 @@ export async function getModalFallbackStatus(options: { fresh?: boolean } = {}):
       gpu: process.env.ALIGNMENT_MODAL_GPU?.trim() || null,
       monthlyCapUsd: 0,
       maxConcurrent: 0,
-      activeRuns: ledger.activeRuns,
-      reservedUsd: ledger.inFlightReservedUsd,
-      localMonthUsd: ledger.localMonthUsd,
       meteredCostUsd: null,
       billedCostUsd: null,
       remainingUsd: null,
-      billingMonth: ledger.billingMonth,
-    };
-    cachedStatus = { at: now, status };
-    return status;
+    });
   }
   const config = state.config;
   let billing: ModalBillingSnapshot | null = null;
@@ -671,7 +653,7 @@ export async function getModalFallbackStatus(options: { fresh?: boolean } = {}):
     billingError = `Failed to verify Modal billing: ${(error as Error).message}`;
   }
   if (!billing) {
-    const status: AlignmentModalStatus = {
+    return store({
       enabled: true,
       ready: false,
       reason: billingError,
@@ -679,19 +661,13 @@ export async function getModalFallbackStatus(options: { fresh?: boolean } = {}):
       gpu: config.gpu,
       monthlyCapUsd: config.monthlyCapUsd,
       maxConcurrent: config.maxConcurrent,
-      activeRuns: ledger.activeRuns,
-      reservedUsd: ledger.inFlightReservedUsd,
-      localMonthUsd: ledger.localMonthUsd,
       meteredCostUsd: null,
       billedCostUsd: null,
       remainingUsd: null,
-      billingMonth: ledger.billingMonth,
-    };
-    cachedStatus = { at: now, status };
-    return status;
+    });
   }
   const check = evaluateModalBudget(config, billing, ledger);
-  const status: AlignmentModalStatus = {
+  return store({
     enabled: true,
     ready: check.allowed || check.kind === "busy",
     reason: check.allowed ? null : check.reason,
@@ -699,14 +675,8 @@ export async function getModalFallbackStatus(options: { fresh?: boolean } = {}):
     gpu: config.gpu,
     monthlyCapUsd: config.monthlyCapUsd,
     maxConcurrent: config.maxConcurrent,
-    activeRuns: ledger.activeRuns,
-    reservedUsd: ledger.inFlightReservedUsd,
-    localMonthUsd: ledger.localMonthUsd,
     meteredCostUsd: billing.meteredCostUsd,
     billedCostUsd: billing.billedCostUsd,
     remainingUsd: check.remainingUsd,
-    billingMonth: ledger.billingMonth,
-  };
-  cachedStatus = { at: now, status };
-  return status;
+  });
 }
