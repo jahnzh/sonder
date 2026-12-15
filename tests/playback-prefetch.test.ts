@@ -54,3 +54,27 @@ test("do not warm the next file across a sleep stop", async () => {
   assert.equal(continuesAtBoundary({ kind: "chapter", stopAt: null }, false, 100), false);
   assert.equal(continuesAtBoundary({ kind: "chapter", stopAt: null }, true, 100), true);
 });
+
+test("a changed selection cancels the pending outside-work lookup before it can warm the old edition", async (t) => {
+  const { warmPlaybackReading } = await import("../src/reading.ts");
+  const requests: string[] = [];
+  let release!: () => void;
+  const delay = new Promise<void>((resolve) => { release = resolve; });
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    requests.push(url);
+    if (url.includes("/works/")) {
+      await delay;
+      return Response.json({ ebooks: [{ id: "previous", available: true, format: "epub" }] });
+    }
+    if (url.endsWith("/prepared")) return Response.json({ key: "0123456789abcdef", parts: [], sections: [], sentences: 0, fingerprint: "f" });
+    return Response.json({ jobs: [] });
+  });
+  const target = { workId: "book", recordingId: "audio", selected: undefined, choice: null, trackId: "track", position: () => 22 };
+  const cancel = warmPlaybackReading(target);
+  cancel();
+  const stop = warmPlaybackReading({ ...target, selected: "current" });
+  release();
+  await new Promise((resolve) => setImmediate(resolve));
+  stop();
+  assert.deepEqual(requests.sort(), ["/api/alignments?ebookId=current&summary=1", "/api/reader/current/prepared", "/api/works/book"]);
+});
