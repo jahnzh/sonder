@@ -18,6 +18,7 @@ Built from the #389 prototype (`scripts/arch-proto/longform.py` on `jahnzh/ctc-a
 Everything here is numpy (and numba when it is installed); torch is not needed.
 """
 import bisect
+import os
 import re
 import time
 import unicodedata
@@ -204,8 +205,33 @@ try:  # numba is optional: the same kernel compiled, about 20 times faster than 
 except ImportError:  # pragma: no cover - depends on the host
     njit = None
 
+
+def _compile_kernel(function):
+    """Opt in only with a worker-owned, writable directory. Cache setup must not prevent alignment."""
+    from numba import config, __version__
+    from pathlib import Path
+    from tempfile import TemporaryFile
+
+    directory = os.environ.get("ALIGNMENT_BOOK_NUMBA_CACHE_DIR")
+    if directory:
+        path = Path(directory) / f"book-v1-numba-{__version__}"
+        previous = config.CACHE_DIR
+        try:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with TemporaryFile(dir=path):
+                pass
+            # Numba binds the cache locator at decoration. Leave other kernels' settings alone.
+            config.CACHE_DIR = str(path)
+            return njit(cache=True)(function)
+        except (OSError, RuntimeError):
+            pass
+        finally:
+            config.CACHE_DIR = previous
+    return njit(cache=False)(function)
+
+
 if njit is not None:
-    @njit(cache=False)
+    @_compile_kernel
     def _viterbi_numba(em, tok, first, last, blank, sep, delta, skip, force_end=False):
         W = em.shape[0]
         N = tok.shape[0]
