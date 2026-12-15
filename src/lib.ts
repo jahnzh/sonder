@@ -9,6 +9,7 @@ import { isKeptReaderFile, type ReaderFileRecord } from "./ebook-keep";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { connection, isNoAnswer } from "./connection";
+import { chunkValidator, completeChunks } from "./device-chunks";
 import { deviceCopyUrl } from "./device-copy-url";
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -529,46 +530,66 @@ export async function deleteDownloads(recordingId: string) {
     await localDB.downloadChunks.where("trackId").equals(item.trackId).delete();
   await localDB.downloadParts.where("recordingId").equals(recordingId).delete();
 }
+async function removeIncomplete(entry: Download) {
+  // A newer completed copy may have replaced this one while the read was in flight.
+  const removed = await localDB.transaction("rw", localDB.downloads, async () => {
+    const current = await localDB.downloads.get(entry.trackId);
+    if (!current || current.generation !== entry.generation || current.completedAt !== entry.completedAt) return false;
+    await localDB.downloads.delete(entry.trackId);
+    return true;
+  });
+  if (removed) window.dispatchEvent(new Event("sonder:downloads-changed"));
+}
+
+async function savedFile(entry: Download) {
+  if (entry.storage !== "opfs") return entry.blob;
+  const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("sonder-audio");
+  return (await directory.getFileHandle(`${entry.trackId}.audio`)).getFile();
+}
+const validChunks = chunkValidator();
+
+/** The shell and the saver want metadata only. Limit simultaneous IndexedDB reads for long recordings. */
+export async function validatedDownloads(rows: Download[]) {
+  const valid: Download[] = [];
+  const check = async (item: Download) => {
+    try {
+      const complete = item.storage === "chunks"
+        ? await validChunks(item, localDB.downloadChunks.where("trackId").equals(item.trackId))
+        : (await savedFile(item))?.size === item.size;
+      if (complete) {
+        const { blob, ...metadata } = item;
+        return metadata;
+      }
+    } catch {
+      // An inaccessible file cannot count as a complete device copy.
+    }
+    await removeIncomplete(item);
+    return null;
+  };
+  for (let start = 0; start < rows.length; start += 4) {
+    const batch = await Promise.all(rows.slice(start, start + 4).map(check));
+    for (const item of batch) if (item) valid.push(item);
+  }
+  return valid;
+}
+
 export async function getDownloadedBlob(trackId: string) {
   const entry = await localDB.downloads.get(trackId);
   if (!entry) return null;
   try {
-    const blob =
-      entry.storage === "opfs"
-        ? await (
-            await (
-              await navigator.storage.getDirectory()
-            ).getDirectoryHandle("sonder-audio")
-          )
-            .getFileHandle(`${trackId}.audio`)
-            .then((h) => h.getFile())
-        : entry.storage === "chunks"
-          ? await downloadedChunks(trackId, entry.size, entry.mime)
-          : entry.blob;
-    if (!blob || blob.size !== entry.size)
-      throw new Error("Incomplete download");
-    return new Blob([blob], { type: entry.mime || blob.type || "audio/mpeg" });
+    if (entry.storage === "chunks") {
+      const chunks = await localDB.downloadChunks.where("trackId").equals(trackId).toArray();
+      if (completeChunks(chunks, entry.size))
+        return new Blob(chunks.map((chunk) => chunk.blob), { type: entry.mime || "audio/mpeg" });
+    } else {
+      const blob = await savedFile(entry);
+      if (blob && blob.size === entry.size) return new Blob([blob], { type: entry.mime || blob.type || "audio/mpeg" });
+    }
   } catch {
-    await localDB.downloads.delete(trackId);
-    window.dispatchEvent(new Event("sonder:downloads-changed"));
-    return null;
+    // An inaccessible file is handled just like an incomplete one.
   }
-}
-async function downloadedChunks(trackId: string, size: number, mime?: string) {
-  const chunks = (
-    await localDB.downloadChunks.where("trackId").equals(trackId).toArray()
-  ).sort((a, b) => a.offset - b.offset);
-  let offset = 0;
-  for (const chunk of chunks) {
-    if (chunk.offset !== offset) return null;
-    offset += chunk.blob.size;
-  }
-  return offset === size
-    ? new Blob(
-        chunks.map((chunk) => chunk.blob),
-        { type: mime || "audio/mpeg" },
-      )
-    : null;
+  await removeIncomplete(entry);
+  return null;
 }
 export async function offlineUrl(track: Track) {
   const blob = await getDownloadedBlob(track.id);

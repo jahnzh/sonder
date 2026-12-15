@@ -25,7 +25,7 @@ import {
   userStorageKey,
   bytes,
   downloadTrack,
-  getDownloadedBlob,
+  validatedDownloads,
   clock,
   listOfflineEbookCopies,
   listDeviceSaveRecords,
@@ -416,18 +416,18 @@ function LibraryApp({
     (text: string, error = false) => setNotice({ text, error }),
     [],
   );
+  const downloadRead = useRef(0);
   const refreshDownloads = useCallback(async () => {
-    const items = await localDB.downloads.toArray();
-    const valid: DownloadRecord[] = [];
-    for (const item of items) {
-      if (await getDownloadedBlob(item.trackId)) {
-        const { blob, ...metadata } = item;
-        valid.push(metadata);
-      }
-    }
+    const read = ++downloadRead.current;
+    const [valid, parts, records] = await Promise.all([
+      localDB.downloads.toArray().then(validatedDownloads),
+      localDB.downloadParts.toArray(),
+      listDeviceSaveRecords().catch(() => []),
+    ]);
+    if (read !== downloadRead.current) return;
     setDownloads(valid);
-    setDownloadParts(await localDB.downloadParts.toArray());
-    setSaveRecords(await listDeviceSaveRecords().catch(() => []));
+    setDownloadParts(parts);
+    setSaveRecords(records);
   }, []);
   const refreshOfflineEbooks = useCallback(async () => {
     const copies = await listOfflineEbookCopies();
