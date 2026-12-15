@@ -625,17 +625,38 @@ export function serverWorks(userId: number, query: string | null): WorkResult[] 
   }));
 }
 
-let totalChanges: import("better-sqlite3").Statement<[], number> | null = null;
 /**
- * Changes whenever a row of the database changes: through the server's connection
- * (`total_changes()`, which never goes down) or through another one (`data_version`).
+ * The library reads user_settings (recording choices), never global settings. Sessions authenticate
+ * the request before we look up the account's body. Count writes to those two unrelated tables on
+ * this connection only. All other tables, including new ones, invalidate by default.
  */
-function databaseVersion() {
-  totalChanges ??= sqlite.prepare("SELECT total_changes()").pluck() as import("better-sqlite3").Statement<[], number>;
-  return `${sqlite.pragma("data_version", { simple: true })}:${totalChanges.get()}`;
+function watchLibraryChanges() {
+  sqlite.transaction(() => {
+    sqlite.exec("CREATE TEMP TABLE library_ignored_writes(n INTEGER NOT NULL); INSERT INTO library_ignored_writes VALUES(0)");
+    for (const table of ["settings", "sessions"]) {
+      for (const action of ["INSERT", "UPDATE", "DELETE"]) {
+        // REPLACE's implicit delete isn't in total_changes(). If recursive triggers are enabled
+        // it fires DELETE anyway, so conservatively count all deletes as changes in that mode.
+        const guard = action === "DELETE" ? "WHEN NOT (SELECT recursive_triggers FROM pragma_recursive_triggers)" : "";
+        sqlite.exec(`CREATE TEMP TRIGGER library_ignore_${table}_${action} AFTER ${action} ON main.${table}
+          ${guard} BEGIN UPDATE library_ignored_writes SET n=n+1; END`);
+      }
+    }
+  })();
+  // Each ignored row and its counter update contribute one change apiece. On rollback SQLite
+  // restores the counter but total_changes() stays higher, so the next read safely rebuilds.
+  return sqlite.prepare<[], number>("SELECT total_changes() - 2*n FROM temp.library_ignored_writes").pluck();
 }
 
-/** The last library read per user: its body and tag hold while neither the database nor a file it checked changed. */
+let libraryChanges: ReturnType<typeof watchLibraryChanges> | undefined;
+function databaseVersion() {
+  // Never cache an uncommitted snapshot. Writes on other connections always invalidate via data_version.
+  if (sqlite.inTransaction) return null;
+  libraryChanges ??= watchLibraryChanges();
+  return `${sqlite.pragma("data_version", { simple: true })}:${libraryChanges.get()}`;
+}
+
+/** The last library read per user: its body and tag hold while no relevant row or file changed. */
 type LibraryRead = { database: string; files: FileCheck[]; body: string; tag: string };
 const libraryReads = new Map<number, LibraryRead>();
 /** Process totals for profiling cache misses without logging accounts, titles or file paths. */
@@ -643,12 +664,12 @@ export const libraryReadCounts = { cold: 0, database: 0, file: 0, hit: 0 };
 
 /**
  * The user's library as a response body and entity tag. A poll of an unchanged library costs a
- * look at the database's change counters and the remembered file checks (`filePresence`); any
+ * look at the database's change counters and the remembered file checks (`filePresence`); a relevant
  * change rebuilds the body, and the tag is the body's, so it changes exactly when the body does.
  */
-function libraryRead(userId: number): LibraryRead {
+function libraryRead(userId: number) {
   const database = databaseVersion();
-  const last = libraryReads.get(userId);
+  const last = database === null ? undefined : libraryReads.get(userId);
   if (!last) libraryReadCounts.cold++;
   else if (last.database !== database) libraryReadCounts.database++;
   else if (last.files.every((file) => fileSize(file.path) === file.size)) {
@@ -657,8 +678,8 @@ function libraryRead(userId: number): LibraryRead {
   } else libraryReadCounts.file++;
   const files: FileCheck[] = [];
   const body = JSON.stringify(libraryWorks(userId, files));
-  const read = { database, files, body, tag: entityTag(userId, body) };
-  libraryReads.set(userId, read);
+  const read = { files, body, tag: entityTag(userId, body) };
+  if (database !== null) libraryReads.set(userId, { ...read, database });
   return read;
 }
 
