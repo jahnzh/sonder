@@ -2,6 +2,7 @@
 // `tests/library-works-fixture.ts`, read as the owner (the administrator) and as Sam (a user).
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import Database from "better-sqlite3";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Book, LibraryWork } from "../src/types.ts";
@@ -40,7 +41,7 @@ sqlite
 sqlite.prepare("INSERT INTO recordings(id,edition_id) VALUES(?,?)").run("recording-hc-842", "hc-842");
 sqlite.prepare("INSERT INTO user_library(user_id,book_id,status,added_at) VALUES(1,?,'unread',?)").run("hc-842", T0 + 13 * DAY);
 const { createApp } = await import("../server/app.ts");
-const { filePresence } = await import("../server/library-works.ts");
+const { filePresence, libraryReadCounts } = await import("../server/library-works.ts");
 const app = await createApp({ background: { manual: true } });
 await removeRecording((options) => app.inject(options));
 // The clock of the remembered file checks, moved by the tests.
@@ -350,6 +351,61 @@ test("a copy to the server is shown to the administrator only, on both reads", a
     assert.equal(await unchangedFor(SAM_TOKEN, samTag), 304, "Sam's tag does not follow a failed copy");
   } finally {
     sqlite.prepare("DELETE FROM server_downloads WHERE recording_id='rec-two-a'").run();
+  }
+});
+
+test("global settings and session writes keep both cached bodies, user choices still invalidate", async () => {
+  const owner = await library(OWNER_TOKEN);
+  const sam = await library(SAM_TOKEN);
+  const hits = libraryReadCounts.hit;
+  sqlite.exec(`
+    INSERT INTO settings VALUES('cache-test','a');
+    INSERT OR REPLACE INTO settings VALUES('cache-test','b');
+    UPDATE settings SET value='c' WHERE key='cache-test';
+    DELETE FROM settings WHERE key='cache-test';
+    INSERT INTO sessions(token,expires_at,user_id) VALUES('cache-test',0,1);
+    UPDATE sessions SET expires_at=1 WHERE token='cache-test';
+    DELETE FROM sessions WHERE token='cache-test';
+  `);
+  assert.deepEqual(await library(OWNER_TOKEN), owner);
+  assert.deepEqual(await library(SAM_TOKEN), sam);
+  assert.equal(libraryReadCounts.hit, hits + 2, "both requests reused the cached JSON");
+  try {
+    sqlite.transaction(() => {
+      sqlite.exec("INSERT INTO settings VALUES('cache-test','a')");
+      sqlite.exec("INSERT INTO user_settings VALUES(1,'chosenRecording:w-two','rec-two-a')");
+    })();
+    assert.equal(find(await library(OWNER_TOKEN), "w-two").chosenRecordingId, "rec-two-a");
+    assert.deepEqual(await library(SAM_TOKEN), sam);
+  } finally {
+    sqlite.exec("DELETE FROM user_settings WHERE user_id=1 AND key='chosenRecording:w-two'; DELETE FROM settings WHERE key='cache-test'");
+  }
+});
+
+test("a rollback, a mixed write and a commit through another connection never hide library changes", async () => {
+  const original = await library(OWNER_TOKEN);
+  const other = new Database(sqlite.name);
+  try {
+    sqlite.exec("BEGIN; INSERT INTO settings VALUES('cache-test','a'); UPDATE works SET title='Transient' WHERE id='w-two'");
+    try {
+      assert.equal(find(await library(OWNER_TOKEN), "w-two").title, "Transient");
+    } finally {
+      sqlite.exec("ROLLBACK");
+    }
+    assert.deepEqual(await library(OWNER_TOKEN), original);
+    sqlite.exec("INSERT INTO settings VALUES('cache-test','b')");
+    other.prepare("UPDATE works SET title='External' WHERE id='w-two'").run();
+    assert.equal(find(await library(OWNER_TOKEN), "w-two").title, "External");
+
+    // REPLACE's implicit delete fires only with recursive triggers and does not count in total_changes().
+    sqlite.pragma("recursive_triggers = ON");
+    sqlite.exec("INSERT OR REPLACE INTO settings VALUES('cache-test','c'); UPDATE works SET title='Local' WHERE id='w-two'");
+    assert.equal(find(await library(OWNER_TOKEN), "w-two").title, "Local");
+  } finally {
+    sqlite.pragma("recursive_triggers = OFF");
+    sqlite.prepare("UPDATE works SET title=? WHERE id='w-two'").run(find(original, "w-two").title);
+    sqlite.exec("DELETE FROM settings WHERE key='cache-test'");
+    other.close();
   }
 });
 
