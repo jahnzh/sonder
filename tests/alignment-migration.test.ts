@@ -25,6 +25,12 @@ test("eight legacy maps migrate without losing their data or retaining reviewed 
       import assert from "node:assert/strict";
       const { alignmentJob } = await import(${JSON.stringify(alignmentModule)});
       const { sqlite } = await import(${JSON.stringify(dbModule)});
+      const working = sqlite.prepare("SELECT metadata FROM alignment_working").all();
+      assert.equal(working.length, 8);
+      for (const row of working) {
+        assert.equal(JSON.parse(row.metadata).status, "ready");
+        assert.ok(!("intervals" in JSON.parse(row.metadata)));
+      }
       for (let i = 0; i < 8; i++) {
         const map = alignmentJob('job-' + i);
         assert.equal(map.engine, 'aeneas-1.7.3');

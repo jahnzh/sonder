@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { sqliteTable, text, integer, real, primaryKey, index, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { ACQUISITION_STATUSES, type AcquisitionStatus } from "./acquisition-vocabulary.ts";
 export const works = sqliteTable("works", {
@@ -40,7 +41,11 @@ export const alignmentJobs = sqliteTable("alignment_jobs", {
   claimedAt: integer("claimed_at"),
   publishedMap: text("published_map"),
   projectedFrom: text("projected_from"),
-});
+}, (t) => [index("alignment_listing").on(t.id, t.updatedAt, t.ebookId, t.recordingId, t.engine)]);
+export const alignmentWorking = sqliteTable("alignment_working", {
+  id: text("id").primaryKey().references(() => alignmentJobs.id, { onDelete: "cascade" }),
+  metadata: text("metadata"),
+}, (t) => [index("alignment_working_status").on(sql`json_extract(${t.metadata},'$.status')`, t.id)]);
 /** Staged pool folder names retired before their removal was sent (#421): staging never uses one again. */
 export const alignmentPoolRetired = sqliteTable("alignment_pool_retired", {
   name: text("name").primaryKey(),

@@ -8,9 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { eq } from "drizzle-orm";
-import { db, sqlite } from "./db.ts";
-import * as s from "./schema.ts";
+import { sqlite } from "./db.ts";
 import { ensureMediaStorage, mediaRoot } from "./storage.ts";
 import { assertRunMayWrite, currentRunFence } from "./alignment-scheduler.ts";
 import { rebuildRejection, servedDuringRebuild } from "./alignment-rebuild.ts";
@@ -125,18 +123,52 @@ function readJob(row: AlignmentRow, data = row.data): AlignmentJob {
     job.warning = "Timings are estimated. Passages without matching narration remain unsynced.";
   return job;
 }
+/** The fields admission and startup need. The working row never describes the served map of a rebuild. */
+type WorkingJob = Pick<AlignmentJob, "id" | "generation" | "recordingId" | "ebookId" | "status" | "origin" |
+  "engine" | "mode" | "rebuildOf" | "audioFingerprint">;
+const activeStatuses = ALIGNMENT_ACTIVE_STATUSES.map((status) => `'${status}'`).join(",");
+export function workingJobs(scope: "active" | "all" = "all"): WorkingJob[] {
+  const rows = sqlite.prepare(
+    `SELECT m.metadata, j.id, j.engine, j.recording_id, j.ebook_id
+     FROM alignment_working m JOIN alignment_jobs j INDEXED BY alignment_listing ON j.id=m.id
+     WHERE ${scope === "active" ? `json_extract(m.metadata,'$.status') IN (${activeStatuses})` : "m.metadata IS NOT NULL"}
+     ORDER BY j.updated_at DESC, j.rowid`,
+  ).all() as { metadata: string; id: string; engine: string; recording_id: string; ebook_id: string }[];
+  return rows.flatMap((row) => {
+    const job = JSON.parse(row.metadata) as WorkingJob | null;
+    if (!job) return [];
+    return [{ ...job, id: row.id, recordingId: row.recording_id, ebookId: row.ebook_id, engine: job.engine || row.engine }];
+  });
+}
+export function workingRun(id: string) {
+  return sqlite.prepare(
+    "SELECT json_extract(metadata,'$.status') AS status, json_extract(metadata,'$.generation') AS generation FROM alignment_working WHERE id=?",
+  ).get(id) as { status: string | null; generation: string | null } | undefined;
+}
+
+export function alignmentIdForPair(ebookId: string, recordingId: string) {
+  const row = sqlite.prepare("SELECT id FROM alignment_jobs WHERE ebook_id=? AND recording_id=?")
+    .get(ebookId, recordingId) as { id: string } | undefined;
+  return row?.id;
+}
+
 /**
  * The job ids, newest first. Only ids and stamps are sorted here: a statement that reads `data` or `published_map`
  * must never sort or group, because SQLite then writes the whole rows, megabytes of map each, to a temporary file,
  * and the server's temporary folder is small (64 MB in production; on 20 Nov 2026 the listings failed with
  * SQLITE_FULL once the maps had outgrown it, #849). The rows are read one by one by their id instead.
  */
-const newestJobIds = () => (sqlite.prepare("SELECT id FROM alignment_jobs ORDER BY updated_at DESC").all() as { id: string }[]).map((row) => row.id);
+function newestJobIds(ebookId?: string) {
+  const rows = ebookId
+    ? sqlite.prepare("SELECT id FROM alignment_jobs WHERE ebook_id=? ORDER BY updated_at DESC,rowid").all(ebookId)
+    : sqlite.prepare("SELECT id FROM alignment_jobs ORDER BY updated_at DESC").all();
+  return (rows as { id: string }[]).map((row) => row.id);
+}
 /** Every job row in the listing's order, read by `select` (a statement by id) inside one read of the database. */
-function listRows<Row>(select: string): Row[] {
+function listRows<Row>(select: string, ebookId?: string): Row[] {
   return sqlite.transaction(() => {
     const byId = sqlite.prepare(select);
-    return newestJobIds().flatMap((id) => {
+    return newestJobIds(ebookId).flatMap((id) => {
       const row = byId.get(id) as Row | undefined;
       return row ? [row] : [];
     });
@@ -152,8 +184,8 @@ function servedJob(row: ServedRow) {
   return row.published_map ? servedDuringRebuild(readJob(row, row.published_map), working) : working;
 }
 /** Listing view that keeps a published_map in front of a failed or in-flight rebuild (#277). */
-export function listServedAlignmentJobs() {
-  return listRows<ServedRow>("SELECT data,engine,outcome,stage_timings,published_map FROM alignment_jobs WHERE id=?").map(servedJob);
+export function listServedAlignmentJobs(ebookId?: string) {
+  return listRows<ServedRow>("SELECT data,engine,outcome,stage_timings,published_map FROM alignment_jobs WHERE id=?", ebookId).map(servedJob);
 }
 /** The summary form of a listed job (`GET /api/alignments?summary=1`): no intervals, their count instead. */
 export const slimAlignmentJob = (job: AlignmentJob, intervalCount = job.intervals.length) => ({
@@ -173,6 +205,7 @@ type AlignmentSummary = ReturnType<typeof slimAlignmentJob>;
 const summaries = new Map<string, { version: string; summary: AlignmentSummary }>();
 type SummaryVersionRow = {
   id: string;
+  sequence: number;
   updatedAt: number;
   dataBytes: number;
   keptBytes: number | null;
@@ -182,22 +215,32 @@ type SummaryVersionRow = {
 };
 const summaryVersion = (row: SummaryVersionRow) =>
   JSON.stringify([row.updatedAt, row.dataBytes, row.keptBytes, row.engine, row.outcome, row.stageTimings]);
+type SummaryScope = string[] | { ebookId?: string; recordingId?: never } | { ebookId: string; recordingId: string };
+function summaryFilter(scope: SummaryScope) {
+  if (Array.isArray(scope))
+    return { filter: "WHERE recording_id IN (SELECT value FROM json_each(?))", args: [JSON.stringify([...new Set(scope)])] };
+  if (scope.recordingId !== undefined)
+    return { filter: "WHERE ebook_id=? AND recording_id=?", args: [scope.ebookId, scope.recordingId] };
+  if (scope.ebookId) return { filter: "WHERE ebook_id=?", args: [scope.ebookId] };
+  return { filter: "", args: [] };
+}
 /**
- * The served jobs of `recordingIds` in the summary form (`slimAlignmentJob`), newest first as the
+ * The served jobs of the requested recordings, ebook or pair in the summary form (`slimAlignmentJob`), newest first as the
  * listing orders them. A job is read again only when its row changed (`summaries`); SQLite drops
  * its intervals in the query, so a long map is never turned into JavaScript objects here.
  */
-export function listServedAlignmentSummaries(recordingIds: string[]) {
+export function listServedAlignmentSummaries(scope: SummaryScope) {
+  const { filter, args } = summaryFilter(scope);
   return sqlite.transaction(() => {
     const versions = sqlite
       .prepare(
-        `SELECT id,updated_at AS updatedAt,octet_length(data) AS dataBytes,octet_length(published_map) AS keptBytes,
+        `SELECT id,rowid AS sequence,updated_at AS updatedAt,octet_length(data) AS dataBytes,octet_length(published_map) AS keptBytes,
            engine,outcome,stage_timings AS stageTimings
-         FROM alignment_jobs WHERE recording_id IN (SELECT value FROM json_each(?))`,
+         FROM alignment_jobs ${filter}`,
       )
-      .all(JSON.stringify([...new Set(recordingIds)])) as SummaryVersionRow[];
+      .all(...args) as SummaryVersionRow[];
     // Newest first, ordered here: the statement reads the two large columns, so it does not sort (`newestJobIds`).
-    versions.sort((a, b) => b.updatedAt - a.updatedAt);
+    versions.sort((a, b) => b.updatedAt - a.updatedAt || a.sequence - b.sequence);
     const readAt = Date.now();
     const changed = versions.filter((row) => summaries.get(row.id)?.version !== summaryVersion(row));
     const fresh = new Map<string, AlignmentSummary>();
@@ -234,11 +277,7 @@ export function listServedAlignmentSummaries(recordingIds: string[]) {
 }
 /** True while a rebuild (or its failed/cancelled result) still holds a map for serving (#277). */
 export function alignmentKeepsPublishedMap(id: string) {
-  return !!(
-    sqlite.prepare("SELECT published_map FROM alignment_jobs WHERE id=?").get(id) as
-      | { published_map: string | null }
-      | undefined
-  )?.published_map;
+  return !!sqlite.prepare("SELECT 1 FROM alignment_jobs WHERE id=? AND octet_length(published_map)>0").get(id);
 }
 /** What the listing and /map serve for the row `id`, or null when there is no such row. */
 export function findServedAlignmentJob(id: string) {
@@ -252,12 +291,16 @@ export function servedAlignmentJob(id: string) {
   if (!job) throw new Error("This reading-sync job could not be found.");
   return job;
 }
-export function alignmentJob(id: string) {
+export function findAlignmentJob(id: string) {
   const row = sqlite
     .prepare("SELECT data,engine,outcome,stage_timings FROM alignment_jobs WHERE id=?")
     .get(id) as AlignmentRow | undefined;
-  if (!row) throw new Error("This reading-sync job could not be found.");
-  return readJob(row);
+  return row ? readJob(row) : null;
+}
+export function alignmentJob(id: string) {
+  const job = findAlignmentJob(id);
+  if (!job) throw new Error("This reading-sync job could not be found.");
+  return job;
 }
 /** The map the row keeps serving while a rebuild runs in it, if any. */
 function keptMapOf(id: string) {
@@ -593,18 +636,12 @@ export function deleteAlignmentJob(id: string) {
   deleteJobRows("id", id);
 }
 export function removeProjectedMapsForWork(workId: string) {
-  const ebookIds = new Set(
-    db
-      .select({ id: s.ebookEditions.id })
-      .from(s.ebookEditions)
-      .where(eq(s.ebookEditions.workId, workId))
-      .all()
-      .map((row) => row.id),
-  );
-  for (const job of listAlignmentJobs()) {
-    if (job.origin === "projected" && ebookIds.has(job.ebookId))
-      deleteJobRows("id", job.id);
-  }
+  const rows = sqlite.prepare(
+    `SELECT j.id FROM ebook_editions e JOIN alignment_jobs j ON j.ebook_id=e.id
+     JOIN alignment_working m ON m.id=j.id
+     WHERE e.work_id=? AND json_extract(m.metadata,'$.origin')='projected'`,
+  ).all(workId) as { id: string }[];
+  for (const row of rows) deleteJobRows("id", row.id);
 }
 /** Removes every job of a recording that is being deleted; a run of one of them stops at its next write. */
 export function removeAlignmentJobsForRecording(recordingId: string) {

@@ -108,6 +108,33 @@ for (const [column, definition] of [
 ] as const)
   if (!alignmentColumns.has(column))
     sqlite.exec(`ALTER TABLE alignment_jobs ADD COLUMN ${column} ${definition}`);
+// Keep the working run separate from both large maps. The triggers cover direct imports and
+// older writers too. An unreadable record stays in alignment_jobs for Activity to diagnose,
+// but never enters the active index. Claim renewals and changes to published_map do no work.
+const workingMetadata = (data: string) => `CASE WHEN json_valid(${data}) THEN json_remove(${data},
+  '$.intervals','$.unsyncedPassages','$.pairings','$.sectionsDone','$.anchoring','$.pool.stagedAudio','$.pool.stagedHosts') END`;
+sqlite.transaction(() => {
+  sqlite.exec(`
+    -- updated_at and engine follow data in each record. Reading even those small values via
+    -- the primary key can walk the map's overflow pages. Status readers use this covering index.
+    CREATE INDEX IF NOT EXISTS alignment_listing ON alignment_jobs(id,updated_at,ebook_id,recording_id,engine);
+    CREATE TABLE IF NOT EXISTS alignment_working(
+      id TEXT PRIMARY KEY REFERENCES alignment_jobs(id) ON DELETE CASCADE,
+      metadata TEXT
+    );
+    CREATE INDEX IF NOT EXISTS alignment_working_status ON alignment_working(json_extract(metadata,'$.status'),id);
+    INSERT INTO alignment_working(id,metadata)
+      SELECT j.id,${workingMetadata("j.data")} FROM alignment_jobs j
+      WHERE NOT EXISTS (SELECT 1 FROM alignment_working m WHERE m.id=j.id);
+  `);
+  for (const [name, event] of [["insert", "INSERT"], ["update", "UPDATE OF data"]] as const)
+    sqlite.exec(`
+      CREATE TRIGGER IF NOT EXISTS alignment_working_${name} AFTER ${event} ON alignment_jobs BEGIN
+        INSERT INTO alignment_working(id,metadata) VALUES(new.id,${workingMetadata("new.data")})
+        ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata;
+      END;
+    `);
+})();
 if (
   !(
     sqlite.prepare("PRAGMA table_info(acquisitions)").all() as {

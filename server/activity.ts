@@ -189,7 +189,8 @@ export async function collectActivity(
   } = { probes: true },
   sources: ReadonlyArray<ActivitySource<unknown, unknown>> = ACTIVITY_SOURCES,
 ) {
-  const rows = sources.map((source) => source.load(deps.sqlite, { userId: options.userId ?? DEFAULT_ACTIVITY_USER_ID }));
+  const finishedSince = (deps.now ?? Date.now)() - FINISHED_VISIBLE_MS;
+  const rows = sources.map((source) => source.load(deps.sqlite, { userId: options.userId ?? DEFAULT_ACTIVITY_USER_ID, finishedSince }));
   const none: ProbeResult<unknown> = { value: null, failure: null };
   const probes = await Promise.all(sources.map((source, index) => {
     const probe = source.probe;

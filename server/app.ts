@@ -55,7 +55,7 @@ import { registerLibraryWorks, workMetadata } from "./library-works.ts";
 import { chapterOverrides, registerRecordingChapterRoutes } from "./recording-chapters.ts";
 import { registerMetadataMatchRoutes, retryMetadataMatch } from "./metadata-match.ts";
 import { registerDeviceKeep } from "./device-keep.ts";
-import { registerAlignment, autoQueueAlignmentsForWork, persistedPoolErrors, resumeAlignmentJob } from "./alignment.ts";
+import { registerAlignment, autoQueueAlignmentsForWork, resumeAlignmentJob } from "./alignment.ts";
 import { checkPoolHostsSetting, getAlignmentPoolCoordinator, getAlignmentPoolStatus } from "./alignment-pool.ts";
 import { hostRestartStates, restartPoolHost } from "./alignment-host-control.ts";
 import { activitySamplerLoop, registerActivity } from "./activity.ts";
@@ -444,7 +444,7 @@ export async function createApp(options?: {
     sqlite,
     getSetting,
     torrentHealth: () => getTorrentHealth(),
-    poolStatus: () => getAlignmentPoolStatus({ persistedErrors: persistedPoolErrors() }),
+    poolStatus: (persistedErrors: Partial<Record<string, string>>) => getAlignmentPoolStatus({ persistedErrors }),
     requireAdmin,
     userId: currentUserId,
     retryEbookSetMember,

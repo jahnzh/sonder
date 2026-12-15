@@ -94,11 +94,11 @@ export function poolEnabled() {
   return process.env.ALIGNMENT_POOL_ENABLED === "1";
 }
 
-export function isFullAlignmentJob(job: AlignmentJob) {
+export function isFullAlignmentJob(job: Pick<AlignmentJob, "mode" | "origin">) {
   return job.mode === "anchored" && job.origin !== "projected";
 }
 
-export function shouldDispatchToPool(job: AlignmentJob) {
+export function shouldDispatchToPool(job: Pick<AlignmentJob, "mode" | "origin" | "engine">) {
   return poolEnabled() && job.origin !== "projected" &&
     (job.engine === CTC_ENGINE || isBookEngine(job.engine) || isFullAlignmentJob(job));
 }
