@@ -123,22 +123,22 @@ test("evaluateModalBudget halts on workspace mismatch, any non-zero billedCost, 
   const reservation = worstCaseJobCostUsd("L4", 900); // $0.375
   assert.equal(reservation, 0.375);
 
-  const emptyLedger = { billingMonth: "2026-12", activeRuns: 0, inFlightReservedUsd: 0, recentSettledUsd: 0, localMonthUsd: 0 };
+  const emptyLedger = { billingMonth: "2026-12", activeRuns: 0, uncertainRuns: 0, inFlightReservedUsd: 0, recentSettledUsd: 0, localMonthUsd: 0 };
 
   // Workspace mismatch fails closed
-  const wrongWs = evaluateModalBudget(config, { workspace: "paid-prod", meteredCostUsd: 0, billedCostUsd: 0, checkedAt: 0 }, emptyLedger);
+  const wrongWs = evaluateModalBudget(config, { workspace: "paid-prod", meteredCostUsd: 0, billedCostUsd: 0, checkedAt: Date.UTC(2026, 11, 1) }, emptyLedger);
   assert.equal(wrongWs.allowed, false);
   assert.equal(!wrongWs.allowed && wrongWs.kind, "workspace");
 
   // Non-zero net billedCost halts immediately even if meteredCost looks low
-  const billed = evaluateModalBudget(config, { workspace: "sonder-starter", meteredCostUsd: 1, billedCostUsd: 0.01, checkedAt: 0 }, emptyLedger);
+  const billed = evaluateModalBudget(config, { workspace: "sonder-starter", meteredCostUsd: 1, billedCostUsd: 0.01, checkedAt: Date.UTC(2026, 11, 1) }, emptyLedger);
   assert.equal(billed.allowed, false);
   assert.equal(!billed.allowed && billed.kind, "billed");
 
   // Exhausted when metered + recent lag buffer + reservation > monthlyCapUsd
   const lagExhausted = evaluateModalBudget(
     config,
-    { workspace: "sonder-starter", meteredCostUsd: 19.2, billedCostUsd: 0, checkedAt: 0 },
+    { workspace: "sonder-starter", meteredCostUsd: 19.2, billedCostUsd: 0, checkedAt: Date.UTC(2026, 11, 1) },
     { ...emptyLedger, recentSettledUsd: 0.5 },
   );
   assert.equal(lagExhausted.allowed, false);
@@ -147,7 +147,7 @@ test("evaluateModalBudget halts on workspace mismatch, any non-zero billedCost, 
   // Concurrency busy when budget still has room
   const busy = evaluateModalBudget(
     config,
-    { workspace: "sonder-starter", meteredCostUsd: 5, billedCostUsd: 0, checkedAt: 0 },
+    { workspace: "sonder-starter", meteredCostUsd: 5, billedCostUsd: 0, checkedAt: Date.UTC(2026, 11, 1) },
     { ...emptyLedger, activeRuns: 1, inFlightReservedUsd: reservation, localMonthUsd: reservation },
   );
   assert.equal(busy.allowed, false);
@@ -156,7 +156,7 @@ test("evaluateModalBudget halts on workspace mismatch, any non-zero billedCost, 
   // Allowed when within budget and concurrency
   const allowed = evaluateModalBudget(
     config,
-    { workspace: "sonder-starter", meteredCostUsd: 10, billedCostUsd: 0, checkedAt: 0 },
+    { workspace: "sonder-starter", meteredCostUsd: 10, billedCostUsd: 0, checkedAt: Date.UTC(2026, 11, 1) },
     emptyLedger,
   );
   assert.equal(allowed.allowed, true);
@@ -195,12 +195,12 @@ test("atomic ledger reservation enforces concurrency, billing lag protection, an
   assert.equal(!r3.ok && r3.kind, "exhausted");
 
   // Run 1 failed before sandbox creation -> estimated cost is $0
-  const finished1 = finishModalRun(r1.run.id, "failed", { now: now + 60_000, error: "create failed" });
+  const finished1 = finishModalRun(r1.run.id, "failed", { shutdown: "not_started", now: now + 60_000, error: "create failed" });
   assert.equal(finished1?.estimated_usd, 0);
 
   // Run 2 attached a sandbox and ran for 120 seconds -> estimated cost ~ $0.05
   attachModalSandbox(r2.run.id, "sb-test-2");
-  const finished2 = finishModalRun(r2.run.id, "done", { now: now + 121_000 });
+  const finished2 = finishModalRun(r2.run.id, "done", { shutdown: "terminated", now: now + 121_000 });
   assert.equal(finished2?.estimated_usd, estimateRunCostUsd("L4", 120_000));
   assert.ok((finished2?.estimated_usd ?? 0) > 0 && (finished2?.estimated_usd ?? 1) < r2.run.reserved_usd);
 
@@ -209,4 +209,41 @@ test("atomic ledger reservation enforces concurrency, billing lag protection, an
   assert.equal(summary.inFlightReservedUsd, 0);
   assert.equal(summary.recentSettledUsd, finished2?.estimated_usd);
   assert.equal(summary.localMonthUsd, finished2?.estimated_usd);
+});
+
+test("UTC rollover preserves open runs and uncertain shutdowns through timeout and billing lag", () => {
+  const state = readModalConfig(validEnv({ ALIGNMENT_MODAL_MAX_CONCURRENT: "1" }));
+  if (!state.enabled || !state.ok) throw new Error("missing config");
+  const { config } = state;
+  const midnight = Date.UTC(2027, 0, 1);
+  const billing = { workspace: config.workspace, meteredCostUsd: 0, billedCostUsd: 0, checkedAt: midnight - 2000 };
+  const job = { jobId: "rollover", workerJobId: "first", now: billing.checkedAt };
+  const run = reserveModalRun(config, billing, job);
+  if (!run.ok) throw new Error(run.reason);
+  const amount = run.run.reserved_usd;
+  assert.equal(readModalLedgerSummary(midnight).inFlightReservedUsd, amount);
+  const stale = reserveModalRun(config, billing, { ...job, now: midnight });
+  assert.equal(!stale.ok && stale.kind, "cycle");
+  const current = { ...billing, checkedAt: midnight };
+  const busy = reserveModalRun(config, current, { ...job, now: midnight });
+  assert.equal(!busy.ok && busy.kind, "busy");
+
+  // Lost create response just before midnight. The previous month's hold still applies.
+  const closed = finishModalRun(run.run.id, "failed", { shutdown: "uncertain", now: midnight - 1 });
+  const expires = midnight - 1 + HARD_MAX_TIMEOUT_SECONDS * 1000;
+  const held = reserveModalRun(config, current, { ...job, now: midnight });
+  assert.equal(!held.ok && held.kind, "uncertain");
+  assert.equal(closed?.hold_until, expires);
+  assert.equal(closed?.estimated_usd, amount);
+  assert.equal(listOpenModalRuns().length, 0);
+  assert.deepEqual(readModalLedgerSummary(expires - 1), {
+    billingMonth: "2027-01", activeRuns: 1, uncertainRuns: 1, inFlightReservedUsd: amount, recentSettledUsd: 0, localMonthUsd: amount,
+  });
+  assert.deepEqual(readModalLedgerSummary(expires), {
+    billingMonth: "2027-01", activeRuns: 0, uncertainRuns: 0, inFlightReservedUsd: 0, recentSettledUsd: amount, localMonthUsd: amount,
+  });
+  const later = readModalLedgerSummary(expires + 16 * 60_000);
+  assert.equal(later.localMonthUsd, amount);
+  assert.equal(later.recentSettledUsd, 0);
+  assert.equal(readModalLedgerSummary(Date.UTC(2027, 1, 1)).localMonthUsd, 0);
 });

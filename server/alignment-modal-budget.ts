@@ -6,7 +6,7 @@
  * 2. Requires explicit owner confirmation that a $0 net spend limit is configured on the Modal workspace
  *    (`ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED=1`) plus an explicit workspace name lock (`ALIGNMENT_MODAL_WORKSPACE`).
  * 3. Hard-caps the monthly usage budget at $25 (leaving at least a $5 safety margin below $30), per-job timeout at
- *    30 minutes, concurrency at 2, and GPU selection to a pinned allowlist with conservative hourly rates.
+ *    30 minutes, concurrency at 10, and GPU selection to a pinned allowlist with conservative hourly rates.
  * 4. Fails closed if Modal's live `WorkspaceBillingSummary` cannot be read, if the token's workspace mismatches, if
  *    Modal reports any non-zero `billedCost`, or if `max(metered + in-flight + recent-unsettled, localLedger) +
  *    worstCaseJobCost` exceeds the monthly cap.
@@ -98,12 +98,14 @@ export type ModalRunRow = {
   estimated_usd: number;
   started_at: number;
   finished_at: number | null;
+  hold_until: number | null;
   error: string | null;
 };
 
 export type ModalLedgerSummary = {
   billingMonth: string;
   activeRuns: number;
+  uncertainRuns: number;
   inFlightReservedUsd: number;
   recentSettledUsd: number;
   localMonthUsd: number;
@@ -111,7 +113,7 @@ export type ModalLedgerSummary = {
 
 export type ModalBudgetCheck =
   | { allowed: true; effectiveSpendUsd: number; remainingUsd: number; reservationUsd: number }
-  | { allowed: false; kind: "exhausted" | "billed" | "workspace" | "busy"; reason: string; effectiveSpendUsd: number; remainingUsd: number };
+  | { allowed: false; kind: "exhausted" | "billed" | "workspace" | "busy" | "cycle" | "uncertain"; reason: string; effectiveSpendUsd: number; remainingUsd: number };
 
 export function modalFallbackEnabled(env: NodeJS.ProcessEnv = process.env) {
   return env.ALIGNMENT_MODAL_ENABLED === "1";
@@ -272,16 +274,26 @@ export function estimateRunCostUsd(gpu: string, elapsedMs: number) {
 export function readModalLedgerSummary(now = Date.now()): ModalLedgerSummary {
   const billingMonth = billingMonthKey(now);
   const recentCutoff = now - RECENT_SETTLED_WINDOW_MS;
+  // Charge the full amount to both months for runs spanning midnight UTC.
+  // An uncertain stop occupies one slot until its hold expires, then enters the usual lag window.
   const row = sqlite.prepare(`
+    WITH runs AS (
+      SELECT reserved_usd, estimated_usd, hold_until, COALESCE(hold_until, finished_at) AS settled_at,
+        (status IN ('starting','running') OR COALESCE(hold_until, 0) > @now) AS active
+      FROM alignment_modal_runs
+      WHERE billing_month = @billingMonth OR status IN ('starting','running')
+        OR COALESCE(hold_until, finished_at) >= @monthStart
+    )
     SELECT
-      SUM(CASE WHEN status IN ('starting','running') THEN 1 ELSE 0 END) AS active_runs,
-      COALESCE(SUM(CASE WHEN status IN ('starting','running') THEN reserved_usd ELSE 0 END), 0) AS in_flight_reserved,
-      COALESCE(SUM(CASE WHEN status NOT IN ('starting','running') AND finished_at IS NOT NULL AND finished_at >= ? THEN estimated_usd ELSE 0 END), 0) AS recent_settled,
-      COALESCE(SUM(CASE WHEN status IN ('starting','running') THEN reserved_usd ELSE estimated_usd END), 0) AS local_month
-    FROM alignment_modal_runs
-    WHERE billing_month = ?
-  `).get(recentCutoff, billingMonth) as {
+      SUM(active) AS active_runs,
+      COUNT(*) FILTER (WHERE hold_until > @now) AS uncertain_runs,
+      COALESCE(SUM(CASE WHEN active THEN reserved_usd ELSE 0 END), 0) AS in_flight_reserved,
+      COALESCE(SUM(CASE WHEN NOT active AND settled_at >= @recentCutoff THEN estimated_usd ELSE 0 END), 0) AS recent_settled,
+      COALESCE(SUM(CASE WHEN active THEN reserved_usd ELSE estimated_usd END), 0) AS local_month
+    FROM runs
+  `).get({ now, billingMonth, monthStart: billingCycleStart(now).getTime(), recentCutoff }) as {
     active_runs: number | null;
+    uncertain_runs: number;
     in_flight_reserved: number;
     recent_settled: number;
     local_month: number;
@@ -289,6 +301,7 @@ export function readModalLedgerSummary(now = Date.now()): ModalLedgerSummary {
   return {
     billingMonth,
     activeRuns: row.active_runs ?? 0,
+    uncertainRuns: row.uncertain_runs,
     inFlightReservedUsd: roundUsd(row.in_flight_reserved),
     recentSettledUsd: roundUsd(row.recent_settled),
     localMonthUsd: roundUsd(row.local_month),
@@ -319,6 +332,15 @@ export function evaluateModalBudget(
       remainingUsd,
     };
   }
+  if (billingMonthKey(billing.checkedAt) !== ledger.billingMonth) {
+    return {
+      allowed: false,
+      kind: "cycle",
+      reason: "Modal billing check belongs to a different billing month.",
+      effectiveSpendUsd,
+      remainingUsd: 0,
+    };
+  }
   if (billing.billedCostUsd > 0) {
     return {
       allowed: false,
@@ -340,7 +362,7 @@ export function evaluateModalBudget(
   if (ledger.activeRuns >= config.maxConcurrent) {
     return {
       allowed: false,
-      kind: "busy",
+      kind: ledger.uncertainRuns ? "uncertain" : "busy",
       reason: `Modal concurrency limit reached (${ledger.activeRuns}/${config.maxConcurrent} active).`,
       effectiveSpendUsd,
       remainingUsd,
@@ -351,7 +373,7 @@ export function evaluateModalBudget(
 
 export type ReserveModalRunResult =
   | { ok: true; run: ModalRunRow; remainingUsd: number }
-  | { ok: false; kind: "exhausted" | "billed" | "workspace" | "busy"; reason: string };
+  | { ok: false; kind: "exhausted" | "billed" | "workspace" | "busy" | "cycle" | "uncertain"; reason: string };
 
 /**
  * Atomically checks budget + concurrency and inserts a `starting` ledger row before any Modal Sandbox is created.
@@ -382,6 +404,7 @@ export function reserveModalRun(
       estimated_usd: 0,
       started_at: now,
       finished_at: null,
+      hold_until: null,
       error: null,
     };
     sqlite.prepare(`
@@ -403,28 +426,26 @@ export function attachModalSandbox(runId: string, sandboxId: string) {
   ).run(sandboxId, runId);
 }
 
-/**
- * Finalizes a Modal run row and replaces its worst-case reservation with the conservative elapsed runtime estimate.
- * If no Sandbox was ever created (`sandbox_id IS NULL`), estimated cost is $0.
- */
+/** Only release unused credit when we know the sandbox stopped or creation was never attempted. */
 export function finishModalRun(
   runId: string,
   status: Exclude<ModalRunStatus, "starting" | "running">,
-  options: { now?: number; error?: string | null } = {},
+  options: { shutdown: "not_started" | "terminated" | "uncertain"; now?: number; error?: string | null },
 ) {
   const now = options.now ?? Date.now();
   const row = sqlite.prepare("SELECT * FROM alignment_modal_runs WHERE id=?").get(runId) as ModalRunRow | undefined;
   if (!row || (row.status !== "starting" && row.status !== "running")) return row ?? null;
-  const elapsedMs = row.sandbox_id ? Math.max(0, now - row.started_at) : 0;
-  // Cap at the reservation if the system clock jumped forward; never exceed worst-case reservation.
-  const estimatedUsd = row.sandbox_id
-    ? Math.min(row.reserved_usd, estimateRunCostUsd(row.gpu, elapsedMs))
-    : 0;
+  // A lost create reply can leave a billable sandbox without an ID. Use the hard timeout
+  // even after a restart with a shorter configured timeout.
+  const holdUntil = options.shutdown === "uncertain" ? now + HARD_MAX_TIMEOUT_SECONDS * 1000 : null;
+  const estimatedUsd = holdUntil !== null ? row.reserved_usd
+    : options.shutdown === "not_started" ? 0
+    : Math.min(row.reserved_usd, estimateRunCostUsd(row.gpu, now - row.started_at));
   const error = options.error ? options.error.slice(0, 500) : null;
   sqlite.prepare(
-    "UPDATE alignment_modal_runs SET status=?, estimated_usd=?, finished_at=?, error=? WHERE id=?",
-  ).run(status, estimatedUsd, now, error, runId);
-  return { ...row, status, estimated_usd: estimatedUsd, finished_at: now, error } as ModalRunRow;
+    "UPDATE alignment_modal_runs SET status=?, estimated_usd=?, finished_at=?, hold_until=?, error=? WHERE id=?",
+  ).run(status, estimatedUsd, now, holdUntil, error, runId);
+  return { ...row, status, estimated_usd: estimatedUsd, finished_at: now, hold_until: holdUntil, error } as ModalRunRow;
 }
 
 export function findOpenModalRunForJob(jobId: string, workerJobId: string) {

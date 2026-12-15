@@ -89,10 +89,13 @@ CREATE TABLE IF NOT EXISTS alignment_pool_retired(name TEXT PRIMARY KEY,job_id T
 -- Where a deleted alignment job had staged its tracks: its row is gone, the record stays until the folder is removed.
 CREATE TABLE IF NOT EXISTS alignment_pool_orphans(host_id TEXT NOT NULL,folder TEXT NOT NULL,job_id TEXT NOT NULL,recording_id TEXT NOT NULL,deleted_at INTEGER NOT NULL,PRIMARY KEY(host_id,folder));
 -- Cloud GPU fallback ledger (#1001): every Modal sandbox run, its budget reservation and actual runtime estimate.
-CREATE TABLE IF NOT EXISTS alignment_modal_runs(id TEXT PRIMARY KEY,job_id TEXT NOT NULL,worker_job_id TEXT NOT NULL,sandbox_id TEXT,billing_month TEXT NOT NULL,workspace TEXT NOT NULL,gpu TEXT NOT NULL,status TEXT NOT NULL,reserved_usd REAL NOT NULL,estimated_usd REAL NOT NULL DEFAULT 0,started_at INTEGER NOT NULL,finished_at INTEGER,error TEXT);
+CREATE TABLE IF NOT EXISTS alignment_modal_runs(id TEXT PRIMARY KEY,job_id TEXT NOT NULL,worker_job_id TEXT NOT NULL,sandbox_id TEXT,billing_month TEXT NOT NULL,workspace TEXT NOT NULL,gpu TEXT NOT NULL,status TEXT NOT NULL,reserved_usd REAL NOT NULL,estimated_usd REAL NOT NULL DEFAULT 0,started_at INTEGER NOT NULL,finished_at INTEGER,error TEXT,hold_until INTEGER);
 CREATE INDEX IF NOT EXISTS alignment_modal_runs_month ON alignment_modal_runs(billing_month,status);
 CREATE INDEX IF NOT EXISTS alignment_modal_runs_job ON alignment_modal_runs(job_id,status);
 `);
+if (!sqlite.prepare("SELECT 1 FROM pragma_table_info('alignment_modal_runs') WHERE name='hold_until'").get()) {
+  sqlite.exec("ALTER TABLE alignment_modal_runs ADD COLUMN hold_until INTEGER");
+}
 // Existing alignment maps were all produced by the current aeneas worker.
 const alignmentColumns = new Set(
   (sqlite.prepare("PRAGMA table_info(alignment_jobs)").all() as { name: string }[])

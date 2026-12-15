@@ -20,15 +20,16 @@ Modal's Starter plan includes **$30/month** in free compute credits, and require
      - **Net spend limit:** `$0` (hard cap on charges above free credits; do not enable Modal fallback if Modal will not accept `$0`).
      - **Usage budget:** `$25/month` (safety buffer below the `$30` free allowance to absorb billing reporting lag).
 2. **Explicit server attestation & workspace lock**
-   - `ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED=1` must be set explicitly.
+   - `ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED=1` records the owner's confirmation. The billing API used by Sonder reports usage and charges. It does not expose the configured [workspace spend limit](https://modal.com/docs/guide/budgets). Verify the $0 limit in the dashboard before setting this flag and after any plan or billing change. Only Modal can enforce it across the workspace.
    - `ALIGNMENT_MODAL_WORKSPACE=<workspace>` must match the live workspace returned by Modal's `WorkspaceNameLookup` RPC before every job.
 3. **Live billing verification before every job**
    - Sonder queries Modal's `WorkspaceBillingSummary` for the current UTC billing month before reserving a run.
-   - Fails closed if the RPC fails, times out, or returns unparseable values.
+   - Fails closed if the RPC fails, times out, returns unparseable values, or covers the wrong billing period.
    - Immediately halts Modal fallback if `billedCost > 0` (any non-zero net billed spend).
 4. **Hard caps and local SQLite ledger (`alignment_modal_runs`)**
    - Monthly cap defaults to `$20` and is hard-capped at `$25` (`ALIGNMENT_MODAL_MONTHLY_CAP_USD`), keeping at least `$5` below the `$30` allowance.
    - Each job atomically reserves its worst-case runtime cost (`timeoutSeconds * conservativeGpuRate`) inside SQLite before creating a Sandbox, and keeps finished runs from the last 15 minutes added to Modal's `meteredCost` to cover billing aggregation lag.
+   - If creation, reconnection, or shutdown is uncertain, Sonder counts the entire reservation against the monthly budget and holds a concurrency slot for 30 minutes from the failure. When these holds fill the pool, books go to Lisa. The billing lag buffer starts when the hold expires. A run or hold spanning two UTC months counts in full against both months.
    - GPU selection is restricted to a pinned allowlist (`T4`, `L4`, `A10G`, `L40S`; default `L4`), concurrency is bounded (`1..10`, default `10`, matching Modal Starter's GPU container limit; also set `ALIGNMENT_PARALLEL_BOOKS` to admit multiple books at once), runtime is bounded (`60..1800s`, default `900s`), idle timeout is bounded (`60..600s`, default `180s`), and cloud retries are disabled (at most one Modal attempt per job per round).
 5. **Temporary cloud data & orphan cleanup**
    - Sandboxes run with `blockNetwork: true` using a pre-published image carrying the SHA-256-verified Wav2Vec2 Base weights under `/opt/sonder-models`.
