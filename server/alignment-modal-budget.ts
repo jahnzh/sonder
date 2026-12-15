@@ -8,6 +8,7 @@
  * 3. Hard-caps the monthly usage budget at $25 (leaving at least a $5 safety margin below $30), per-job timeout at
  *    30 minutes, concurrency at 10, and GPU selection to a pinned allowlist with conservative hourly rates.
  * 4. Fails closed if Modal's live `WorkspaceBillingSummary` cannot be read, if the token's workspace mismatches, if
+ *    the billing period differs, active or uncertain runs fill all slots,
  *    Modal reports any non-zero `billedCost`, or if `max(metered + in-flight + recent-unsettled, localLedger) +
  *    worstCaseJobCost` exceeds the monthly cap.
  * 5. Reserves each run atomically inside a SQLite IMMEDIATE transaction before any Sandbox is created.
@@ -250,6 +251,14 @@ export function billingCycleStart(now = Date.now()) {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1, 0, 0, 0, 0));
 }
 
+/** The workspace RPC reports a complete UTC billing interval, including the next month boundary. */
+export function matchesBillingCycle(start: Date | undefined, end: Date | undefined, now: number) {
+  const expected = billingCycleStart(now);
+  if (start?.getTime() !== expected.getTime()) return false;
+  expected.setUTCMonth(expected.getUTCMonth() + 1);
+  return end?.getTime() === expected.getTime();
+}
+
 export function roundUsd(value: number) {
   return Math.round(Math.max(0, value) * 10_000) / 10_000;
 }
@@ -360,10 +369,13 @@ export function evaluateModalBudget(
     };
   }
   if (ledger.activeRuns >= config.maxConcurrent) {
+    const blockedByHold = ledger.activeRuns - ledger.uncertainRuns < config.maxConcurrent;
     return {
       allowed: false,
-      kind: ledger.uncertainRuns ? "uncertain" : "busy",
-      reason: `Modal concurrency limit reached (${ledger.activeRuns}/${config.maxConcurrent} active).`,
+      kind: blockedByHold ? "uncertain" : "busy",
+      reason: blockedByHold
+        ? "Modal concurrency limit reached while waiting for uncertain sandboxes to expire."
+        : `Modal concurrency limit reached (${ledger.activeRuns}/${config.maxConcurrent} active).`,
       effectiveSpendUsd,
       remainingUsd,
     };

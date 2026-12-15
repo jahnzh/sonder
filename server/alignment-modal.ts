@@ -17,7 +17,7 @@ import {
   MODAL_HOST_ID,
   attachModalSandbox,
   billingCycleStart,
-  billingMonthKey,
+  matchesBillingCycle,
   evaluateModalBudget,
   findOpenModalRunForJob,
   finishModalRun,
@@ -152,8 +152,7 @@ const realModalTransport: ModalTransport = {
         { startTimestamp: billingCycleStart(now) },
         { signal: deadline },
       );
-      if (summary.startTimestamp?.getTime() !== billingCycleStart(now).getTime()
-        || !summary.endTimestamp || !(summary.endTimestamp.getTime() > now)) {
+      if (!matchesBillingCycle(summary.startTimestamp, summary.endTimestamp, now)) {
         throw new Error("Modal billing summary does not cover the current UTC billing month.");
       }
       const meteredCostUsd = parseModalUsd(summary.meteredCost);
@@ -315,9 +314,10 @@ export async function runModalBookJob(
     sendCancel = false,
   ) => {
     if (!runId) return;
-    const shutdown = await safeTerminate(sandbox, sendCancel);
-    finishModalRun(runId, status, { now: clock.now(), shutdown, error });
+    const closingId = runId;
     runId = null;
+    const shutdown = await safeTerminate(sandbox, sendCancel);
+    finishModalRun(closingId, status, { now: clock.now(), shutdown, error });
   };
 
   const abortAndFallback = async (
@@ -332,18 +332,17 @@ export async function runModalBookJob(
   try {
     if (input.resume) {
       const open = findOpenModalRunForJob(input.id, input.workerJobId);
-      if (!open || !open.sandbox_id) {
-        if (open) finishModalRun(open.id, "failed", { shutdown: "uncertain", now: clock.now(), error: "Modal sandbox id was not recorded before restart." });
+      if (!open) {
         return { kind: "fallback", reason: "Modal run could not be reconnected after restart.", markTried: true };
       }
       runId = open.id;
+      if (!open.sandbox_id) return abortAndFallback("Modal sandbox id was not recorded before restart.");
       startedAt = open.started_at;
       try {
         sandbox = await modalTransport().connectSandbox(config, open.sandbox_id);
       } catch (error) {
         const reason = `Modal sandbox ${open.sandbox_id} could not be reconnected: ${(error as Error).message}`;
-        finishModalRun(open.id, "failed", { shutdown: "uncertain", now: clock.now(), error: reason });
-        return { kind: "fallback", reason, markTried: true };
+        return abortAndFallback(reason);
       }
     } else {
       // Pre-validate tracks, durations, and upload/audio bounds BEFORE making any cloud call.
@@ -565,7 +564,9 @@ export async function runModalBookJob(
     }
   } catch (error) {
     // A callback can fail while a sandbox is live. Preserve the original job failure.
-    await closeRun("failed", String(error), true);
+    await closeRun("failed", String(error), true).catch((cleanupError) => {
+      console.warn("alignment: Modal cleanup failed, leaving reservation for startup recovery", cleanupError);
+    });
     throw error;
   } finally {
     coord.releaseRecording(input.recordingId, input.id);

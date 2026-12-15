@@ -773,3 +773,23 @@ test("a progress callback failure terminates the sandbox and preserves the origi
   assert.equal(listOpenModalRuns().length, 0);
   assert.equal(readModalLedgerSummary(now).activeRuns, 0);
 });
+
+for (const missingId of [true, false]) {
+  test(`restart with ${missingId ? "missing sandbox ID" : "failed reconnect"} retains credit and falls back to Lisa`, async () => {
+    setModalEnv(true);
+    fake.hosts.wsl.down = true;
+    modalCtrl.nextOptions = { onPoll: () => stopAlignments() };
+    const job = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+    await processAlignments();
+    await waitSchedulerIdle();
+    assert.equal(listOpenModalRuns().length, 1);
+    if (missingId) sqlite.exec("UPDATE alignment_modal_runs SET sandbox_id=NULL");
+    modalCtrl.sandboxes.clear();
+    resetAlignmentRunnerForTests({ restart: true });
+    assert.equal((await settled(job.id)).bookJob?.hostId, "lisa");
+    assert.equal(modalCtrl.connectCalls, missingId ? 0 : 1);
+    assert.equal(modalCtrl.createCalls, 1);
+    assert.equal(listOpenModalRuns().length, 0);
+    assert.equal(readModalLedgerSummary(now).inFlightReservedUsd, 0.375);
+  });
+}

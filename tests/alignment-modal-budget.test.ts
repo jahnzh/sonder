@@ -21,6 +21,7 @@ const {
   findOpenModalRunForJob,
   finishModalRun,
   listOpenModalRuns,
+  matchesBillingCycle,
   parseModalUsd,
   readModalConfig,
   readModalLedgerSummary,
@@ -112,6 +113,13 @@ test("parseModalUsd and UTC billing cycle helpers reject malformed values", () =
     assert.equal(parseModalUsd(bad), null, `expected ${String(bad)} to be rejected`);
   }
   const ts = Date.UTC(2026, 11, 15, 18, 30, 0);
+  const start = billingCycleStart(ts);
+  const end = new Date(Date.UTC(2027, 0, 1));
+  assert.equal(matchesBillingCycle(start, end, ts), true);
+  assert.equal(matchesBillingCycle(undefined, end, ts), false);
+  assert.equal(matchesBillingCycle(start, undefined, ts), false);
+  assert.equal(matchesBillingCycle(new Date(0), end, ts), false);
+  assert.equal(matchesBillingCycle(start, new Date(ts + 1), ts), false);
   assert.equal(billingMonthKey(ts), "2026-12");
   assert.equal(billingCycleStart(ts).toISOString(), "2026-12-01T00:00:00.000Z");
 });
@@ -246,4 +254,20 @@ test("UTC rollover preserves open runs and uncertain shutdowns through timeout a
   assert.equal(later.localMonthUsd, amount);
   assert.equal(later.recentSettledUsd, 0);
   assert.equal(readModalLedgerSummary(Date.UTC(2027, 1, 1)).localMonthUsd, 0);
+});
+
+test("a confirmed run straddling UTC midnight remains in the new month's local total", () => {
+  const state = readModalConfig(validEnv());
+  if (!state.enabled || !state.ok) throw new Error("missing config");
+  const midnight = Date.UTC(2027, 0, 1);
+  const now = midnight - 60_000;
+  const billing = { workspace: state.config.workspace, meteredCostUsd: 0, billedCostUsd: 0, checkedAt: now };
+  const run = reserveModalRun(state.config, billing, { jobId: "overnight", workerJobId: "first", now });
+  if (!run.ok) throw new Error(run.reason);
+  attachModalSandbox(run.run.id, "sb-overnight");
+  finishModalRun(run.run.id, "done", { shutdown: "terminated", now: midnight + 60_000 });
+  const ledger = readModalLedgerSummary(midnight + 3_600_000);
+  assert.equal(ledger.activeRuns, 0);
+  assert.equal(ledger.recentSettledUsd, 0);
+  assert.equal(ledger.localMonthUsd, estimateRunCostUsd("L4", 120_000));
 });
