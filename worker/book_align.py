@@ -15,12 +15,14 @@ Built from the #389 prototype (`scripts/arch-proto/longform.py` on `jahnzh/ctc-a
   non-first group are dropped before merging (the rule that keeps a window's uncommitted tail), so a
   sentence cut by a group end is taken from the neighbour.
 
-Everything here is numpy (and numba when it is installed); torch is not needed.
+The default is NumPy or Numba when installed. The Rust window kernel is an opt-in trial.
 """
 import bisect
+import os
 import re
 import time
 import unicodedata
+from functools import cache
 
 import numpy as np
 
@@ -342,14 +344,37 @@ if njit is not None:
         return end, starts, ends
 
 
+@cache
+def _native_viterbi():
+    """Only load a trial built beside this worker, once per process. See native-viterbi/README.md."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent / "native-viterbi/target/release/libsonder_viterbi.so"
+    try:
+        spec = importlib.util.spec_from_file_location("sonder_viterbi", path)
+        if spec is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.viterbi
+    except (OSError, ImportError, AttributeError):
+        return None
+
+
 def viterbi(em, tok, first, last, blank, sep, delta, skip, force_end=False, kernel=None):
     """(best final junction, start frame per sentence, end frame per sentence; -1 = skipped)."""
-    kernel = kernel or ("numba" if njit is not None else "numpy")
+    kernel = kernel or kernel_name()
     em = np.ascontiguousarray(em, dtype=np.float32)
     tok = np.ascontiguousarray(tok, dtype=np.int32)
     first = np.ascontiguousarray(first, dtype=np.int64)
     last = np.ascontiguousarray(last, dtype=np.int64)
     skip = np.ascontiguousarray(skip, dtype=np.float64)
+    if kernel == "rust":
+        native = _native_viterbi()
+        if native is None:
+            raise RuntimeError("the native Viterbi extension is unavailable")
+        return native(em, tok, first, last, blank, sep, float(delta), skip, bool(force_end))
     if kernel == "numba":
         if njit is None:
             raise RuntimeError("numba is not installed")
@@ -359,6 +384,8 @@ def viterbi(em, tok, first, last, blank, sep, delta, skip, force_end=False, kern
 
 
 def kernel_name():
+    if os.environ.get("ALIGNMENT_BOOK_NATIVE_VITERBI") == "1" and _native_viterbi() is not None:
+        return "rust"
     return "numba" if njit is not None else "numpy"
 
 

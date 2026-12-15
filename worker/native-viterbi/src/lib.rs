@@ -1,4 +1,4 @@
-//! Opt-in trial of the window kernel in worker/book_align.py. No worker imports this module.
+//! Opt-in trial of the window kernel in worker/book_align.py. Loaded only on request.
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;

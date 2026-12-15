@@ -1,10 +1,11 @@
 """Opt-in Rust Viterbi trial. See worker/native-viterbi/README.md to build and measure."""
-import importlib.util
+import os
 import statistics
 import sys
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 try:
     import numpy as np
@@ -15,11 +16,19 @@ ROOT = Path(__file__).resolve().parents[2]
 LIB = ROOT / "worker/native-viterbi/target/release/libsonder_viterbi.so"
 
 
-def load_trial():
-    spec = importlib.util.spec_from_file_location("sonder_viterbi", LIB)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+@unittest.skipIf(np is None, "NumPy is not installed")
+class Selection(unittest.TestCase):
+    def test_default_and_missing_native_extension_keep_the_existing_kernel(self):
+        from test_book_align import book_align
+        fallback = "numba" if book_align.njit is not None else "numpy"
+        with patch.object(book_align, "_native_viterbi", return_value=None) as load:
+            with patch.dict(os.environ, ALIGNMENT_BOOK_NATIVE_VITERBI="0"):
+                self.assertEqual(book_align.kernel_name(), fallback)
+                load.assert_not_called()
+            with patch.dict(os.environ, ALIGNMENT_BOOK_NATIVE_VITERBI="1"):
+                self.assertEqual(book_align.kernel_name(), fallback)
+                with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                    book_align.viterbi(*window(), kernel="rust")
 
 
 def window():
@@ -47,14 +56,10 @@ def path_bytes(path):
 
 @unittest.skipUnless(np is not None and LIB.is_file(), "build the optional native kernel first")
 class NativeViterbi(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.native = load_trial()
-
     def compare(self, args):
         from test_book_align import book_align
         for force in (False, True):
-            result = path_bytes(self.native.viterbi(*args, force))
+            result = path_bytes(book_align.viterbi(*args, force, kernel="rust"))
             for kernel in ("numpy", "numba") if book_align.njit is not None else ("numpy",):
                 with self.subTest(force=force, kernel=kernel):
                     expected = book_align.viterbi(*args, force, kernel=kernel)
@@ -76,7 +81,24 @@ class NativeViterbi(unittest.TestCase):
                     with self.subTest(lengths=lengths, frames=frames, skip=skip):
                         self.compare((em, ids, first, last, 0, 1, 1.5, costs))
 
+    def test_opt_in_runs_a_multi_window_alignment(self):
+        from test_book_align import Speaker, sentences, vocabulary, LABELS, book_align
+        texts = sentences(11, 24, vocabulary(11))
+        speaker = Speaker(11)
+        for text in texts:
+            speaker.say(text)
+            speaker.pause(12)
+        em = speaker.emissions()
+        reference = book_align.LongForm(em, LABELS, texts, kernel="numpy").run()
+        with patch.dict(os.environ, ALIGNMENT_BOOK_NATIVE_VITERBI="1"):
+            self.assertEqual(book_align.kernel_name(), "rust")
+            aligner = book_align.LongForm(em, LABELS, texts)
+            with patch.object(book_align, "_viterbi_numpy", side_effect=AssertionError("unexpected fallback")):
+                self.assertEqual(aligner.run(), reference)
+            self.assertGreater(aligner.stats["windows"], 1)
+
     def test_reject_invalid_arrays(self):
+        from test_book_align import book_align
         em, ids, first, last, blank, sep, delta, costs = window()
         for args in ((em[:, ::-1], ids, first, last, blank, sep, delta, costs),
                      (em, ids - 100, first, last, blank, sep, delta, costs),
@@ -84,7 +106,7 @@ class NativeViterbi(unittest.TestCase):
                      (em, ids, first, last, blank, em.shape[1], delta, costs),
                      (em, ids, first, last, blank, sep, delta, costs[:0])):
             with self.assertRaises(ValueError):
-                self.native.viterbi(*args)
+                book_align._native_viterbi()(*args)
 
 
 def benchmark():
@@ -95,12 +117,13 @@ def benchmark():
     print("Traceback bytes, reference", frames * (tokens * 2 + junctions),
           "packed", frames * ((tokens + 1) // 2 + (junctions + 3) // 4))
     start = time.perf_counter()
-    native = load_trial()
+    if book_align._native_viterbi() is None:
+        raise RuntimeError("build the Rust extension first")
     print(f"Native extension load {(time.perf_counter() - start) * 1000:.2f} ms")
     expected = None
     for name, run in (("numpy", lambda: book_align.viterbi(*args, kernel="numpy")),
                       ("numba", lambda: book_align.viterbi(*args, kernel="numba")),
-                      ("rust", lambda: native.viterbi(*args))):
+                      ("rust", lambda: book_align.viterbi(*args, kernel="rust"))):
         samples = []
         for _ in range(8):
             start = time.perf_counter()
