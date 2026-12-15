@@ -1,44 +1,92 @@
-import { api, ApiError, localDB } from "./lib";
+import { api, ApiError, AccountChanged, accountDatabase, userId } from "./lib";
 import type { MapLifecycleDeps } from "./alignment-map-lifecycle";
 import type { AlignmentJob } from "./reading-types";
+
+type Summary = Awaited<ReturnType<MapLifecycleDeps["fetchSummary"]>>;
+const summaries = new Map<string, Promise<Summary>>();
+
+/** Warming, the reader and Reading sync can join a read. A later poll always goes to the server. */
+export function fetchSummary(ebookId: string) {
+  const owner = userId();
+  const key = `${owner}:${ebookId}`;
+  const pending = summaries.get(key);
+  if (pending) return pending;
+  const request = api<Summary>(`/alignments?ebookId=${encodeURIComponent(ebookId)}&summary=1`)
+    .then((result) => {
+      if (owner !== userId()) throw new AccountChanged();
+      return result;
+    })
+    .finally(() => {
+      if (summaries.get(key) === request) summaries.delete(key);
+    });
+  summaries.set(key, request);
+  return request;
+}
+
+export function invalidateSummary(ebookId?: string) {
+  if (ebookId === undefined) summaries.clear();
+  else summaries.delete(`${userId()}:${ebookId}`);
+  for (const [key, entry] of asked) if (!ebookId || entry.ebookId === ebookId) forget(key);
+}
 
 /** How long one answer of the map endpoint may be handed from playback warming to the reader or back (#802). */
 export const MAP_HANDOVER_MS = 60_000;
 type Role = "warming" | "reader";
-const asked = new Map<string, { at: number; by: Role; handed: boolean; map: Promise<AlignmentJob> }>();
+type Handover = { at: number; by: Role; ebookId?: string; map: Promise<AlignmentJob>; timer: ReturnType<typeof setTimeout> };
+const asked = new Map<string, Handover>();
+function forget(key: string) {
+  clearTimeout(asked.get(key)?.timer);
+  asked.delete(key);
+}
 
-/**
- * The browser transport and storage the alignment-map lifecycle runs on. `role` says who asks: playback warming
- * and the reader that opens beside it want the same job's map (#802), and whichever asks second takes the answer the first one asked for, so an open asks for the map once. An answer is handed over once: a
- * reader that opens again, or a later warming, asks the server itself.
- */
-export function alignmentMapDeps(role?: "warming" | "reader"): MapLifecycleDeps {
+async function requestMap(jobId: string, cached?: AlignmentJob & { mapVersion?: string }) {
+  const version = cached?.mapVersion;
+  const result = await api<AlignmentJob | { unchanged: string }>(`/alignments/${encodeURIComponent(jobId)}/map`, {
+    cache: "no-store",
+    headers: { "X-Sonder-Map-Version": version || "full" },
+  });
+  if (!("unchanged" in result)) return result;
+  if (!cached || !version || version !== result.unchanged) throw new Error("The map could not be confirmed.");
+  return cached;
+}
+
+/** One handover per answer, for the same account and job run. Keep at most two recent answers. */
+export function alignmentMapDeps(role?: Role): MapLifecycleDeps {
+  const { owner, db } = accountDatabase();
   return {
-    fetchSummary: (ebookId) =>
-      api<{ jobs: AlignmentJob[]; available: boolean }>(
-        `/alignments?ebookId=${encodeURIComponent(ebookId)}&summary=1`,
-      ),
-    fetchMap: (jobId) => {
-      const ask = () => api<AlignmentJob>(`/alignments/${encodeURIComponent(jobId)}/map`, { cache: "no-store" });
+    fetchSummary,
+    fetchMap: (jobId, cached, expected) => {
+      if (owner !== userId()) return Promise.reject(new AccountChanged());
+      const ask = () => requestMap(jobId, cached).then((map) => {
+        if (owner !== userId()) throw new AccountChanged();
+        return map;
+      });
       if (!role) return ask();
-      const kept = asked.get(jobId);
-      if (kept && kept.by !== role && !kept.handed && Date.now() - kept.at < MAP_HANDOVER_MS) {
-        kept.handed = true;
-        return kept.map;
+      const key = JSON.stringify([owner, jobId, expected?.updatedAt, expected?.fingerprint, expected?.audioFingerprint]);
+      const kept = asked.get(key);
+      if (kept) {
+        forget(key);
+        if (kept.by !== role && Date.now() - kept.at < MAP_HANDOVER_MS) return kept.map;
       }
-      const entry = { at: Date.now(), by: role, handed: false, map: ask() };
-      asked.set(jobId, entry);
-      entry.map.catch(() => asked.get(jobId) === entry && asked.delete(jobId));
-      return entry.map;
+      if (asked.size >= 2) forget(asked.keys().next().value!);
+      const map = ask();
+      const expire = () => {
+        if (asked.get(key)?.map === map) forget(key);
+      };
+      const timer = setTimeout(expire, MAP_HANDOVER_MS);
+      timer.unref?.();
+      asked.set(key, { at: Date.now(), by: role, ebookId: expected?.ebookId, map, timer });
+      map.catch(expire);
+      return map;
     },
     store: {
       get: async (key) =>
-        (await localDB.preferences.get(key))?.value as AlignmentJob | undefined,
+        (await db.preferences.get(key))?.value as AlignmentJob | undefined,
       put: async (key, value) => {
-        await localDB.preferences.put({ key, value });
+        await db.preferences.put({ key, value });
       },
       delete: async (key) => {
-        await localDB.preferences.delete(key);
+        await db.preferences.delete(key);
       },
     },
     statusOf: (error) => (error instanceof ApiError ? error.status : undefined),
