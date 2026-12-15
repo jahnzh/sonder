@@ -524,6 +524,56 @@ export function upgradeAudioFingerprint(job: AlignmentJob, audioFingerprint: str
   job.audioFingerprint = audioFingerprint;
   return write("upgradeAudioFingerprint", job);
 }
+/**
+ * Updates `audioFingerprint` from `oldFingerprint` to `newFingerprint` across every job row of `recordingId`
+ * (including any kept `published_map` and on-disk `map.json`) after the recording's tracks are reordered (#1010).
+ * Keeps existing alignment maps current without triggering a stale rebuild or tripping an active run fence.
+ */
+export function refreshRecordingAudioFingerprint(
+  recordingId: string,
+  oldFingerprint: string,
+  newFingerprint: string,
+): number {
+  if (!oldFingerprint || oldFingerprint === newFingerprint) return 0;
+  return sqlite.transaction(() => {
+    const rows = sqlite
+      .prepare("SELECT id,data,engine,outcome,stage_timings,published_map FROM alignment_jobs WHERE recording_id=?")
+      .all(recordingId) as (ServedRow & { id: string })[];
+    let updated = 0;
+    for (const row of rows) {
+      const job = readJob(row);
+      const dataMatches = job.audioFingerprint === oldFingerprint;
+      const kept = row.published_map ? (JSON.parse(row.published_map) as AlignmentJob) : null;
+      const keptMatches = !!kept && kept.audioFingerprint === oldFingerprint;
+      if (!dataMatches && !keptMatches) continue;
+      if (dataMatches) {
+        assertTransition("upgradeAudioFingerprint", storedStatus(row.id), job.status);
+        job.audioFingerprint = newFingerprint;
+        job.updatedAt = writeStamp(row.id);
+        if (alignmentMapUsable(job)) {
+          ensureMediaStorage();
+          const folder = join(mediaRoot, "alignment", job.id);
+          mkdirSync(folder, { recursive: true, mode: 0o750 });
+          const path = join(folder, "map.json");
+          writeFileSync(path + ".part", JSON.stringify(job), { mode: 0o640 });
+          renameSync(path + ".part", path);
+        }
+        sqlite
+          .prepare("UPDATE alignment_jobs SET data=?,updated_at=? WHERE id=?")
+          .run(JSON.stringify(job), job.updatedAt, row.id);
+      }
+      if (keptMatches && kept) {
+        kept.audioFingerprint = newFingerprint;
+        const stamp = dataMatches ? job.updatedAt : writeStamp(row.id);
+        sqlite
+          .prepare("UPDATE alignment_jobs SET published_map=?,updated_at=? WHERE id=?")
+          .run(JSON.stringify(kept), stamp, row.id);
+      }
+      updated++;
+    }
+    return updated;
+  }).immediate();
+}
 
 /** A member's projected map, regenerated from its ebook set's consensus map. */
 export type Projection = {

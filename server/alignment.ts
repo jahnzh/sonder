@@ -33,6 +33,7 @@ import { matchSections } from "./alignment-pairings.ts";
 import { unsyncedPassages } from "./alignment-passages.ts";
 import { CTC_ENGINE, bookJobsEnabled, isBookEngine } from "./alignment-engine.ts";
 import { runBookJob } from "./alignment-book-job.ts";
+import { backfillAlignmentTrackOrders, publishAlignmentWithTrackOrder } from "./alignment-track-order.ts";
 import { getModalFallbackStatus, modalFallbackEnabled, reapOrphanModalRuns } from "./alignment-modal.ts";
 import { untilAborted } from "./until-aborted.ts";
 // The pool's lease interface (ADR 0013), and its status for the Activity page.
@@ -1288,7 +1289,7 @@ async function processAnchored(
   finishWorkerOutcome(job);
   job.warning =
     "Timings are estimated from sampled narration. Passages without matching narration are left unsynced.";
-  transition.publish(job, "partial");
+  publishAlignmentWithTrackOrder(job, "partial", audioFingerprint);
   await finishConsensus(job);
 }
 let stopping = false,
@@ -1500,6 +1501,7 @@ async function runAlignmentJobSteps(pending: AlignmentJob, run: RunLease) {
         },
         requeue: (current) => { transition.requeue(current); },
         localAudio,
+        audioFingerprint,
         current: () => run.lease,
         stopping: () => stopping,
         finished: finishConsensus,
@@ -1652,7 +1654,7 @@ async function runAlignmentJobSteps(pending: AlignmentJob, run: RunLease) {
       job.unsyncedPassages = unsyncedPassages(book, job.intervals);
       job.warning ||=
         "Timings are estimated from the supplied text. Sections without matching narration are left unsynced.";
-      transition.publish(job, "partial");
+      publishAlignmentWithTrackOrder(job, "partial", audioFingerprint);
       // publish writes map.json for a published map; a rejected rebuild must not overwrite the kept one.
       if (alignmentMapUsable(job)) {
         const path = join(folder, "map.json");
@@ -1786,6 +1788,11 @@ export function registerAlignment(app: FastifyInstance) {
   } catch (error) {
     // The listing failed (a full database): the server still starts, and the upgrade is tried at the next start.
     app.log.warn(`Reading-sync maps could not be listed to upgrade their audio fingerprints: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    backfillAlignmentTrackOrders(audioFingerprint, app.log);
+  } catch (error) {
+    app.log.warn(`Reading-sync track order backfill failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   rebuildScan = queueEngineRebuilds(app.log).catch((error) => {
     app.log.warn(`Reading-sync rebuilds could not be queued: ${error instanceof Error ? error.message : String(error)}`);
