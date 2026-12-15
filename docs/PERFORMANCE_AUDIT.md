@@ -27,7 +27,7 @@ The dock uses the reader's edition choice. After two seconds of stable playback,
 
 The main JavaScript entry fell from 1,180,123 to about 1,111,000 bytes (368,873 to about 351,000 gzip). The gallery, settings and server activity chunks remain in the offline shell. These sizes measure the initial entry. The browser still installs all assets.
 
-In headless Firefox with a synthetic 32 MiB copy split into 256 chunks, a warm HEAD fell from 35 to 17 ms and a 4 KiB read at the last chunk from 35 to 19 ms. A repeat under load measured 84 to 28 ms and 91 to 21 ms. The first HEAD still validates the entire copy and was slower in one run. A physical phone, first sound, file-boundary gaps, offline deep links, real search scroll behavior and memory during long reading sessions need separate device measurements.
+In headless Firefox with a synthetic 32 MiB copy split into 256 chunks, a warm HEAD fell from 35 to 17 ms and a 4 KiB read at the last chunk from 35 to 19 ms. A repeat under load measured 84 to 28 ms and 91 to 21 ms. The first HEAD still validates the entire copy and was slower in one run. In a clean Chromium context with the installed service worker, Settings, Gallery and Server Activity loaded from their deep links after the network was disabled. A [phone-size search](images/reader-search-more-phone.png) displayed 60, then 120 and finally all 150 synthetic matches. Changing the query reset the count shown to 60. First sound, file-boundary gaps, real search scroll behavior and memory during long reading sessions still need measurements on a physical phone.
 
 ## Alignment trials
 
