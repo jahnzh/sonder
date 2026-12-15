@@ -192,7 +192,8 @@ const realModalTransport: ModalTransport = {
           ALIGNMENT_CTC_DEVICE: "cuda",
           ALIGNMENT_CTC_PRECISION: "float16",
           ALIGNMENT_BOOK_MODEL: "wav2vec2-base",
-          ALIGNMENT_BOOK_ALIGN_WORKERS: "2",
+          ALIGNMENT_BOOK_NATIVE_VITERBI: "1",
+          ALIGNMENT_BOOK_ALIGN_WORKERS: String(config.cpu),
           PYTHONUNBUFFERED: "1",
         },
       });
@@ -226,7 +227,9 @@ function safeAudioExt(localPath: string) {
 }
 
 function runnerCommand(config: ModalFallbackConfig) {
-  const waitStartSeconds = Math.min(300, Math.max(30, Math.floor(config.timeoutSeconds / 2)));
+  // Allow up to 60% of the Sandbox lifetime (capped at 600s) for staging large multi-file books over home uplinks;
+  // Modal's outer timeoutMs still bounds the entire Sandbox lifetime (upload + compute).
+  const waitStartSeconds = Math.min(600, Math.max(60, Math.floor(config.timeoutSeconds * 0.6)));
   // Leave a 60s safety margin inside the Sandbox timeout so the runner can write status/result and clean up.
   const deadlineSeconds = Math.max(30, config.timeoutSeconds - 60);
   const ackWaitSeconds = Math.min(90, Math.max(15, Math.floor(config.idleTimeoutSeconds / 2)));

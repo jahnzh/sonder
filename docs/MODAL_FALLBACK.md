@@ -43,7 +43,7 @@ Modal's Starter plan includes **$30/month** in free compute credits, and require
    modal token new
    ```
    Or create a workspace token pair (`MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`) for the container's `.env`.
-3. Build and publish the pinned GPU worker image once (contains PyTorch 2.8.0+cu128, ffmpeg, Sonder's `worker/*.py`, and the verified Wav2Vec2 Base weights — no user media):
+3. Build and publish the pinned GPU worker image once (contains PyTorch 2.8.0+cu128, ffmpeg, Sonder's `worker/*.py`, the compiled Rust Viterbi kernel `libsonder_viterbi.so`, and the verified Wav2Vec2 Base weights — no user media):
    ```bash
    ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED=1 \
    ALIGNMENT_MODAL_WORKSPACE=<your-starter-workspace> \
