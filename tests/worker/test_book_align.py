@@ -70,6 +70,22 @@ class Speaker:
 @unittest.skipIf(np is None, "numpy is not installed")
 class Kernels(unittest.TestCase):
     @unittest.skipIf(np is None or book_align.njit is None, "numba is not installed")
+    def test_numba_cache_requires_a_writable_opt_in_and_leaves_other_kernels_alone(self):
+        import os
+        import tempfile
+        from unittest import mock
+        import numba
+
+        previous = numba.config.CACHE_DIR
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(book_align, "njit") as compile_kernel:
+            for path, enabled in ((root, True), (__file__, False), ("", False)):
+                with mock.patch.dict(os.environ, {"ALIGNMENT_BOOK_NUMBA_CACHE_DIR": path}):
+                    book_align._compile_kernel(lambda: 1)
+                    compile_kernel.assert_called_with(cache=enabled)
+                    self.assertEqual(numba.config.CACHE_DIR, previous)
+            self.assertTrue((Path(root) / f"book-v1-numba-{numba.__version__}").is_dir())
+
+    @unittest.skipIf(np is None or book_align.njit is None, "numba is not installed")
     def test_numpy_kernel_equals_numba_kernel(self):
         rng = np.random.default_rng(7)
         words = vocabulary(3)

@@ -817,6 +817,76 @@ within 0.25 s.
   `tests/worker/test_book_align.py` checks that the two give identical paths.
   `stats.kernel` says which one ran.
 
+### Compute trials (#996)
+
+A one-track book now maps the finished track directly. This saves one file
+and its reservation, about 246 MB for 23.6 hours. Multi-track books still
+need a continuous file. Both paths check the emissions key before reusing a
+plan or finished groups.
+
+The following trials are off by default. No book model or worker dependency
+changes. The worker settings go in the host's `worker.env`.
+
+* `ALIGNMENT_BOOK_NUMBA_CACHE_DIR` selects a private directory for compiled
+  code if Numba is installed. Use a writable path outside the book jobs and
+  media staging directories, accessible only to the worker account. The
+  kernel uses a versioned subdirectory for each Numba release. An unset or
+  unwritable directory keeps compilation local to each process. Remove old
+  version directories with the worker stopped.
+* `ALIGNMENT_BOOK_REUSE_POOL=1` keeps the same processes and CPU claim from
+  the first parallel pass through the last leftover pass of **one** job.
+  The first pass sets the pool size. A pass with one task still runs on the
+  job thread. The job releases the pool before validation, including on
+  cancellation or failure.
+* `ALIGNMENT_BOOK_EMISSION_CACHE_BYTES` sets a positive byte limit within
+  `ALIGNMENT_BOOK_DISK_BYTES` for completed tracks. First inspect
+  `progress.repeatTrackEncodes` on jobs with the cache off. It counts
+  re-encodes of audio among this process's last 4,096 distinct digests with
+  its book engine. `progress.tracksFromCache` counts cross-job hits.
+  The in-memory index holds up to 4,096 entries. Each points to an atomic
+  hard link in `book-jobs/.book-emissions-v1` and carries the track metadata.
+  The key includes the source SHA-256, engine, decoder and duration fallback,
+  frame grid, device, precision and configured batch size. Only completed
+  frames with matching size and file version are linked into a job. Each
+  edition still runs its own text match and alignment. Hosts without hard
+  links fall back to encoding. Both the job link and cache link count in
+  full. The cache drops least recently used entries, preferring those with
+  no remaining job link, before a job waits for space or is refused. A
+  failed unlink stays charged. The next worker startup clears the links
+  even when caching has since been disabled.
+* On the **Sonder server**, `SONDER_COMPACT_CONSENSUS=1` switches the
+  consensus worker to interned sentence IDs and a two-bit traceback for
+  pairs visiting at least 5 million cells. At the 600 million cell limit the
+  trace takes 150 MB instead of 600 MB. The cell limit still applies
+  before allocation. Smaller pairs use the original comparison.
+
+Synthetic trials, 14–15 December 2026. All compared paths and rows matched.
+
+| Trial | Reference | Trial result |
+| --- | ---: | ---: |
+| lisa, one 3,000-frame window, 1,134 tokens, warm median of seven | NumPy 498.5 ms | Numba 59.4 ms |
+| lisa, first Numba call in a new process | cold 3,207 ms | cache populated 301 ms |
+| N150, two groups then two pieces, two workers, median of three | separate pools 1,287 ms | shared pool 728 ms |
+| N150, 12,000 sentences per edition, 8,522,761 cells | 136.6 ms | 59.1 ms |
+| N150, 24,000 sentences per edition, 34,066,321 cells | 905.0 ms | 307.6 ms |
+
+The kernel trials used Python 3.12, NumPy 2.2.6 and Numba 0.61.2 in isolated
+environments, with the audit's seed-5 synthetic speaker. Two simultaneous
+cold starts sharing an empty cache on lisa took 2,630 ms each, followed by
+300 ms on the next launch. Both kernel tests passed there. Pool timings
+include process startup and teardown with a populated JIT cache. Consensus
+times are medians of five alternating runs of the audit's two-edition fixture
+against the pre-change aligner at `de7a469` on Node 24.22.1. They exclude
+thread transfer and EPUB extraction.
+
+WSL was unreachable over SSH. Before enabling these options, check the
+actual `stats.kernel` and compare cold and warm whole books on WSL and lisa,
+including wall and stage times, peak memory, map agreement and concurrent
+window latency. Measure repeat encodes and cache hit rates on each host
+before assigning a disk budget. Verify large real consensus pairs with
+worker transfer and peak memory included. Synthetic results alone do not
+establish end-to-end savings.
+
 ### Session, disk budget and resume
 
 Each job has one per-book session (#391), keyed by the job. The session owns the
@@ -855,9 +925,11 @@ rest of its bytes are released. A `start` that fails after writing deletes
 what it wrote and keeps reserved what it could not delete.
 
 Locks are taken in the order `Job.end_lock` → `BookJobs` → session registry →
-session → disk budget, and `Job.save_lock` before `Job.lock`. No lock is held
-while waiting for the encode queue, a process or book I/O, except a job's
-`end_lock`, which its end holds throughout so that a second end waits for it.
+session → optional emissions cache → disk budget, and `Job.save_lock` before
+`Job.lock`. Locks needed by health and window requests only guard memory.
+The cache lock serialises publication, eviction and admission. It is released
+before waiting for space. The job's `end_lock` stays held throughout cleanup
+so that a second end waits for it.
 
 An encode batch's report that it waits for or got the gate (a `state.json`
 write) never holds the gate: a failed report is logged, and the batch's slot is
@@ -869,8 +941,8 @@ the most the next stage adds at its peak, set again before each stage that
 writes, from the probed durations and the files on disk:
 
 * before decoding: every range at its cap plus one range for the join (PCM is
-  32,000 B/s), the missing tracks' emissions (2,900 B/s) and the book's
-  concatenated copy of all emissions;
+  32,000 B/s), the missing tracks' emissions (2,900 B/s) and, for a multi-track
+  book, the concatenated copy of all emissions;
 * after decoding: the emissions still to be written and the book copy, exactly;
 * before the book copy is written: its size;
 * before the result is written: its exact size and its temporary copy (the

@@ -25,8 +25,11 @@ import shutil
 import threading
 import time
 import traceback
+from collections import OrderedDict
+from contextlib import ExitStack
 from pathlib import Path
 
+from book_emissions import CACHE_FOLDER, MAX_TRACKS, EmissionCache, cache_key, cache_limit
 from book_model import BOOK_ENGINES, WAV2VEC2_BASE
 from book_session import (BudgetExceeded, SessionEnded, SessionRegistry, emission_bytes, folder_bytes,
                           meta_bytes)
@@ -270,6 +273,9 @@ class BookJobs:
         # The engine this worker's book jobs run under: the stages' model (#921).
         self.engine = getattr(stages, "engine", BOOK_ENGINE)
         self.registry = registry or SessionRegistry()
+        limit = cache_limit(getattr(stages, "env", {}))
+        if limit:
+            self.registry.budget.emission_cache = EmissionCache(self.root, self.registry.budget, limit)
         self._clock = clock
         # Guards _jobs and job launches, and is held across book bookkeeping on disk (start, resume): only
         # book requests, the resume thread, the sweeper and shutdown wait on it, never /health, a window
@@ -312,8 +318,9 @@ class BookJobs:
                 # The request and state files are written now, before the job reserves its first stage. They
                 # must fit in the budget next to the other books, or the request is refused (DiskFull, 507)
                 # before anything is written. write_json writes this exact text (ASCII, so len is bytes).
-                self.registry.budget.fits_now(
-                    key, before + len(json.dumps(request, separators=(",", ":"))) + self.state_bytes)
+                budget = self.registry.budget
+                size = before + len(json.dumps(request, separators=(",", ":"))) + self.state_bytes
+                budget.admit(budget.fits_now, key, size)
                 try:
                     self.registry.open(key, folder)
                     job = self._load_or_create(key, folder, request, digest)
@@ -445,6 +452,11 @@ class BookJobs:
         for folder in sorted(p for p in self.root.iterdir() if p.is_dir()):
             if self._closed:
                 return []  # the worker stops: what is not loaded yet stays on disk for the next start
+            if folder.name == CACHE_FOLDER:
+                # Only the links are retained on disk. Drop them on a restart, also after disabling the cache.
+                shutil.rmtree(folder, ignore_errors=True)
+                if not folder.exists():
+                    continue  # an undeletable folder is counted as untracked below
             request = read_json(folder / "request.json")
             state = read_json(folder / "state.json") or {}
             record = (request is None and JOB_ID.match(folder.name) and state.get("jobId") == folder.name
@@ -660,6 +672,8 @@ class WorkerStages:
         self.admission = admission
         # The worker's cpu_share.CpuShare: decode and align claim cores, a CPU encode takes the rest per batch.
         self.cpu = SHARE if cpu is None else cpu
+        self.recent_encodes = OrderedDict()
+        self.recent_lock = threading.Lock()
 
     def encode_threads(self, model):
         """The torch threads of the next CPU batch: the cores no other work claims (`cpu_share`), at most the
@@ -702,48 +716,66 @@ class WorkerStages:
         from ctc_cache import audio_digest
         digest = session.digests.get(index)
         if digest is None:
-            digest, _version = audio_digest(track["audio"])
+            digest, version = audio_digest(track["audio"])
+            session.audio_versions[index] = version
             session.digests[index] = digest
         return {"engine": self.engine, "sha256": digest}
 
     def decode_and_encode(self, job, session, should_stop):
         from book_audio import (DecodeCancelled, decode_tracks, decode_workers, decoded_samples_bound, peak_bytes,
                                 plan_tracks)
-        from book_encode import EncodeCancelled, complete_emissions, emission_paths, encode_queue, encode_tracks
+        from book_encode import FRAME_BYTES, EncodeCancelled, complete_emissions, emission_paths, encode_queue, encode_tracks
+        from ctc_cache import file_version
         from deadline import GateWaitStopped
         tracks = job.request["tracks"]
         decoded_dir = job.folder / "tracks"
         emissions_dir = job.folder / "emissions"
         identities = {}
-        missing = []
+        missing = {}  # missing track indices in recording order
         started = time.monotonic()
         for index, track in enumerate(tracks):
             if should_stop():
                 raise Stopped()
             identities[index] = self.track_identity(session, index, track)
             if complete_emissions(emissions_dir, index, identities[index]) is None:
-                missing.append(index)
-        job.progress(tracksTotal=len(tracks), tracksEncoded=len(tracks) - len(missing),
-                     tracksDecoded=len(tracks) - len(missing))
-        job.timing("identity", time.monotonic() - started)
+                missing[index] = None
         # PCM is never reused (a track without emissions is decoded again), and unfinished files of a stopped
         # run are worthless: both go before the folder is measured for the budget.
         discard_partial(job.folder)
         # Down to what is left, so a resumed job's claim on files it just deleted holds up no other book.
         session.claim_disk(folder_bytes(job.folder) + STATE_BYTES)
-        complete_frames = sum(complete_emissions(emissions_dir, i, identities[i]) for i in range(len(tracks))
-                              if i not in missing)
+        cache = session.budget.emission_cache
+        hits = 0
+        if cache is not None:
+            for index in list(missing):
+                if should_stop():
+                    raise Stopped()
+                key = cache_key(identities[index], self.device, tracks[index].get("duration"))
+                missing[index] = key
+                if cache.restore(key, emissions_dir, index, identities[index], job.key):
+                    del missing[index]
+                    hits += 1
+        already_done = len(tracks) - len(missing)
+        job.progress(tracksTotal=len(tracks), tracksEncoded=already_done, tracksDecoded=already_done,
+                     tracksFromCache=hits, repeatTrackEncodes=0)
+        job.timing("identity", time.monotonic() - started)
         if missing:
             try:
                 plans = plan_tracks([{"index": i, "audio": tracks[i]["audio"], "duration": tracks[i].get("duration")}
                                      for i in missing], should_stop=should_stop)
             except DecodeCancelled:
                 raise Stopped()
-            # Decode at its peak, then the missing emissions and the book's concatenated copy of all emissions,
-            # all bounded by the probed durations (the request's are not trusted).
+            # Only multi-track books need a second, concatenated copy of the emissions.
+            def space_for_emissions(new_bytes):
+                if len(tracks) == 1:
+                    return new_bytes
+                return 2 * new_bytes + complete_frames * FRAME_BYTES
+
+            complete_frames = sum(complete_emissions(emissions_dir, i, identities[i]) for i in range(len(tracks))
+                                  if i not in missing)
             new_emissions = sum(emission_bytes(decoded_samples_bound(plan)) for plan in plans)
             self.reserve(job, session, should_stop,
-                         peak_bytes(plans) + new_emissions + complete_frames * 58 + new_emissions)
+                         peak_bytes(plans) + space_for_emissions(new_emissions))
             job.update(state="decoding")
             decoded = {}
 
@@ -763,7 +795,7 @@ class WorkerStages:
             job.timing("decode", time.monotonic() - started)
             # The decoded audio is on disk now: the emissions still to come, exactly.
             new_emissions = sum(emission_bytes(decoded[i]["samples"]) for i in missing)
-            self.reserve(job, session, should_stop, new_emissions + complete_frames * 58 + new_emissions)
+            self.reserve(job, session, should_stop, space_for_emissions(new_emissions))
             job.update(state="encoding")
             work = [{"index": i, "pcm": str(decoded_dir / decoded[i]["pcm"]), "samples": decoded[i]["samples"],
                      "decode": decoded[i], "identity": identities[i]} for i in missing]
@@ -772,12 +804,20 @@ class WorkerStages:
             on_progress = encode_progress(job, done_samples, work)
             queue = encode_queue(self.device)
             waited = time.monotonic()
-            encoded = {"count": len(tracks) - len(missing)}
+            encoded = {"count": already_done, "repeats": 0}
 
             def on_encoded(info):
                 session.drop_decoded(info["index"])
                 encoded["count"] += 1
-                job.progress(tracksEncoded=encoded["count"])
+                # Count repeated work even on hosts where the cache is off.
+                digest = info["identity"]["sha256"]
+                with self.recent_lock:
+                    if self.recent_encodes.pop(digest, None) is not None:
+                        encoded["repeats"] += 1
+                    self.recent_encodes[digest] = True
+                    if len(self.recent_encodes) > MAX_TRACKS:
+                        self.recent_encodes.popitem(last=False)
+                job.progress(tracksEncoded=encoded["count"], repeatTrackEncodes=encoded["repeats"])
 
             try:
                 with queue.hold(job.key, should_stop):
@@ -817,6 +857,13 @@ class WorkerStages:
             info = read_json(meta_path)
             if info is None or complete_emissions(emissions_dir, index, identities[index]) is None:
                 raise RuntimeError(f"Track {index} has no complete emissions.")
+            if cache is not None and index in missing:
+                if should_stop():
+                    raise Stopped()
+                # Never publish the bytes of a re-staged source under the previous source's digest.
+                if file_version(tracks[index]["audio"]) != session.audio_versions[index]:
+                    raise RuntimeError("Audio changed during the book encode.")
+                cache.store(missing[index], emissions_dir, info)
             metas.append(info)
         return metas
 
@@ -829,7 +876,11 @@ class WorkerStages:
         groups_dir = job.folder / "groups"
         groups_dir.mkdir(parents=True, exist_ok=True)
         emissions_dir = job.folder / "emissions"
-        book_path = emissions_dir / "book.f16"
+        combined = emissions_dir / "book.f16"
+        single = len(metas) == 1
+        book_path = emission_paths(emissions_dir, metas[0]["index"])[0] if single else combined
+        if single:  # a retained pre-#996 job can still have this redundant copy
+            combined.unlink(missing_ok=True)
         book_meta = emissions_dir / "book.json"
         started = time.monotonic()
         frames_total = sum(m["frames"] for m in metas)
@@ -839,17 +890,20 @@ class WorkerStages:
                 or book_path.stat().st_size != frames_total * CLASSES * 2):
             # Another set of emissions (a track changed): the old concatenation, plan and groups all go.
             book_meta.unlink(missing_ok=True)
-            book_path.unlink(missing_ok=True)
             for stale in groups_dir.glob("*.json"):
                 stale.unlink()
-            self.reserve(job, session, should_stop, frames_total * CLASSES * 2)
-            temporary = emissions_dir / "book.f16.part"
-            with temporary.open("wb") as out:
-                for meta in metas:
-                    data, _ = emission_paths(emissions_dir, meta["index"])
-                    with data.open("rb") as source:
-                        shutil.copyfileobj(source, out, 1 << 20)
-            temporary.replace(book_path)
+            if single:
+                self.reserve(job, session, should_stop, 0)
+            else:
+                combined.unlink(missing_ok=True)
+                self.reserve(job, session, should_stop, frames_total * CLASSES * 2)
+                temporary = emissions_dir / "book.f16.part"
+                with temporary.open("wb") as out:
+                    for meta in metas:
+                        data, _ = emission_paths(emissions_dir, meta["index"])
+                        with data.open("rb") as source:
+                            shutil.copyfileobj(source, out, 1 << 20)
+                temporary.replace(book_path)
             write_json(book_meta, {"emissionsKey": key, "frames": frames_total})
         else:
             self.reserve(job, session, should_stop, 0)
@@ -892,34 +946,38 @@ class WorkerStages:
         job.progress(groupsTotal=len(tasks), groupsDone=len(done), anchors=plan["anchors"])
         todo = [t for t in tasks if t["index"] not in done]
         started = time.monotonic()
-        if todo:
-            self._align_groups(job, session, longform, book_path, sentences, todo, groups_dir, done, should_stop, key)
-        job.timing("align", time.monotonic() - started)
-        if should_stop():
-            raise Stopped()
-        job.update(state="finishing")
-        started = time.monotonic()
-        outputs, stats = [], book_align.new_stats()
-        for task in tasks:
-            group = read_json(groups_dir / f"{task['index']}.json")
-            outputs.append({int(k): tuple(v) for k, v in group["intervals"].items()})
-            for name, value in group["stats"].items():
-                stats[name] = stats.get(name, 0) + value
-        merged, conflicts = book_align.merge_groups(outputs)
-        job.timing("finish", time.monotonic() - started)
-        # The leftover pass (#403): unmapped audio against unmapped text; it adds, never changes the chain.
-        started = time.monotonic()
-        def run_pieces(pieces):
-            outputs = {}
-            self._in_pool(session, longform, book_path, sentences, pieces, should_stop,
-                          book_align.run_piece, book_align.pool_piece,
-                          lambda n, task, output: outputs.__setitem__(n, output))
-            return [outputs[n] for n in range(len(pieces))]
+        with ExitStack() as passes:
+            shared = passes if self.env.get("ALIGNMENT_BOOK_REUSE_POOL") == "1" else None
+            if todo:
+                self._align_groups(job, session, longform, book_path, sentences, todo, groups_dir, done,
+                                   should_stop, key, shared)
+            job.timing("align", time.monotonic() - started)
+            if should_stop():
+                raise Stopped()
+            job.update(state="finishing")
+            started = time.monotonic()
+            outputs, stats = [], book_align.new_stats()
+            for task in tasks:
+                group = read_json(groups_dir / f"{task['index']}.json")
+                outputs.append({int(k): tuple(v) for k, v in group["intervals"].items()})
+                for name, value in group["stats"].items():
+                    stats[name] = stats.get(name, 0) + value
+            merged, conflicts = book_align.merge_groups(outputs)
+            job.timing("finish", time.monotonic() - started)
+            # The leftover pass (#403): unmapped audio against unmapped text; it adds, never changes the chain.
+            started = time.monotonic()
 
-        try:
-            pieces, leftover = book_align.leftover_pass(longform, merged, should_stop, run_pieces=run_pieces)
-        except book_align.Cancelled:
-            raise Stopped()
+            def run_pieces(pieces):
+                outputs = {}
+                self._in_pool(session, longform, book_path, sentences, pieces, should_stop,
+                              book_align.run_piece, book_align.pool_piece,
+                              lambda n, task, output: outputs.__setitem__(n, output), shared)
+                return [outputs[n] for n in range(len(pieces))]
+
+            try:
+                pieces, leftover = book_align.leftover_pass(longform, merged, should_stop, run_pieces=run_pieces)
+            except book_align.Cancelled:
+                raise Stopped()
         job.timing("leftover", time.monotonic() - started)
         started = time.monotonic()
         result = self.result(job, metas, longform, merged, pieces, match)
@@ -935,7 +993,7 @@ class WorkerStages:
         write_reserved(job, session, job.folder / "result.json", result, should_stop)
 
     def _align_groups(self, job, session, longform, book_path, sentences, todo, groups_dir, done, should_stop,
-                      key=None):
+                      key=None, shared=None):
         import book_align
 
         def save(_n, task, output):
@@ -948,9 +1006,10 @@ class WorkerStages:
             job.progress(groupsDone=len(done))
 
         self._in_pool(session, longform, book_path, sentences, todo, should_stop, book_align.align_group,
-                      book_align.pool_align, save)
+                      book_align.pool_align, save, shared)
 
-    def _in_pool(self, session, longform, book_path, sentences, tasks, should_stop, here, there, on_done):
+    def _in_pool(self, session, longform, book_path, sentences, tasks, should_stop, here, there, on_done,
+                 shared=None):
         """Run `tasks` in the session's process pool (`there(task)` in a process) or, with one worker or one
         task, here (`here(longform, task, should_stop)`); `on_done(n, task, output)` as each finishes."""
         import book_align
@@ -967,34 +1026,34 @@ class WorkerStages:
             return
         import concurrent.futures
         import multiprocessing
-        workers = min(workers, len(tasks))
-        pool = concurrent.futures.ProcessPoolExecutor(
-            max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
-            initializer=book_align.pool_init, initargs=(str(book_path), 29, LABELS, sentences, None, os.getpid()))
-        futures = {}
-        finished_all = False
-        with self.cpu.claim(workers):  # the pool's processes, until they are gone
-            try:
-                futures = session.start_pool(
-                    pool, lambda started: {started.submit(there, task): (n, task) for n, task in enumerate(tasks)})
-                pending = set(futures)
-                while pending:
-                    if should_stop():
-                        raise Stopped()
-                    finished, pending = concurrent.futures.wait(pending, timeout=0.5,
-                                                                return_when=concurrent.futures.FIRST_COMPLETED)
-                    for future in finished:
-                        try:
-                            output = future.result()
-                        except Exception:
-                            if should_stop():  # the session ended and stopped the processes
-                                raise Stopped()
-                            raise
-                        on_done(*futures[future], output)
-                finished_all = True
-            finally:
-                # A stopped or failed job's processes are terminated and waited for, not left to finish their task.
-                session.release_pool(pool, stop=not finished_all)
+        with ExitStack() as this_pass:
+            # A shared pool keeps the first pass's size and CPU claim until the last pass exits.
+            # ExitStack releases it through the session on success, cancellation and exceptions.
+            pool = session.pool if shared is not None else None
+            if pool is None:
+                lifetime = shared if shared is not None else this_pass
+                workers = min(workers, len(tasks))
+                lifetime.enter_context(self.cpu.claim(workers))
+                pool = concurrent.futures.ProcessPoolExecutor(
+                    max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
+                    initializer=book_align.pool_init, initargs=(str(book_path), 29, LABELS, sentences, None, os.getpid()))
+                lifetime.callback(session.release_pool, pool)
+            futures = session.start_pool(
+                pool, lambda started: {started.submit(there, task): (n, task) for n, task in enumerate(tasks)})
+            pending = set(futures)
+            while pending:
+                if should_stop():
+                    raise Stopped()
+                finished, pending = concurrent.futures.wait(pending, timeout=0.5,
+                                                            return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in finished:
+                    try:
+                        output = future.result()
+                    except Exception:
+                        if should_stop():  # the session ended and stopped the processes
+                            raise Stopped()
+                        raise
+                    on_done(*futures[future], output)
 
     @staticmethod
     def offsets(metas):
