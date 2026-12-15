@@ -5,6 +5,8 @@ import {
   useRef,
   useEffect,
   useCallback,
+  useLayoutEffect,
+  useMemo,
   type ReactNode,
 } from "react";
 import { liveQuery } from "dexie";
@@ -28,6 +30,7 @@ import {
   fallbackNotice,
   isTransportFailure,
   playbackInput,
+  warmNextSources,
   setPreferredSource,
 } from "./playback-sources";
 import {
@@ -119,6 +122,13 @@ type PlayerState = {
  * (it failed, or a newer play replaced it).
  */
 export type SeekTarget = { recordingId: string; trackId: string; position: number; done: Promise<void> };
+// Library rows, Book and Series need the transport controls, but never the
+// position ticks. Forward commands to the latest committed player.
+type Transport = Pick<PlayerState, "book" | "playing" | "loading" | "play" | "toggle">;
+const TransportContext = createContext<Transport>(null!);
+export function useTransport() {
+  return useContext(TransportContext);
+}
 const Context = createContext<PlayerState>(null!);
 export function PlayerProvider({
   children,
@@ -986,6 +996,7 @@ export function PlayerProvider({
           checkLanding();
         }, LANDING_RECHECK_MS);
     };
+    let warmedTrack: string | undefined;
     const time = () => {
       checkLanding();
       // A timeupdate may arrive a fraction of a second into the next chapter.
@@ -996,6 +1007,21 @@ export function PlayerProvider({
         clearSleep();
         el.pause();
         el.currentTime = boundary;
+      }
+      const { book, track } = state.current;
+      const remaining = (el.duration - el.currentTime) / el.playbackRate;
+      if (remaining > 4) warmedTrack = undefined;
+      if (book && track && warmedTrack !== track.id && !el.paused && !el.seeking && pendingSeek.current === null &&
+          remaining > 0 && remaining <= 2.5 && !failures.recent() && navigator.onLine) {
+        const at = book.tracks.findIndex((entry) => entry.id === track.id);
+        const following = at >= 0 ? book.tracks[at + 1] : undefined;
+        const sleep = timer.current;
+        const stopping = sleep?.kind === "clock" ? sleep.deadline <= Date.now() + remaining * 1000 :
+          sleep?.kind === "chapter" && (sleep.stopAt !== null || !following?.chapters?.[0]?.continuesPrevious);
+        if (following && !stopping) {
+          warmedTrack = track.id;
+          warmNextSources(book, following);
+        }
       }
       setPosition(elementPlace());
       if (Date.now() - lastSave.current > 5000) persist();
@@ -1294,7 +1320,18 @@ export function PlayerProvider({
     timer.current = { kind: "clock", deadline: Date.now() + minutes * 60000 };
     setSleepState(minutes * 60);
   };
+  const playFromPage: PlayerState["play"] = (book, track, start, options) => play(book, track, start, true, false, options?.kind === undefined ? "play" : options.kind, options?.previous, options?.saveAfterLoad ?? false, options?.onRecord);
+  const commands = useRef({ play: playFromPage, toggle });
+  useLayoutEffect(() => {
+    commands.current = { play: playFromPage, toggle };
+  });
+  const transport = useMemo<Transport>(() => ({
+    book, playing, loading,
+    play: (...args) => commands.current.play(...args),
+    toggle: () => commands.current.toggle(),
+  }), [book, playing, loading]);
   return (
+    <TransportContext.Provider value={transport}>
     <Context.Provider
       value={{
         book,
@@ -1313,7 +1350,7 @@ export function PlayerProvider({
         sleep,
         error,
         source,
-        play: (book, track, start, options) => play(book, track, start, true, false, options?.kind === undefined ? "play" : options.kind, options?.previous, options?.saveAfterLoad ?? false, options?.onRecord),
+        play: playFromPage,
         prepare: (book)=>play(book,undefined,0,false),
         toggle,
         pause,
@@ -1335,6 +1372,7 @@ export function PlayerProvider({
     >
       {children}
     </Context.Provider>
+    </TransportContext.Provider>
   );
 }
 export function usePlayer() {

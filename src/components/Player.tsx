@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import {
   Play,
   Pause,
@@ -18,13 +18,16 @@ import { PlaybackTimeline } from "./PlaybackTimeline";
 import { currentChapter } from "../chapters";
 import { warmPlaybackReading } from "../reading";
 import { useOpenNowPlaying } from "../pages/now-playing";
-import type { Book } from "../types";
+import { chosenEbook } from "../ebook-choice";
+import { useDeviceEbookChoice } from "../ebook-device-copy";
+import type { Book, LibraryWork } from "../types";
 import { useBookCover } from "../cover-choice";
 import { useStoredWorkCover } from "../library-works-store";
 import { Cover } from "../parts/Cover";
 // The mini player (S13 draws its look). It opens Now playing (#593) on its face rule: `#listen/<workId>` or
 // `#read/<workId>`, an entry of its own that Back closes.
 export function PlayerDock({
+  works,
   fallback,
   isDownloaded,
   hasPartialDownload,
@@ -34,6 +37,7 @@ export function PlayerDock({
   onBookDetails,
   onManageSources,
 }: {
+  works: ReadonlyMap<string, LibraryWork>;
   fallback: Book | undefined;
   isDownloaded: (book: Book) => boolean;
   hasPartialDownload: (book: Book) => boolean;
@@ -51,13 +55,16 @@ export function PlayerDock({
   const openNowPlaying = useOpenNowPlaying(b?.workId);
   // The one cover choice (#763): the edition's own, else the work's, else the generated cover.
   const cover = useBookCover(b, useStoredWorkCover(b?.workId));
+  const deviceChoice = useDeviceEbookChoice(b?.workId ?? "");
+  const work = b && works.get(b.workId);
+  const edition = work ? chosenEbook(work, deviceChoice)?.id ?? null : undefined;
+  const position = useRef(p.position);
+  position.current = p.position;
+  const playingTrack = p.playing ? p.track?.id : undefined;
   useEffect(() => {
-    if (!b?.workId) return;
-    const cancel = warmPlaybackReading(b.workId, b.recordingId);
-    return () => {
-      cancel?.();
-    };
-  }, [b?.workId, b?.recordingId]);
+    if (!b?.workId || edition === null) return;
+    return warmPlaybackReading(b.workId, b.recordingId, edition, deviceChoice, playingTrack, () => position.current);
+  }, [b?.workId, b?.recordingId, edition, deviceChoice, playingTrack]);
   if (!b) return null;
   const downloadJob = downloadJobs[b.recordingId];
   const saved = isDownloaded(b);

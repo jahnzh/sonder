@@ -9,7 +9,8 @@ import type {
   ReadingCheckpoint,
   TextLocator,
 } from "./reading-types";
-import type { SavedEbook } from "./types";
+import type { LibraryWork } from "./types";
+import { chosenEbook } from "./ebook-choice";
 import { patiently, preparedBook, preparedChanged, type PreparedBook } from "./prepared-book";
 export type PendingReading = {
   checkpoint: ReadingCheckpoint;
@@ -430,143 +431,60 @@ export async function saveEpubOffline(
   window.dispatchEvent(new CustomEvent(EBOOK_DEVICE_EVENT, { detail: { id: book.id } }));
 }
 
-let cachedEbooksList: SavedEbook[] | null = null;
-window.addEventListener("sonder:authenticated", () => {
-  cachedEbooksList = null;
-  void localDB.preferences.get("ebooks").then((entry) => {
-    if (entry?.value) cachedEbooksList = entry.value as SavedEbook[];
-  }).catch(() => {});
-});
-
-export function hasKnownReader(workId: string | undefined): boolean {
-  if (!workId) return false;
-  try {
-    if (localStorage.getItem(userStorageKey(`reader-ebook:${workId}`))) return true;
-  } catch {}
-  if (cachedEbooksList) {
-    return cachedEbooksList.some(
-      (e) => e.workId === workId && e.format === "epub" && e.available,
-    );
-  }
-  return false;
+function mayWarmText() {
+  const connection = (navigator as Navigator & {
+    connection?: { saveData?: boolean; metered?: boolean; type?: string; effectiveType?: string };
+  }).connection;
+  return navigator.onLine && !connection?.saveData && !connection?.metered &&
+    connection?.type !== "cellular" && !["slow-2g", "2g"].includes(connection?.effectiveType ?? "");
 }
-
-let activeWarm: { cancel: () => void } | null = null;
 
 export function warmPlaybackReading(
   workId: string,
-  recordingId?: string,
+  recordingId: string,
+  selected: string | undefined,
+  choice: string | null,
+  trackId: string | undefined,
+  position: () => number,
 ): () => void {
-  if (activeWarm) {
-    activeWarm.cancel();
-    activeWarm = null;
-  }
-  let cancelled = false;
-  let pollTimer: ReturnType<typeof setTimeout> | null = null;
-  const cancel = () => {
-    cancelled = true;
-    if (pollTimer) {
-      clearTimeout(pollTimer);
-      pollTimer = null;
-    }
-  };
-  activeWarm = { cancel };
-
-  void (async () => {
-    if (!workId) return;
-
-    let all: SavedEbook[] = [];
-    try {
-      all = await api<SavedEbook[]>("/ebooks");
-      cachedEbooksList = all;
-      await localDB.preferences.put({ key: "ebooks", value: all });
-    } catch {
-      all =
-        cachedEbooksList ||
-        (((await localDB.preferences.get("ebooks"))?.value || []) as SavedEbook[]);
-      cachedEbooksList = all;
-    }
-    if (cancelled) return;
-
-    const editions = all.filter(
-      (ebook) => ebook.workId === workId && ebook.format === "epub" && ebook.available,
-    );
-    if (!editions.length) return;
-
-    let preferred: SavedEbook | undefined;
-    try {
-      const preferredId = localStorage.getItem(userStorageKey(`reader-ebook:${workId}`));
-      preferred = editions.find((ebook) => ebook.id === preferredId);
-    } catch {}
-
-    let chosen = preferred;
-    if (!chosen && editions.length > 1 && recordingId) {
-      const editionsWithMap = await Promise.all(
-        editions.map(async (ebook) => {
-          try {
-            const data = await api<{ jobs: AlignmentJob[] }>(
-              `/alignments?ebookId=${encodeURIComponent(ebook.id)}&summary=1`,
-            );
-            const matches = data?.jobs?.some(
-              (job) =>
-                job.recordingId === recordingId &&
-                (job.intervalCount ?? job.intervals?.length ?? 0) > 0,
-            );
-            return matches ? ebook : null;
-          } catch {
-            return null;
-          }
-        }),
-      );
-      if (cancelled) return;
-      chosen = editionsWithMap.find((e): e is SavedEbook => Boolean(e));
-    }
-
-    const selectedEbook = chosen || editions[0];
-    const ebookId = selectedEbook.id;
-    try {
-      if (!localStorage.getItem(userStorageKey(`reader-ebook:${workId}`))) {
-        localStorage.setItem(userStorageKey(`reader-ebook:${workId}`), ebookId);
-      }
-    } catch {}
-
-    // The reader opens the prepared text (#802, #806): neither the book's sentences nor its EPUB file are fetched,
-    // and the manifest asked for here is the one the reader opens with.
-    const readerBook: Promise<Pick<ReaderBook, "id" | "fingerprint"> | null> = preparedBook(ebookId).then(
-      (book) => ({ id: ebookId, fingerprint: book.manifest.fingerprint }),
-      () => null,
-    );
-
-    if (!recordingId) return;
-
+  const owner = userId();
+  let stopped = false;
+  const cancelled = () => stopped || userId() !== owner;
+  let poll: ReturnType<typeof setTimeout> | undefined;
+  let warm: ReturnType<typeof setTimeout> | undefined;
+  const start = async () => {
+    if (!mayWarmText()) return;
+    // A recording outside the stored library can still have an EPUB.
+    const ebookId = selected ?? chosenEbook(await api<LibraryWork>(`/works/${encodeURIComponent(workId)}`), choice)?.id;
+    if (!ebookId || cancelled()) return;
+    const text = preparedBook(ebookId).catch(() => null);
     const deps = alignmentMapDeps("warming");
-    const checkJobAndMap = () =>
-      warmMap(deps, {
-        ebookId,
-        recordingId,
-        fingerprint: async () => (await readerBook)?.fingerprint,
-        isCancelled: () => cancelled,
-      });
-
-    const initialJob = await checkJobAndMap();
-    if (cancelled || !initialJob) return;
-
-    const pollIfProcessing = (job: AlignmentJob) => {
-      if (cancelled) return;
-      // A background rebuild keeps job.status as the published map; poll on rebuild.status (#277).
-      if (alignmentJobNeedsPolling(job)) {
-        pollTimer = setTimeout(async () => {
-          if (cancelled) return;
-          const updated = await checkJobAndMap();
-          if (updated && !cancelled) {
-            pollIfProcessing(updated);
-          }
-        }, 4000);
-      }
+    const onReady = (map: AlignmentJob) => {
+      if (!trackId || warm !== undefined || cancelled()) return;
+      const startAt = position();
+      warm = setTimeout(async () => {
+        const book = await text;
+        const now = position();
+        if (cancelled() || !book || !mayWarmText() || map.fingerprint !== book.manifest.fingerprint ||
+            now <= startAt || now - startAt > 9) return;
+        const hit = map.intervals.find((item) => item.trackId === trackId && item.start <= now && now < item.end);
+        if (hit) await book.prefetch?.(book.index.partOf(hit.paragraphId));
+      }, 2000);
     };
-
-    pollIfProcessing(initialJob);
-  })();
-
-  return cancel;
+    const check = async () => {
+      const job = await warmMap(deps, {
+        ebookId, recordingId, onReady,
+        fingerprint: async () => (await text)?.manifest.fingerprint,
+        isCancelled: cancelled,
+      });
+      if (job && !cancelled() && alignmentJobNeedsPolling(job)) poll = setTimeout(check, 4000);
+    };
+    await check();
+  };
+  void start().catch(() => {});
+  return () => {
+    stopped = true;
+    clearTimeout(poll);
+    clearTimeout(warm);
+  };
 }

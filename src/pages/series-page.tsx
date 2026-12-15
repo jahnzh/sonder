@@ -14,7 +14,7 @@ import { Group } from "../parts/Group";
 import { PageHeader } from "../parts/PageHeader";
 import { Row } from "../parts/Row";
 import { InfoMark } from "../parts/Tooltip";
-import { usePlayer } from "../player";
+import { useTransport } from "../player";
 import { normalizeSeriesLanguage } from "../series-selection";
 import { forgetSeriesAnswer, isNoConnection, keepSeriesAnswer, seriesAnswerKey, storedSeriesAnswer } from "../series-store";
 import { tip } from "../tooltip-texts";
@@ -97,7 +97,7 @@ function moving(series: SavedSeries | null) {
 
 export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved, onRemoved, beside = false, pickerOnly = false }: Props) {
   const address = useAddress();
-  const p = usePlayer();
+  const p = useTransport();
   const library = useStoredWorksWithPlaces();
   const key = `${userId()}:${id}`;
   // AudiobookDB's id (#721): text; an address from before (a Hardcover number) finds no saved series.

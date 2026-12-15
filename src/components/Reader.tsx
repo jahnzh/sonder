@@ -57,7 +57,7 @@ import { createPreparedView, type PreparedTarget, type PreparedView, type TextSe
 import { ReaderLookupCard, type CutoffChange } from "./ReaderLookupCard";
 import { quoted, type GuideState, type LookupAnswer, type LookupRequest } from "../lookup-card-model";
 import { bandTapToggles } from "../reader-taps";
-import { PREPARED_CHANGED_EVENT, reportRefused, type PreparedBook } from "../prepared-book";
+import { pinPreparedBook, PREPARED_CHANGED_EVENT, reportRefused, type PreparedBook } from "../prepared-book";
 import { createTextRail, type RailSeam, type TextRail } from "../text-rail";
 import { narrationSegments, railSegments, readoutLine, readoutShare, type RailReadout } from "../text-rail-model";
 import { sentencePlaces, type SentencePlaces } from "../reader-places";
@@ -414,12 +414,14 @@ export function ReaderView({
     const changed = (event: Event) => {
       if ((event as CustomEvent).detail.id === id) void refresh(true);
     };
+    const releaseBook = pinPreparedBook(id);
     window.addEventListener(PREPARED_CHANGED_EVENT, changed);
     window.addEventListener("online", online);
     window.addEventListener("pagehide", persist);
     window.addEventListener("sonder:reading-conflict", conflicting);
     window.addEventListener("sonder:bookmark-rejected", rejected);
     return () => {
+      releaseBook();
       window.removeEventListener(PREPARED_CHANGED_EVENT, changed);
       window.removeEventListener("online", online);
       window.removeEventListener("pagehide", persist);
