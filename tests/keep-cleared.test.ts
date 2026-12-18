@@ -72,4 +72,6 @@ test("the note: a book turned off, outside the library or with nothing to save d
 test("the note's words, with the day the device noticed", () => {
   assert.equal(deviceClearedNote(new Date(2026, 10, 14, 9, 30).getTime()), "The browser cleared Sonder’s files on 14 Nov. The kept books are being saved again.");
   assert.equal(deviceClearedNote(new Date(2026, 8, 3).getTime()), "The browser cleared Sonder’s files on 3 Sep. The kept books are being saved again.");
+  // The Android app (ADR 0028): no browser clears its files.
+  assert.equal(deviceClearedNote(new Date(2026, 10, 14).getTime(), true), "Sonder’s files on this device were cleared on 14 Nov. The kept books are being saved again.");
 });

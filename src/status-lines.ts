@@ -298,11 +298,14 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 /**
  * Under Storage on This device, muted, while a device whose browser cleared Sonder's files saves its kept books
  * again (#554, board KeepCleared.dc.html): "The browser cleared Sonder’s files on 14 Nov. …". The day is the day the
- * device noticed, in its own time zone.
+ * device noticed, in its own time zone. In the Android app (`app`) no browser clears them: "Sonder’s files on this
+ * device were cleared on 14 Nov. …".
  */
-export function deviceClearedNote(noticedAt: number): string {
+export function deviceClearedNote(noticedAt: number, app = false): string {
   const day = new Date(noticedAt);
-  return `The browser cleared Sonder’s files on ${day.getDate()} ${MONTHS[day.getMonth()]}. The kept books are being saved again.`;
+  const date = `${day.getDate()} ${MONTHS[day.getMonth()]}`;
+  const cleared = app ? `Sonder’s files on this device were cleared on ${date}.` : `The browser cleared Sonder’s files on ${date}.`;
+  return `${cleared} The kept books are being saved again.`;
 }
 
 /** A book of a series the user has not added. */

@@ -1,8 +1,11 @@
 // Activity's This device (#518, spec #513 "This device"; boards ActivityDevice.dc.html, ActivityDeviceEmpty.dc.html,
 // ActivityDeviceOffline.dc.html, ActivityDeviceMember.dc.html, DesktopActivityDevice.dc.html): Storage, Saving now
 // and Kept on this device, for everyone. What the rows hold is decided in `device-part.ts`; this file draws it and
-// asks the browser for its storage and its protection.
+// asks the browser for its storage and its protection. In the Android app (ADR 0028) the kept files are the app's own,
+// on the device's storage: Used by Sonder shows the use alone (the browser's allowance does not hold them) and there
+// is no Protected storage, since Android keeps an app's files until it is uninstalled or its storage cleared.
 import { useEffect, useState, type ReactNode } from "react";
+import { isNativeApp } from "../api-config";
 import { Trash2, WifiOff } from "lucide-react";
 import { Group } from "../parts/Group";
 import { Row } from "../parts/Row";
@@ -163,7 +166,8 @@ export function ActivityDevice({ books, downloads, downloadParts, running, recor
   const clearedAt = useKeepClearedAt();
   // A device whose browser cleared Sonder's files (#554, board KeepCleared.dc.html): a muted note under Storage until
   // every kept book is complete again, and Protected storage's button reads Turn on while it shows. No dot.
-  const clearedNote = clearedAt === null ? undefined : deviceClearedNote(clearedAt);
+  const app = isNativeApp();
+  const clearedNote = clearedAt === null ? undefined : deviceClearedNote(clearedAt, app);
   const bookOf = (id: string | null) => (id ? books.find((b) => b.id === id) : undefined);
   return (
     <div className="activity-device" data-testid="activity-device">
@@ -178,27 +182,29 @@ export function ActivityDevice({ books, downloads, downloadParts, running, recor
         <Group caption="Storage" note={shown.fullNote ?? clearedNote} noteFailed={!!shown.fullNote}>
           <Row
             label="Used by Sonder"
-            info={<InfoMark name="Used by Sonder" text={tip("used")} />}
-            value={usedLine(shown.used, storage.quota)}
-            progress={usedShare(shown.used, storage.quota)}
+            info={<InfoMark name="Used by Sonder" text={tip(app ? "usedApp" : "used")} />}
+            value={usedLine(shown.used, app ? null : storage.quota)}
+            progress={app ? undefined : usedShare(shown.used, storage.quota)}
           />
-          <Row
-            label="Protected storage"
-            info={<InfoMark name="Protected storage" text={tip("protectedStorage")} />}
-            value={protectedLine(storage)}
-            control={
-              storage.persisted ? undefined : (
-                <Button
-                  kind={clearedNote ? "secondary" : "quiet"}
-                  disabled={storage.asking}
-                  onClick={() => void storage.ask()}
-                  aria-label={clearedNote ? "Turn on protected storage" : "Ask the browser to protect storage"}
-                >
-                  {clearedNote ? "Turn on" : "Ask"}
-                </Button>
-              )
-            }
-          />
+          {!app && (
+            <Row
+              label="Protected storage"
+              info={<InfoMark name="Protected storage" text={tip("protectedStorage")} />}
+              value={protectedLine(storage)}
+              control={
+                storage.persisted ? undefined : (
+                  <Button
+                    kind={clearedNote ? "secondary" : "quiet"}
+                    disabled={storage.asking}
+                    onClick={() => void storage.ask()}
+                    aria-label={clearedNote ? "Turn on protected storage" : "Ask the browser to protect storage"}
+                  >
+                    {clearedNote ? "Turn on" : "Ask"}
+                  </Button>
+                )
+              }
+            />
+          )}
         </Group>
         {shown.fullNote && clearedNote && <p className="part-group-note">{clearedNote}</p>}
         {shown.saving.length > 0 && (
