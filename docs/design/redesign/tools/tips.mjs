@@ -46,6 +46,7 @@ export const T = {
 
   // Activity, This device
   used: 'Space taken by the books kept on this device, out of what the browser lets Sonder use.',
+  usedApp: 'Space taken by the books kept on this device. The Android app keeps these files until Sonder is uninstalled or its storage is cleared in Android’s settings.',
   protectedStorage: 'On: the browser keeps these files when the device runs low on space. Off: it may clear them, and the books would have to be saved again.',
   kept: 'Books whose files are saved here. Removing one frees the space; the book and your place stay.',
 

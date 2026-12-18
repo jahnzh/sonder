@@ -64,6 +64,8 @@ export const TIPS = {
     "Finished work stays listed for 24 hours.",
   used:
     "Space taken by the books kept on this device, out of what the browser lets Sonder use.",
+  usedApp:
+    "Space taken by the books kept on this device. The Android app keeps these files until Sonder is uninstalled or its storage is cleared in Android’s settings.",
   protectedStorage:
     "On: the browser keeps these files when the device runs low on space. Off: it may clear them, and the books would have to be saved again.",
   kept:
