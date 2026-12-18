@@ -15,6 +15,7 @@ import { currentUserId, getUserSetting, setUserSetting } from "./users.ts";
 import { workVisibleTo } from "./work-library.ts";
 
 export const DEVICE_COOKIE = "sonder_device";
+export const DEVICE_HEADER = "x-sonder-device-id";
 const DAY = 86_400_000;
 /** How long the cookie lives and how long a device's records outlast its last read. */
 export const DEVICE_LIFETIME_DAYS = 400;
@@ -35,9 +36,18 @@ function cookieDevice(req: FastifyRequest): string | null {
   return value && DEVICE_ID.test(value) ? value : null;
 }
 
-/** The request's device id, given anew when it has none; the cookie is renewed on every call. */
-function device(req: FastifyRequest, reply: FastifyReply): string {
-  const deviceId = cookieDevice(req) ?? randomBytes(16).toString("base64url");
+/** The device id the request's `X-Sonder-Device-Id` header names (used by mobile clients without cookies). */
+function headerDevice(req: FastifyRequest): string | null {
+  const raw = req.headers[DEVICE_HEADER];
+  if (raw === undefined) return null;
+  const value = (Array.isArray(raw) ? raw[0] : raw)?.trim() ?? "";
+  if (!DEVICE_ID.test(value)) {
+    throw Object.assign(new Error("Invalid X-Sonder-Device-Id header."), { statusCode: 400 });
+  }
+  return value;
+}
+
+function setDeviceCookie(reply: FastifyReply, deviceId: string): void {
   reply.setCookie(DEVICE_COOKIE, deviceId, {
     httpOnly: true,
     sameSite: "strict",
@@ -45,6 +55,19 @@ function device(req: FastifyRequest, reply: FastifyReply): string {
     secure: process.env.COOKIE_SECURE === "true",
     maxAge: DEVICE_LIFETIME_DAYS * 86_400,
   });
+}
+
+/** The request's device id: cookie (renewed), or `X-Sonder-Device-Id` header (no cookie set), or a newly issued cookie. */
+function device(req: FastifyRequest, reply: FastifyReply): string {
+  const fromCookie = cookieDevice(req);
+  if (fromCookie) {
+    setDeviceCookie(reply, fromCookie);
+    return fromCookie;
+  }
+  const fromHeader = headerDevice(req);
+  if (fromHeader) return fromHeader;
+  const deviceId = randomBytes(16).toString("base64url");
+  setDeviceCookie(reply, deviceId);
   return deviceId;
 }
 

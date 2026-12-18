@@ -1,4 +1,5 @@
-import { currentUser, currentUserId, getUserSecret, issueSession, sessionUser, requireAdmin, requireGetMedia, registerUsers, userIsAdmin, verifyPassword } from "./users.ts";
+import { bearerToken, createSession, currentUser, currentUserId, getUserSecret, issueSession, sessionAuth, sessionUser, requireAdmin, requireGetMedia, registerUsers, userIsAdmin, verifyPassword } from "./users.ts";
+import { applyCorsHeaders, isAllowedCorsOrigin } from "./cors.ts";
 import Fastify, { type FastifyServerOptions } from "fastify";
 import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
@@ -318,28 +319,51 @@ export async function createApp(options?: {
     });
   });
   app.decorateRequest("user", null);
+  app.decorateRequest("authSource", null);
   app.addHook("onRequest", async (req, reply) => {
-    req.user = sessionUser(req);
+    const auth = sessionAuth(req);
+    req.user = auth.user;
+    req.authSource = auth.source;
     if (!req.url.startsWith("/api/")) return;
+    const path = req.url.split("?")[0];
+    if (req.method === "OPTIONS") {
+      applyCorsHeaders(req, reply, true);
+      return reply.code(204).send();
+    }
     // Browsers post violation reports unauthenticated and, from an opaque-origin frame, with `Origin: null`.
-    if (req.method === "POST" && req.url.split("?")[0] === CSP_REPORT_PATH) return;
+    if (req.method === "POST" && path === CSP_REPORT_PATH) return;
     if (
       !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
       req.headers.origin
     ) {
-      const origin = new URL(req.headers.origin);
-      const allowed =
-        origin.host === req.headers.host ||
+      let originHost = "";
+      try {
+        originHost = new URL(req.headers.origin).host;
+      } catch (error) {
+        req.log.debug({ err: error }, "malformed Origin header");
+        return reply
+          .code(403)
+          .send({ error: "This request came from an unrecognized origin." });
+      }
+      const sameOrigin =
+        originHost === req.headers.host ||
         (process.env.NODE_ENV !== "production" &&
-          ["localhost:5173", "127.0.0.1:5173"].includes(origin.host));
-      if (!allowed)
+          ["localhost:5173", "127.0.0.1:5173"].includes(originHost));
+      // Valid Bearer auth is not ambient like cookies, so it is not vulnerable to cookie CSRF.
+      // Login from an explicitly allowed CORS origin without a session cookie is also permitted so mobile clients can obtain a Bearer token.
+      const bearerBypass = req.authSource === "bearer";
+      const corsLoginBypass =
+        path === "/api/auth/login" &&
+        !req.cookies.sonder_session &&
+        isAllowedCorsOrigin(req.headers.origin);
+      if (!sameOrigin && !bearerBypass && !corsLoginBypass)
         return reply
           .code(403)
           .send({ error: "This request came from an unrecognized origin." });
     }
     if (
       ["/api/auth/status", "/api/auth/login", "/api/health", "/api/account-requests", "/api/invites/verify", "/api/invites/claim"].includes(
-        req.url.split("?")[0],
+        path,
       )
     )
       return;
@@ -350,6 +374,11 @@ export async function createApp(options?: {
     const expected = req.headers["x-sonder-user-id"];
     if (typeof expected === "string" && expected !== String(req.user.id))
       return reply.code(409).send({ error: "Signed in as a different user.", code: "user_mismatch" });
+  });
+  app.addHook("onSend", async (req, reply) => {
+    if (req.url.startsWith("/api/") && req.method !== "OPTIONS") {
+      applyCorsHeaders(req, reply, false);
+    }
   });
   app.addHook("preHandler", async (req) => {
     const path = req.routeOptions.url || "";
@@ -391,19 +420,41 @@ export async function createApp(options?: {
     // request that did not come through it has a loopback address.
     { config: { rateLimit: { max: 10, timeWindow: "15 minutes", keyGenerator: (request) => request.ip, allowList: (request) => isLoopbackAddress(request.ip) } } },
     async (req, reply) => {
-      const { password, username } = z
-        .object({ password: z.string().max(512), username: z.string().max(40).optional() })
+      const { password, username, token } = z
+        .object({
+          password: z.string().max(512),
+          username: z.string().max(40).optional(),
+          token: z.boolean().optional(),
+        })
         .parse(req.body);
       const isAdmin = !username || username.toLowerCase() === "admin";
-      const user = isAdmin ? { id: 1, password_hash: null } : sqlite.prepare("SELECT id,password_hash FROM users WHERE username=? COLLATE NOCASE").get(username) as {id:number;password_hash:string | null} | undefined;
+      const user = isAdmin
+        ? { id: 1, username: "admin", role: "admin" as const, password_hash: null }
+        : (sqlite
+            .prepare("SELECT id,username,role,password_hash FROM users WHERE username=? COLLATE NOCASE")
+            .get(username) as { id: number; username: string; role: "admin" | "user"; password_hash: string | null } | undefined);
       if (!process.env.APP_PASSWORD || !user || !(isAdmin ? passwordMatches(password) : verifyPassword(password, user.password_hash)))
         return reply
           .code(401)
           .send({ error: "That password doesn’t match. Try again." });
+      if (token) {
+        const session = createSession(user.id);
+        return {
+          ok: true,
+          token: session.token,
+          expiresAt: session.expiresAt,
+          user: { id: user.id, username: user.username, role: user.role },
+        };
+      }
       return issueSession(reply, user.id).send({ ok: true });
     },
   );
   app.post("/api/auth/logout", async (req, reply) => {
+    const bearer = bearerToken(req);
+    if (bearer)
+      db.delete(s.sessions)
+        .where(eq(s.sessions.token, hashToken(bearer)))
+        .run();
     if (req.cookies.sonder_session)
       db.delete(s.sessions)
         .where(eq(s.sessions.token, hashToken(req.cookies.sonder_session)))
