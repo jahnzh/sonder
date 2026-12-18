@@ -53,12 +53,12 @@ import {
   stallWatchdog,
 } from "./device-fallback";
 import { bookCover, coverBooks } from "./cover-choice";
-import { apiUrl } from "./api-config";
+import { apiUrl, getAuthToken } from "./api-config";
+import { createAudioBackend, WebAudioBackend, type AudioBackend } from "./audio-backend";
 import { storedWorkCover } from "./library-works-store";
 import { keyEventContext, playbackKeyAction } from "./keyboard";
 import { useAppearance } from "./components/Appearance";
 import {
-  applySpeed,
   clampSpeed,
   mediaPositionState,
   resolveSpeed,
@@ -146,8 +146,8 @@ export function PlayerProvider({
   books?: Book[];
   notify?: (text: string) => void;
 }) {
-  const [element] = useState(() => new Audio());
-  const audio = useRef<HTMLAudioElement>(element);
+  const [backend] = useState<AudioBackend>(() => createAudioBackend());
+  const audio = useRef<AudioBackend>(backend);
   const [book, setBook] = useState<Book | null>(null);
   const [track, setTrack] = useState<Track | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -173,8 +173,8 @@ export function PlayerProvider({
   // Media Session names the chapter playing as the album, and follows it as the place crosses into another.
   const sessionChapter = book && track ? sessionChapterTitle(book, track, position) : null;
   useEffect(() => {
-    if (!sessionChapter || !("mediaSession" in navigator) || !navigator.mediaSession.metadata) return;
-    if (navigator.mediaSession.metadata.album !== sessionChapter) navigator.mediaSession.metadata.album = sessionChapter;
+    if (!sessionChapter) return;
+    audio.current.setChapterTitle(sessionChapter);
   }, [sessionChapter]);
   const onProgressRef = useRef(onProgress);
   onProgressRef.current = onProgress;
@@ -260,7 +260,7 @@ export function PlayerProvider({
     void speeds.deviceLoaded.then(() => setDeviceSpeed(speeds.device()));
   }, [speeds]);
   const applyRate = useCallback((n: number) => {
-    applySpeed(audio.current, n);
+    audio.current.setPlaybackRate(n);
     setSpeedState(n);
   }, []);
   const speedFor = useCallback(
@@ -391,8 +391,7 @@ export function PlayerProvider({
         noticedFor.current = load.book.recordingId;
         notifyRef.current?.(fallbackNotice(load.step.request));
       }
-      el.src = local;
-      el.load();
+      el.load({ url: local });
       if (resume)
         try {
           await el.play();
@@ -496,7 +495,7 @@ export function PlayerProvider({
         if (t) {
           const target = Math.max(0, Math.min(start, Number.isFinite(el.duration) ? el.duration : start));
           recordMove(target);
-          el.currentTime = target;
+          el.seek(target);
           aim(target);
           setPosition(target);
           persist();
@@ -598,29 +597,23 @@ export function PlayerProvider({
         length: selected.duration,
       };
       applyRate(rate);
-      el.src =
+      const token = getAuthToken();
+      el.load(
         step.source === "stream"
-          ? apiUrl(`/api/media/${encodeURIComponent(selected.id)}${step.request === "auto" ? "" : `?source=${step.request}`}`)
-          : local!;
-      el.load();
-      if ("mediaSession" in navigator) {
-        // The one cover choice (#763); a book with none shows no artwork rather than another book's.
-        const artwork = bookCover(b, coverBooks(), storedWorkCover(b.workId));
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title: b.title,
-          artist: b.author,
-          album: sessionChapterTitle(b, selected, pendingSeek.current),
-          artwork: artwork
-            ? [
-                {
-                  src: new URL(apiUrl(artwork), location.origin).href,
-                  sizes: "500x680",
-                  type: "image/svg+xml",
-                },
-              ]
-            : [],
-        });
-      }
+          ? {
+              url: apiUrl(`/api/media/${encodeURIComponent(selected.id)}${step.request === "auto" ? "" : `?source=${step.request}`}`),
+              ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+            }
+          : { url: local! },
+      );
+      // The one cover choice (#763); a book with none shows no artwork rather than another book's.
+      const artwork = bookCover(b, coverBooks(), storedWorkCover(b.workId));
+      el.setMetadata({
+        title: b.title,
+        artist: b.author,
+        album: sessionChapterTitle(b, selected, pendingSeek.current),
+        artwork: artwork ? apiUrl(artwork) : undefined,
+      });
       try {
         if (autoplay) await el.play();
         else setPlaying(false);
@@ -690,7 +683,7 @@ export function PlayerProvider({
       current = currentChapter(book, track.id, elementPlace());
     if (current && elementPlace() - current.start > 3) {
       rememberCurrent("chapter", track.id, current.start);
-      audio.current.currentTime = current.start;
+      audio.current.seek(current.start);
       aim(current.start);
       setPosition(current.start);
       persist();
@@ -712,7 +705,7 @@ export function PlayerProvider({
       if (!max) return false;
       const target = Math.min(max, Math.max(0, n));
       if (kind) rememberCurrent(kind, state.current.track?.id, target);
-      el.currentTime = target;
+      el.seek(target);
       aim(target);
       // A load still waiting for its saved position takes the newest target.
       if (pendingSeek.current !== null) pendingSeek.current = target;
@@ -923,25 +916,28 @@ export function PlayerProvider({
   );
   useEffect(() => {
     const el = audio.current;
-    el.preload = "metadata";
+    el.setPreload("metadata");
+    const rawEl = el instanceof WebAudioBackend ? el.element : null;
     // Every seek of the element, the player's or one made on the element itself (the live checks seek it so), is
     // the place a held load's seek now waits for (#730). Kept held, the load's old target stayed the place: a paused
     // seek left the reader on the held passage, or the landing sought back to it. The write is caught here, not at
     // `seeking`: Firefox already reports a device copy's short landing there (src/seek-landing.ts).
-    Object.defineProperty(el, "currentTime", {
-      configurable: true,
-      get: () => Reflect.get(HTMLMediaElement.prototype, "currentTime", el) as number,
-      set: (value: number) => {
-        // Before `loadedmetadata` the load's seek to its saved place is still to come (#730 second round): the live
-        // check seeks right after Read opens, while a TorBox stream's metadata is on its way. That seek is then the
-        // place the load seeks to; kept apart, `loaded` sought back to the saved place over it.
-        const sought = Number(value);
-        armChapter(sought);
-        pendingSeek.current = pendingSought(pendingSeek.current, sought);
-        landing.current = landingSought(landing.current, generation.current, sought, Date.now());
-        Reflect.set(HTMLMediaElement.prototype, "currentTime", value, el);
-      },
-    });
+    if (rawEl) {
+      Object.defineProperty(rawEl, "currentTime", {
+        configurable: true,
+        get: () => Reflect.get(HTMLMediaElement.prototype, "currentTime", rawEl) as number,
+        set: (value: number) => {
+          // Before `loadedmetadata` the load's seek to its saved place is still to come (#730 second round): the live
+          // check seeks right after Read opens, while a TorBox stream's metadata is on its way. That seek is then the
+          // place the load seeks to; kept apart, `loaded` sought back to the saved place over it.
+          const sought = Number(value);
+          armChapter(sought);
+          pendingSeek.current = pendingSought(pendingSeek.current, sought);
+          landing.current = landingSought(landing.current, generation.current, sought, Date.now());
+          Reflect.set(HTMLMediaElement.prototype, "currentTime", value, rawEl);
+        },
+      });
+    }
     const liveLoad = () => {
       const load = streamLoad.current;
       return load && load.generation === generation.current ? load : null;
@@ -968,11 +964,7 @@ export function PlayerProvider({
     stall.current = watchdog;
     const positionState = () => {
       const report = mediaPositionState(el);
-      if (!report || !("mediaSession" in navigator) || !navigator.mediaSession.setPositionState)
-        return;
-      try {
-        navigator.mediaSession.setPositionState(report);
-      } catch {}
+      if (report) el.setPositionState(report);
     };
     // Confirms a load's seek where the element landed; Firefox can land it short (src/seek-landing.ts).
     let landingCheck: ReturnType<typeof setTimeout> | undefined;
@@ -981,16 +973,12 @@ export function PlayerProvider({
         generation: generation.current,
         seeking: el.seeking,
         currentTime: el.currentTime,
-        covers: (target) => {
-          for (let i = 0; i < el.buffered.length; i++)
-            if (el.buffered.start(i) <= target && target <= el.buffered.end(i)) return true;
-          return false;
-        },
+        covers: (target) => el.isBuffered(target),
         now: Date.now(),
       });
       if (step.action === "reseek") {
         landing.current = { ...landing.current!, tries: landing.current!.tries + 1 };
-        el.currentTime = step.target;
+        el.seek(step.target);
       } else if (step.action === "none" || step.action === "done") landing.current = null;
       else if (step.recheck && landingCheck === undefined)
         landingCheck = setTimeout(() => {
@@ -1008,7 +996,7 @@ export function PlayerProvider({
           !el.seeking && pendingSeek.current === null && el.currentTime >= boundary) {
         clearSleep();
         el.pause();
-        el.currentTime = boundary;
+        el.seek(boundary);
       }
       const { book, track } = state.current;
       const remaining = (el.duration - el.currentTime) / el.playbackRate;
@@ -1043,7 +1031,7 @@ export function PlayerProvider({
         );
         // Cleared before the write, which is the load's own seek and not one that replaces it.
         pendingSeek.current = null;
-        el.currentTime = target;
+        el.seek(target);
         landing.current = { generation: generation.current, target, tries: 0, since: Date.now() };
       }
       const switched = sourceSwitch.current;
@@ -1064,14 +1052,12 @@ export function PlayerProvider({
       if (streamLoad.current) failures.clear();
       setPlaying(true);
       setLoading(false);
-      if ("mediaSession" in navigator)
-        navigator.mediaSession.playbackState = "playing";
+      el.setPlaybackState("playing");
     };
     const paused = () => {
       watchdog.cancel();
       setPlaying(false);
-      if ("mediaSession" in navigator)
-        navigator.mediaSession.playbackState = "paused";
+      el.setPlaybackState("paused");
       persist();
     };
     const ended = () => {
@@ -1200,63 +1186,43 @@ export function PlayerProvider({
       setSource(shown);
       sourceReportedFor.current = generation.current;
     };
-    el.addEventListener("timeupdate", time);
-    el.addEventListener("ratechange", positionState);
-    el.addEventListener("loadedmetadata", loaded);
-    el.addEventListener("playing", started);
-    el.addEventListener("pause", paused);
-    el.addEventListener("ended", ended);
-    el.addEventListener("error", failed);
-    el.addEventListener("waiting", waiting);
-    el.addEventListener("stalled", stalling);
-    el.addEventListener("seeked", seeked);
-    // More of a device copy read: a load's seek that landed short of it can now land.
-    el.addEventListener("progress", checkLanding);
-    el.addEventListener("canplay", ready);
+    const unsubs = [
+      el.on("timeupdate", time),
+      el.on("ratechange", positionState),
+      el.on("loadedmetadata", loaded),
+      el.on("playing", started),
+      el.on("pause", paused),
+      el.on("ended", ended),
+      el.on("error", failed),
+      el.on("waiting", waiting),
+      el.on("stalled", stalling),
+      el.on("seeked", seeked),
+      // More of a device copy read: a load's seek that landed short of it can now land.
+      el.on("progress", checkLanding),
+      el.on("canplay", ready),
+    ];
     window.addEventListener("pagehide", pagehide);
     document.addEventListener("visibilitychange", visible);
     window.addEventListener("online", online);
     window.addEventListener("keydown", keydown);
     navigator.serviceWorker?.addEventListener("message", mediaSource);
-    if ("mediaSession" in navigator) {
-      for (const [action, handler] of Object.entries({
-        // Lock screen and headphones: the same check before resuming as the play button (#773).
-        play: () => resumeFromPause(),
-        pause: () => el.pause(),
-        seekbackward: () => skip(-30),
-        seekforward: () => skip(30),
-        previoustrack: () => skip(-30),
-        nexttrack: () => skip(30),
-        seekto: (details: MediaSessionActionDetails) => {
-          if (details.seekTime !== undefined) seek(details.seekTime);
-        },
-      })) {
-        try {
-          navigator.mediaSession.setActionHandler(
-            action as MediaSessionAction,
-            handler,
-          );
-        } catch {}
-      }
-    }
+    el.setActionHandlers({
+      // Lock screen and headphones: the same check before resuming as the play button (#773).
+      play: () => resumeFromPause(),
+      pause: () => el.pause(),
+      seekbackward: () => skip(-30),
+      seekforward: () => skip(30),
+      previoustrack: () => skip(-30),
+      nexttrack: () => skip(30),
+      seekto: (seekTime) => seek(seekTime),
+    });
     return () => {
       el.pause();
-      el.removeEventListener("timeupdate", time);
-      el.removeEventListener("ratechange", positionState);
-      el.removeEventListener("loadedmetadata", loaded);
-      el.removeEventListener("playing", started);
-      el.removeEventListener("pause", paused);
-      el.removeEventListener("ended", ended);
-      el.removeEventListener("error", failed);
-      el.removeEventListener("waiting", waiting);
-      el.removeEventListener("stalled", stalling);
-      el.removeEventListener("seeked", seeked);
-      delete (el as { currentTime?: number }).currentTime;
-    el.removeEventListener("progress", checkLanding);
-    clearTimeout(landingCheck);
+      for (const off of unsubs) off();
+      if (rawEl) delete (rawEl as { currentTime?: number }).currentTime;
+      clearTimeout(landingCheck);
       watchdog.cancel();
       stall.current = null;
-      el.removeEventListener("canplay", ready);
       window.removeEventListener("pagehide", pagehide);
       document.removeEventListener("visibilitychange", visible);
       window.removeEventListener("online", online);

@@ -9,6 +9,7 @@
 import { refusedElement } from "./prepared-text-rules";
 import { apiUrl, isNativeApp } from "./api-config";
 import { resolveAuthBlobUrl } from "./auth-blob-url";
+import { getOfflineBackend } from "./offline-backend";
 
 export type PictureUrlResolver = (apiPath: string) => Promise<string | null> | string | null;
 
@@ -24,16 +25,23 @@ export function registerPictureUrlResolver(resolver: PictureUrlResolver | null):
  * Returns `null` on web when no custom resolver is registered (leaving `<img src>` untouched).
  */
 export function resolvePictureUrl(apiPath: string): Promise<string | null> | string | null {
+  const fallback = (): Promise<string | null> | null => {
+    const offline = getOfflineBackend();
+    if (offline) {
+      return offline.getPictureUrl(apiPath).then((url) => {
+        if (url) return url;
+        return isNativeApp() ? resolveAuthBlobUrl(apiUrl(apiPath)) : null;
+      });
+    }
+    return isNativeApp() ? resolveAuthBlobUrl(apiUrl(apiPath)) : null;
+  };
   if (pictureUrlResolver) {
     const custom = pictureUrlResolver(apiPath);
     if (typeof custom === "string") return custom;
-    if (custom === null) return isNativeApp() ? resolveAuthBlobUrl(apiUrl(apiPath)) : null;
-    return custom.then((resolved) => {
-      if (resolved) return resolved;
-      return isNativeApp() ? resolveAuthBlobUrl(apiUrl(apiPath)) : null;
-    });
+    if (custom === null) return fallback();
+    return custom.then((resolved) => (resolved ? resolved : fallback()));
   }
-  return isNativeApp() ? resolveAuthBlobUrl(apiUrl(apiPath)) : null;
+  return fallback();
 }
 
 /** At most this many refusals are kept for a part's report. */
@@ -80,7 +88,7 @@ export function buildPart(html: string, into: Document, base: string): BuiltPart
       const tag = source.localName;
       const made = into.createElement(tag);
       for (const attribute of Array.from(source.attributes)) made.setAttribute(attribute.name, attribute.value);
-      if (tag === "img" && made.hasAttribute("src") && (pictureUrlResolver !== null || isNativeApp())) {
+      if (tag === "img" && made.hasAttribute("src") && (pictureUrlResolver !== null || getOfflineBackend() !== null || isNativeApp())) {
         const apiPath = made.getAttribute("src")!;
         const resolved = resolvePictureUrl(apiPath);
         if (typeof resolved === "string") {

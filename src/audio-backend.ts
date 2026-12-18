@@ -1,0 +1,238 @@
+// Platform playback seam for src/player.tsx (ADR 0028).
+// Default `WebAudioBackend` wraps HTML5 `new Audio()` + Web Media Session API with zero behavior change on web.
+// Capacitor Phase 2 registers a native backend (Android Media3/ExoPlayer, iOS AVPlayer) via `registerAudioBackendFactory`.
+import { applySpeed } from "./playback-speed";
+
+export type AudioBackendEvent =
+  | "timeupdate"
+  | "ratechange"
+  | "loadedmetadata"
+  | "playing"
+  | "pause"
+  | "ended"
+  | "error"
+  | "waiting"
+  | "stalled"
+  | "seeked"
+  | "progress"
+  | "canplay";
+
+export type AudioBackendSource = {
+  url: string;
+  headers?: Record<string, string>;
+  mimeType?: string;
+};
+
+export type AudioBackendMetadata = {
+  title: string;
+  artist: string;
+  album?: string;
+  artwork?: string;
+};
+
+export type AudioBackendPositionState = {
+  duration?: number;
+  playbackRate?: number;
+  position?: number;
+};
+
+export type AudioBackendActionHandlers = {
+  play?: () => void;
+  pause?: () => void;
+  seekbackward?: () => void;
+  seekforward?: () => void;
+  previoustrack?: () => void;
+  nexttrack?: () => void;
+  seekto?: (seekTime: number) => void;
+};
+
+export interface AudioBackend {
+  load(source: AudioBackendSource): void;
+  play(): Promise<void>;
+  pause(): void;
+  seek(seconds: number): void;
+  setPlaybackRate(rate: number): void;
+  setPreload(preload: "none" | "metadata" | "auto"): void;
+  readonly src: string;
+  readonly currentTime: number;
+  readonly duration: number;
+  readonly paused: boolean;
+  readonly ended: boolean;
+  readonly seeking: boolean;
+  readonly readyState: number;
+  readonly playbackRate: number;
+  isBuffered(seconds: number): boolean;
+  setMetadata(metadata: AudioBackendMetadata): void;
+  setChapterTitle(album: string): void;
+  setPlaybackState(state: "playing" | "paused" | "none"): void;
+  setPositionState(state: AudioBackendPositionState): void;
+  setActionHandlers(handlers: AudioBackendActionHandlers): void;
+  on(event: AudioBackendEvent, handler: () => void): () => void;
+  destroy(): void;
+}
+
+export class WebAudioBackend implements AudioBackend {
+  readonly element: HTMLAudioElement;
+  private unsubscribers: (() => void)[] = [];
+
+  constructor(element: HTMLAudioElement = new Audio()) {
+    this.element = element;
+  }
+
+  get src(): string {
+    return this.element.src;
+  }
+
+  get currentTime(): number {
+    return this.element.currentTime;
+  }
+
+  get duration(): number {
+    return this.element.duration;
+  }
+
+  get paused(): boolean {
+    return this.element.paused;
+  }
+
+  get ended(): boolean {
+    return this.element.ended;
+  }
+
+  get seeking(): boolean {
+    return this.element.seeking;
+  }
+
+  get readyState(): number {
+    return this.element.readyState;
+  }
+
+  get playbackRate(): number {
+    return this.element.playbackRate;
+  }
+
+  load(source: AudioBackendSource): void {
+    this.element.src = source.url;
+    this.element.load();
+  }
+
+  play(): Promise<void> {
+    return this.element.play();
+  }
+
+  pause(): void {
+    this.element.pause();
+  }
+
+  seek(seconds: number): void {
+    this.element.currentTime = seconds;
+  }
+
+  setPlaybackRate(rate: number): void {
+    applySpeed(this.element, rate);
+  }
+
+  setPreload(preload: "none" | "metadata" | "auto"): void {
+    this.element.preload = preload;
+  }
+
+  isBuffered(seconds: number): boolean {
+    for (let i = 0; i < this.element.buffered.length; i++) {
+      if (this.element.buffered.start(i) <= seconds && seconds <= this.element.buffered.end(i)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  setMetadata(metadata: AudioBackendMetadata): void {
+    if (!("mediaSession" in navigator)) return;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: metadata.title,
+      artist: metadata.artist,
+      album: metadata.album ?? "",
+      artwork: metadata.artwork
+        ? [
+            {
+              src: new URL(metadata.artwork, location.origin).href,
+              sizes: "500x680",
+              type: "image/svg+xml",
+            },
+          ]
+        : [],
+    });
+  }
+
+  setChapterTitle(album: string): void {
+    if (!("mediaSession" in navigator) || !navigator.mediaSession.metadata) return;
+    if (navigator.mediaSession.metadata.album !== album) {
+      navigator.mediaSession.metadata.album = album;
+    }
+  }
+
+  setPlaybackState(state: "playing" | "paused" | "none"): void {
+    if ("mediaSession" in navigator) {
+      navigator.mediaSession.playbackState = state;
+    }
+  }
+
+  setPositionState(state: AudioBackendPositionState): void {
+    if (!("mediaSession" in navigator) || !navigator.mediaSession.setPositionState) return;
+    try {
+      navigator.mediaSession.setPositionState(state);
+    } catch {
+      // Ignore browsers that reject transient position states.
+    }
+  }
+
+  setActionHandlers(handlers: AudioBackendActionHandlers): void {
+    if (!("mediaSession" in navigator)) return;
+    const entries: [MediaSessionAction, MediaSessionActionHandler | null][] = [
+      ["play", handlers.play ?? null],
+      ["pause", handlers.pause ?? null],
+      ["seekbackward", handlers.seekbackward ?? null],
+      ["seekforward", handlers.seekforward ?? null],
+      ["previoustrack", handlers.previoustrack ?? null],
+      ["nexttrack", handlers.nexttrack ?? null],
+      [
+        "seekto",
+        handlers.seekto
+          ? (details: MediaSessionActionDetails) => {
+              if (details.seekTime !== undefined) handlers.seekto!(details.seekTime);
+            }
+          : null,
+      ],
+    ];
+    for (const [action, handler] of entries) {
+      try {
+        navigator.mediaSession.setActionHandler(action, handler);
+      } catch {
+        // Ignore unsupported Media Session actions.
+      }
+    }
+  }
+
+  on(event: AudioBackendEvent, handler: () => void): () => void {
+    this.element.addEventListener(event, handler);
+    const off = () => this.element.removeEventListener(event, handler);
+    this.unsubscribers.push(off);
+    return off;
+  }
+
+  destroy(): void {
+    this.element.pause();
+    for (const off of this.unsubscribers.splice(0)) off();
+  }
+}
+
+export type AudioBackendFactory = () => AudioBackend;
+
+let backendFactory: AudioBackendFactory | null = null;
+
+export function registerAudioBackendFactory(factory: AudioBackendFactory | null): void {
+  backendFactory = factory;
+}
+
+export function createAudioBackend(): AudioBackend {
+  return backendFactory ? backendFactory() : new WebAudioBackend();
+}

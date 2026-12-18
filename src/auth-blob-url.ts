@@ -60,7 +60,8 @@ export function resolveAuthBlobUrl(url: string): Promise<string | null> {
   if (existing) return existing;
 
   const startedGen = generation;
-  const promise = (async () => {
+  let promise!: Promise<string | null>;
+  promise = (async () => {
     try {
       const response = await fetch(url);
       if (!response.ok) return null;

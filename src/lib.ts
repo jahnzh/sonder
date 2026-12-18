@@ -11,6 +11,7 @@ import { twMerge } from "tailwind-merge";
 import { connection, isNoAnswer } from "./connection";
 import { chunkValidator, completeChunks } from "./device-chunks";
 import { deviceCopyUrl } from "./device-copy-url";
+import { getOfflineBackend } from "./offline-backend";
 import {
   apiUrl,
   getAuthToken,
@@ -551,6 +552,8 @@ export async function writeDeviceSaveRecord(
   });
 }
 export async function deleteDownloads(recordingId: string) {
+  const offline = getOfflineBackend();
+  if (offline) await offline.removeAudio(recordingId);
   await sharedDB.preferences.delete(deviceSaveKey(recordingId));
   const items = await localDB.downloads
     .where("recordingId")
@@ -644,7 +647,12 @@ export async function offlineUrl(track: Track) {
  * The URL a track's complete device copy plays from (#783): the service worker's ranges when it controls the page and
  * holds the copy, otherwise a Blob URL (`offlineUrl`); null when there is no complete copy.
  */
-export function deviceCopyPlayUrl(track: Track) {
+export async function deviceCopyPlayUrl(track: Track) {
+  const offline = getOfflineBackend();
+  if (offline) {
+    const nativeUrl = await offline.getAudioUrl(track.id);
+    if (nativeUrl) return nativeUrl;
+  }
   return deviceCopyUrl(track.id, {
     controlled: () => !!navigator.serviceWorker?.controller,
     // No `cache: "no-store"`: offline, Firefox refuses such a request before the service worker sees it.
