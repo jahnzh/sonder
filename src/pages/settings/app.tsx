@@ -1,10 +1,14 @@
 // Settings › App (board SettingsApp.dc.html): Version, Updates (the update notice's own check), Installed or
-// Install, optional Android APK download (web only), and Reset this device.
+// Install, optional Android APK download (web only), and Reset this device. In the Android app (ADR 0028) the page
+// shows the app's own version and the web build it carries, and nothing of the browser's: the app is installed, its
+// files come with it (no update check against the server, no service worker or caches to reset) and it does not
+// offer its own APK.
 import { useEffect, useState } from "react";
 import { DeviceResetRow } from "../../components/DeviceReset";
 import { isNativeApp } from "../../api-config";
 import { claimUpdateNotice, reloadForUpdate, runningBuild, useAvailableUpdate } from "../../app-update";
 import { api } from "../../lib";
+import { useNativeVersion } from "../../native-app-info";
 import { usePlayer } from "../../player";
 import { bytes } from "../../size-format";
 import { Button } from "../../parts/Button";
@@ -34,7 +38,22 @@ function androidAppDetail(app: Extract<AndroidAppStatus, { available: true }>): 
   return updated ? `${bytes(app.size)} · Updated ${updated}` : bytes(app.size);
 }
 
-export function AppPage({ installable, onInstall, notify }: { installable: boolean; onInstall: () => void; notify: Notify }) {
+export function AppPage(props: { installable: boolean; onInstall: () => void; notify: Notify }) {
+  return isNativeApp() ? <NativeAppPage /> : <WebAppPage {...props} />;
+}
+
+/** The Android app's page: its version (versionName and versionCode) and the web build inside it. */
+function NativeAppPage() {
+  const version = useNativeVersion();
+  return (
+    <Group caption="This app">
+      <Row label="Version" value={version ?? ""} />
+      <Row label="Build" value={runningBuild()} />
+    </Group>
+  );
+}
+
+function WebAppPage({ installable, onInstall, notify }: { installable: boolean; onInstall: () => void; notify: Notify }) {
   const update = useAvailableUpdate();
   const player = usePlayer();
   const [reloading, setReloading] = useState(false);
@@ -43,7 +62,6 @@ export function AppPage({ installable, onInstall, notify }: { installable: boole
   // The Updates row has its own Reload: the shell's update notice stays away while this page shows (#733).
   useEffect(() => claimUpdateNotice(), []);
   useEffect(() => {
-    if (isNativeApp()) return;
     const controller = new AbortController();
     api<AndroidAppStatus>("/app/android", { signal: controller.signal })
       .then((status) => {

@@ -1,16 +1,20 @@
 // Settings › Account (board SettingsAccount.dc.html): Username and Role; the administrator's password is set on the
-// server, anyone else changes theirs here (POST /api/auth/password); Sign out when signing in is required.
+// server, anyone else changes theirs here (POST /api/auth/password); Sign out when signing in is required. In the
+// Android app (ADR 0028) the page also names the server the app signs in to, and Sign out is always there: it is the
+// way to another server, whose address Sign in asks for.
 import { useState } from "react";
 import type { Account } from "../../components/SignIn";
 import { api, authDB } from "../../lib";
-import { setAuthToken } from "../../api-config";
+import { getServerOrigin, isNativeApp, setAuthToken } from "../../api-config";
 import { Button } from "../../parts/Button";
 import { Group } from "../../parts/Group";
 import { Row } from "../../parts/Row";
+import { serverName } from "../../settings-list";
 
 type Notify = (text: string, error?: boolean) => void;
 
 export const ADMIN_PASSWORD_LINE = "The administrator’s password is set on the server.";
+export const CHANGE_SERVER_LINE = "To use another server, sign out and enter its address when you sign in.";
 
 /** Signs out on the server, forgets the session on this device and reloads into Sign in. */
 export async function signOut(onLogout: () => void) {
@@ -31,6 +35,7 @@ export function AccountPage({ user, needsPassword, onLogout, notify }: { user: A
   const [busy, setBusy] = useState(false);
   // The first account is the administrator whose password is APP_PASSWORD, in the server's environment.
   const passwordOnServer = user.id === 1;
+  const native = isNativeApp();
   const change = async () => {
     setBusy(true);
     try {
@@ -50,6 +55,11 @@ export function AccountPage({ user, needsPassword, onLogout, notify }: { user: A
         <Row label="Username" value={user.username} />
         <Row label="Role" value={user.role === "admin" ? "Administrator" : "User"} />
       </Group>
+      {native && (
+        <Group label="Server" note={CHANGE_SERVER_LINE}>
+          <Row label="Server" value={serverName(getServerOrigin())} />
+        </Group>
+      )}
       {!passwordOnServer && (
         <form
           className="settings-form-group"
@@ -77,7 +87,7 @@ export function AccountPage({ user, needsPassword, onLogout, notify }: { user: A
           </Button>
         </form>
       )}
-      {needsPassword && (
+      {(needsPassword || native) && (
         <Button
           kind="secondary"
           className="settings-sign-out"

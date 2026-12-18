@@ -21,6 +21,10 @@ export type SettingsListInput = {
   accounts: number | null;
   /** The app runs installed (standalone). */
   installed: boolean;
+  /** The Android app (Capacitor native shell): App shows its version, not Install. */
+  native?: boolean;
+  /** The Android app's version line ("1.0 (3)"), null until the shell answers. */
+  nativeVersion?: string | null;
 };
 export type SettingsRow = { page: SettingsPage; label: string; value: string };
 export type SettingsGroup = { caption: "Personal" | "Server" | "This device"; rows: SettingsRow[] };
@@ -55,6 +59,28 @@ export function themeName(appearance: Pick<Appearance, "preset" | "colors">): st
   return Object.values(appearance.colors ?? {}).some(Boolean) ? "Custom colours" : PRESET_NAMES[appearance.preset];
 }
 
+/** The Android app's versionName and versionCode (Capacitor App.getInfo). */
+export type NativeAppInfo = { version: string; build: string };
+
+/** The Android app's version as Settings › App shows it: "1.0 (3)", or the name alone when the build repeats it. */
+export function nativeVersionLine(info: NativeAppInfo): string {
+  const version = info.version.trim();
+  const build = info.build.trim();
+  if (!build || build === version) return version;
+  return version ? `${version} (${build})` : build;
+}
+
+/** What This device's App value says: the Android app's version, else whether the web app is installed. */
+export function appValue(input: Pick<SettingsListInput, "installed" | "native" | "nativeVersion">): string {
+  if (input.native) return input.nativeVersion ?? "";
+  return input.installed ? "Installed" : "Install";
+}
+
+/** The server as the Android app's Account page names it: its address without the https:// every server has. */
+export function serverName(origin: string): string {
+  return origin.replace(/^https:\/\//i, "");
+}
+
 /** The services connected, as the administrator's Connections row says them. */
 export function connectionsValue(settings: SettingsListInput["settings"]): string {
   if (!settings) return "";
@@ -81,7 +107,7 @@ export function settingsList(input: SettingsListInput): SettingsGroup[] {
   const connections: SettingsRow = { page: "connections", label: PAGE_TITLES.connections, value: connectionsValue(input.settings) };
   const device: SettingsGroup = {
     caption: "This device",
-    rows: [{ page: "app", label: PAGE_TITLES.app, value: input.installed ? "Installed" : "Install" }],
+    rows: [{ page: "app", label: PAGE_TITLES.app, value: appValue(input) }],
   };
   // Connections has nothing of anyone else's since Hardcover went (#721 part d): it is the administrator's.
   if (!admin) return [{ caption: "Personal", rows: personal }, device];
