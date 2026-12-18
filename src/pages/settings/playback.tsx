@@ -1,6 +1,8 @@
 // Settings › Playback (board SettingsPlayback.dc.html): Listening (Default speed, Progress bar shows), Reading
 // (Reading mode, Follow the narration, and Reading position shows on a device with the new reading view) and Keyboard shortcuts, which opens its page (#614). Each saves when changed: the speed, the progress bar
-// and the reading mode in the appearance (as the old form's Save did), Follow the narration on this device.
+// and the reading mode in the appearance (as the old form's Save did), Follow the narration on this device. The
+// Android app (ADR 0028) has no Keyboard group: a phone has no keys to list.
+import { isNativeApp } from "../../api-config";
 import { useAppearance } from "../../components/Appearance";
 import { useAddress } from "../../navigation";
 import { usePlayer } from "../../player";
@@ -92,9 +94,11 @@ export function PlaybackPage({ notify }: { notify: Notify }) {
           control={<Switch label="Follow the narration" on={follows} onChange={setFollowsNarration} />}
         />
       </Group>
-      <Group label="Keyboard">
-        <Row label="Keyboard shortcuts" opens onClick={() => address.navigate({ name: "settings-page", page: "keyboard" })} />
-      </Group>
+      {!isNativeApp() && (
+        <Group label="Keyboard">
+          <Row label="Keyboard shortcuts" opens onClick={() => address.navigate({ name: "settings-page", page: "keyboard" })} />
+        </Group>
+      )}
     </>
   );
 }

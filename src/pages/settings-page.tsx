@@ -6,7 +6,9 @@ import { useEffect, useState } from "react";
 import { useSideBySide } from "./side-by-side";
 import type { Account } from "../components/SignIn";
 import { useAppearance } from "../components/Appearance";
+import { isNativeApp } from "../api-config";
 import { api } from "../lib";
+import { useNativeVersion } from "../native-app-info";
 import { useAddress } from "../navigation";
 import { Group } from "../parts/Group";
 import { PageHeader } from "../parts/PageHeader";
@@ -42,6 +44,7 @@ export function SettingsPage(props: Props) {
   const sideBySide = useSideBySide();
   const { appearance } = useAppearance();
   const speed = useDefaultSpeed();
+  const nativeVersion = useNativeVersion();
   const [accounts, setAccounts] = useState<number | null>(null);
   const countAccounts = () => {
     if (!admin) return;
@@ -61,7 +64,7 @@ export function SettingsPage(props: Props) {
     if (page === shown) return;
     address.navigate({ name: "settings-page", page }, { replace: sideBySide });
   };
-  const groups = settingsList({ user, settings, appearance, speed, accounts, installed: runsInstalled() });
+  const groups = settingsList({ user, settings, appearance, speed, accounts, installed: runsInstalled(), native: isNativeApp(), nativeVersion });
   const list = (
     <nav className="settings-list" aria-label="Settings">
       {groups.map((group) => (
