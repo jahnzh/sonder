@@ -18,6 +18,7 @@ import {
   writeFileSync,
   realpathSync,
 } from "node:fs";
+import { stat } from "node:fs/promises";
 import { resolve, join, extname, relative, isAbsolute } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
@@ -135,6 +136,21 @@ import { ownCover } from "../src/types.ts";
 import { getWorkMediaStates } from "./work-media-state.ts";
 import { shareEdition, shareStoredWorksOnce, shareWork } from "./one-library.ts";
 const uploadDir = importedDir;
+const ANDROID_APK_FILENAME = "sonder-android.apk";
+function androidApkPath(): string {
+  const configured = process.env.SONDER_ANDROID_APK_PATH?.trim();
+  return configured || join(dataDir, ANDROID_APK_FILENAME);
+}
+async function statAndroidApk(apkPath: string) {
+  try {
+    const info = await stat(apkPath);
+    return info.isFile() ? info : null;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
+  }
+}
 export function listBooks(userId = 1): Book[] {
   const progress = new Map(db.select().from(s.userProgress).where(eq(s.userProgress.userId, userId)).all().map((p) => [p.recordingId, p]));
   const lib = new Map(db.select().from(s.userLibrary).where(eq(s.userLibrary.userId, userId)).all().map((l) => [l.bookId, l]));
@@ -408,6 +424,38 @@ export async function createApp(options?: {
   });
   registerCsp(app, { mode: cspMode() });
   app.get("/api/health", async () => ({ ok: true }));
+  app.get("/api/app/android", async () => {
+    const info = await statAndroidApk(androidApkPath());
+    if (!info) return { available: false };
+    return {
+      available: true,
+      filename: ANDROID_APK_FILENAME,
+      size: info.size,
+      updatedAt: info.mtime.toISOString(),
+    };
+  });
+  app.get("/api/app/android.apk", async (req, reply) => {
+    const apkPath = androidApkPath();
+    const info = await statAndroidApk(apkPath);
+    if (!info) {
+      return reply.code(404).send({ error: "Android app package is not available on this server." });
+    }
+    reply
+      .header("Content-Type", "application/vnd.android.package-archive")
+      .header("Content-Disposition", `attachment; filename="${ANDROID_APK_FILENAME}"`)
+      .header("Content-Length", String(info.size))
+      .header("Cache-Control", "no-store");
+    const stream = createReadStream(apkPath);
+    stream.on("error", (error) => {
+      req.log.error({ err: error, apkPath }, "failed to stream Android APK");
+      if (!reply.raw.headersSent) {
+        reply.code(500).send({ error: "Failed to read Android app package." });
+      } else {
+        reply.raw.destroy(error);
+      }
+    });
+    return reply.send(stream);
+  });
   app.get("/api/auth/status", async (req) => ({ required: !!process.env.APP_PASSWORD, authenticated: !!sessionUser(req), user: sessionUser(req) }));
   app.post(
     "/api/auth/login",

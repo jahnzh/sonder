@@ -12,6 +12,7 @@
   border: 0;
   border-radius: var(--corner-control);
   white-space: nowrap;
+  text-decoration: none;
   cursor: pointer;
 }
 .part-button[data-kind="primary"] {
