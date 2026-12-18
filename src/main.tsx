@@ -12,13 +12,22 @@ import "./text-rail.css";
 import "./player.css";
 import "./parts/tokens.css";
 import {handleSearchKey} from "./keyboard";
+import {isNativeApp} from "./api-config";
+import {initNativeShell} from "./native-shell";
 applyAppearance(cachedAppearance());
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <AppearanceProvider><App /></AppearanceProvider>
-  </React.StrictMode>,
-);
-if ("serviceWorker" in navigator && import.meta.env.PROD) {
+function mountApp() {
+  ReactDOM.createRoot(document.getElementById("root")!).render(
+    <React.StrictMode>
+      <AppearanceProvider><App /></AppearanceProvider>
+    </React.StrictMode>,
+  );
+}
+if (isNativeApp()) {
+  void initNativeShell().finally(mountApp);
+} else {
+  mountApp();
+}
+if ("serviceWorker" in navigator && import.meta.env.PROD && !isNativeApp()) {
   window.addEventListener("load", () => {
     void navigator.serviceWorker.register("/sw.js").catch(() => {});
   });

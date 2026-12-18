@@ -27,11 +27,20 @@ import { Row } from "../parts/Row";
 import { InfoMark } from "../parts/Tooltip";
 import { bytes } from "../size-format";
 import { tip } from "../tooltip-texts";
+import { apiUrl, isNativeApp } from "../api-config";
 import type { Book, LibraryWork } from "../types";
 import "./ebook-page.css";
 
 /** The address of an edition's file. The server sends it as an attachment, so it opens in another app. */
-export const ebookFileUrl = (id: string) => `/api/ebooks/${encodeURIComponent(id)}/file`;
+export const ebookFileUrl = (id: string) => apiUrl(`/api/ebooks/${encodeURIComponent(id)}/file`);
+
+export type NativeFileExporter = (id: string, url: string) => Promise<void>;
+let nativeFileExporter: NativeFileExporter | null = null;
+
+/** Registers a native file exporter (e.g., Capacitor Filesystem + Share) for ebook exports. */
+export function registerNativeFileExporter(exporter: NativeFileExporter | null): void {
+  nativeFileExporter = exporter;
+}
 
 /**
  * Today's ebook search takes a book of `GET /api/books` as its target and reads only its work, title and author. A
@@ -78,8 +87,33 @@ function NoteLine({ note }: { note: Note }) {
 }
 
 function download(id: string) {
+  const url = ebookFileUrl(id);
+  if (isNativeApp()) {
+    if (nativeFileExporter) {
+      void nativeFileExporter(id, url).catch((error) => {
+        console.warn("ebook-page: native export failed", error);
+      });
+      return;
+    }
+    void (async () => {
+      const res = await fetch(url);
+      if (!res.ok) return;
+      const blobUrl = URL.createObjectURL(await res.blob());
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = "";
+      link.rel = "noopener";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    })().catch((error) => {
+      console.warn("ebook-page: native blob download failed", error);
+    });
+    return;
+  }
   const link = document.createElement("a");
-  link.href = ebookFileUrl(id);
+  link.href = url;
   link.download = "";
   link.rel = "noopener";
   document.body.append(link);
@@ -223,7 +257,7 @@ export function EbookPage({
             label={editionLabel(ebook)}
             value={PDF_LINE}
             opens
-            onClick={() => window.open(ebookFileUrl(ebook.id), "_blank", "noopener")}
+            onClick={() => (isNativeApp() ? download(ebook.id) : window.open(ebookFileUrl(ebook.id), "_blank", "noopener"))}
           />
         ))}
         {mayGet && <Row label="Get another edition" opens onClick={() => onGetEdition(work)} />}

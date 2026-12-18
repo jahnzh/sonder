@@ -25,6 +25,8 @@ import {
   type KeptTextRecord,
 } from "./keep-text";
 import { ApiError, api, authDB, localDB } from "./lib";
+import { apiUrl, getAuthToken, getOrCreateDeviceId } from "./api-config";
+import { getOfflineBackend } from "./offline-backend";
 import type { ReaderBook } from "./reading-types";
 
 const changed = (id: string) => window.dispatchEvent(new CustomEvent(EBOOK_DEVICE_EVENT, { detail: { id } }));
@@ -54,8 +56,10 @@ function refusal(message: string, status: number) {
  * save that stopped leaves none, and the files of an output it replaces are removed after it.
  */
 export async function keepText(ebookId: string, signal: AbortSignal): Promise<void> {
+  const offline = getOfflineBackend();
   const cache = await keptCache();
   if (!cache) throw Object.assign(new Error("This browser cannot keep the book's text."), { refused: true, failure: "source" });
+  const previous = await readRecord(ebookId);
   const manifestResponse = await fetch(preparedAddress(ebookId), { signal, cache: "no-cache" });
   if (!manifestResponse.ok) throw refusal("The book's text could not be saved on this device.", manifestResponse.status);
   const manifestText = await manifestResponse.text();
@@ -90,9 +94,20 @@ export async function keepText(ebookId: string, signal: AbortSignal): Promise<vo
     size += blob.size;
     for (const name of pictureNames(await blob.text(), base)) pictures.add(name);
   }
+  const nativeHeaders: Record<string, string> | undefined = offline
+    ? {
+        "X-Sonder-Device-Id": getOrCreateDeviceId(),
+        ...(getAuthToken() ? { Authorization: `Bearer ${getAuthToken()}` } : {}),
+      }
+    : undefined;
   for (const name of pictures) {
     signal.throwIfAborted();
-    size += (await file(pictureAddress(base, name))).size;
+    const picAddr = pictureAddress(base, name);
+    if (offline) {
+      size += await offline.savePicture(picAddr, apiUrl(picAddr), nativeHeaders);
+    } else {
+      size += (await file(picAddr)).size;
+    }
   }
   signal.throwIfAborted();
   // The sentences Search reads, cut from the same file as the parts: another file means the book changed while this
@@ -117,6 +132,12 @@ export async function keepText(ebookId: string, signal: AbortSignal): Promise<vo
   // The output this one replaces goes now that the new one is whole.
   for (const request of await cache.keys()) {
     if (replacedOutput(new URL(request.url).pathname, ebookId, manifest.key)) await cache.delete(request);
+  }
+  if (offline && previous && previous.key !== manifest.key) {
+    const oldBase = preparedBase(ebookId, previous.key);
+    for (const name of previous.pictures) {
+      await offline.removePicture(pictureAddress(oldBase, name));
+    }
   }
   changed(ebookId);
 }
@@ -183,9 +204,16 @@ export async function keptTextSize(id: string): Promise<number | null> {
  * every file of every output of it.
  */
 export async function removeKeptText(id: string): Promise<void> {
+  const offline = getOfflineBackend();
   const had = await readRecord(id);
   await authDB.preferences.delete(readerTextKey(id));
   if (had) await localDB.preferences.delete(`reader-book:${id}`).catch(() => {});
+  if (offline && had) {
+    const oldBase = preparedBase(id, had.key);
+    for (const name of had.pictures) {
+      await offline.removePicture(pictureAddress(oldBase, name));
+    }
+  }
   const cache = await keptCache();
   let removed = false;
   if (cache)

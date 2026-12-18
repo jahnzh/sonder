@@ -7,6 +7,42 @@
 // is shown, and what was refused is named so the reader can report it. This walk does not rely on the application's
 // Content-Security-Policy, which production sends report-only.
 import { refusedElement } from "./prepared-text-rules";
+import { apiUrl, isNativeApp } from "./api-config";
+import { resolveAuthBlobUrl } from "./auth-blob-url";
+import { getOfflineBackend } from "./offline-backend";
+
+export type PictureUrlResolver = (apiPath: string) => Promise<string | null> | string | null;
+
+let pictureUrlResolver: PictureUrlResolver | null = null;
+
+/** Registers a pluggable resolver for validated `/api/reader/.../pictures/...` URLs (e.g., native offline files). */
+export function registerPictureUrlResolver(resolver: PictureUrlResolver | null): void {
+  pictureUrlResolver = resolver;
+}
+
+/**
+ * Resolves a validated prepared-text picture path.
+ * Returns `null` on web when no custom resolver is registered (leaving `<img src>` untouched).
+ */
+export function resolvePictureUrl(apiPath: string): Promise<string | null> | string | null {
+  const fallback = (): Promise<string | null> | null => {
+    const offline = getOfflineBackend();
+    if (offline) {
+      return offline.getPictureUrl(apiPath).then((url) => {
+        if (url) return url;
+        return isNativeApp() ? resolveAuthBlobUrl(apiUrl(apiPath)) : null;
+      });
+    }
+    return isNativeApp() ? resolveAuthBlobUrl(apiUrl(apiPath)) : null;
+  };
+  if (pictureUrlResolver) {
+    const custom = pictureUrlResolver(apiPath);
+    if (typeof custom === "string") return custom;
+    if (custom === null) return fallback();
+    return custom.then((resolved) => (resolved ? resolved : fallback()));
+  }
+  return fallback();
+}
 
 /** At most this many refusals are kept for a part's report. */
 const REFUSED_LIMIT = 20;
@@ -52,6 +88,18 @@ export function buildPart(html: string, into: Document, base: string): BuiltPart
       const tag = source.localName;
       const made = into.createElement(tag);
       for (const attribute of Array.from(source.attributes)) made.setAttribute(attribute.name, attribute.value);
+      if (tag === "img" && made.hasAttribute("src") && (pictureUrlResolver !== null || getOfflineBackend() !== null || isNativeApp())) {
+        const apiPath = made.getAttribute("src")!;
+        const resolved = resolvePictureUrl(apiPath);
+        if (typeof resolved === "string") {
+          made.setAttribute("src", resolved);
+        } else if (resolved) {
+          made.removeAttribute("src");
+          void resolved.then((url) => {
+            if (url) made.setAttribute("src", url);
+          });
+        }
+      }
       // A link out of the book opens outside the application and without its opener, whatever the part said.
       if (tag === "a" && made.hasAttribute("href")) {
         made.setAttribute("target", "_blank");

@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { api, authDB, selectUserStorage } from "../lib";
+import { DEFAULT_NATIVE_SERVER_ORIGIN, getServerOrigin, isNativeApp, setAuthToken, setServerOrigin } from "../api-config";
 import { Button } from "../parts/Button";
 import { Sheet } from "../parts/Sheet";
 import "../signin.css";
@@ -338,7 +339,10 @@ export function RequestAccount({ onClose }: { onClose: () => void }) {
 }
 
 export function SignIn({ onLogin, needsPassword }: { onLogin: (user: Account) => void; needsPassword: boolean }) {
+  const native = isNativeApp();
   const [requestOpen, setRequestOpen] = useState(false);
+  const [serverUrl, setServerUrl] = useState(() => (native ? getServerOrigin() : ""));
+  const [serverUrlError, setServerUrlError] = useState<string | null>(null);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
@@ -347,17 +351,38 @@ export function SignIn({ onLogin, needsPassword }: { onLogin: (user: Account) =>
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
-    setBusy(true);
     setError(false);
+    setServerUrlError(null);
+    if (native) {
+      const previousOrigin = getServerOrigin();
+      try {
+        const nextOrigin = setServerOrigin(serverUrl);
+        setServerUrl(nextOrigin);
+        if (nextOrigin !== previousOrigin) setAuthToken(null);
+      } catch (err) {
+        setServerUrlError(err instanceof Error ? err.message : "Enter a valid server address.");
+        return;
+      }
+    }
+    setBusy(true);
     try {
-      await api("/auth/login", {
+      const loginRes = await api<{ ok: boolean; token?: string }>("/auth/login", {
         method: "POST",
-        body: JSON.stringify({ username: username.trim(), password }),
+        body: JSON.stringify({
+          username: username.trim(),
+          password,
+          ...(native ? { token: true } : {}),
+        }),
       });
+      if (native) {
+        if (!loginRes.token) throw new Error("Missing session token.");
+        setAuthToken(loginRes.token);
+      }
       const status = await api<{ required: boolean; user: Account }>("/auth/status");
       await rememberAccount(status.user, status.required);
       onLogin(status.user);
     } catch {
+      if (native) setAuthToken(null);
       setError(true);
     } finally {
       setBusy(false);
@@ -368,6 +393,28 @@ export function SignIn({ onLogin, needsPassword }: { onLogin: (user: Account) =>
       <SignInArt />
       <h1 className="signin-title type-title">Sign in</h1>
       <form className="signin-form" onSubmit={submit}>
+        {native && (
+          <div className="signin-field">
+            <label htmlFor="signin-server" className="type-label">
+              Server URL
+            </label>
+            <input
+              id="signin-server"
+              className="signin-input type-body"
+              type="url"
+              inputMode="url"
+              autoComplete="url"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder={DEFAULT_NATIVE_SERVER_ORIGIN}
+              value={serverUrl}
+              aria-invalid={!!serverUrlError}
+              aria-describedby={serverUrlError ? "signin-server-error" : undefined}
+              onChange={(e) => { setServerUrl(e.target.value); setServerUrlError(null); setError(false); }}
+            />
+            {serverUrlError && <FieldError id="signin-server-error">{serverUrlError}</FieldError>}
+          </div>
+        )}
         <div className="signin-field">
           <label htmlFor="signin-username" className="type-label">
             Username

@@ -1,4 +1,6 @@
 import { localDB } from "./lib";
+import { apiUrl, getAuthToken, getOrCreateDeviceId } from "./api-config";
+import { getOfflineBackend } from "./offline-backend";
 import type { DownloadPart, Track } from "./types";
 import { STALL_MS, isQuota, stallGuard, type Failing, type SaveFailure, type StallClock } from "./keep";
 const CHUNK_SIZE = 4 * 1024 * 1024;
@@ -115,6 +117,40 @@ export async function downloadInChunks(
   onProgress: (loaded: number, total: number) => void,
   stall: { clock?: StallClock; ms?: number } = {},
 ) {
+  const offline = getOfflineBackend();
+  if (offline) {
+    signal.throwIfAborted();
+    const token = getAuthToken();
+    const headers: Record<string, string> = {
+      "X-Sonder-Download": "complete",
+      "X-Sonder-Device-Id": getOrCreateDeviceId(),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
+    const result = await offline.downloadAudio({
+      trackId: track.id,
+      recordingId: track.recordingId,
+      url: apiUrl(`/api/media/${encodeURIComponent(track.id)}`),
+      headers,
+      signal,
+      onProgress,
+    });
+    signal.throwIfAborted();
+    await localDB.transaction("rw", localDB.downloads, localDB.downloadParts, async () => {
+      await localDB.downloads.put({
+        recordingId: track.recordingId,
+        trackId: track.id,
+        name: track.title,
+        size: result.size,
+        storage: "native",
+        mime: result.mimeType,
+        completedAt: Date.now(),
+        generation: crypto.randomUUID(),
+      });
+      await localDB.downloadParts.delete(track.id);
+    });
+    onProgress(result.size, result.size);
+    return;
+  }
   const saved = await localDB.downloadParts.get(track.id);
   let part: DownloadPart = saved || {
     trackId: track.id,
@@ -167,7 +203,7 @@ export async function downloadInChunks(
       const watch = rangeSignal(signal, stall.clock ?? realClock, stall.ms ?? STALL_MS);
       try {
         const response = await fetch(
-          `/api/media/${encodeURIComponent(track.id)}`,
+          apiUrl(`/api/media/${encodeURIComponent(track.id)}`),
           {
             signal: watch.signal,
             headers: {

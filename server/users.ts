@@ -37,13 +37,33 @@ export const USER_DATA_TABLES = [
   "user_want_to_read",
 ] as const;
 export type User = { id: number; username: string; role: "admin" | "user" };
-declare module "fastify" { interface FastifyRequest { user: User | null } }
+export type AuthSource = "bearer" | "cookie" | "open" | null;
+declare module "fastify" { interface FastifyRequest { user: User | null; authSource: AuthSource } }
 const admin: User = { id: 1, username: "admin", role: "admin" };
-export function sessionUser(req: FastifyRequest): User | null {
-  if (!process.env.APP_PASSWORD) return admin;
-  const token = req.cookies.sonder_session;
+export function bearerToken(req: FastifyRequest): string | null {
+  const header = req.headers.authorization;
+  if (typeof header !== "string") return null;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match ? match[1] : null;
+}
+function sessionFromToken(token: string): User | null {
   if (!token) return null;
   return (sqlite.prepare("SELECT u.id,u.username,u.role FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token=? AND s.expires_at>?").get(hashToken(token), Date.now()) as User | undefined) ?? null;
+}
+export function sessionAuth(req: FastifyRequest): { user: User | null; source: AuthSource } {
+  if (!process.env.APP_PASSWORD) return { user: admin, source: "open" };
+  const bearer = bearerToken(req);
+  if (bearer !== null) {
+    const user = sessionFromToken(bearer);
+    if (user) return { user, source: "bearer" };
+  }
+  const cookie = req.cookies.sonder_session;
+  if (!cookie) return { user: null, source: null };
+  const user = sessionFromToken(cookie);
+  return { user, source: user ? "cookie" : null };
+}
+export function sessionUser(req: FastifyRequest): User | null {
+  return sessionAuth(req).user;
 }
 export function currentUser(req: FastifyRequest): User { const user = req.user ?? sessionUser(req); if (!user) throw Object.assign(new Error("Sign in to your listening space."), { statusCode: 401 }); return user; }
 export function currentUserId(req: FastifyRequest): number { return currentUser(req).id; }
@@ -115,14 +135,20 @@ export function createUser(username: string, password: string): number {
   startLibraryOf(next);
   return next;
 }
-/** 32-byte hex cookie, hashed row, 30-day expiry — shared by login and invite claim. */
-export function issueSession(reply: FastifyReply, userId: number) {
+/** 32-byte hex session token, hashed row, 30-day expiry — shared by cookie and Bearer login. */
+export function createSession(userId: number): { token: string; expiresAt: number } {
   const token = randomBytes(32).toString("hex");
   const now = Date.now();
+  const expiresAt = now + 30 * 86400000;
   sqlite.prepare("DELETE FROM sessions WHERE expires_at < ?").run(now);
   db.insert(s.sessions)
-    .values({ token: hashToken(token), userId, expiresAt: now + 30 * 86400000 })
+    .values({ token: hashToken(token), userId, expiresAt })
     .run();
+  return { token, expiresAt };
+}
+/** 32-byte hex cookie, hashed row, 30-day expiry — shared by login and invite claim. */
+export function issueSession(reply: FastifyReply, userId: number) {
+  const { token } = createSession(userId);
   return reply.setCookie("sonder_session", token, {
     httpOnly: true,
     sameSite: "strict",
@@ -148,5 +174,5 @@ export function registerUsers(app: FastifyInstance): void {
     sqlite.transaction(() => { if(input.password) { sqlite.prepare("UPDATE users SET password_hash=? WHERE id=?").run(hashPassword(input.password),id); sqlite.prepare("DELETE FROM sessions WHERE user_id=?").run(id); } if(input.role) sqlite.prepare("UPDATE users SET role=? WHERE id=?").run(input.role,id); })(); return {ok:true};
   });
   app.delete("/api/users/:id", req => { requireAdmin(req); const id=Number((req.params as {id:string}).id); if(id===1) throw new Error("The administrator account cannot be deleted."); sqlite.transaction(()=>{ const exists=sqlite.prepare("SELECT id FROM users WHERE id=?").get(id); if (!exists) return; setUserIdHighWater(Math.max(userIdHighWater(),id)); for(const table of USER_DATA_TABLES) sqlite.prepare(`DELETE FROM ${table} WHERE user_id=?`).run(id); sqlite.prepare("DELETE FROM users WHERE id=?").run(id); for (const cb of deletionHooks) cb(id); })(); return {ok:true}; });
-  app.post("/api/auth/password", req => { const user=currentUser(req); if(user.id===1) throw new Error("The administrator password is configured with APP_PASSWORD."); const input=z.object({currentPassword:z.string().max(512),newPassword:passwordSchema}).parse(req.body); const row=sqlite.prepare("SELECT password_hash FROM users WHERE id=?").get(user.id) as {password_hash:string}; if(!verifyPassword(input.currentPassword,row.password_hash)) throw new Error("The current password does not match."); sqlite.transaction(() => { sqlite.prepare("UPDATE users SET password_hash=? WHERE id=?").run(hashPassword(input.newPassword),user.id); sqlite.prepare("DELETE FROM sessions WHERE user_id=? AND token<>?").run(user.id,hashToken(req.cookies.sonder_session || "")); })(); return {ok:true}; });
+  app.post("/api/auth/password", req => { const user=currentUser(req); if(user.id===1) throw new Error("The administrator password is configured with APP_PASSWORD."); const input=z.object({currentPassword:z.string().max(512),newPassword:passwordSchema}).parse(req.body); const row=sqlite.prepare("SELECT password_hash FROM users WHERE id=?").get(user.id) as {password_hash:string}; if(!verifyPassword(input.currentPassword,row.password_hash)) throw new Error("The current password does not match."); const currentToken = bearerToken(req) || req.cookies.sonder_session || ""; sqlite.transaction(() => { sqlite.prepare("UPDATE users SET password_hash=? WHERE id=?").run(hashPassword(input.newPassword),user.id); sqlite.prepare("DELETE FROM sessions WHERE user_id=? AND token<>?").run(user.id,hashToken(currentToken)); })(); return {ok:true}; });
 }

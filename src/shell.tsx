@@ -6,6 +6,7 @@ import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { X } from "lucide-react";
 import type { Place } from "./routes";
 import { connection, type ConnectionState } from "./connection";
+import { apiUrl } from "./api-config";
 import { OFFLINE_LINE } from "./status-lines";
 import "./shell.css";
 
@@ -80,7 +81,7 @@ export function useConnection(): ConnectionState {
     if (state.reached || !state.browserOnline) return;
     const timer = setInterval(() => {
       if (document.visibilityState !== "visible") return;
-      fetch("/api/health", { cache: "no-store" }).then(
+      fetch(apiUrl("/api/health"), { cache: "no-store" }).then(
         () => connection.answered(),
         () => {},
       );
