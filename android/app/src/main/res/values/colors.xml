@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Sonder's dark background; matches the StatusBar colour in capacitor.config.ts. -->
+    <color name="sonder_background">#101510</color>
+</resources>
