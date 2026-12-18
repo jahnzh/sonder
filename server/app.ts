@@ -330,6 +330,7 @@ export async function createApp(options?: {
       applyCorsHeaders(req, reply, true);
       return reply.code(204).send();
     }
+    applyCorsHeaders(req, reply, false);
     // Browsers post violation reports unauthenticated and, from an opaque-origin frame, with `Origin: null`.
     if (req.method === "POST" && path === CSP_REPORT_PATH) return;
     if (
@@ -374,11 +375,6 @@ export async function createApp(options?: {
     const expected = req.headers["x-sonder-user-id"];
     if (typeof expected === "string" && expected !== String(req.user.id))
       return reply.code(409).send({ error: "Signed in as a different user.", code: "user_mismatch" });
-  });
-  app.addHook("onSend", async (req, reply) => {
-    if (req.url.startsWith("/api/") && req.method !== "OPTIONS") {
-      applyCorsHeaders(req, reply, false);
-    }
   });
   app.addHook("preHandler", async (req) => {
     const path = req.routeOptions.url || "";

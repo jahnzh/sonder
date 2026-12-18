@@ -55,7 +55,7 @@ export function sessionAuth(req: FastifyRequest): { user: User | null; source: A
   const bearer = bearerToken(req);
   if (bearer !== null) {
     const user = sessionFromToken(bearer);
-    return { user, source: user ? "bearer" : null };
+    if (user) return { user, source: "bearer" };
   }
   const cookie = req.cookies.sonder_session;
   if (!cookie) return { user: null, source: null };
