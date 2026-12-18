@@ -26,8 +26,10 @@ export type NativeFilesystemDeps = {
   };
 };
 
-function fnv1aHex(input: string): string {
-  let hash = 0x811c9dc5;
+const ALLOWED_PICTURE_EXT = /\.(svg|png|jpe?g|webp|gif|avif)$/i;
+
+function fnv1aHex(input: string, seed = 0x811c9dc5): string {
+  let hash = seed >>> 0;
   for (let i = 0; i < input.length; i++) {
     hash ^= input.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193);
@@ -35,16 +37,22 @@ function fnv1aHex(input: string): string {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
+function hash16Hex(input: string): string {
+  return `${fnv1aHex(input, 0x811c9dc5)}${fnv1aHex(`\0${input}`, 0x9e3779b9)}`;
+}
+
 /**
- * Produces a flat, traversal-proof filename segment containing only `[A-Za-z0-9_-]`.
- * Rejects empty input and bounds length while avoiding collisions via FNV-1a suffix when truncated.
+ * Produces a flat, collision-resistant, traversal-proof filename segment containing only `[A-Za-z0-9_-]`.
+ * Always appends a 16-hex-char hash of the raw input so distinct keys never collide regardless of length or punctuation.
  */
 export function sanitizeOfflineKey(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) throw new Error("Invalid offline storage key.");
-  const encoded = encodeURIComponent(trimmed).replace(/[^A-Za-z0-9_-]/g, "_");
-  if (encoded.length <= 120) return encoded;
-  return `${encoded.slice(0, 111)}_${fnv1aHex(trimmed)}`;
+  const stem = trimmed
+    .replace(/[^A-Za-z0-9_-]/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 80) || "file";
+  return `${stem}_${hash16Hex(trimmed)}`;
 }
 
 export function audioStoragePath(trackId: string): string {
@@ -52,7 +60,11 @@ export function audioStoragePath(trackId: string): string {
 }
 
 export function pictureStoragePath(apiPath: string): string {
-  return `sonder-pictures/${sanitizeOfflineKey(apiPath)}`;
+  const clean = apiPath.trim().split(/[?#]/, 1)[0] ?? "";
+  const extMatch = ALLOWED_PICTURE_EXT.exec(clean);
+  const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : "";
+  const withoutExt = ext ? clean.slice(0, -ext.length) : clean;
+  return `sonder-pictures/${sanitizeOfflineKey(withoutExt || clean)}${ext}`;
 }
 
 async function loadCapacitorFilesystemDeps(): Promise<NativeFilesystemDeps> {

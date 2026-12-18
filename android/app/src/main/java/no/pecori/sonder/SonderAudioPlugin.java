@@ -55,6 +55,9 @@ public class SonderAudioPlugin extends Plugin {
     private MediaMetadata pendingMetadata;
 
     private boolean metadataEmittedForCurrentItem = false;
+    private boolean loadingItem = false;
+    private boolean lastPlayWhenReady = false;
+    private boolean seekInFlight = false;
 
     private interface ControllerTask {
         void run(@NonNull MediaController ctrl);
@@ -121,9 +124,9 @@ public class SonderAudioPlugin extends Plugin {
 
         status.put("currentTime", posMs / 1000.0);
         status.put("duration", (durMs != C.TIME_UNSET && durMs > 0) ? (durMs / 1000.0) : 0.0);
-        status.put("paused", !ctrl.getPlayWhenReady());
+        status.put("paused", !ctrl.getPlayWhenReady() || playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE);
         status.put("ended", playbackState == Player.STATE_ENDED);
-        status.put("seeking", false);
+        status.put("seeking", seekInFlight);
         status.put("readyState", readyState);
         status.put("playbackRate", ctrl.getPlaybackParameters().speed);
         status.put("bufferedEnd", bufMs / 1000.0);
@@ -170,6 +173,20 @@ public class SonderAudioPlugin extends Plugin {
         }
 
         @Override
+        public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+            MediaController ctrl = controller;
+            if (ctrl == null) return;
+            boolean wasPlayWhenReady = lastPlayWhenReady;
+            lastPlayWhenReady = playWhenReady;
+            JSObject status = buildStatus(ctrl);
+            if (!loadingItem && wasPlayWhenReady && !playWhenReady && ctrl.getPlaybackState() != Player.STATE_ENDED) {
+                stopTicker();
+                notifyListeners("pause", status);
+            }
+            notifyListeners("state", status);
+        }
+
+        @Override
         public void onIsPlayingChanged(boolean isPlaying) {
             MediaController ctrl = controller;
             if (ctrl == null) return;
@@ -179,9 +196,6 @@ public class SonderAudioPlugin extends Plugin {
                 notifyListeners("playing", status);
             } else {
                 stopTicker();
-                if (ctrl.getPlaybackState() != Player.STATE_ENDED) {
-                    notifyListeners("pause", status);
-                }
             }
             notifyListeners("state", status);
         }
@@ -195,6 +209,7 @@ public class SonderAudioPlugin extends Plugin {
             MediaController ctrl = controller;
             if (ctrl == null) return;
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                seekInFlight = false;
                 JSObject status = buildStatus(ctrl);
                 notifyListeners("seeked", status);
                 notifyListeners("state", status);
@@ -249,8 +264,14 @@ public class SonderAudioPlugin extends Plugin {
 
         withController(call, ctrl -> {
             SonderAudioService.setRequestHeaders(headers.isEmpty() ? null : headers);
+            loadingItem = true;
+            stopTicker();
+            seekInFlight = false;
             currentSrc = url;
             metadataEmittedForCurrentItem = false;
+
+            ctrl.setPlayWhenReady(false);
+            lastPlayWhenReady = false;
 
             MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
             if (mimeType != null && !mimeType.isEmpty()) {
@@ -268,6 +289,7 @@ public class SonderAudioPlugin extends Plugin {
                 ctrl.seekTo((long) (position * 1000.0));
             }
             ctrl.prepare();
+            loadingItem = false;
             call.resolve(buildStatus(ctrl));
         });
     }
@@ -295,9 +317,16 @@ public class SonderAudioPlugin extends Plugin {
             call.reject("Invalid position");
             return;
         }
+        long targetMs = (long) (position * 1000.0);
         withController(call, ctrl -> {
-            ctrl.seekTo((long) (position * 1000.0));
-            call.resolve(buildStatus(ctrl));
+            boolean alreadyAtTarget = Math.abs(ctrl.getCurrentPosition() - targetMs) < 50L;
+            seekInFlight = !alreadyAtTarget;
+            ctrl.seekTo(targetMs);
+            JSObject status = buildStatus(ctrl);
+            if (alreadyAtTarget) {
+                notifyListeners("seeked", status);
+            }
+            call.resolve(status);
         });
     }
 

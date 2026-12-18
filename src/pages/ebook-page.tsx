@@ -90,7 +90,9 @@ function download(id: string) {
   const url = ebookFileUrl(id);
   if (isNativeApp()) {
     if (nativeFileExporter) {
-      void nativeFileExporter(id, url).catch(() => {});
+      void nativeFileExporter(id, url).catch((error) => {
+        console.warn("ebook-page: native export failed", error);
+      });
       return;
     }
     void (async () => {
@@ -105,7 +107,9 @@ function download(id: string) {
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-    })().catch(() => {});
+    })().catch((error) => {
+      console.warn("ebook-page: native blob download failed", error);
+    });
     return;
   }
   const link = document.createElement("a");

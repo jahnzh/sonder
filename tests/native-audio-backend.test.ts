@@ -137,3 +137,38 @@ test("NativeAudioBackend propagates timeupdate and ended events and cleans up li
   await new Promise((r) => setTimeout(r, 0));
   assert.ok(getRemovedHandles() > 0, "plugin listeners removed on destroy");
 });
+
+test("NativeAudioBackend preserves optimistic seek across canplay/state until seeked fires", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+
+  backend.load({ url: "https://sonder.pecori.no/api/media/track-2" });
+  assert.equal(backend.paused, true);
+
+  backend.seek(90);
+  assert.equal(backend.currentTime, 90);
+  assert.equal(backend.seeking, true);
+
+  // Stale pre-seek canplay / state / timeupdate must NOT clobber optimistic currentTime or seeking.
+  emit("canplay", { currentTime: 0, duration: 300, readyState: 4, seeking: false });
+  assert.equal(backend.currentTime, 90);
+  assert.equal(backend.seeking, true);
+
+  emit("state", { currentTime: 0.2, duration: 300, seeking: false });
+  assert.equal(backend.currentTime, 90);
+  assert.equal(backend.seeking, true);
+
+  // Once seeked fires, seeking clears and authoritative position is accepted.
+  emit("seeked", { currentTime: 90.1, duration: 300, seeking: false });
+  assert.equal(backend.currentTime, 90.1);
+  assert.equal(backend.seeking, false);
+
+  // Subsequent load() resets paused to true and clears pending seek.
+  await backend.play();
+  assert.equal(backend.paused, false);
+  backend.load({ url: "https://sonder.pecori.no/api/media/track-3" });
+  assert.equal(backend.paused, true);
+  assert.equal(backend.seeking, false);
+
+  backend.destroy();
+});

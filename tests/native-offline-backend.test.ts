@@ -62,20 +62,32 @@ function makeMockFs() {
   };
 }
 
-test("sanitizeOfflineKey blocks path traversal and keeps paths flat", () => {
+test("sanitizeOfflineKey blocks path traversal, avoids collisions, and pictureStoragePath preserves safe extensions", () => {
   const traversal = sanitizeOfflineKey("../../etc/passwd");
   assert.doesNotMatch(traversal, /\.\.|\/|\\/);
   assert.match(traversal, /^[A-Za-z0-9_-]+$/);
 
-  const a = sanitizeOfflineKey("a/b");
-  const b = sanitizeOfflineKey("a_b");
-  assert.notEqual(a, b);
+  const slash = sanitizeOfflineKey("a/b");
+  const dash = sanitizeOfflineKey("a-b");
+  const under = sanitizeOfflineKey("a_b");
+  assert.notEqual(slash, dash);
+  assert.notEqual(slash, under);
+  assert.notEqual(dash, under);
 
   assert.throws(() => sanitizeOfflineKey("   "), /Invalid offline storage key/);
 
   const longKey = sanitizeOfflineKey("x".repeat(200));
   assert.ok(longKey.length <= 120);
   assert.match(longKey, /^[A-Za-z0-9_-]+$/);
+
+  // Preserves allowlisted image extensions (lowercased) and strips query/fragment.
+  const svgPath = pictureStoragePath("/api/reader/eb-1/prepared/0123456789abcdef/pictures/1.SVG?v=2#frag");
+  assert.match(svgPath, /^sonder-pictures\/[A-Za-z0-9_-]+\.svg$/);
+  const pngPath = pictureStoragePath("/api/reader/eb-1/prepared/0123456789abcdef/pictures/2.png");
+  assert.match(pngPath, /^sonder-pictures\/[A-Za-z0-9_-]+\.png$/);
+  const disallowedExt = pictureStoragePath("/api/reader/eb-1/prepared/0123456789abcdef/pictures/3.html");
+  assert.match(disallowedExt, /^sonder-pictures\/[A-Za-z0-9_-]+$/);
+  assert.doesNotMatch(disallowedExt, /\.html$/);
 });
 
 test("NativeOfflineBackend downloads, reports progress, checks/resolves audio, removes, and cleans up on failure", async () => {

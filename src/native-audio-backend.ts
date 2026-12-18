@@ -82,6 +82,7 @@ export class NativeAudioBackend implements AudioBackend {
   private _readyState = 0;
   private _playbackRate = 1;
   private _bufferedEnd = 0;
+  private pendingSeekTarget: number | null = null;
   private lastMetadata: AudioBackendMetadata | null = null;
 
   constructor(plugin: SonderAudioPluginInterface = DEFAULT_PLUGIN) {
@@ -98,6 +99,10 @@ export class NativeAudioBackend implements AudioBackend {
     for (const event of PLUGIN_EVENTS) {
       this.pluginHandles.push(
         this.plugin.addListener(event, (status) => {
+          if (event === "seeked") {
+            this.pendingSeekTarget = null;
+            this._seeking = false;
+          }
           this.applyStatus(status);
           this.emit(event);
         }),
@@ -109,14 +114,24 @@ export class NativeAudioBackend implements AudioBackend {
     if (!status) return;
     if (typeof status.src === "string" && status.src) this._src = status.src;
     if (typeof status.currentTime === "number" && Number.isFinite(status.currentTime)) {
-      this._currentTime = status.currentTime;
+      if (this.pendingSeekTarget !== null) {
+        if (Math.abs(status.currentTime - this.pendingSeekTarget) <= 0.5) {
+          this._currentTime = status.currentTime;
+          this.pendingSeekTarget = null;
+          this._seeking = false;
+        }
+      } else {
+        this._currentTime = status.currentTime;
+      }
     }
     if (typeof status.duration === "number" && Number.isFinite(status.duration) && status.duration > 0) {
       this._duration = status.duration;
     }
     if (typeof status.paused === "boolean") this._paused = status.paused;
     if (typeof status.ended === "boolean") this._ended = status.ended;
-    if (typeof status.seeking === "boolean") this._seeking = status.seeking;
+    if (typeof status.seeking === "boolean" && this.pendingSeekTarget === null) {
+      this._seeking = status.seeking;
+    }
     if (typeof status.readyState === "number") this._readyState = status.readyState;
     if (typeof status.playbackRate === "number" && status.playbackRate > 0) {
       this._playbackRate = status.playbackRate;
@@ -169,7 +184,10 @@ export class NativeAudioBackend implements AudioBackend {
     this._src = source.url;
     this._currentTime = 0;
     this._duration = Number.NaN;
+    this._paused = true;
     this._ended = false;
+    this._seeking = false;
+    this.pendingSeekTarget = null;
     this._readyState = 0;
     this._bufferedEnd = 0;
     void this.plugin
@@ -210,13 +228,14 @@ export class NativeAudioBackend implements AudioBackend {
     const clamped = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
     this._currentTime = clamped;
     this._seeking = true;
+    this.pendingSeekTarget = clamped;
     void this.plugin
       .seek({ position: clamped })
       .then((status) => {
-        this._seeking = false;
         this.applyStatus(status);
       })
       .catch((error) => {
+        this.pendingSeekTarget = null;
         this._seeking = false;
         console.warn("NativeAudioBackend.seek failed", error);
       });
