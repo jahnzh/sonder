@@ -553,13 +553,13 @@ export async function writeDeviceSaveRecord(
 }
 export async function deleteDownloads(recordingId: string) {
   const offline = getOfflineBackend();
-  if (offline) await offline.removeAudio(recordingId);
   await sharedDB.preferences.delete(deviceSaveKey(recordingId));
   const items = await localDB.downloads
     .where("recordingId")
     .equals(recordingId)
     .toArray();
   for (const item of items) {
+    if (offline) await offline.removeAudio(item.trackId);
     if (item.storage === "opfs") {
       try {
         const dir = await (
@@ -601,9 +601,12 @@ export async function validatedDownloads(rows: Download[]) {
   const valid: Download[] = [];
   const check = async (item: Download) => {
     try {
-      const complete = item.storage === "chunks"
-        ? await validChunks(item, localDB.downloadChunks.where("trackId").equals(item.trackId))
-        : (await savedFile(item))?.size === item.size;
+      const complete =
+        item.storage === "native"
+          ? (await getOfflineBackend()?.hasAudio(item.trackId)) === true
+          : item.storage === "chunks"
+            ? await validChunks(item, localDB.downloadChunks.where("trackId").equals(item.trackId))
+            : (await savedFile(item))?.size === item.size;
       if (complete) {
         const { blob, ...metadata } = item;
         return metadata;

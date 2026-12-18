@@ -8,6 +8,7 @@ import {
   type NativeConfigKey,
 } from "./api-config";
 import { registerAudioBackendFactory } from "./audio-backend";
+import { registerOfflineBackend } from "./offline-backend";
 import { canNavigateBack, goBack } from "./navigation";
 
 const PREF_KEYS: Record<NativeConfigKey, string> = {
@@ -138,6 +139,16 @@ export async function initNativeShell(
       registerAudioBackendFactory(() => new NativeAudioBackend());
     } catch (error) {
       console.warn("native-shell: failed to register NativeAudioBackend", error);
+    }
+  }
+
+  // 6. Register native filesystem offline storage backend.
+  if (plugins.platform) {
+    try {
+      const { createNativeOfflineBackend } = await import("./native-offline-backend");
+      registerOfflineBackend(await createNativeOfflineBackend());
+    } catch (error) {
+      console.warn("native-shell: failed to register NativeOfflineBackend", error);
     }
   }
 }

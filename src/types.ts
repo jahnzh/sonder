@@ -343,7 +343,7 @@ export type Download = {
   trackId: string;
   name: string;
   size: number;
-  storage: "opfs" | "idb" | "chunks";
+  storage: "opfs" | "idb" | "chunks" | "native";
   completedAt: number;
   /** Identifies the immutable set of chunks, even when the file is downloaded again in the same millisecond. */
   generation?: string;
