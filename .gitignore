@@ -23,3 +23,9 @@ worker/REVISION
 
 # Redesign boards: build and check output
 docs/design/redesign/tools/out/
+
+# Android release signing material (docs/ANDROID_RELEASE.md)
+*.jks
+*.keystore
+*.p12
+keystore.properties

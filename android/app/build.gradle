@@ -1,5 +1,48 @@
 apply plugin: 'com.android.application'
 
+// Release signing (docs/ANDROID_RELEASE.md). The keystore lives outside the repository. It is read
+// from the SONDER_KEYSTORE_* environment variables, else from the properties file named by
+// SONDER_KEYSTORE_PROPERTIES, else from an untracked android/keystore.properties. Without any of
+// them the release build stays unsigned and debug builds are unaffected.
+def releaseSigning = [:]
+def signingEnv = System.getenv()
+if (signingEnv.SONDER_KEYSTORE_FILE) {
+    releaseSigning = [
+        storeFile: signingEnv.SONDER_KEYSTORE_FILE,
+        storePassword: signingEnv.SONDER_KEYSTORE_PASSWORD,
+        keyAlias: signingEnv.SONDER_KEY_ALIAS,
+        keyPassword: signingEnv.SONDER_KEY_PASSWORD ?: signingEnv.SONDER_KEYSTORE_PASSWORD,
+    ]
+} else {
+    def propsFile = signingEnv.SONDER_KEYSTORE_PROPERTIES ? file(signingEnv.SONDER_KEYSTORE_PROPERTIES) : rootProject.file('keystore.properties')
+    if (propsFile.isFile()) {
+        def props = new Properties()
+        propsFile.withInputStream { props.load(it) }
+        releaseSigning = [
+            storeFile: props.getProperty('storeFile'),
+            storePassword: props.getProperty('storePassword'),
+            keyAlias: props.getProperty('keyAlias'),
+            keyPassword: props.getProperty('keyPassword') ?: props.getProperty('storePassword'),
+        ]
+    }
+}
+
+// A sideloaded update installs only over a lower versionCode: the commit count of the checkout
+// (needs full history; CI fetches it), or SONDER_VERSION_CODE when the build has no git history.
+def sonderVersionCode = {
+    if (signingEnv.SONDER_VERSION_CODE) return signingEnv.SONDER_VERSION_CODE.toInteger()
+    try {
+        def out = ['git', 'rev-list', '--count', 'HEAD'].execute(null, rootProject.projectDir)
+        def text = out.text.trim()
+        if (out.waitFor() == 0 && text) return text.toInteger()
+    } catch (Exception ignored) {}
+    return 1
+}()
+def sonderVersionName = {
+    def version = new groovy.json.JsonSlurper().parse(rootProject.file('../package.json')).version
+    return "${version}.${sonderVersionCode}"
+}()
+
 android {
     namespace "no.pecori.sonder"
     compileSdk rootProject.ext.compileSdkVersion
@@ -7,8 +50,8 @@ android {
         applicationId "no.pecori.sonder"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode sonderVersionCode
+        versionName sonderVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,8 +59,21 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        if (releaseSigning.storeFile) {
+            release {
+                storeFile file(releaseSigning.storeFile)
+                storePassword releaseSigning.storePassword
+                keyAlias releaseSigning.keyAlias
+                keyPassword releaseSigning.keyPassword
+            }
+        }
+    }
     buildTypes {
         release {
+            if (releaseSigning.storeFile) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
