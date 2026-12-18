@@ -7,6 +7,7 @@ import {
   onNativeConfigWrite,
   type NativeConfigKey,
 } from "./api-config";
+import { registerAudioBackendFactory } from "./audio-backend";
 import { canNavigateBack, goBack } from "./navigation";
 
 const PREF_KEYS: Record<NativeConfigKey, string> = {
@@ -33,6 +34,7 @@ export type NativeShellPlugins = {
     setBackgroundColor(options: { color: string }): Promise<void>;
     darkStyle: unknown;
   };
+  platform?: string;
 };
 
 let initialized = false;
@@ -48,7 +50,8 @@ export function resetNativeShellForTesting(): void {
 }
 
 async function loadCapacitorPlugins(): Promise<NativeShellPlugins> {
-  const [{ Preferences }, { App }, { StatusBar, Style }] = await Promise.all([
+  const [{ Capacitor }, { Preferences }, { App }, { StatusBar, Style }] = await Promise.all([
+    import("@capacitor/core"),
     import("@capacitor/preferences"),
     import("@capacitor/app"),
     import("@capacitor/status-bar"),
@@ -61,6 +64,7 @@ async function loadCapacitorPlugins(): Promise<NativeShellPlugins> {
       setBackgroundColor: (options) => StatusBar.setBackgroundColor(options),
       darkStyle: Style.Dark,
     },
+    platform: Capacitor.getPlatform(),
   };
 }
 
@@ -125,5 +129,15 @@ export async function initNativeShell(
     });
   } catch (error) {
     console.warn("native-shell: failed to register backButton listener", error);
+  }
+
+  // 5. Register native Android Media3 ExoPlayer audio backend.
+  if (plugins.platform === "android") {
+    try {
+      const { NativeAudioBackend } = await import("./native-audio-backend");
+      registerAudioBackendFactory(() => new NativeAudioBackend());
+    } catch (error) {
+      console.warn("native-shell: failed to register NativeAudioBackend", error);
+    }
   }
 }
