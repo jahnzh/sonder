@@ -7,6 +7,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { coverShare } from "../cover-choice";
 import { apiUrl } from "../api-config";
+import { useAuthMediaUrl } from "../auth-blob-url";
 import "./cover.css";
 
 export type CoverProps = {
@@ -25,7 +26,8 @@ export type CoverProps = {
 export function Cover({ src, title, author, workId, className, compact, lazy }: CoverProps) {
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => setFailed(null), [src]);
-  const resolvedSrc = src ? apiUrl(src) : src;
+  const rawSrc = src ? apiUrl(src) : src;
+  const resolvedSrc = useAuthMediaUrl(rawSrc);
   if (resolvedSrc && failed !== resolvedSrc)
     return (
       <img

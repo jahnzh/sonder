@@ -8,7 +8,7 @@
 // from TorBox.
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib";
-import { apiUrl } from "../api-config";
+import { apiUrl, isNativeApp } from "../api-config";
 import type { AudiobookRelease } from "../types";
 import { PREVIEW_KEEP_MS, previewTracker, type PreviewPhase } from "./get-preview-model";
 
@@ -29,6 +29,7 @@ export function usePreview(chosen: AudiobookRelease | null, bookPlaying: boolean
   const [phase, setPhase] = useState<PreviewPhase>("idle");
   const [played, setPlayed] = useState(0);
   const audio = useRef<HTMLAudioElement | null>(null);
+  const previewBlobUrl = useRef<string | null>(null);
   const server = useRef<ServerPreview | null>(null);
   // Each start and stop takes a new token: a start's late answer finds it changed and does nothing.
   const token = useRef(0);
@@ -44,6 +45,10 @@ export function usePreview(chosen: AudiobookRelease | null, bookPlaying: boolean
       element.pause();
       element.removeAttribute("src");
       element.load();
+    }
+    if (previewBlobUrl.current) {
+      URL.revokeObjectURL(previewBlobUrl.current);
+      previewBlobUrl.current = null;
     }
     setPhase(next);
     setPlayed(0);
@@ -119,7 +124,20 @@ export function usePreview(chosen: AudiobookRelease | null, bookPlaying: boolean
       element.addEventListener("timeupdate", step);
       element.addEventListener("ended", () => token.current === mine && stop());
       element.addEventListener("error", failed);
-      element.src = previewAudio(kept.id);
+      const audioUrl = previewAudio(kept.id);
+      if (isNativeApp()) {
+        const res = await fetch(audioUrl);
+        if (!res.ok) throw new Error("Preview unavailable.");
+        const blobUrl = URL.createObjectURL(await res.blob());
+        if (token.current !== mine) {
+          URL.revokeObjectURL(blobUrl);
+          return;
+        }
+        previewBlobUrl.current = blobUrl;
+        element.src = blobUrl;
+      } else {
+        element.src = audioUrl;
+      }
       element.load();
     } catch {
       failed();

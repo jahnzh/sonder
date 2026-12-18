@@ -10,6 +10,19 @@ const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{22,64}$/;
 
 let nativeOverride: boolean | null = null;
 let activeUserId: number | null = null;
+const authChangeListeners = new Set<() => void>();
+
+/** Subscribe to auth token clears or server origin changes (e.g., to revoke cached auth blob URLs). */
+export function onAuthContextChange(listener: () => void): () => void {
+  authChangeListeners.add(listener);
+  return () => {
+    authChangeListeners.delete(listener);
+  };
+}
+
+function notifyAuthContextChange(): void {
+  for (const listener of authChangeListeners) listener();
+}
 
 export function getActiveUserId(): number | null {
   return activeUserId;
@@ -75,7 +88,9 @@ export function getServerOrigin(): string {
 
 export function setServerOrigin(url: string): string {
   const normalized = normalizeServerOrigin(url);
+  const previous = storage()?.getItem(SERVER_ORIGIN_KEY);
   storage()?.setItem(SERVER_ORIGIN_KEY, normalized);
+  if (previous && previous !== normalized) notifyAuthContextChange();
   return normalized;
 }
 
@@ -114,8 +129,12 @@ export function getAuthToken(): string | null {
 export function setAuthToken(token: string | null): void {
   const s = storage();
   if (!s) return;
-  if (token && token.trim()) s.setItem(AUTH_TOKEN_KEY, token.trim());
-  else s.removeItem(AUTH_TOKEN_KEY);
+  if (token && token.trim()) {
+    s.setItem(AUTH_TOKEN_KEY, token.trim());
+  } else {
+    s.removeItem(AUTH_TOKEN_KEY);
+    notifyAuthContextChange();
+  }
 }
 
 export function getOrCreateDeviceId(): string {
