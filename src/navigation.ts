@@ -463,6 +463,12 @@ function subscribe(listener: () => void) {
 }
 const snapshot = () => ensure();
 
+/** Whether the app has in-app history or an open sheet that hardware Back should pop. */
+export function canNavigateBack(): boolean {
+  const entry = ensure();
+  return entry.depth > 0 || entry.sheet !== null;
+}
+
 /** The current address for a screen, and the ways to move. */
 export function useAddress() {
   const entry = useSyncExternalStore(subscribe, snapshot);

@@ -20,6 +20,48 @@ export function onAuthContextChange(listener: () => void): () => void {
   };
 }
 
+export type NativeConfigKey = "serverOrigin" | "authToken" | "deviceId";
+export type NativeConfigSnapshot = Partial<Record<NativeConfigKey, string | null>>;
+export type NativeConfigWriter = (key: NativeConfigKey, value: string | null) => void;
+
+const configWriters = new Set<NativeConfigWriter>();
+
+/** Subscribe to writes of serverOrigin, authToken, or deviceId (e.g., to mirror into Capacitor Preferences). */
+export function onNativeConfigWrite(writer: NativeConfigWriter): () => void {
+  configWriters.add(writer);
+  return () => {
+    configWriters.delete(writer);
+  };
+}
+
+function notifyConfigWrite(key: NativeConfigKey, value: string | null): void {
+  for (const writer of configWriters) writer(key, value);
+}
+
+/**
+ * Hydrates synchronous localStorage mirrors from durable native storage (Capacitor Preferences)
+ * during native startup before React mounts.
+ */
+export function hydrateNativeConfig(values: NativeConfigSnapshot): void {
+  const s = storage();
+  if (!s) return;
+  if (values.serverOrigin) {
+    try {
+      s.setItem(SERVER_ORIGIN_KEY, normalizeServerOrigin(values.serverOrigin));
+    } catch {
+      // Ignore corrupted stored origin and fall back to default.
+    }
+  }
+  if (values.authToken && values.authToken.trim()) {
+    s.setItem(AUTH_TOKEN_KEY, values.authToken.trim());
+  } else if (values.authToken === null) {
+    s.removeItem(AUTH_TOKEN_KEY);
+  }
+  if (values.deviceId && DEVICE_ID_PATTERN.test(values.deviceId)) {
+    s.setItem(DEVICE_ID_KEY, values.deviceId);
+  }
+}
+
 function notifyAuthContextChange(): void {
   for (const listener of authChangeListeners) listener();
 }
@@ -90,6 +132,7 @@ export function setServerOrigin(url: string): string {
   const normalized = normalizeServerOrigin(url);
   const previous = storage()?.getItem(SERVER_ORIGIN_KEY);
   storage()?.setItem(SERVER_ORIGIN_KEY, normalized);
+  notifyConfigWrite("serverOrigin", normalized);
   if (previous && previous !== normalized) notifyAuthContextChange();
   return normalized;
 }
@@ -128,11 +171,13 @@ export function getAuthToken(): string | null {
 
 export function setAuthToken(token: string | null): void {
   const s = storage();
-  if (!s) return;
   if (token && token.trim()) {
-    s.setItem(AUTH_TOKEN_KEY, token.trim());
+    const trimmed = token.trim();
+    s?.setItem(AUTH_TOKEN_KEY, trimmed);
+    notifyConfigWrite("authToken", trimmed);
   } else {
-    s.removeItem(AUTH_TOKEN_KEY);
+    s?.removeItem(AUTH_TOKEN_KEY);
+    notifyConfigWrite("authToken", null);
     notifyAuthContextChange();
   }
 }
@@ -143,5 +188,6 @@ export function getOrCreateDeviceId(): string {
   if (existing && DEVICE_ID_PATTERN.test(existing)) return existing;
   const generated = crypto.randomUUID();
   s?.setItem(DEVICE_ID_KEY, generated);
+  notifyConfigWrite("deviceId", generated);
   return generated;
 }
