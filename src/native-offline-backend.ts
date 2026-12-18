@@ -162,5 +162,42 @@ export async function createNativeOfflineBackend(
         return null;
       }
     },
+
+    async savePicture(
+      apiPath: string,
+      url: string,
+      headers?: Record<string, string>,
+    ): Promise<number> {
+      const path = pictureStoragePath(apiPath);
+      try {
+        const existing = await filesystem.stat({ path, directory });
+        if (typeof existing.size === "number" && existing.size > 0) return existing.size;
+      } catch {
+        // Not cached yet; download below.
+      }
+      try {
+        await filesystem.downloadFile({
+          url,
+          path,
+          directory,
+          ...(headers ? { headers } : {}),
+          progress: false,
+          recursive: true,
+        });
+        const info = await filesystem.stat({ path, directory });
+        if (!(typeof info.size === "number" && info.size > 0)) {
+          await deleteSafe(path);
+          throw new Error("Downloaded picture file is empty.");
+        }
+        return info.size;
+      } catch (error) {
+        await deleteSafe(path);
+        throw error;
+      }
+    },
+
+    async removePicture(apiPath: string): Promise<void> {
+      await deleteSafe(pictureStoragePath(apiPath));
+    },
   };
 }

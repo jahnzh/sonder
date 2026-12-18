@@ -18,6 +18,8 @@ export interface OfflineBackend {
   downloadAudio(options: OfflineAudioDownloadOptions): Promise<{ size: number; mimeType: string }>;
   removeAudio(recordingId: string): Promise<void>;
   getPictureUrl(apiPath: string): Promise<string | null>;
+  savePicture(apiPath: string, url: string, headers?: Record<string, string>): Promise<number>;
+  removePicture(apiPath: string): Promise<void>;
 }
 
 let offlineBackend: OfflineBackend | null = null;

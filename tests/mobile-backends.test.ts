@@ -103,6 +103,8 @@ test("offline-backend defaults to null, supports registration/reset, and integra
     async downloadAudio() { return { size: 1024, mimeType: "audio/mp4" }; },
     async removeAudio(recordingId) { removed.push(recordingId); },
     async getPictureUrl(apiPath) { return apiPath.endsWith("/1.png") ? "capacitor://localhost/_capacitor_file_/1.png" : null; },
+    async savePicture() { return 512; },
+    async removePicture() {},
   };
 
   registerOfflineBackend(backend);

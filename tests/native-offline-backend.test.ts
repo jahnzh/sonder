@@ -124,17 +124,30 @@ test("NativeOfflineBackend downloads, reports progress, checks/resolves audio, r
   assert.ok(mock.getDeletedPaths().includes(audioStoragePath("track-fail")));
 });
 
-test("NativeOfflineBackend getPictureUrl returns convertFileSrc URI when cached and null when missing", async () => {
+test("NativeOfflineBackend savePicture, getPictureUrl, and removePicture roundtrip", async () => {
   const mock = makeMockFs();
   const backend = await createNativeOfflineBackend(mock.deps);
   const apiPath = "/api/reader/eb-1/prepared/0123456789abcdef/pictures/1.png";
+  const url = `https://sonder.pecori.no${apiPath}`;
 
   assert.equal(await backend.getPictureUrl(apiPath), null);
 
-  mock.files.set(pictureStoragePath(apiPath), 2048);
-  const url = await backend.getPictureUrl(apiPath);
+  // savePicture downloads and returns byte size.
+  const size = await backend.savePicture(apiPath, url, { Authorization: "Bearer tok" });
+  assert.equal(size, 1024);
+
+  // getPictureUrl resolves via convertFileSrc.
+  const resolved = await backend.getPictureUrl(apiPath);
   assert.equal(
-    url,
+    resolved,
     `https://localhost/_capacitor_file_/data/user/0/no.pecori.sonder/files/${pictureStoragePath(apiPath)}`,
   );
+
+  // Second savePicture hits existing file without re-downloading.
+  mock.setFailDownload(true);
+  assert.equal(await backend.savePicture(apiPath, url), 1024);
+
+  // removePicture deletes file and makes getPictureUrl return null.
+  await backend.removePicture(apiPath);
+  assert.equal(await backend.getPictureUrl(apiPath), null);
 });
