@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { Account } from "../../components/SignIn";
 import { api, authDB } from "../../lib";
+import { setAuthToken } from "../../api-config";
 import { Button } from "../../parts/Button";
 import { Group } from "../../parts/Group";
 import { Row } from "../../parts/Row";
@@ -13,7 +14,11 @@ export const ADMIN_PASSWORD_LINE = "The administrator’s password is set on the
 
 /** Signs out on the server, forgets the session on this device and reloads into Sign in. */
 export async function signOut(onLogout: () => void) {
-  await api("/auth/logout", { method: "POST" });
+  try {
+    await api("/auth/logout", { method: "POST" });
+  } finally {
+    setAuthToken(null);
+  }
   await authDB.preferences.put({ key: "auth", value: { required: true, authenticated: false } });
   navigator.serviceWorker?.controller?.postMessage("clear-stream-cache");
   onLogout();

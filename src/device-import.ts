@@ -5,6 +5,7 @@
 // refusal stands in its row. With no sheet watching, the end is the app's toast. A reload stops the upload, as today
 // (the request goes with the page). The shell configures how the library is read again and how a toast is shown.
 import { useSyncExternalStore } from "react";
+import { apiUrl, getActiveUserId, getAuthToken, getOrCreateDeviceId, isNativeApp } from "./api-config";
 
 export type ImportKind = "audiobook" | "ebook";
 
@@ -54,7 +55,12 @@ export function inNameOrder<T extends { name: string }>(files: Iterable<T>): T[]
 export const xhrSend: Send = ({ url, form, onProgress }) =>
   new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", url);
+    xhr.open("POST", apiUrl(url));
+    const activeUser = getActiveUserId();
+    if (activeUser !== null) xhr.setRequestHeader("X-Sonder-User-Id", String(activeUser));
+    const token = getAuthToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    if (token || isNativeApp()) xhr.setRequestHeader("X-Sonder-Device-Id", getOrCreateDeviceId());
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total);
     };

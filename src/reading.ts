@@ -3,6 +3,7 @@ import { userStorageKey } from "./lib";
 import { alignmentJobNeedsPolling, warmMap } from "./alignment-map-lifecycle";
 import { alignmentMapDeps } from "./alignment-map-deps";
 import { api, localDB, authDB, userId } from "./lib";
+import { apiUrl, getOrCreateDeviceId } from "./api-config";
 import { EBOOK_DEVICE_EVENT, writesAsCache, type ReaderFileRecord } from "./ebook-keep";
 import type {
   AlignmentJob,
@@ -22,12 +23,7 @@ export type PendingReading = {
 };
 const key = (id: string) => `reader-position:${id}`;
 export function deviceId() {
-  let id = localStorage.getItem("sonder-device-id");
-  if (!id) {
-    id = crypto.randomUUID();
-    localStorage.setItem("sonder-device-id", id);
-  }
-  return id;
+  return getOrCreateDeviceId();
 }
 export async function readingState(id: string): Promise<PendingReading | null> {
   try {
@@ -53,7 +49,7 @@ export async function syncReading(id: string, resolve = false): Promise<boolean>
     while (value?.pending) {
       const shouldResolve = resolve || !!value.resolve;
       const response = await fetch(
-        `/api/reader/${encodeURIComponent(id)}/progress`,
+        apiUrl(`/api/reader/${encodeURIComponent(id)}/progress`),
         {
           method: "PUT",
           headers: { "Content-Type": "application/json", "X-Sonder-User-Id": String(owner) },
@@ -339,7 +335,7 @@ export async function syncBookmarks(id: string) {
     while (current.length) {
       const action = current[0];
       const response = await fetch(
-        `/api/reader/${encodeURIComponent(id)}/bookmarks${action.method === "DELETE" ? `/${action.id}` : ""}`,
+        apiUrl(`/api/reader/${encodeURIComponent(id)}/bookmarks${action.method === "DELETE" ? `/${action.id}` : ""}`),
         {
           method: action.method,
           headers: {

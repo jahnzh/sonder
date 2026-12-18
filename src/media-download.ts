@@ -1,4 +1,5 @@
 import { localDB } from "./lib";
+import { apiUrl } from "./api-config";
 import type { DownloadPart, Track } from "./types";
 import { STALL_MS, isQuota, stallGuard, type Failing, type SaveFailure, type StallClock } from "./keep";
 const CHUNK_SIZE = 4 * 1024 * 1024;
@@ -167,7 +168,7 @@ export async function downloadInChunks(
       const watch = rangeSignal(signal, stall.clock ?? realClock, stall.ms ?? STALL_MS);
       try {
         const response = await fetch(
-          `/api/media/${encodeURIComponent(track.id)}`,
+          apiUrl(`/api/media/${encodeURIComponent(track.id)}`),
           {
             signal: watch.signal,
             headers: {

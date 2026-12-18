@@ -12,13 +12,14 @@ import "./text-rail.css";
 import "./player.css";
 import "./parts/tokens.css";
 import {handleSearchKey} from "./keyboard";
+import {isNativeApp} from "./api-config";
 applyAppearance(cachedAppearance());
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <AppearanceProvider><App /></AppearanceProvider>
   </React.StrictMode>,
 );
-if ("serviceWorker" in navigator && import.meta.env.PROD) {
+if ("serviceWorker" in navigator && import.meta.env.PROD && !isNativeApp()) {
   window.addEventListener("load", () => {
     void navigator.serviceWorker.register("/sw.js").catch(() => {});
   });

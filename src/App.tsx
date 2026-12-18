@@ -17,6 +17,7 @@ import { useSavedSeries } from "./pages/library-series";
 import { isSavedSeries, SERIES_CHIP } from "./pages/library-series-model";
 import { EditionLinkFollower } from "./edition-link";
 import { EBOOK_DEVICE_EVENT } from "./reading";
+import { setAuthToken } from "./api-config";
 import {
   ApiError,
   api,
@@ -119,6 +120,7 @@ function App() {
         });
       });
     const unauthorized = () => {
+      setAuthToken(null);
       setAuth(false);
       setNeedsPassword(true);
       void authDB.preferences.put({

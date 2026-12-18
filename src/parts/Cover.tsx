@@ -6,6 +6,7 @@
 // so the page's own title and author stay the only text with the book's name.
 import { useEffect, useState, type CSSProperties } from "react";
 import { coverShare } from "../cover-choice";
+import { apiUrl } from "../api-config";
 import "./cover.css";
 
 export type CoverProps = {
@@ -24,15 +25,16 @@ export type CoverProps = {
 export function Cover({ src, title, author, workId, className, compact, lazy }: CoverProps) {
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => setFailed(null), [src]);
-  if (src && failed !== src)
+  const resolvedSrc = src ? apiUrl(src) : src;
+  if (resolvedSrc && failed !== resolvedSrc)
     return (
       <img
         className={className}
-        src={src}
+        src={resolvedSrc}
         alt=""
         loading={lazy ? "lazy" : undefined}
         decoding={lazy ? "async" : undefined}
-        onError={() => setFailed(src)}
+        onError={() => setFailed(resolvedSrc)}
       />
     );
   const style = { "--cover-share": `${coverShare(workId || title)}%` } as CSSProperties;

@@ -53,6 +53,7 @@ import {
   stallWatchdog,
 } from "./device-fallback";
 import { bookCover, coverBooks } from "./cover-choice";
+import { apiUrl } from "./api-config";
 import { storedWorkCover } from "./library-works-store";
 import { keyEventContext, playbackKeyAction } from "./keyboard";
 import { useAppearance } from "./components/Appearance";
@@ -599,7 +600,7 @@ export function PlayerProvider({
       applyRate(rate);
       el.src =
         step.source === "stream"
-          ? `/api/media/${encodeURIComponent(selected.id)}${step.request === "auto" ? "" : `?source=${step.request}`}`
+          ? apiUrl(`/api/media/${encodeURIComponent(selected.id)}${step.request === "auto" ? "" : `?source=${step.request}`}`)
           : local!;
       el.load();
       if ("mediaSession" in navigator) {
@@ -612,7 +613,7 @@ export function PlayerProvider({
           artwork: artwork
             ? [
                 {
-                  src: new URL(artwork, location.origin).href,
+                  src: new URL(apiUrl(artwork), location.origin).href,
                   sizes: "500x680",
                   type: "image/svg+xml",
                 },

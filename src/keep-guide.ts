@@ -13,6 +13,7 @@
  * The server must not import this file.
  */
 import { guideBundleTag, type GuideBundle, type GuideDetail, type GuideListing, type GuideMode, type GuideState } from "./guide-types";
+import { apiUrl } from "./api-config";
 import {
   localBook,
   offlinePosition,
@@ -86,7 +87,7 @@ function isBundle(value: unknown): value is GuideBundle {
 
 /** Asks for the bundle with the tag held; `kept` names a 304 (the held one is current). */
 async function fetchBundle(id: string, tag: string | null, signal?: AbortSignal): Promise<{ bundle: GuideBundle | null; tag: string | null } | "kept"> {
-  const response = await fetch(`/api${address(id)}/bundle`, { signal, cache: "no-cache", headers: tag ? { "If-None-Match": tag } : {} });
+  const response = await fetch(apiUrl(`/api${address(id)}/bundle`), { signal, cache: "no-cache", headers: tag ? { "If-None-Match": tag } : {} });
   if (response.status === 304) return "kept";
   if (response.status === 404) return { bundle: null, tag: null };
   if (!response.ok) throw new ApiError("The Guide could not be saved on this device.", response.status);

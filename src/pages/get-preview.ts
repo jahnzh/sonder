@@ -8,12 +8,13 @@
 // from TorBox.
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib";
+import { apiUrl } from "../api-config";
 import type { AudiobookRelease } from "../types";
 import { PREVIEW_KEEP_MS, previewTracker, type PreviewPhase } from "./get-preview-model";
 
 type ServerPreview = { id: string; releaseId: string; madeAt: number };
 
-const previewAudio = (id: string) => `/api/discover/previews/${encodeURIComponent(id)}/audio`;
+const previewAudio = (id: string) => apiUrl(`/api/discover/previews/${encodeURIComponent(id)}/audio`);
 
 function endOnServer(preview: ServerPreview) {
   // keepalive: the sheet's close may be the page's end.

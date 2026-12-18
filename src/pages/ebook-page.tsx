@@ -27,11 +27,12 @@ import { Row } from "../parts/Row";
 import { InfoMark } from "../parts/Tooltip";
 import { bytes } from "../size-format";
 import { tip } from "../tooltip-texts";
+import { apiUrl } from "../api-config";
 import type { Book, LibraryWork } from "../types";
 import "./ebook-page.css";
 
 /** The address of an edition's file. The server sends it as an attachment, so it opens in another app. */
-export const ebookFileUrl = (id: string) => `/api/ebooks/${encodeURIComponent(id)}/file`;
+export const ebookFileUrl = (id: string) => apiUrl(`/api/ebooks/${encodeURIComponent(id)}/file`);
 
 /**
  * Today's ebook search takes a book of `GET /api/books` as its target and reads only its work, title and author. A

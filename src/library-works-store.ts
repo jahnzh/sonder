@@ -6,6 +6,7 @@
 import { liveQuery } from "dexie";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { accountDatabase, localDB, replaceForAccount, userId, type SonderDB } from "./lib";
+import { apiUrl } from "./api-config";
 import { MOVING_REFRESH_MS, overlayDevicePlaces, workIsMoving, type DevicePlaces, type DeviceReadingPlace } from "./library-works-overlay";
 import type { PendingReading } from "./reading";
 import type { LibraryWork } from "./types";
@@ -113,7 +114,7 @@ async function loadOnce() {
   const tag = (await db.preferences.get(TAG_KEY).catch(() => undefined))?.value;
   let response: Response;
   try {
-    response = await fetch("/api/library", {
+    response = await fetch(apiUrl("/api/library"), {
       cache: "no-store",
       headers: typeof tag === "string" && tag ? { "If-None-Match": tag } : {},
     });
@@ -281,7 +282,7 @@ export function useWork(workId: string): WorkRead {
     void (async () => {
       let next: { work: LibraryWork | null; status: WorkRead["status"] };
       try {
-        const response = await fetch(`/api/works/${encodeURIComponent(workId)}`, { cache: "no-store" });
+        const response = await fetch(apiUrl(`/api/works/${encodeURIComponent(workId)}`), { cache: "no-store" });
         if (response.status === 401) window.dispatchEvent(new Event("sonder:unauthorized"));
         next = response.ok
           ? { work: (await response.json()) as LibraryWork, status: "ready" }

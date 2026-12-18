@@ -12,6 +12,7 @@ import { alignmentMapDeps } from "./alignment-map-deps";
 import { deviceEbookChoice, ebookDeviceCopySize } from "./ebook-device-copy";
 import { isKeptReaderFile, type ReaderFileRecord } from "./ebook-keep";
 import { loadReader, saveEpubOffline } from "./reading";
+import { apiUrl } from "./api-config";
 import { KeepSaver, type KeepJob, type KeepTrigger, type LockManager, type SaverMessage } from "./keep-saver";
 import { accountDatabase, api, authDB, deleteDownloads, downloadTrack, validatedDownloads, listDeviceSaveRecords, listOfflineEbookCopies, listOfflineEbookEditionIds, localDB, removeOfflineEbook, writeDeviceSaveRecord } from "./lib";
 import { deviceBook, type DeviceBook } from "./keep-device";
@@ -304,7 +305,7 @@ function refusal(message: string, status: number) {
 export async function keepEbook(ebookId: string, signal: AbortSignal): Promise<void> {
   const book = await loadReader(ebookId);
   signal.throwIfAborted();
-  const response = await fetch(`/api/ebooks/${encodeURIComponent(ebookId)}/file`, { signal });
+  const response = await fetch(apiUrl(`/api/ebooks/${encodeURIComponent(ebookId)}/file`), { signal });
   if (!response.ok) throw refusal("The EPUB could not be saved on this device.", response.status);
   const blob = await response.blob();
   signal.throwIfAborted();

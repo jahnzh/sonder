@@ -11,6 +11,15 @@ import { twMerge } from "tailwind-merge";
 import { connection, isNoAnswer } from "./connection";
 import { chunkValidator, completeChunks } from "./device-chunks";
 import { deviceCopyUrl } from "./device-copy-url";
+import {
+  apiUrl,
+  getAuthToken,
+  getOrCreateDeviceId,
+  getServerOrigin,
+  isApiRequestUrl,
+  isNativeApp,
+  setActiveUserId,
+} from "./api-config";
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
@@ -30,7 +39,13 @@ export function resetMismatchForTesting() {
 }
 
 export async function resolveUserMismatch(
-  fetchStatus: () => Promise<Pick<Response, "ok" | "json">> = () => nativeFetch("/api/auth/status", { cache: "no-store" }),
+  fetchStatus: () => Promise<Pick<Response, "ok" | "json">> = () => {
+    const token = getAuthToken();
+    return nativeFetch(apiUrl("/api/auth/status"), {
+      cache: "no-store",
+      ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+    });
+  },
   reload = () => location.reload(),
   targetUserId = currentUserId,
 ): Promise<boolean | undefined> {
@@ -52,14 +67,42 @@ export async function resolveUserMismatch(
 }
 
 window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-  const url = new URL(input instanceof Request ? input.url : input.toString(), location.href);
-  const guarded = url.origin === location.origin && url.pathname.startsWith("/api/") &&
-    !["/api/auth/status", "/api/auth/login"].includes(url.pathname) && userKnown;
-  if (!guarded) return nativeFetch(input, init);
+  const rawUrl = input instanceof Request ? input.url : input instanceof URL ? input.toString() : String(input);
+  let targetUrl = rawUrl;
+  const serverOrigin = getServerOrigin();
+  if (serverOrigin) {
+    if (rawUrl === "/api" || rawUrl.startsWith("/api/") || rawUrl.startsWith("/api?")) {
+      targetUrl = apiUrl(rawUrl);
+    } else {
+      try {
+        const parsed = new URL(rawUrl, location.href);
+        if (parsed.origin === location.origin && (parsed.pathname === "/api" || parsed.pathname.startsWith("/api/"))) {
+          targetUrl = `${serverOrigin}${parsed.pathname}${parsed.search}`;
+        }
+      } catch {
+        // Leave non-URL inputs untouched.
+      }
+    }
+  }
+  if (!isApiRequestUrl(targetUrl)) return nativeFetch(input, init);
+  const url = new URL(targetUrl, location.href);
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-  if (!headers.has("X-Sonder-User-Id")) headers.set("X-Sonder-User-Id", String(currentUserId));
-  const response = await nativeFetch(input, { ...init, headers });
-  if (response.status === 409 && (await response.clone().json().catch(() => null))?.code === "user_mismatch") {
+  const guarded =
+    !["/api/auth/status", "/api/auth/login"].includes(url.pathname) && userKnown;
+  if (guarded && !headers.has("X-Sonder-User-Id")) headers.set("X-Sonder-User-Id", String(currentUserId));
+  const token = getAuthToken();
+  if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
+  if ((token || isNativeApp()) && !headers.has("X-Sonder-Device-Id")) {
+    headers.set("X-Sonder-Device-Id", getOrCreateDeviceId());
+  }
+  const rewritten =
+    targetUrl === rawUrl
+      ? input
+      : input instanceof Request
+        ? new Request(targetUrl, input)
+        : targetUrl;
+  const response = await nativeFetch(rewritten, { ...init, headers });
+  if (guarded && response.status === 409 && (await response.clone().json().catch(() => null))?.code === "user_mismatch") {
     void resolveUserMismatch();
     throw new Error("Account changed in another tab.");
   }
@@ -83,7 +126,7 @@ export async function api<T = unknown>(
 ): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api${path}`, {
+    response = await fetch(apiUrl(`/api${path}`), {
       ...options,
       headers: {
         ...(userKnown && path !== "/auth/status" && path !== "/auth/login" ? { "X-Sonder-User-Id": String(currentUserId) } : {}),
@@ -162,12 +205,14 @@ export function selectUserStorage(id: number, role: "admin" | "user" = "admin") 
   currentUserId = id;
   userKnown = true;
   currentRole = role;
+  setActiveUserId(id);
   sessionStorage.setItem("sonder-current-user", String(id));
 }
 let currentUserId = 1;
 let userKnown = false;
 let currentRole: "admin" | "user" = "admin";
 export function userId() { return currentUserId; }
+export function isUserKnown() { return userKnown; }
 
 /**
  * The signed-in account and its device database, fixed at the call. `localDB` resolves the personal tables
