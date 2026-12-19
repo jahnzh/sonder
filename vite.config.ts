@@ -15,6 +15,13 @@ export default defineConfig({
           fileName: "build.json",
           source: JSON.stringify({ id: buildId }),
         });
+        if (process.env.VITE_SONDER_ANDROID_BETA === "1") {
+          this.emitFile({
+            type: "asset",
+            fileName: "sonder-beta-build.json",
+            source: JSON.stringify({ id: buildId, beta: true }),
+          });
+        }
       },
     },
   ],

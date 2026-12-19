@@ -382,6 +382,8 @@ Steps 3 to 7 of the reader plan (#799, #802 to #806): the reader shows the prepa
 
 The Capacitor app in `android/` is sideloaded from Settings › App, which serves `data/sonder-android.apk`. Release APKs are signed with Sonder's own key and built with `scripts/build-android-release.sh`; the key, its backup and the first switch from the debug build are in `docs/ANDROID_RELEASE.md`.
 
+Sonder Beta is a separate, privately signed Android installation for testing changes alongside the stable app. Its identity and isolated build steps are in `docs/ANDROID_BETA.md`.
+
 ## Storage and security
 
 - `data/sonder.db`: canonical library, recordings, tracks, download jobs, encrypted integration settings, and independent ebook editions.

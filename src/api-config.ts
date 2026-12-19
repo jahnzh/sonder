@@ -1,7 +1,11 @@
 // Central API origin, Bearer token, and device ID configuration for web and Capacitor mobile apps (ADR 0028).
 // On web (`isNativeApp() === false`), `getServerOrigin()` is "" and all relative `/api/...` paths stay unchanged.
 
-export const DEFAULT_NATIVE_SERVER_ORIGIN = "https://sonder.pecori.no";
+// A private beta starts without a server selected, so its first launch cannot contact
+// production before the tester configures an isolated server.
+export const DEFAULT_NATIVE_SERVER_ORIGIN = import.meta.env?.VITE_SONDER_ANDROID_BETA === "1"
+  ? ""
+  : "https://sonder.pecori.no";
 
 const SERVER_ORIGIN_KEY = "sonder-server-origin";
 const AUTH_TOKEN_KEY = "sonder-auth-token";

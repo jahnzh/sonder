@@ -6,14 +6,26 @@ apply plugin: 'com.android.application'
 // them the release build stays unsigned and debug builds are unaffected.
 def releaseSigning = [:]
 def signingEnv = System.getenv()
-if (signingEnv.SONDER_KEYSTORE_FILE) {
+// A beta build is always signed separately after assembly. Never read the stable release
+// signing configuration when building it, even if the caller inherited release variables.
+def buildingBeta = signingEnv.SONDER_ANDROID_BETA == '1' || gradle.startParameter.taskNames.any {
+    it.toLowerCase().contains('beta')
+}
+if (buildingBeta && ['SONDER_KEYSTORE_FILE', 'SONDER_KEYSTORE_PASSWORD', 'SONDER_KEY_ALIAS',
+                     'SONDER_KEY_PASSWORD', 'SONDER_KEYSTORE_PROPERTIES'].any { signingEnv[it] }) {
+    throw new GradleException('Clear stable release signing variables before building beta')
+}
+if (buildingBeta && gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') }) {
+    throw new GradleException('Build beta and stable release in separate Gradle invocations')
+}
+if (!buildingBeta && signingEnv.SONDER_KEYSTORE_FILE) {
     releaseSigning = [
         storeFile: signingEnv.SONDER_KEYSTORE_FILE,
         storePassword: signingEnv.SONDER_KEYSTORE_PASSWORD,
         keyAlias: signingEnv.SONDER_KEY_ALIAS,
         keyPassword: signingEnv.SONDER_KEY_PASSWORD ?: signingEnv.SONDER_KEYSTORE_PASSWORD,
     ]
-} else {
+} else if (!buildingBeta) {
     def propsFile = signingEnv.SONDER_KEYSTORE_PROPERTIES ? file(signingEnv.SONDER_KEYSTORE_PROPERTIES) : rootProject.file('keystore.properties')
     if (propsFile.isFile()) {
         def props = new Properties()
@@ -70,12 +82,41 @@ android {
         }
     }
     buildTypes {
+        beta {
+            initWith debug
+            applicationIdSuffix ".beta"
+            versionNameSuffix "-beta"
+            // The beta signer uses its own persistent key after Gradle finishes.
+            signingConfig = null
+            matchingFallbacks = ['debug']
+        }
         release {
             if (releaseSigning.storeFile) {
                 signingConfig signingConfigs.release
             }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+// Refuse a beta package containing the ordinary web bundle: that bundle defaults to
+// the production server. The matching build ID also rejects a stale beta marker.
+tasks.configureEach { task ->
+    if (task.name == 'preBetaBuild') {
+        task.doFirst {
+            def assets = file('src/main/assets/public')
+            def betaMarker = new File(assets, 'sonder-beta-build.json')
+            def buildInfo = new File(assets, 'build.json')
+            if (!betaMarker.isFile() || !buildInfo.isFile()) {
+                throw new GradleException('Build and sync the beta web bundle before assembling beta')
+            }
+            def json = new groovy.json.JsonSlurper()
+            def beta = json.parse(betaMarker)
+            def build = json.parse(buildInfo)
+            if (beta.beta != true || !beta.id || beta.id != build.id) {
+                throw new GradleException('The synced web bundle is not the current beta build')
+            }
         }
     }
 }

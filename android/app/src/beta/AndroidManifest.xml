@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_beta_launcher"
+        android:roundIcon="@drawable/ic_beta_launcher"
+        tools:replace="android:allowBackup,android:icon,android:roundIcon" />
+</manifest>

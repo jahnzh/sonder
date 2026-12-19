@@ -2,6 +2,12 @@
 
 A self-hosted audiobook player with a built-in ebook reader that follows the narration.
 
+## App
+
+**Sonder Beta**:
+A separately installed Android app the owner uses to try upcoming Sonder changes without replacing the stable app.
+_Avoid_: Sonder (when the two installations must be distinguished)
+
 ## Catalogue
 
 **Series**:

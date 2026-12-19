@@ -1,5 +1,7 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { transformWithEsbuild } from "vite";
 
 type CapturedCall = { input: RequestInfo | URL; init?: RequestInit };
 let captured: CapturedCall[] = [];
@@ -91,6 +93,22 @@ test("native mode defaults to https://sonder.pecori.no and normalizes/validates 
   for (const bad of ["", "   ", "javascript:alert(1)", "ftp://sonder.pecori.no", "not-a-url", "sonder.pecori.no"]) {
     assert.throws(() => apiConfig.setServerOrigin(bad), /server address|http/i, `expected throw for ${JSON.stringify(bad)}`);
   }
+});
+
+test("a beta web bundle starts without a production server and accepts an explicit test server", async () => {
+  const source = await readFile(new URL("../src/api-config.ts", import.meta.url), "utf8");
+  const transformed = await transformWithEsbuild(source, "api-config.ts", {
+    format: "esm",
+    define: { "import.meta.env": JSON.stringify({ VITE_SONDER_ANDROID_BETA: "1" }) },
+  });
+  const moduleUrl = `data:text/javascript;base64,${Buffer.from(transformed.code).toString("base64")}`;
+  const beta: typeof apiConfig = await import(moduleUrl);
+  beta.setNativeAppForTesting(true);
+  assert.equal(beta.getServerOrigin(), "");
+  assert.equal(beta.apiUrl("/api/books"), "/api/books");
+  beta.setServerOrigin("http://127.0.0.1:4173");
+  assert.equal(beta.apiUrl("/api/books"), "http://127.0.0.1:4173/api/books");
+  beta.setNativeAppForTesting(null);
 });
 
 test("isApiRequestUrl matches configured origin and relative /api/*, rejects third-party origins", () => {
