@@ -20,6 +20,7 @@ while [[ $# -gt 0 && $1 == -* ]]; do if [[ $1 == -o ]]; then shift 2; else shift
 shift
 echo "$*" >>"$STUB_LOG.ssh"
 [[ \${STUB_SSH_MODE:-local} == down ]] && exit 255
+if [[ $* == 'hostname -s' && -n \${STUB_REMOTE_HOST:-} ]]; then echo "$STUB_REMOTE_HOST"; exit 0; fi
 if [[ $* == *" -- preflight "* ]]; then
   export STUB_DF_FREE_KB=\$(( \${STUB_DF_FREE_GB:-50} * 1024 * 1024 ))
   df() {
@@ -259,6 +260,29 @@ test("start re-checks for a CI run at launch after preflight, and maps exit 18 t
   assert.match(out.output, /a CI run is active/);
   assert.equal(f.read("systemd").includes("--unit"), false);
   assert.equal(f.runCalls().length, 0);
+});
+
+test("lisa emulator startup holds the shared lease and refuses a busy lease", (t) => {
+  for (const blocked of [false, true]) {
+    const f = fixture(t);
+    const ops = path.join(f.base, "test-andi-ops.py");
+    fs.writeFileSync(ops, [
+      "import os",
+      "def tool_fleet_resources():",
+      '    return {"hosts": {"lisa": {"reachable": True, "memory_mib": {"available": 8192}}}}',
+      "def tool_advisory_lease(args):",
+      '    with open(os.environ["STUB_LOG"] + ".lease", "a") as log:',
+      '        log.write(args["action"] + "\\n")',
+      '    if args["action"] == "acquire":',
+      '        return {"acquired": os.environ["STUB_LEASE_BLOCK"] != "1"}',
+      '    return {"released": True}',
+    ].join("\n"));
+    const out = f.run(["start"], { SONDER_EMU_HOST: "jahn@lisa", STUB_REMOTE_HOST: "lisa",
+      SONDER_ANDI_OPS_MODULE: ops, STUB_LEASE_BLOCK: blocked ? "1" : "0" });
+    assert.equal(out.status, blocked ? 8 : 0, out.output);
+    assert.deepEqual(f.read("lease").trim().split("\n"), blocked ? ["acquire"] : ["acquire", "release"]);
+    assert.equal(f.runCalls().length, blocked ? 0 : 1);
+  }
 });
 
 test("stop removes only this container and stops only this unit", (t) => {

@@ -63,15 +63,32 @@ on the signing host. An existing signed APK at the target is required for the ce
 version comparison. `SONDER_APK_TARGET` and `SONDER_ANDROID_OUTPUT_DIR` override the served path
 and the local artifact directory, respectively, for isolated tests.
 
+A trusted user-local JDK and SDK work without a system installation. For example, after placing
+verified tools under `~/.local/share/sonder/android-tools`, set `JAVA_HOME` to its JDK directory and
+`SONDER_ANDROID_BUILD_TOOLS` to its SDK build-tools directory when running the command. Those paths
+are not created automatically.
+
 The command sends a committed `git archive` to lisa, reuses its own locked checkout and dependency
 cache, runs `npm ci` when the lockfile or runtime changes, then runs the same `npm run build`,
-`npx cap sync android` and release assembly. Gradle uses its normal cache and daemon with two workers;
-the checkout is not cleaned between builds. Only the unsigned APK returns to andi: it is aligned,
+`npx cap sync android` and release assembly. Gradle uses a private daemon and cache with two workers;
+the first build fills that cache, and the checkout is not cleaned between builds. Only the unsigned
+APK returns to andi: it is aligned,
 signed using the local properties, and checked with `apksigner` and `aapt` before publication.
 The signed copy is kept at `artifacts/android/sonder-<versionCode>-<sha>.apk`. The command checks
-andi-ops resources and holds its `lisa-busy` lease while building, and refuses to build while an
-Android emulator is running on lisa. `SONDER_ANDROID_HOST` and `SONDER_ANDROID_REMOTE_BASE` choose
-the build host and the location of its isolated reusable checkout.
+andi-ops resources and holds its `lisa-busy` lease while building, including when lisa is named by
+an SSH alias. It refuses to build while an Android emulator is running there. The repository's
+emulator launcher acquires that same lease before starting an emulator on lisa; separately launched
+emulators must coordinate with it too. The whole command is capped at 90 minutes and the remote
+build has time reserved to stop its own Gradle daemon; if cleanup cannot be confirmed, the lease is
+left to expire and the remote staging directory must be inspected before reusing lisa.
+`SONDER_ANDROID_HOST` and `SONDER_ANDROID_REMOTE_BASE` choose the build host and the location of its
+isolated reusable checkout. The build refuses unexpected signing files in either the source archive
+or cache before synchronizing them.
+
+The build host must be trusted: signature, package and version checks do not prove the returned APK
+contains the requested source. The web build embeds a timestamp, so two builds of the same commit
+can have different APK hashes; compare behavior and provenance rather than expecting byte-identical
+output.
 
 The `Build Android APK` workflow (`.github/workflows/mobile-android.yml`, run by hand or by a
 `mobile-android-v*` tag) also builds the signed APK when the secrets are set and uploads it as the

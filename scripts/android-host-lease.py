@@ -5,7 +5,7 @@ import json
 import os
 import sys
 
-action, holder = sys.argv[1:]
+action, holder, *reason_arg = sys.argv[1:]
 module_path = os.environ.get("SONDER_ANDI_OPS_MODULE", "/home/jahn/homelab/mcp/andi-ops/server.py")
 spec = importlib.util.spec_from_file_location("andi_ops", module_path)
 if spec is None or spec.loader is None:
@@ -18,7 +18,8 @@ if action == "acquire":
     if not lisa.get("reachable") or lisa.get("memory_mib", {}).get("available", 0) < 4096:
         raise SystemExit("lisa is unreachable or has less than 4 GiB available")
     result = andi_ops.tool_advisory_lease({"action": "acquire", "name": "lisa-busy", "holder": holder,
-                                           "reason": "Sonder Android release build", "ttl_minutes": 120})
+                                           "reason": reason_arg[0] if reason_arg else "Sonder Android release build",
+                                           "ttl_minutes": 120})
     if not result.get("acquired"):
         raise SystemExit("lisa is already leased: " + json.dumps(result))
 elif action == "release":

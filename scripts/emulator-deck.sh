@@ -86,6 +86,10 @@ done
 [[ $KVM_DEVICE =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "[emulator-deck] SONDER_EMU_KVM_DEVICE must be an absolute path" >&2; exit 2; }
 
 CONTAINER="sonder-emu-${NAME}"
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+EMU_LEASED=0
+EMU_LEASE_SAFE=1
+EMU_LEASE_HOLDER="sonder-emulator-$$"
 
 log() {
   echo "[emulator-deck] $*" >&2
@@ -347,9 +351,19 @@ echo "stopped=$container"
 }
 
 cmd_start() {
-  local rc deadline state
+  local rc deadline state host_id
   preflight || return $?
   setup_remote || return $?
+  # The same lease protects the interval between checking for a build and starting qemu.
+  host_id=$(timeout 25s ssh "${SSH_OPTS[@]}" "$SONDER_EMU_HOST" 'hostname -s') || return 5
+  [[ $host_id =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || { log 'Could not determine the emulator host identity'; return 5; }
+  if [[ ${host_id,,} == lisa ]]; then
+    (( BOOT_TIMEOUT <= 3000 )) || { log 'The lisa emulator boot timeout must not exceed 3000 seconds'; return 2; }
+    python3 "$ROOT/scripts/android-host-lease.py" acquire "$EMU_LEASE_HOLDER" 'Sonder Android emulator startup' >&2 || return 8
+    EMU_LEASED=1
+    trap 'EMU_LEASE_SAFE=0; exit 124' INT TERM HUP
+    trap 'if (( EMU_LEASED && EMU_LEASE_SAFE )); then python3 "$ROOT/scripts/android-host-lease.py" release "$EMU_LEASE_HOLDER" >&2 || true; elif (( EMU_LEASED )); then log "Emulator cleanup is unconfirmed; lisa lease retained until expiry"; fi' EXIT
+  fi
   launch_remote >&2
   rc=$?
   if [[ $rc -ne 0 ]]; then
@@ -357,6 +371,7 @@ cmd_start() {
       log "Refusing to start: a CI run is active on ${SONDER_EMU_HOST}. Wait for it to finish."
       return 8
     fi
+    EMU_LEASE_SAFE=0
     log "Could not start the unit ${CONTAINER} (status ${rc})"
     [[ $rc -eq 255 || $rc -eq 124 ]] && return 5
     return 1
@@ -373,13 +388,13 @@ cmd_start() {
         ;;
       "dead "*)
         log "The emulator unit died before it booted (exit ${state#dead }). Log: ${REMOTE_BASE:-~/sonder-emu}/state/${NAME}.log on the Deck"
-        stop_remote >/dev/null 2>&1
+        stop_remote >/dev/null 2>&1 || EMU_LEASE_SAFE=0
         return 9
         ;;
     esac
     if (( SECONDS >= deadline )); then
       log "The emulator did not boot within ${BOOT_TIMEOUT}s; stopping it"
-      stop_remote >/dev/null 2>&1
+      stop_remote >/dev/null 2>&1 || EMU_LEASE_SAFE=0
       return 9
     fi
     sleep "$POLL_INTERVAL"
