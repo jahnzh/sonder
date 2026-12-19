@@ -17,12 +17,14 @@ Gradle refuses a beta package if the synced web bundle was not built for beta, a
 
 Keep the beta keystore and its password outside the checkout, restrict access to them, and keep a protected backup. Android requires the same signing identity for an in-place update. If the beta identity is lost or changes, stop and decide how to recover rather than silently replacing it or uninstalling the app.
 
-The beta build disables Capacitor's native logging even though the private beta is debuggable. The beta flag also removes the stable app variants from its Gradle task graph; an aggregate beta `assemble` produces beta only. Gradle checks a seal over the complete synced web bundle and refuses stale or mixed assets.
+The beta build disables Capacitor's native logging even though the private beta is debuggable. The beta flag also removes the stable app variants from its Gradle task graph; an aggregate beta `assemble` produces beta only. Gradle checks a seal over the complete synced web bundle and refuses stale or mixed assets. Capacitor sync uses a shared assets directory, so stable packaging refuses a synced beta bundle; build the ordinary web bundle and run `npx cap sync android` again before building stable.
 
 The incremental build and selected-device updater and private live reload are tracked separately. Until they are ready, install only on an explicitly selected, already-authorized test device, and do not expose ADB or a development server publicly.
 
 ## Verification
 
 In a leased, isolated build checkout after syncing beta assets, run `SONDER_BETA_ISOLATED_CHECKOUT=1 bash tests/android-beta-variants.sh` with a private `TMPDIR`. It checks the actual Gradle task graph and APK as well as signing and stale-asset refusal cases. The ordinary focused tests are `npx tsx --test tests/android-beta-assets.test.mjs tests/api-config.test.ts tests/native-shell.test.ts`.
+
+For a full packaging regression, create a disposable leased checkout with its own build outputs and a `.sonder-beta-isolated-test-checkout` marker, then run `SONDER_BETA_ISOLATED_CHECKOUT=1 bash tests/android-beta-stable-isolation.sh` with a private `TMPDIR`. It generates a disposable signing key, runs the beta sync, checks that stable packaging refuses it, then syncs and inspects actual stable fixture APKs.
 
 `tests/android-beta-emulator.py` requires an explicitly selected disposable emulator on its own loopback-only ADB server. Pass its ADB and console ports, the stable fixture, an older beta fixture and a newer beta APK with the same signer; `--help` lists the arguments. It seeds synthetic stable data, verifies in-place beta retention, and checks login and native playback logs with synthetic canaries. Use an older logging-enabled beta only as the emulator's positive control; never sign into it with a real account.

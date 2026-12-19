@@ -49,9 +49,7 @@ expected_failure 'not found' env SONDER_ANDROID_BETA=1 "${gradle[@]}" :app:assem
 env SONDER_ANDROID_BETA=1 "${gradle[@]}" :app:assemble --dry-run > "$scratch/graph" 2>&1
 grep -q ':app:assembleBeta' "$scratch/graph" || { echo 'Aggregate beta assemble omitted beta.' >&2; exit 1; }
 if grep -Ei ':app:[^[:space:]]*(debug|release)' "$scratch/graph" | grep -Eiv 'beta' >/dev/null; then echo 'Aggregate beta assemble included a stable app variant.' >&2; exit 1; fi
-env -u SONDER_ANDROID_BETA "${gradle[@]}" :app:assemble --dry-run > "$scratch/stable-graph" 2>&1
-grep -q ':app:assembleDebug' "$scratch/stable-graph" && grep -q ':app:assembleRelease' "$scratch/stable-graph" || { echo 'The ordinary app variants are missing.' >&2; exit 1; }
-if grep -Eiq ':app:[^[:space:]]*beta' "$scratch/stable-graph"; then echo 'Ordinary assemble included the beta variant.' >&2; exit 1; fi
+expected_failure 'Beta web assets cannot be packaged in the stable app' env -u SONDER_ANDROID_BETA "${gradle[@]}" :app:assemble --dry-run
 stable_before=$(find app/build/outputs/apk/debug app/build/outputs/apk/release -type f -exec sha256sum {} + 2>/dev/null | sort || true)
 env SONDER_ANDROID_BETA=1 "${gradle[@]}" :app:assemble > "$scratch/aggregate" 2>&1
 stable_after=$(find app/build/outputs/apk/debug app/build/outputs/apk/release -type f -exec sha256sum {} + 2>/dev/null | sort || true)

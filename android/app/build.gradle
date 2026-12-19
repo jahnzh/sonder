@@ -106,9 +106,26 @@ android {
 // In beta mode even an aggregate task such as `assemble` may produce only beta.
 // Without beta mode the beta variant does not exist, so stable builds keep their
 // ordinary task graph and signing configuration.
+def stableVariantNames = [] as Set
 androidComponents {
     beforeVariants(selector().all()) { variant ->
         if (buildingBeta && variant.buildType != 'beta') variant.enable = false
+        if (!buildingBeta) stableVariantNames.add(variant.name.toLowerCase(Locale.ROOT))
+    }
+}
+
+if (!buildingBeta) {
+    // Capacitor sync writes both variants into the same assets directory. Reject a
+    // stable task graph before it can package or sign the last synced beta bundle.
+    gradle.taskGraph.whenReady { graph ->
+        def stableVariantTask = graph.allTasks.any { task ->
+            task.project == project && stableVariantNames.any { variant ->
+                task.name.toLowerCase(Locale.ROOT).contains(variant)
+            }
+        }
+        if (stableVariantTask && file('src/main/assets/public/sonder-beta-build.json').exists()) {
+            throw new GradleException('Beta web assets cannot be packaged in the stable app; build and sync the stable web bundle first')
+        }
     }
 }
 
