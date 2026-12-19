@@ -147,6 +147,15 @@ test('a child spawn exception fails immediately without another attempt', async 
   assert.equal(attempts, 1);
 });
 
+test('an emitted child spawn error fails immediately without another attempt', async () => {
+  let attempts = 0;
+  await assert.rejects(replacementAfterContention(() => {
+    attempts++;
+    return observe(spawn('/nonexistent-sonder-beta-test-child', [], { stdio: ['pipe', 'pipe', 'ignore'] }));
+  }), /ENOENT/);
+  assert.equal(attempts, 1);
+});
+
 function fixture(t, delayed) {
   const base = tempDir('sonder-live-crash-');
   const scratch = path.join(base, 'scratch'), locks = path.join(base, 'locks'), state = path.join(base, 'device'), bin = path.join(base, 'bin');
@@ -160,8 +169,11 @@ function fixture(t, delayed) {
   };
   t.after(() => { for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
   const closeCleanly = async child => {
-    const exit = once(child, 'close'); child.stdin.end('stop');
-    assert.equal((await exit)[0], 0);
+    if (child.outcome || child.spawnError) throw Error('The session exited before its clean stop');
+    child.stdin.end('stop');
+    await until(() => child.outcome || child.spawnError);
+    if (child.spawnError) throw child.spawnError;
+    assert.deepEqual(await child.completed, { code: 0, signal: null });
     assert.match(child.output, /^ready\nclosed\n/);
     for (const name of ['config', 'mapping', 'profile']) assert.equal(existsSync(path.join(state, name)), false, `${name} remains`);
     const leftovers = readdirSync(scratch, { recursive: true }).filter(name => /(?:^|\/)(?:session\.json|operation\.json|\.operation-[^/]+)$/.test(name));
@@ -186,6 +198,8 @@ for (const delayed of ['config', 'reverse']) test(`parent death during delayed $
   first.kill('SIGKILL'); await once(first, 'exit');
   const competing = start('competing');
   assert.equal(await line(competing), 'blocked');
+  await until(() => competing.outcome || competing.spawnError);
+  if (competing.spawnError) throw competing.spawnError;
   assert.deepEqual(await competing.completed, { code: 75, signal: null });
   await until(() => existsSync(path.join(state, 'finished')));
   writeFileSync(path.join(state, 'delay'), '');
