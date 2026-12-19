@@ -137,6 +137,9 @@ public class SonderAudioPlugin extends Plugin {
         long durMs = ctrl.getDuration();
         long bufMs = Math.max(0L, ctrl.getBufferedPosition());
         int playbackState = ctrl.getPlaybackState();
+        // MediaController masks play/pause commands immediately. The service player can still
+        // have the old playWhenReady until that command reaches the session's player thread.
+        int transportState = controllerPlayer.getPlaybackState();
         int readyState;
         if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
             readyState = 4;
@@ -148,7 +151,7 @@ public class SonderAudioPlugin extends Plugin {
 
         status.put("currentTime", posMs / 1000.0);
         status.put("duration", (durMs != C.TIME_UNSET && durMs > 0) ? (durMs / 1000.0) : 0.0);
-        status.put("paused", !ctrl.getPlayWhenReady() || playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE);
+        status.put("paused", !controllerPlayer.getPlayWhenReady() || transportState == Player.STATE_ENDED || transportState == Player.STATE_IDLE);
         status.put("ended", playbackState == Player.STATE_ENDED);
         status.put("seeking", seekInFlight);
         status.put("readyState", readyState);

@@ -67,6 +67,8 @@ export interface AudioBackend {
   setPlaybackState(state: "playing" | "paused" | "none"): void;
   setPositionState(state: AudioBackendPositionState): void;
   setActionHandlers(handlers: AudioBackendActionHandlers): void;
+  /** A seek from a native controller, reported before the ordinary `seeked` event. */
+  onExternalSeek?(handler: () => void): () => void;
   on(event: AudioBackendEvent, handler: () => void): () => void;
   destroy(): void;
 }

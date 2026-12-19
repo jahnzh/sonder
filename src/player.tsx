@@ -1139,6 +1139,16 @@ export function PlayerProvider({
       checkLanding();
       setPosition(elementPlace());
     };
+    // An external controller's seek is newer than a load's held target and any optimistic UI seek.
+    // Clear both before `seeked` can retry the old landing, and save the actual place even when paused.
+    const externalSeek = () => {
+      pendingSeek.current = null;
+      landing.current = null;
+      if (landingCheck !== undefined) clearTimeout(landingCheck);
+      landingCheck = undefined;
+      setPosition(el.currentTime);
+      persist();
+    };
     const ready = () => setLoading(false);
     const pagehide = () => {
       persist();
@@ -1196,6 +1206,7 @@ export function PlayerProvider({
       el.on("error", failed),
       el.on("waiting", waiting),
       el.on("stalled", stalling),
+      ...(el.onExternalSeek ? [el.onExternalSeek(externalSeek)] : []),
       el.on("seeked", seeked),
       // More of a device copy read: a load's seek that landed short of it can now land.
       el.on("progress", checkLanding),

@@ -322,6 +322,25 @@ test("a newer native seek cancels queued UI skips and ignores the older completi
   }
 });
 
+test("an external seek tells the player before the generic seeked event, once per generation", () => {
+  const { plugin, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  const seen: string[] = [];
+  backend.onExternalSeek(() => seen.push(`external:${backend.currentTime}`));
+  backend.on("seeked", () => seen.push(`seeked:${backend.currentTime}`));
+  try {
+    emit("state", { currentTime: 10, seeking: false, seekGeneration: 3 });
+    backend.seek(40);
+    backend.seek(70);
+    // A native state may precede the external seeked event for the same operation.
+    emit("state", { currentTime: 110, seeking: false, seekGeneration: 4 });
+    emit("seeked", { currentTime: 110, seeking: false, seekOrigin: "external", seekGeneration: 4 });
+    assert.deepEqual(seen, ["external:110", "seeked:110"]);
+  } finally {
+    backend.destroy();
+  }
+});
+
 test("a native generation change rejects a UI seek already sent across the bridge", async () => {
   const { plugin, emit } = makeMockPlugin();
   const requests: { seekId?: string; seekGeneration?: number; resolve: (status: SonderAudioStatus) => void }[] = [];

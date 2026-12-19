@@ -76,6 +76,7 @@ const PLUGIN_EVENTS: AudioBackendEvent[] = [
 export class NativeAudioBackend implements AudioBackend {
   private readonly plugin: SonderAudioPluginInterface;
   private readonly listeners = new Map<AudioBackendEvent, Set<() => void>>();
+  private readonly externalSeekListeners = new Set<() => void>();
   private readonly pluginHandles: Promise<PluginListenerHandle>[] = [];
   private destroyed = false;
 
@@ -180,6 +181,7 @@ export class NativeAudioBackend implements AudioBackend {
       this.lastExternalGeneration = status.seekGeneration;
     }
     this.applyStatus(status);
+    if (!this.destroyed) for (const handler of [...this.externalSeekListeners]) handler();
     this.emit("seeked");
   }
 
@@ -433,12 +435,18 @@ export class NativeAudioBackend implements AudioBackend {
     };
   }
 
+  onExternalSeek(handler: () => void): () => void {
+    this.externalSeekListeners.add(handler);
+    return () => { this.externalSeekListeners.delete(handler); };
+  }
+
   destroy(): void {
     this.destroyed = true;
     this.clearSeekCheck();
     this.activeSeek = null;
     this.queuedSeek = null;
     this.listeners.clear();
+    this.externalSeekListeners.clear();
     void this.plugin.pause().catch((error) => {
       console.warn("NativeAudioBackend.destroy pause failed", error);
     });
