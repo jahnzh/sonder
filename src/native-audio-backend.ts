@@ -22,6 +22,8 @@ export type SonderAudioStatus = {
   src?: string;
   /** Optional Android bridge fields; older native shells do not provide them. */
   loadId?: string;
+  positionSource?: "service" | "controller";
+  seekConfirmed?: boolean;
   seekGeneration?: number;
   seekId?: string;
   seekOrigin?: "external";
@@ -59,6 +61,7 @@ export interface SonderAudioPluginInterface {
 
 const DEFAULT_PLUGIN = registerPlugin<SonderAudioPluginInterface>("SonderAudio");
 let nextSeekId = 0;
+const MASKED_SEEK_TIMEOUT_MS = 20_000;
 const loadSession = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 let nextLoadId = 0;
 
@@ -99,6 +102,8 @@ export class NativeAudioBackend implements AudioBackend {
   private queuedSeek: number | null = null;
   private previousSeekLanding: number | null = null;
   private seekCheck: ReturnType<typeof setTimeout> | null = null;
+  private seekTimeout: ReturnType<typeof setTimeout> | null = null;
+  private supportsPositionSource = false;
   private seekGeneration: number | null = null;
   private lastExternalGeneration: number | null = null;
   private lastMetadata: AudioBackendMetadata | null = null;
@@ -131,7 +136,9 @@ export class NativeAudioBackend implements AudioBackend {
 
   private clearSeekCheck(): void {
     if (this.seekCheck !== null) clearTimeout(this.seekCheck);
+    if (this.seekTimeout !== null) clearTimeout(this.seekTimeout);
     this.seekCheck = null;
+    this.seekTimeout = null;
   }
 
   // The same URL can be loaded more than once; Android tags each native media item separately.
@@ -201,34 +208,68 @@ export class NativeAudioBackend implements AudioBackend {
   private startSeek(target: number): void {
     const generation = this.seekGeneration;
     const request = { target, id: generation === null ? null : String(++nextSeekId) };
+    const startedAt = Date.now();
     this.activeSeek = request;
+    let timedOut = false;
+    let timeoutArmed = false;
+    const armTimeout = () => {
+      if (timeoutArmed) return;
+      timeoutArmed = true;
+      this.seekTimeout = setTimeout(() => {
+        this.seekTimeout = null;
+        if (this.activeSeek !== request) return;
+        timedOut = true;
+        if (this.seekCheck !== null) clearTimeout(this.seekCheck);
+        this.seekCheck = null;
+        // Keep the optimistic place held; treating an unknown place as a landing could save it.
+        this.emit("error");
+      }, Math.max(0, startedAt + MASKED_SEEK_TIMEOUT_MS - Date.now()));
+    };
+    if (request.id === null && this.loadId !== null && this.supportsPositionSource) armTimeout();
     void this.plugin.seek({ position: target, ...(request.id === null ? {} : {
       seekId: request.id, seekGeneration: generation!,
     }) }).then((status) => {
-      if (this.activeSeek !== request) return;
+      if (this.activeSeek !== request || timedOut) return;
       if (this.isCurrentStatus(status) && (status.seekRejected || (typeof status.seekGeneration === "number" && generation !== null &&
           status.seekGeneration > generation))) {
         this.finishExternalSeek(status);
         return;
       }
       this.applyStatus(status);
+      if (this.activeSeek !== request || timedOut) return;
+      // A new Android bridge can report an old service item while MediaController masks a
+      // seek on the new item. Only its matching service position can confirm that seek.
+      const masked = request.id === null && this.loadId !== null && status.positionSource === "service";
+      const baseline = status.seekGeneration;
+      if (masked) armTimeout();
+      const reachedTarget = (current: SonderAudioStatus) => {
+        if (!this.isCurrentStatus(current) || current.loadId !== this.loadId ||
+            current.positionSource !== "service" || !Number.isFinite(current.currentTime) ||
+            typeof baseline !== "number" || !Number.isFinite(baseline) ||
+            current.seekGeneration !== baseline) return false;
+        if (current.seekConfirmed === true && current.seeking === false) return true;
+        const end = typeof current.duration === "number" && current.duration > 0 ? current.duration : target;
+        return Math.abs(current.currentTime! - Math.min(target, end)) <= 0.5;
+      };
       // A clamped final seek can land exactly where the previous seek did, so its completion
       // looks like a duplicate on older shells. Keep checking if the first status is still seeking.
       let checks = 0;
       const check = () => {
+        if (timedOut) return;
         const delay = Math.min(500 * 2 ** Math.max(0, Math.min(checks++ - 1, 4)), 5000);
         this.seekCheck = setTimeout(() => {
           this.seekCheck = null;
           void this.plugin.getStatus().then((current) => {
-            if (this.activeSeek !== request) return;
-            if (this.isCurrentStatus(current) && current.seeking === false) this.finishSeek(current, true);
+            if (this.activeSeek !== request || timedOut) return;
+            if (masked && reachedTarget(current)) this.finishSeek({ ...current, seeking: false }, true);
+            else if (!masked && this.isCurrentStatus(current) && current.seeking === false) this.finishSeek(current, true);
             else check();
           }).catch(() => { if (this.activeSeek === request) check(); });
         }, delay);
       };
       check();
     }).catch((error) => {
-      if (this.activeSeek !== request) return;
+      if (this.activeSeek !== request || timedOut) return;
       console.warn("NativeAudioBackend.seek failed", error);
       this.clearSeekCheck();
       this.activeSeek = null;
@@ -246,6 +287,7 @@ export class NativeAudioBackend implements AudioBackend {
   }
 
   private applyStatus(status: SonderAudioStatus | null | undefined): void {
+    if (status?.positionSource === "service" || status?.positionSource === "controller") this.supportsPositionSource = true;
     if (!status || !this.isCurrentStatus(status)) return;
     if (typeof status.seekGeneration === "number" && Number.isFinite(status.seekGeneration)) {
       if (this.seekGeneration !== null && status.seekGeneration < this.seekGeneration) return;

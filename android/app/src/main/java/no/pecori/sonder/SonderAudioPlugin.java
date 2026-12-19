@@ -5,6 +5,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
@@ -65,11 +66,19 @@ public class SonderAudioPlugin extends Plugin {
     private boolean lastPlayWhenReady = false;
     private boolean seekInFlight = false;
     private boolean correlatedSeeks = false;
+    @Nullable private String maskedSeekLoadId;
+    @Nullable private Long maskedSeekTargetMs;
+    private long maskedSeekStartedAtMs;
+    private long maskedSeekGeneration;
+    private boolean maskedSeekConfirmed;
 
     private final SonderAudioService.ExternalSeekListener externalSeekListener = player -> {
         if (!correlatedSeeks) return;
-        seekInFlight = false;
         JSObject status = buildStatus(player);
+        if (currentLoadId == null || currentLoadId.equals(status.optString("loadId"))) {
+            clearMaskedSeek();
+            status.put("seeking", false);
+        }
         status.put("seekOrigin", "external");
         notifyListeners("seeked", status);
         notifyListeners("state", status);
@@ -132,9 +141,37 @@ public class SonderAudioPlugin extends Plugin {
         mainHandler.removeCallbacks(ticker);
     }
 
+    private void clearMaskedSeek() {
+        seekInFlight = false;
+        maskedSeekLoadId = null;
+        maskedSeekTargetMs = null;
+        maskedSeekConfirmed = false;
+    }
+
+    // MediaController can issue its only discontinuity while the service still holds the old
+    // item. A later status may settle that seek only from the new item's actual service position.
+    private void reconcileMaskedSeek(@NonNull Player servicePlayer, @Nullable MediaItem item) {
+        if (!seekInFlight || maskedSeekLoadId == null || maskedSeekTargetMs == null || item == null ||
+            !maskedSeekLoadId.equals(item.mediaId) || maskedSeekGeneration != SonderAudioService.getSeekGeneration()) return;
+        long duration = servicePlayer.getDuration();
+        long target = duration != C.TIME_UNSET && duration > 0 ? Math.min(maskedSeekTargetMs, duration) : maskedSeekTargetMs;
+        long elapsed = Math.max(0L, SystemClock.elapsedRealtime() - maskedSeekStartedAtMs);
+        long advanced = servicePlayer.getPlayWhenReady()
+            ? (long) (elapsed * Math.max(1f, servicePlayer.getPlaybackParameters().speed)) : 0L;
+        long position = Math.max(0L, servicePlayer.getCurrentPosition());
+        if (position >= target - 500L && position <= target + advanced + 500L) {
+            seekInFlight = false;
+            maskedSeekTargetMs = null;
+            maskedSeekLoadId = null;
+            maskedSeekConfirmed = true;
+        }
+    }
+
     private JSObject buildStatus(@NonNull Player controllerPlayer) {
         Player servicePlayer = correlatedSeeks ? SonderAudioService.getActivePlayer() : null;
         Player ctrl = servicePlayer != null ? servicePlayer : controllerPlayer;
+        MediaItem item = ctrl.getCurrentMediaItem();
+        if (servicePlayer != null) reconcileMaskedSeek(servicePlayer, item);
         JSObject status = new JSObject();
         long posMs = Math.max(0L, ctrl.getCurrentPosition());
         long durMs = ctrl.getDuration();
@@ -163,8 +200,9 @@ public class SonderAudioPlugin extends Plugin {
         status.put("src", currentSrc != null ? currentSrc : "");
         // Read the identity from the same player as the position. A MediaController can already
         // be masking a newer item while the service is still reporting the previous one.
-        MediaItem item = ctrl.getCurrentMediaItem();
         status.put("loadId", item != null ? item.mediaId : "");
+        status.put("positionSource", servicePlayer != null ? "service" : "controller");
+        status.put("seekConfirmed", maskedSeekConfirmed);
         status.put("seekGeneration", SonderAudioService.getSeekGeneration());
         return status;
     }
@@ -251,6 +289,10 @@ public class SonderAudioPlugin extends Plugin {
                 String statusLoadId = status.optString("loadId");
                 if (newPosition.mediaItem != null && !newPosition.mediaItem.mediaId.equals(statusLoadId)) return;
                 if (currentLoadId != null && !currentLoadId.equals(statusLoadId)) return;
+                if (correlatedSeeks && maskedSeekTargetMs != null) {
+                    notifyListeners("state", status);
+                    return;
+                }
                 seekInFlight = false;
                 status.put("seeking", false);
                 if (!correlatedSeeks) notifyListeners("seeked", status);
@@ -309,7 +351,7 @@ public class SonderAudioPlugin extends Plugin {
             SonderAudioService.setRequestHeaders(headers.isEmpty() ? null : headers);
             loadingItem = true;
             stopTicker();
-            seekInFlight = false;
+            clearMaskedSeek();
             currentSrc = url;
             currentLoadId = loadId;
             metadataEmittedForCurrentItem = false;
@@ -368,7 +410,7 @@ public class SonderAudioPlugin extends Plugin {
         withController(call, ctrl -> {
             if (seekId != null && generation != null) {
                 correlatedSeeks = true;
-                seekInFlight = false;
+                clearMaskedSeek();
                 if (SonderAudioService.getActivePlayer() == null) {
                     call.reject("Audio service is unavailable");
                     return;
@@ -382,7 +424,18 @@ public class SonderAudioPlugin extends Plugin {
                 return;
             }
             boolean alreadyAtTarget = Math.abs(ctrl.getCurrentPosition() - targetMs) < 50L;
+            if (correlatedSeeks && currentLoadId != null) {
+                Player service = SonderAudioService.getActivePlayer();
+                MediaItem item = service != null ? service.getCurrentMediaItem() : null;
+                alreadyAtTarget = item != null && currentLoadId.equals(item.mediaId) &&
+                    Math.abs(service.getCurrentPosition() - targetMs) < 50L;
+            }
             seekInFlight = !alreadyAtTarget;
+            maskedSeekConfirmed = alreadyAtTarget && correlatedSeeks && currentLoadId != null;
+            maskedSeekLoadId = seekInFlight && correlatedSeeks ? currentLoadId : null;
+            maskedSeekTargetMs = maskedSeekLoadId != null ? targetMs : null;
+            maskedSeekGeneration = SonderAudioService.getSeekGeneration();
+            maskedSeekStartedAtMs = SystemClock.elapsedRealtime();
             ctrl.seekTo(targetMs);
             JSObject status = buildStatus(ctrl);
             if (alreadyAtTarget) {

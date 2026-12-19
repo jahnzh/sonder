@@ -231,6 +231,297 @@ test("the final native seek may land short of its requested position", () => {
   backend.destroy();
 });
 
+test("a masked untagged seek recovers when the service reaches the current load and sends the queued skip", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { plugin, emit } = makeMockPlugin();
+  const ids: string[] = [];
+  const requests: { position: number; seekId?: string; seekGeneration?: number }[] = [];
+  const url = "https://example.test/same-track";
+  plugin.load = async (options) => {
+    ids.push(options.loadId!);
+    return { src: url, loadId: ids[0], currentTime: 30, seeking: false, seekGeneration: 7 };
+  };
+  plugin.seek = async (options) => {
+    requests.push(options);
+    return { src: url, loadId: ids[0], currentTime: 30, seeking: true, seekGeneration: 7,
+      positionSource: "service" };
+  };
+  let checks = 0;
+  plugin.getStatus = async () => {
+    checks++;
+    return { src: url, loadId: checks === 1 ? ids[0] : ids[1],
+      currentTime: checks === 2 ? 0 : 160, seeking: true, seekGeneration: 7,
+      positionSource: "service" };
+  };
+  const backend = new NativeAudioBackend(plugin);
+  const saved: number[] = [];
+  backend.on("seeked", () => saved.push(backend.currentTime));
+  try {
+    backend.load({ url });
+    await Promise.resolve();
+    backend.load({ url });
+    await Promise.resolve();
+    backend.seek(160);
+    backend.seek(190);
+    await Promise.resolve();
+
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    assert.deepEqual(requests.map((request) => request.position), [160], "the old item's position is ignored");
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    assert.deepEqual(requests.map((request) => request.position), [160], "the new item at zero is not a landing");
+    t.mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.deepEqual(requests.map((request) => request.position), [160, 190]);
+    assert.equal(requests[1].seekGeneration, 7);
+    assert.deepEqual(saved, [], "no obsolete place is reported as the final seek");
+
+    emit("seeked", { src: url, loadId: ids[1], currentTime: 190, seeking: false,
+      seekGeneration: 7, seekId: requests[1].seekId });
+    assert.deepEqual(saved, [190]);
+    assert.equal(backend.currentTime, 190);
+    assert.equal(backend.seeking, false);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a masked seek that never lands fails within a bound without publishing an old position", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const { plugin, emit } = makeMockPlugin();
+  let loadId = "";
+  const requests: number[] = [];
+  plugin.load = async (options) => {
+    loadId = options.loadId!;
+    return { src: options.url, loadId: "old-item", seekGeneration: 7, positionSource: "service" };
+  };
+  plugin.seek = async (options) => {
+    requests.push(options.position);
+    return { loadId: "old-item", seeking: true, positionSource: "service" };
+  };
+  // Even seeking=false is not proof if the new service item is still at its initial zero.
+  plugin.getStatus = async () => ({ loadId, currentTime: 0, seeking: false,
+    seekGeneration: 7, positionSource: "service" });
+  const backend = new NativeAudioBackend(plugin);
+  const saved: number[] = [];
+  let errors = 0;
+  backend.on("seeked", () => saved.push(backend.currentTime));
+  backend.on("error", () => errors++);
+  try {
+    backend.load({ url: "https://example.test/same-track" });
+    await Promise.resolve();
+    backend.seek(160);
+    backend.seek(190);
+    await Promise.resolve();
+    for (const delay of [500, 500, 1000, 2000, 4000, 5000, 5000, 2000]) {
+      t.mock.timers.tick(delay);
+      await Promise.resolve();
+    }
+    assert.equal(errors, 1);
+    assert.deepEqual(requests, [160]);
+    assert.deepEqual(saved, []);
+    assert.equal(backend.currentTime, 190);
+    assert.equal(backend.seeking, true);
+
+    // A real later external seek is still allowed to replace the held position.
+    emit("seeked", { loadId, currentTime: 95, seeking: false, seekOrigin: "external", seekGeneration: 8 });
+    assert.deepEqual(saved, [95]);
+    assert.equal(backend.seeking, false);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a masked seek can recover at the actual duration when the request is clamped", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { plugin } = makeMockPlugin();
+  let loadId = "";
+  plugin.load = async (options) => {
+    loadId = options.loadId!;
+    return { loadId: "old-item", seekGeneration: 7, positionSource: "service" };
+  };
+  plugin.seek = async () => ({ loadId: "old-item", seeking: true, seekGeneration: 7, positionSource: "service" });
+  plugin.getStatus = async () => ({ loadId, currentTime: 100, duration: 100, seeking: true,
+    seekGeneration: 7, positionSource: "service" });
+  const backend = new NativeAudioBackend(plugin);
+  const landed: number[] = [];
+  backend.on("seeked", () => landed.push(backend.currentTime));
+  try {
+    backend.load({ url: "https://example.test/same-track" });
+    await Promise.resolve();
+    backend.seek(120);
+    await Promise.resolve();
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    assert.deepEqual(landed, [100]);
+    assert.equal(backend.seeking, false);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a hanging native status request cannot prevent the masked seek timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const { plugin } = makeMockPlugin();
+  plugin.load = async () => ({ loadId: "old-item", seekGeneration: 7, positionSource: "service" });
+  plugin.seek = async () => ({ loadId: "old-item", seeking: true, seekGeneration: 7, positionSource: "service" });
+  plugin.getStatus = () => new Promise(() => {});
+  const backend = new NativeAudioBackend(plugin);
+  let errors = 0;
+  backend.on("error", () => errors++);
+  try {
+    backend.load({ url: "https://example.test/same-track" });
+    await Promise.resolve();
+    backend.seek(160);
+    await Promise.resolve();
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    t.mock.timers.tick(19_500);
+    await Promise.resolve();
+    assert.equal(errors, 1);
+    assert.equal(backend.currentTime, 160);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a hanging initial native seek cannot keep the newer skip queued forever", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const { plugin } = makeMockPlugin();
+  let firstId = "";
+  plugin.load = async (options) => {
+    firstId ||= options.loadId!;
+    return { loadId: firstId, seekGeneration: 7, positionSource: "service" };
+  };
+  plugin.seek = () => new Promise(() => {});
+  const backend = new NativeAudioBackend(plugin);
+  let errors = 0;
+  backend.on("error", () => errors++);
+  try {
+    backend.load({ url: "https://example.test/same-track" });
+    await Promise.resolve();
+    backend.load({ url: "https://example.test/same-track" });
+    await Promise.resolve();
+    backend.seek(160);
+    backend.seek(190);
+    t.mock.timers.tick(20_000);
+    await Promise.resolve();
+    assert.equal(errors, 1);
+    assert.equal(backend.currentTime, 190);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("loading another item cancels the previous masked seek timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const { plugin } = makeMockPlugin();
+  plugin.load = async (options) => ({ loadId: options.loadId, seekGeneration: 7, positionSource: "service" });
+  plugin.seek = () => new Promise(() => {});
+  const backend = new NativeAudioBackend(plugin);
+  let errors = 0;
+  backend.on("error", () => errors++);
+  try {
+    backend.load({ url: "https://example.test/first" });
+    await Promise.resolve();
+    backend.load({ url: "https://example.test/second" });
+    backend.seek(160);
+    backend.load({ url: "https://example.test/third" });
+    t.mock.timers.tick(20_000);
+    await Promise.resolve();
+    assert.equal(errors, 0);
+    assert.equal(backend.src, "https://example.test/third");
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a native-confirmed masked seek can advance while playing before the status arrives", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { plugin } = makeMockPlugin();
+  let loadId = "";
+  plugin.load = async (options) => {
+    loadId = options.loadId!;
+    return { loadId: "old-item", seekGeneration: 7, positionSource: "service" };
+  };
+  plugin.seek = async () => ({ loadId: "old-item", seeking: true, seekGeneration: 7, positionSource: "service" });
+  plugin.getStatus = async () => ({ loadId, currentTime: 163, seeking: false, seekConfirmed: true,
+    seekGeneration: 7, positionSource: "service" });
+  const backend = new NativeAudioBackend(plugin);
+  const landed: number[] = [];
+  backend.on("seeked", () => landed.push(backend.currentTime));
+  try {
+    backend.load({ url: "https://example.test/same-track" });
+    await Promise.resolve();
+    backend.seek(160);
+    await Promise.resolve();
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    assert.deepEqual(landed, [163]);
+    assert.equal(backend.seeking, false);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("an initial controller-only native seek retains the legacy confirmation behavior", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { plugin } = makeMockPlugin();
+  let loadId = "";
+  plugin.load = (options) => { loadId = options.loadId!; return new Promise(() => {}); };
+  plugin.seek = async () => ({ loadId, seeking: true, positionSource: "controller" });
+  plugin.getStatus = async () => ({ loadId, currentTime: 155, seeking: false, positionSource: "controller" });
+  const backend = new NativeAudioBackend(plugin);
+  try {
+    backend.load({ url: "https://example.test/first-track" });
+    backend.seek(160);
+    await Promise.resolve();
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    assert.equal(backend.currentTime, 155);
+    assert.equal(backend.seeking, false);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a newer external generation prevents masked seek recovery from sending the old skip", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { plugin, emit } = makeMockPlugin();
+  let loadId = "";
+  const requests: number[] = [];
+  plugin.load = async (options) => {
+    loadId = options.loadId!;
+    return { loadId: "old-item", seekGeneration: 7, positionSource: "service" };
+  };
+  plugin.seek = async (options) => {
+    requests.push(options.position);
+    return { loadId: "old-item", seekGeneration: 7, positionSource: "service", seeking: true };
+  };
+  plugin.getStatus = async () => ({ loadId, currentTime: 160, seeking: false,
+    seekGeneration: 8, positionSource: "service", seekConfirmed: true });
+  const backend = new NativeAudioBackend(plugin);
+  const saved: number[] = [];
+  backend.on("seeked", () => saved.push(backend.currentTime));
+  try {
+    backend.load({ url: "https://example.test/same-track" });
+    await Promise.resolve();
+    backend.seek(160);
+    backend.seek(190);
+    await Promise.resolve();
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    assert.deepEqual(requests, [160]);
+    assert.deepEqual(saved, []);
+    emit("seeked", { loadId, currentTime: 95, seeking: false, seekOrigin: "external", seekGeneration: 8 });
+    assert.deepEqual(saved, [95]);
+    assert.deepEqual(requests, [160]);
+  } finally {
+    backend.destroy();
+  }
+});
+
 test("a final seek clamped to the previous landing is confirmed from native status", async () => {
   const { plugin, emit } = makeMockPlugin();
   plugin.getStatus = async () => ({ currentTime: 40, seeking: false });
