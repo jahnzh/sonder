@@ -10,5 +10,9 @@
         tools:replace="android:allowBackup,android:icon,android:roundIcon">
         <activity android:name=".BetaLiveLauncherActivity" android:process=":sonder_live" android:exported="false" />
         <activity android:name=".BetaLiveActivity" android:process=":sonder_live" android:exported="false" />
+        <service android:name=".BetaLiveAudioService" android:process=":sonder_live" android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter><action android:name="androidx.media3.session.MediaSessionService" /></intent-filter>
+        </service>
     </application>
 </manifest>

@@ -11,6 +11,9 @@ public final class BetaLiveNetworkPolicy {
     private static final Set<String> APP = set("getInfo", "getState", "minimizeApp");
     private static final Set<String> STATUS = set("setStyle", "setBackgroundColor", "show", "hide", "getInfo");
     private static final Set<String> PREFERENCES = set("get", "set", "remove", "keys", "clear");
+    private static final Set<String> FILESYSTEM = set("mkdir", "stat", "getUri", "deleteFile", "writeFile", "readFile", "downloadFile");
+    private static final Set<String> AUDIO = set("load", "play", "pause", "seek", "setPlaybackRate", "setSleep", "getCheckpoint",
+            "clearCheckpoint", "noteProgress", "setMetadata", "getStatus");
 
     private BetaLiveNetworkPolicy() {}
 
@@ -23,6 +26,8 @@ public final class BetaLiveNetworkPolicy {
             case "App": return listener || APP.contains(method);
             case "StatusBar": return listener || STATUS.contains(method);
             case "Preferences": return listener || PREFERENCES.contains(method);
+            case "Filesystem": return listener || FILESYSTEM.contains(method);
+            case "SonderAudio": return listener || AUDIO.contains(method);
             default: return false;
         }
     }

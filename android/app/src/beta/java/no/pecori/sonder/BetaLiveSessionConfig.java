@@ -31,7 +31,7 @@ public final class BetaLiveSessionConfig {
     }
 
     public static BetaLiveSessionConfig read(Context context) {
-        File file = new File(context.getFilesDir(), "sonder-beta-live.json");
+        File file = new File(context.getApplicationInfo().dataDir, "files/sonder-beta-live.json");
         if (!file.isFile() || file.length() < 2 || file.length() > 2048) return null;
         try (InputStream input = new FileInputStream(file); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[512]; int count;

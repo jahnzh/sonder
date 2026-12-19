@@ -8,6 +8,15 @@ const PASSWORD = 'fixture-only';
 const SESSION = /^[a-f0-9]{64}$/;
 const ORIGIN = 'https://localhost';
 
+function fixtureAudio() {
+  const data = Buffer.alloc(44 + 32000);
+  data.write('RIFF', 0); data.writeUInt32LE(data.length - 8, 4); data.write('WAVEfmt ', 8);
+  data.writeUInt32LE(16, 16); data.writeUInt16LE(1, 20); data.writeUInt16LE(1, 22);
+  data.writeUInt32LE(8000, 24); data.writeUInt32LE(16000, 28); data.writeUInt16LE(2, 32);
+  data.writeUInt16LE(16, 34); data.write('data', 36); data.writeUInt32LE(data.length - 44, 40);
+  return data;
+}
+
 function matches(left, right) {
   if (typeof left !== 'string') return false;
   const a = Buffer.from(left); const b = Buffer.from(right);
@@ -31,6 +40,7 @@ export async function startDisposableApi({ secret, origin }) {
     genre: book.genre, year: book.year, cover: '', inLibrary: true, addedAt: 1, finished: false,
     completionOverride: null, chosenRecordingId: book.recordingId, recordings: [recording], chosenEbookId: null,
     ebooks: [], readingSync: [], series: [], mediaState: { state: 'available' }, hardcover: null };
+  const audio = fixtureAudio();
   let deviceAuthority;
   const server = http.createServer({ maxHeaderSize: 8192 }, (req, res) => {
     const address = server.address();
@@ -77,6 +87,22 @@ export async function startDisposableApi({ secret, origin }) {
     if (req.method === 'GET' && req.url === '/api/ebooks' && authenticated) { reply(200, []); return; }
     if (req.method === 'GET' && req.url === '/api/media/fixture-track/location' && authenticated) {
       reply(200, { source: 'server' }); return;
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') && authenticated &&
+        /^\/api\/media\/fixture-track(?:\?source=(?:auto|server|original))?$/.test(req.url ?? '')) {
+      let start = 0, end = audio.length - 1, status = 200;
+      if (req.headers.range !== undefined) {
+        const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range);
+        if (!match) { res.writeHead(416); res.end(); return; }
+        start = Number(match[1]); end = match[2] ? Math.min(Number(match[2]), end) : end;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= audio.length) {
+          res.writeHead(416); res.end(); return;
+        }
+        status = 206; res.setHeader('Content-Range', `bytes ${start}-${end}/${audio.length}`);
+      }
+      res.setHeader('Content-Type', 'audio/wav'); res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Length', end - start + 1); res.writeHead(status);
+      res.end(req.method === 'HEAD' ? undefined : audio.subarray(start, end + 1)); return;
     }
     if (req.method === 'GET' && req.url === '/api/beta/check' && authenticated) {
       reply(200, { ok: true, userHeader: req.headers['x-sonder-user-id'] ?? null }); return;

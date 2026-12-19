@@ -16,7 +16,9 @@ import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeWebViewClient;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
@@ -25,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -101,7 +104,7 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
                                 || !(ORIGIN + PROBE).equals(view.getUrl())) return;
                         if (!session.fixtureProbeFailure && "ready".equals(message.getData())) client.startAfterProbe();
                         else if (session.fixtureProbeFailure && "fixture-failed".equals(message.getData())) {
-                            try (FileOutputStream output = context.openFileOutput("sonder-beta-live-probe-fixture", Context.MODE_PRIVATE)) {
+                            try (FileOutputStream output = new FileOutputStream(new File(context.getFilesDir(), "sonder-beta-live-probe-fixture"))) {
                                 output.write(1);
                             } catch (Exception ignored) { }
                         }
@@ -216,11 +219,19 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
             return new WebResourceResponse("text/html", "utf-8", 200, "OK", headers,
                     new ByteArrayInputStream("<!doctype html><title>Preparing private live editing</title>".getBytes(StandardCharsets.UTF_8)));
         }
-        // Never delegate to Capacitor's local server in the live process: its file,
-        // content, proxy and bundled-asset handlers belong only to the normal app.
-        if (!live || path.equals("/api") || path.startsWith("/api/") || path.startsWith(Bridge.CAPACITOR_FILE_START)
-                || path.startsWith(Bridge.CAPACITOR_CONTENT_START) || path.startsWith(Bridge.CAPACITOR_HTTP_INTERCEPTOR_START)
-                || (!"GET".equals(request.getMethod()) && !"HEAD".equals(request.getMethod()))) return blocked();
+        if (!live || (!"GET".equals(request.getMethod()) && !"HEAD".equals(request.getMethod()))) return blocked();
+        if (path.startsWith(Bridge.CAPACITOR_FILE_START)) {
+            String local = path.substring(Bridge.CAPACITOR_FILE_START.length());
+            if (documentRequest(request) || !BetaLivePathPolicy.insideSession(BetaApplication.liveFiles(), local)) return blocked();
+            WebResourceResponse response = super.shouldInterceptRequest(view, request);
+            return response == null ? blocked() : response;
+        }
+        if (path.equals(Bridge.CAPACITOR_HTTP_INTERCEPTOR_START)) {
+            String resource = BetaLivePathPolicy.apiResource(uri.getQueryParameter(Bridge.CAPACITOR_HTTP_INTERCEPTOR_URL_PARAM));
+            return resource == null || documentRequest(request) ? blocked() : proxy(request, resource);
+        }
+        if (path.equals("/api") || path.startsWith("/api/") || path.startsWith(Bridge.CAPACITOR_CONTENT_START)
+                || path.startsWith(Bridge.CAPACITOR_HTTP_INTERCEPTOR_START)) return blocked();
         long current = generation.get();
         String resource = uri.getEncodedPath();
         if (resource == null || resource.isEmpty()) resource = "/";
@@ -239,6 +250,57 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
             headers.put("Cache-Control", "no-store"); headers.put("Content-Security-Policy", CONTENT_POLICY);
             return new WebResourceResponse(mime, encoding, 200, "OK", headers, new ByteArrayInputStream(content));
         } catch (Exception error) { fallback(); return blocked(); }
+    }
+
+
+    private static boolean documentRequest(WebResourceRequest request) {
+        if (request.isForMainFrame()) return true;
+        Map<String, String> headers = request.getRequestHeaders();
+        if (headers == null) return false;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            String key = entry.getKey().toLowerCase(Locale.ROOT);
+            String value = entry.getValue() == null ? "" : entry.getValue().toLowerCase(Locale.ROOT);
+            if (key.equals("upgrade-insecure-requests") || key.equals("sec-fetch-mode") && value.equals("navigate")
+                    || key.equals("sec-fetch-dest") && (value.equals("document") || value.equals("iframe"))) return true;
+        }
+        return false;
+    }
+
+    private WebResourceResponse proxy(WebResourceRequest request, String resource) {
+        HttpURLConnection connection = null;
+        try {
+            URL target = new URL("http://127.0.0.1:" + session.relayPort + resource);
+            connection = (HttpURLConnection) target.openConnection(Proxy.NO_PROXY);
+            connection.setInstanceFollowRedirects(false); connection.setUseCaches(false);
+            connection.setConnectTimeout(3000); connection.setReadTimeout(10000);
+            connection.setRequestMethod(request.getMethod());
+            connection.setRequestProperty("X-Sonder-Beta-Session", session.capability);
+            Map<String, String> requested = request.getRequestHeaders();
+            if (requested != null) for (Map.Entry<String, String> entry : requested.entrySet()) {
+                String name = entry.getKey().toLowerCase(Locale.ROOT), value = entry.getValue();
+                if (!name.equals("authorization") && !name.equals("x-sonder-device-id") && !name.equals("x-sonder-user-id")
+                        && !name.equals("range") && !name.equals("accept")) continue;
+                if (value == null || value.length() > 4096 || value.contains("\r") || value.contains("\n")) throw new IllegalArgumentException();
+                connection.setRequestProperty(name, value);
+            }
+            int status = connection.getResponseCode();
+            if (status != 200 && status != 206) throw new IllegalStateException();
+            String contentType = connection.getContentType();
+            String mime = contentType == null ? "application/octet-stream" : contentType.split(";", 2)[0].trim();
+            if (!mime.matches("[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+")) mime = "application/octet-stream";
+            Map<String, String> headers = new HashMap<>();
+            for (String name : new String[] { "Content-Length", "Content-Range", "Accept-Ranges" }) {
+                String value = connection.getHeaderField(name); if (value != null) headers.put(name, value);
+            }
+            headers.put("Cache-Control", "no-store");
+            final HttpURLConnection owned = connection;
+            InputStream input = request.getMethod().equals("HEAD") ? new ByteArrayInputStream(new byte[0]) : connection.getInputStream();
+            InputStream stream = new FilterInputStream(input) {
+                @Override public void close() throws java.io.IOException { try { super.close(); } finally { owned.disconnect(); } }
+            };
+            connection = null;
+            return new WebResourceResponse(mime, null, status, status == 206 ? "Partial Content" : "OK", headers, stream);
+        } catch (Exception error) { if (connection != null) connection.disconnect(); return blocked(); }
     }
 
     private void fallback() {

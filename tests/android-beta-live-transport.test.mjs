@@ -122,6 +122,7 @@ test('live profile cleanup waits for its process and retries without deleting an
   assert.match(cleanup, /test ! -L/);
   assert.ok(cleanup.includes(`app_webview_sonder_live_${f.options.profileId}`));
   assert.ok(cleanup.includes(`files/sonder-beta-live-profile-${f.options.profileId}`));
+  assert.ok(cleanup.includes(`files/sonder-beta-live-data-${f.options.profileId}`));
 });
 
 test('an existing live process prevents a second session before tunnel creation', async () => {

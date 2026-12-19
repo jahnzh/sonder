@@ -57,7 +57,7 @@ test('private Vite denies direct clients and serves authenticated edits without 
   assert.equal(first.status, 200);
   assert.match(first.body, /first-fixture/);
   assert.doesNotMatch(first.body, /synthetic-never-expose/);
-  assert.match((await request(session.relayPort, '/', auth)).body, /offline files and native audio are unavailable/i);
+  assert.match((await request(session.relayPort, '/', auth)).body, /saved files and audio are isolated to this session/i);
   const previous = JSON.parse((await request(session.relayPort, '/__sonder_beta__/revision', auth)).body).revision;
   await new Promise(resolve => setTimeout(resolve, 100));
   writeFileSync(file, 'export const message = "second-fixture";');
@@ -103,6 +103,9 @@ test('one mapped relay authenticates assets and routes a separate disposable API
   const check = await request(session.relayPort, '/api/beta/check', user);
   assert.equal(check.status, 200);
   assert.equal(JSON.parse(check.body).userHeader, '7');
+  const media = await request(session.relayPort, '/api/media/fixture-track', { ...user, range: 'bytes=0-3' });
+  assert.equal(media.status, 206); assert.equal(media.body, 'RIFF');
+  assert.match(media.headers['content-range'] ?? '', /^bytes 0-3\//);
   const preflight = await request(session.relayPort, '/api/beta/check', { ...auth,
     'access-control-request-method': 'GET', 'access-control-request-headers': 'authorization,x-sonder-user-id' }, { method: 'OPTIONS' });
   assert.equal(preflight.status, 204);

@@ -7,6 +7,7 @@ import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebViewCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.MessageHandler;
+import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.util.Collections;
@@ -40,7 +41,7 @@ public final class BetaRestrictedBridge {
             view.removeJavascriptInterface("CapacitorHttpAndroidInterface");
             view.removeJavascriptInterface("CapacitorCookiesAndroidInterface");
             if (session.fixtureBridgeFailure) {
-                try (FileOutputStream output = context.openFileOutput("sonder-beta-live-gate-fixture", Context.MODE_PRIVATE)) {
+                try (FileOutputStream output = new FileOutputStream(new File(context.getFilesDir(), "sonder-beta-live-gate-fixture"))) {
                     output.write(1);
                 }
                 throw new IllegalStateException();

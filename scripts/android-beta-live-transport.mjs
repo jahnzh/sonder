@@ -112,7 +112,8 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
             // marker may be removed, and only after its process has exited.
             const marker = `files/sonder-beta-live-profile-${profileId}`;
             const directory = `app_webview_sonder_live_${profileId}`;
-            const cleanup = `'if test -e ${marker}; then test ! -L ${marker} && test "$(cat ${marker})" = ${profileId} && test ! -L ${directory} || exit 1; if test -e ${directory}; then test -d ${directory} && rm -rf -- ${directory} || exit 1; fi; rm -- ${marker}; else test ! -e ${directory} && test ! -L ${directory}; fi'`;
+            const files = `files/sonder-beta-live-data-${profileId}`;
+            const cleanup = `'if test -e ${marker}; then test ! -L ${marker} && test "$(cat ${marker})" = ${profileId} && test ! -L ${directory} && test ! -L ${files} || exit 1; if test -e ${directory}; then test -d ${directory} && rm -rf -- ${directory} || exit 1; fi; if test -e ${files}; then test -d ${files} && rm -rf -- ${files} || exit 1; fi; rm -- ${marker}; else test ! -e ${directory} && test ! -L ${directory} && test ! -e ${files} && test ! -L ${files}; fi'`;
             sameDevice();
             call(target(['shell', 'run-as', PACKAGE, 'sh', '-c', cleanup]));
             profileAttempted = false;

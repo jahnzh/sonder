@@ -2,12 +2,13 @@ package no.pecori.sonder;
 
 import android.os.Bundle;
 import android.content.SharedPreferences;
+import java.io.File;
 import com.capacitorjs.plugins.app.AppPlugin;
 import com.capacitorjs.plugins.statusbar.StatusBarPlugin;
 import com.getcapacitor.BridgeActivity;
 import java.util.Arrays;
 
-/** The live process never loads bundled preferences, filesystem or audio plugins. */
+/** The live process uses its own preferences, files and audio service. */
 public final class BetaLiveActivity extends BridgeActivity {
     private boolean isolated;
     private BetaLiveSessionConfig session;
@@ -31,6 +32,9 @@ public final class BetaLiveActivity extends BridgeActivity {
         return BetaLiveMemoryPreferences.named(name);
     }
 
+    @Override public File getFilesDir() { return BetaApplication.liveFiles(); }
+    @Override public File getCacheDir() { return BetaApplication.liveCache(); }
+
     @Override
     public void setContentView(int layout) {
         super.setContentView(isolated ? layout : android.R.layout.simple_list_item_1);
@@ -39,7 +43,8 @@ public final class BetaLiveActivity extends BridgeActivity {
     @Override
     protected void load() {
         if (!isolated) { BetaLiveLauncherActivity.returnToBundle(this); return; }
-        bridgeBuilder.setPlugins(Arrays.asList(AppPlugin.class, StatusBarPlugin.class, BetaSessionPreferences.class));
+        bridgeBuilder.setPlugins(Arrays.asList(AppPlugin.class, StatusBarPlugin.class, BetaSessionPreferences.class,
+                BetaLiveFilesystemPlugin.class, BetaLiveAudioPlugin.class));
         super.load();
     }
 

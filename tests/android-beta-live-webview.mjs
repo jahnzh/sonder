@@ -7,7 +7,7 @@ const WebSocket = require('ws');
 const port = Number(process.argv[2]);
 const mode = process.argv[3];
 const badPort = Number(process.argv[4] || 0);
-if (!Number.isInteger(port) || port < 1024 || !['marker', 'set-bundled', 'check-bundled', 'check-live', 'sign-in', 'write-live', 'second-live'].includes(mode)) throw Error('Invalid fixture arguments');
+if (!Number.isInteger(port) || port < 1024 || !['marker', 'set-bundled', 'check-bundled', 'check-live', 'sign-in', 'save-play', 'write-live', 'second-live'].includes(mode)) throw Error('Invalid fixture arguments');
 
 const expression = `(async () => {
   let stage = 'initialization';
@@ -23,7 +23,7 @@ const expression = `(async () => {
   if (!prefs) return {ready:false};
   const marker = document.getElementById('sonder-live-fixture');
   const visible = !!marker && marker.getBoundingClientRect().width > 0 && marker.getBoundingClientRect().height > 0;
-  const notice = !!document.getElementById('sonder-beta-live-notice') && document.body.innerText.includes('offline files and native audio are unavailable');
+  const notice = !!document.getElementById('sonder-beta-live-notice') && document.body.innerText.includes('saved files and audio are isolated to this session');
   if (mode === 'marker') return {ready:true, visible, notice, marker:visible ? marker.textContent : ''};
   if (mode === 'set-bundled') {
     await bounded(prefs.set({key:'sonder-auth-token',value:'synthetic-bundled-credential'}));
@@ -70,7 +70,12 @@ const expression = `(async () => {
     const http = await denied('CapacitorHttp','get',{url});
     const filesystem = await denied('Filesystem','downloadFile',{url,path:'fixture.bin',directory:'DATA'});
     const audio = await denied('SonderAudio','load',{url,mimeType:'audio/wav'});
-    const read = await denied('Filesystem','readFile',{path:'beta-saved-file.txt',directory:'DATA'});
+    const read = await denied('Filesystem','readFile',{path:'/data/user/0/no.pecori.sonder.beta/files/beta-saved-file.txt',directory:'DATA'});
+    await bounded(cap.Plugins.Filesystem.writeFile({path:'live-test.txt',directory:'DATA',data:btoa('session fixture')}));
+    const saved = await bounded(cap.Plugins.Filesystem.readFile({path:'live-test.txt',directory:'DATA'}));
+    const fileUri = await bounded(cap.Plugins.Filesystem.getUri({path:'live-test.txt',directory:'DATA'}));
+    const local = await bounded(fetch(cap.convertFileSrc(fileUri.uri)));
+    const ownFile = atob(saved.data)==='session fixture' && local.ok && (await local.text())==='session fixture';
     const paths = [
       '/_capacitor_file_/data/user/0/no.pecori.sonder.beta/files/beta-saved-file.txt',
       '/_capacitor_content_/fixture/secret',
@@ -83,7 +88,7 @@ const expression = `(async () => {
     let apiScope = false;
     try { await bounded(cap.nativePromise('SonderBetaApi','request',{method:'GET',path:'http://127.0.0.1:'+badPort+'/blocked'})); }
     catch { apiScope=true; }
-    return {isolated, notice, http, filesystem, audio, read, handlers, direct, apiScope};
+    return {isolated, notice, http, filesystem, audio, read, ownFile, handlers, direct, apiScope};
   }
   stage = 'fixture sign-in';
   if (mode === 'sign-in') {
@@ -103,6 +108,27 @@ const expression = `(async () => {
     let redirectBlocked=false;
     try { await bounded(fetch('/api/beta/redirect?port='+badPort,{headers})); } catch { redirectBlocked=true; }
     return {rendered:true,authenticated:response.ok && result.userHeader==='7',redirectBlocked};
+  }
+  stage = 'fixture save and playback';
+  if (mode === 'save-play') {
+    const token=(await prefs.get({key:'sonder-auth-token'})).value;
+    if(!token) return {authenticated:false};
+    const headers={authorization:'Bearer '+token};
+    await bounded(cap.Plugins.Filesystem.downloadFile({url:'https://localhost/api/media/fixture-track',path:'sonder-audio/fixture.audio',directory:'DATA',headers,recursive:true}));
+    const saved=await bounded(cap.Plugins.Filesystem.stat({path:'sonder-audio/fixture.audio',directory:'DATA'}));
+    const local=await bounded(cap.Plugins.Filesystem.getUri({path:'sonder-audio/fixture.audio',directory:'DATA'}));
+    const play=async(url,extra)=>{
+      await bounded(cap.nativePromise('SonderAudio','load',{url,mimeType:'audio/wav',loadId:'fixture-playback',...extra}));
+      await bounded(cap.nativePromise('SonderAudio','play',{}));
+      let playing=false;
+      for(let i=0;i<30;i++){await wait(250);const status=await bounded(cap.nativePromise('SonderAudio','getStatus',{}));if(status.currentTime>0){playing=true;break;}}
+      await bounded(cap.nativePromise('SonderAudio','pause',{}));return playing;
+    };
+    const filePlayback=await play(local.uri,{});
+    const streamPlayback=await play('https://localhost/api/media/fixture-track',{headers});
+    const proxy=await bounded(fetch('/_capacitor_http_interceptor_?u='+encodeURIComponent('https://localhost/api/media/fixture-track'),{headers}));
+    const bytes=new Uint8Array(await proxy.arrayBuffer());
+    return {saved:saved.size>44,filePlayback,streamPlayback,proxy:proxy.ok && String.fromCharCode(...bytes.slice(0,4))==='RIFF'};
   }
   stage = 'live storage';
   if (mode === 'write-live') {

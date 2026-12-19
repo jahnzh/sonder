@@ -15,26 +15,24 @@ public class BetaLiveNetworkPolicyTest {
     }
 
     @Test
-    public void deniesNativeHttpFilesystemDownloadsAndRemoteAudio() {
+    public void deniesUnrestrictedNativeHttpAndUnknownMethods() {
         assertFalse(allowed("CapacitorHttp", "get", "http://127.0.0.1:9999/", null));
         assertFalse(allowed("CapacitorHttp", "post", "https://example.invalid/", null));
-        assertFalse(allowed("Filesystem", "downloadFile", "http://127.0.0.1:9999/", null));
-        assertFalse(allowed("SonderAudio", "load", "http://127.0.0.1:9999/", null));
-        assertFalse(allowed("SonderAudio", "load", "https://example.invalid/", null));
-        assertFalse(allowed("SonderAudio", "setMetadata", null, "https://example.invalid/art"));
+        assertFalse(allowed("Filesystem", "rename", null, null));
+        assertFalse(allowed("SonderAudio", "unknown", null, null));
         assertFalse(allowed("UnknownPlugin", "request", null, null));
     }
 
     @Test
-    public void preservesRequiredBridgeWithoutExposingBundledFilesOrAudio() {
+    public void permitsOnlyTheSessionScopedPluginsAndSafeAppOperations() {
         assertTrue(allowed("App", "getInfo", null, null));
         assertTrue(allowed("App", "minimizeApp", null, null));
         assertTrue(allowed("Preferences", "get", null, null));
-        assertFalse(allowed("Filesystem", "readFile", null, null));
-        assertFalse(allowed("SonderAudio", "load", "file:///fixture/files/audio.wav", null));
-        assertFalse(allowed("SonderAudio", "setMetadata", null, "file:///fixture/cache/art.png"));
-        assertFalse(allowed("SonderAudio", "load", "file:///fixture/files/../../outside.wav", null));
-        assertFalse(allowed("SonderAudio", "load", "content://untrusted/audio", null));
+        assertTrue(allowed("Filesystem", "readFile", null, null));
+        assertTrue(allowed("Filesystem", "downloadFile", null, null));
+        assertTrue(allowed("SonderAudio", "load", null, null));
+        assertTrue(allowed("SonderAudio", "play", null, null));
         assertFalse(allowed("App", "openUrl", "https://example.invalid/", null));
     }
+
 }

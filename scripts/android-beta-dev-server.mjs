@@ -33,7 +33,7 @@ export async function startPrivateDevelopment({ root, emptyEnvDir, secret, origi
         enforce: 'pre',
         transformIndexHtml(html) {
           if (!/<\/body\s*>/i.test(html)) throw Error('The private live notice requires a body element');
-          return html.replace(/<\/body\s*>/i, '<aside role="status" id="sonder-beta-live-notice" style="position:fixed;z-index:2147483647;bottom:0;left:0;right:0;background:#1d3528;color:white;padding:6px;text-align:center;font:12px sans-serif">Live editing: offline files and native audio are unavailable.</aside></body>');
+          return html.replace(/<\/body\s*>/i, '<aside role="status" id="sonder-beta-live-notice" style="position:fixed;z-index:2147483647;bottom:0;left:0;right:0;background:#1d3528;color:white;padding:6px;text-align:center;font:12px sans-serif">Live editing uses temporary test data; saved files and audio are isolated to this session.</aside></body>');
         },
         configureServer(server) {
           server.middlewares.use((req, res, next) => {
@@ -66,7 +66,7 @@ export async function startPrivateDevelopment({ root, emptyEnvDir, secret, origi
       const targetPort = api ? apiPort : address.port;
       const forwarded = { host: `127.0.0.1:${targetPort}`, 'x-sonder-beta-session': secret };
       if (api) for (const name of ['origin', 'authorization', 'content-type', 'content-length', 'x-sonder-device-id',
-        'x-sonder-user-id', 'access-control-request-method', 'access-control-request-headers', 'range', 'accept']) {
+        'x-sonder-user-id', 'x-sonder-download', 'access-control-request-method', 'access-control-request-headers', 'range', 'accept']) {
         if (req.headers[name] !== undefined) forwarded[name] = req.headers[name];
       }
       const upstream = http.request({ host: '127.0.0.1', port: targetPort, method: req.method, path: req.url,
