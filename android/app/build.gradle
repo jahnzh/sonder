@@ -8,8 +8,9 @@ def releaseSigning = [:]
 def signingEnv = System.getenv()
 // A beta build is always signed separately after assembly. Never read the stable release
 // signing configuration when building it, even if the caller inherited release variables.
-def buildingBeta = signingEnv.SONDER_ANDROID_BETA == '1' || gradle.startParameter.taskNames.any {
-    it.toLowerCase().contains('beta')
+def buildingBeta = signingEnv.SONDER_ANDROID_BETA == '1'
+if (!buildingBeta && gradle.startParameter.taskNames.any { it.toLowerCase().contains('beta') }) {
+    throw new GradleException('Set SONDER_ANDROID_BETA=1 to build the isolated beta')
 }
 if (buildingBeta && ['SONDER_KEYSTORE_FILE', 'SONDER_KEYSTORE_PASSWORD', 'SONDER_KEY_ALIAS',
                      'SONDER_KEY_PASSWORD', 'SONDER_KEYSTORE_PROPERTIES'].any { signingEnv[it] }) {
@@ -82,13 +83,15 @@ android {
         }
     }
     buildTypes {
-        beta {
-            initWith debug
-            applicationIdSuffix ".beta"
-            versionNameSuffix "-beta"
-            // The beta signer uses its own persistent key after Gradle finishes.
-            signingConfig = null
-            matchingFallbacks = ['debug']
+        if (buildingBeta) {
+            beta {
+                initWith debug
+                applicationIdSuffix ".beta"
+                versionNameSuffix "-beta"
+                // The beta signer uses its own persistent key after Gradle finishes.
+                signingConfig = null
+                matchingFallbacks = ['debug']
+            }
         }
         release {
             if (releaseSigning.storeFile) {
@@ -100,8 +103,48 @@ android {
     }
 }
 
+// In beta mode even an aggregate task such as `assemble` may produce only beta.
+// Without beta mode the beta variant does not exist, so stable builds keep their
+// ordinary task graph and signing configuration.
+androidComponents {
+    beforeVariants(selector().all()) { variant ->
+        if (buildingBeta && variant.buildType != 'beta') variant.enable = false
+    }
+}
+
+if (buildingBeta) {
+    def generatedAssets = layout.buildDirectory.dir('generated/sonder-beta-assets')
+    def betaConfig = tasks.register('generateBetaCapacitorConfig') {
+        def source = file('src/main/assets/capacitor.config.json')
+        inputs.file(source)
+        outputs.file(generatedAssets.map { it.file('capacitor.config.json') })
+        doLast {
+            def config = new groovy.json.JsonSlurper().parse(source)
+            config.android = config.android ?: [:]
+            // Capacitor's debug logger prints full plugin arguments, including credentials.
+            config.android.loggingBehavior = 'none'
+            def destination = generatedAssets.get().file('capacitor.config.json').asFile
+            destination.parentFile.mkdirs()
+            destination.text = groovy.json.JsonOutput.toJson(config)
+        }
+    }
+    android.sourceSets.beta.assets.srcDir(generatedAssets)
+    tasks.configureEach { task ->
+        if (task.name == 'mergeBetaAssets') task.dependsOn(betaConfig)
+    }
+    gradle.taskGraph.whenReady { graph ->
+        def stableTasks = graph.allTasks.findAll {
+            def name = it.name.toLowerCase()
+            it.project == project && !name.contains('beta') && (name.contains('release') || name.contains('debug'))
+        }
+        if (!stableTasks.isEmpty()) {
+            throw new GradleException('A beta task graph cannot contain stable app variants: ' + stableTasks*.name.join(', '))
+        }
+    }
+}
+
 // Refuse a beta package containing the ordinary web bundle: that bundle defaults to
-// the production server. The matching build ID also rejects a stale beta marker.
+// the production server. The seal covers every synced web asset, not only the marker.
 tasks.configureEach { task ->
     if (task.name == 'preBetaBuild') {
         task.doFirst {
@@ -116,6 +159,31 @@ tasks.configureEach { task ->
             def build = json.parse(buildInfo)
             if (beta.beta != true || !beta.id || beta.id != build.id) {
                 throw new GradleException('The synced web bundle is not the current beta build')
+            }
+            if (!(beta.files instanceof Map) || beta.files.isEmpty()) {
+                throw new GradleException('The beta web bundle has no asset seal')
+            }
+            def ignored = ['sonder-beta-build.json', 'cordova.js', 'cordova_plugins.js'] as Set
+            def actual = [] as Set
+            fileTree(assets).visit { entry ->
+                if (!entry.directory) {
+                    def name = entry.relativePath.pathString
+                    if (name in ['cordova.js', 'cordova_plugins.js']) {
+                        if (entry.file.length() != 0) throw new GradleException('Unexpected Cordova asset in beta')
+                    } else if (!ignored.contains(name)) actual.add(name)
+                }
+            }
+            if (actual != beta.files.keySet()) {
+                throw new GradleException('The synced beta web assets do not match their seal')
+            }
+            beta.files.each { name, expected ->
+                def digest = java.security.MessageDigest.getInstance('SHA-256')
+                new File(assets, name).withInputStream { input ->
+                    byte[] buffer = new byte[65536]
+                    for (int count = input.read(buffer); count != -1; count = input.read(buffer)) digest.update(buffer, 0, count)
+                }
+                def found = digest.digest().encodeHex().toString()
+                if (found != expected) throw new GradleException('A synced beta web asset is stale or changed')
             }
         }
     }

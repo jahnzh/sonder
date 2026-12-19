@@ -4,17 +4,25 @@ Sonder Beta installs beside the stable app as `no.pecori.sonder.beta`. It has a 
 
 ## Building a bundled beta
 
-Run builds in a private scratch checkout on the approved, leased Android build host. Install dependencies there with `npm ci`, then build and sync the beta web bundle before assembling the unsigned Android package:
+Run builds in a private scratch checkout on the approved, leased Android build host. Install dependencies there with `npm ci`, and set `SONDER_BETA_VERSION_CODE` to a number higher than the installed beta version. Build and sync the beta web bundle before assembling the unsigned Android package:
 
 ```sh
 VITE_SONDER_ANDROID_BETA=1 npm run build
 npx cap sync android
 cd android
-SONDER_ANDROID_BETA=1 SONDER_VERSION_CODE=1 ./gradlew --no-daemon assembleBeta
+SONDER_ANDROID_BETA=1 SONDER_VERSION_CODE="$SONDER_BETA_VERSION_CODE" ./gradlew --no-daemon assembleBeta
 ```
 
-Use a higher `SONDER_VERSION_CODE` for each later beta update. Gradle refuses a beta package if the synced web bundle was not built for beta, and it refuses inherited stable release signing variables. The output is unsigned; align and sign it with the persistent **beta-only** keystore before installing it. Never use the stable release keystore or release publishing command for beta.
+Gradle refuses a beta package if the synced web bundle was not built for beta, and it refuses inherited stable release signing variables. The output is unsigned; align and sign it with the persistent **beta-only** keystore before installing it. Never use the stable release keystore or release publishing command for beta.
 
 Keep the beta keystore and its password outside the checkout, restrict access to them, and keep a protected backup. Android requires the same signing identity for an in-place update. If the beta identity is lost or changes, stop and decide how to recover rather than silently replacing it or uninstalling the app.
 
+The beta build disables Capacitor's native logging even though the private beta is debuggable. The beta flag also removes the stable app variants from its Gradle task graph; an aggregate beta `assemble` produces beta only. Gradle checks a seal over the complete synced web bundle and refuses stale or mixed assets.
+
 The incremental build and selected-device updater and private live reload are tracked separately. Until they are ready, install only on an explicitly selected, already-authorized test device, and do not expose ADB or a development server publicly.
+
+## Verification
+
+In a leased, isolated build checkout after syncing beta assets, run `SONDER_BETA_ISOLATED_CHECKOUT=1 bash tests/android-beta-variants.sh` with a private `TMPDIR`. It checks the actual Gradle task graph and APK as well as signing and stale-asset refusal cases. The ordinary focused tests are `npx tsx --test tests/android-beta-assets.test.mjs tests/api-config.test.ts tests/native-shell.test.ts`.
+
+`tests/android-beta-emulator.py` requires an explicitly selected disposable emulator on its own loopback-only ADB server. Pass its ADB and console ports, the stable fixture, an older beta fixture and a newer beta APK with the same signer; `--help` lists the arguments. It seeds synthetic stable data, verifies in-place beta retention, and checks login and native playback logs with synthetic canaries. Use an older logging-enabled beta only as the emulator's positive control; never sign into it with a real account.

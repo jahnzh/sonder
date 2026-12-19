@@ -19,3 +19,7 @@ sw = sw
   .replace('/* VERSION */ "dev"', JSON.stringify(version));
 await writeFile("dist/sw.js", sw);
 console.log(`Offline shell: ${assets.length} assets · ${version}`);
+if (process.env.VITE_SONDER_ANDROID_BETA === "1") {
+  const { sealBetaAssets } = await import("./android-beta-assets.mjs");
+  await sealBetaAssets("dist");
+}
