@@ -7,6 +7,7 @@ import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebViewCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.MessageHandler;
+import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.util.Collections;
 import org.json.JSONObject;
@@ -33,7 +34,12 @@ public final class BetaRestrictedBridge {
             removed = true;
             view.removeJavascriptInterface("CapacitorHttpAndroidInterface");
             view.removeJavascriptInterface("CapacitorCookiesAndroidInterface");
-            if (fixtureFailure) throw new IllegalStateException();
+            if (fixtureFailure) {
+                try (FileOutputStream output = context.openFileOutput("sonder-beta-live-gate-fixture", Context.MODE_PRIVATE)) {
+                    output.write(1);
+                }
+                throw new IllegalStateException();
+            }
             WebViewCompat.addWebMessageListener(view, "androidBridge", Collections.singleton("https://localhost"),
                 (messageView, message, sourceOrigin, mainFrame, reply) -> {
                     if (messageView != view || !mainFrame || !trusted(sourceOrigin)) return;
