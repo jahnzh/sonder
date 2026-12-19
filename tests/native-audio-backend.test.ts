@@ -243,6 +243,134 @@ test("a final seek clamped to the previous landing is confirmed from native stat
   backend.destroy();
 });
 
+test("a late clamped completion is confirmed even when the first status check is still seeking", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  let checks = 0;
+  plugin.getStatus = async () => ({ currentTime: 40, seeking: ++checks === 1 });
+  const backend = new NativeAudioBackend(plugin);
+  try {
+    backend.seek(40);
+    backend.seek(70);
+    emit("seeked", { currentTime: 40, seeking: false });
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    assert.equal(checks, 1);
+    // The real landing arrives after the first check and resembles a duplicate of the first seek.
+    emit("seeked", { currentTime: 40, seeking: false });
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    assert.equal(backend.currentTime, 40);
+    assert.equal(backend.seeking, false);
+    assert.ok(checks >= 2);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("status confirmation retries a transient failure and stops when a new track loads", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { plugin, emit } = makeMockPlugin();
+  let checks = 0;
+  plugin.getStatus = async () => {
+    if (++checks === 1) throw new Error("temporarily unavailable");
+    return { currentTime: 40, seeking: false };
+  };
+  const backend = new NativeAudioBackend(plugin);
+  try {
+    backend.seek(40);
+    backend.seek(70);
+    emit("seeked", { currentTime: 40, seeking: false });
+    emit("seeked", { currentTime: 40, seeking: false });
+    await Promise.resolve();
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    await Promise.resolve();
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    assert.equal(checks, 2);
+    assert.equal(backend.currentTime, 40);
+    assert.equal(backend.seeking, false);
+
+    backend.seek(90);
+    await Promise.resolve();
+    backend.load({ url: "https://example.test/next-track" });
+    t.mock.timers.tick(10_000);
+    assert.equal(checks, 2, "the old track no longer polls native status");
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a newer native seek cancels queued UI skips and ignores the older completion", async () => {
+  const { plugin, calls, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  try {
+    // A newer native bridge advertises its command generation in ordinary status.
+    emit("state", { currentTime: 10, seeking: false, seekGeneration: 0 } as SonderAudioStatus);
+    backend.seek(40);
+    backend.seek(70);
+    assert.equal(calls.filter((call) => call.method === "seek").length, 1);
+    const first = calls.find((call) => call.method === "seek")!.args as { seekId?: string };
+    assert.ok(first.seekId, "the native command has a correlation id");
+    emit("seeked", { currentTime: 110, seeking: false, seekOrigin: "external", seekGeneration: 1 } as SonderAudioStatus);
+    assert.equal(backend.currentTime, 110);
+    assert.equal(backend.seeking, false);
+    assert.equal(calls.filter((call) => call.method === "seek").length, 1, "the superseded UI target is never sent");
+    emit("seeked", { currentTime: 40, seeking: false, seekId: first.seekId, seekGeneration: 0 } as SonderAudioStatus);
+    await Promise.resolve();
+    assert.equal(backend.currentTime, 110, "the old command cannot replace the external position");
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a native generation change rejects a UI seek already sent across the bridge", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const requests: { seekId?: string; seekGeneration?: number; resolve: (status: SonderAudioStatus) => void }[] = [];
+  plugin.seek = (options) => new Promise((resolve) => requests.push({ ...options, resolve }));
+  const backend = new NativeAudioBackend(plugin);
+  try {
+    emit("state", { currentTime: 10, seeking: false, seekGeneration: 3 });
+    backend.seek(40);
+    backend.seek(70);
+    emit("seeked", { currentTime: 40, seeking: false, seekId: requests[0].seekId, seekGeneration: 3 });
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].seekGeneration, 3);
+    assert.ok(requests[0].seekId && requests[1].seekId && requests[0].seekId !== requests[1].seekId);
+
+    // The lock screen moved after the command was sent, but before native executed it.
+    requests[1].resolve({ currentTime: 110, seeking: false, seekId: requests[1].seekId, seekGeneration: 4, seekRejected: true });
+    await Promise.resolve();
+    emit("seeked", { currentTime: 40, seeking: false, seekId: requests[0].seekId, seekGeneration: 3 });
+    emit("state", { currentTime: 40, seeking: false, seekGeneration: 3 });
+    assert.equal(backend.currentTime, 110);
+    assert.equal(backend.seeking, false);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a newer UI seek survives a delayed duplicate of an external seek", () => {
+  const { plugin, calls, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  try {
+    emit("state", { currentTime: 10, seeking: false, seekGeneration: 3 });
+    backend.seek(40);
+    backend.seek(70);
+    // State can reach JavaScript before the corresponding external seeked notification.
+    emit("state", { currentTime: 110, seeking: false, seekGeneration: 4 });
+    assert.equal(backend.currentTime, 110);
+    assert.equal(backend.seeking, false);
+    backend.seek(140);
+    emit("seeked", { currentTime: 110, seeking: false, seekOrigin: "external", seekGeneration: 4 });
+    assert.equal(backend.currentTime, 140);
+    assert.equal(backend.seeking, true);
+    const newest = calls.filter((call) => call.method === "seek").at(-1)!.args as { seekId: string };
+    emit("seeked", { currentTime: 140, seeking: false, seekId: newest.seekId, seekGeneration: 4 });
+    assert.equal(backend.seeking, false);
+  } finally {
+    backend.destroy();
+  }
+});
+
 test("a failed earlier seek does not discard a newer queued seek", async () => {
   const { plugin, emit } = makeMockPlugin();
   const requested: number[] = [];

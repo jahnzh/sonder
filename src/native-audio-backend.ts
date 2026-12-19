@@ -20,6 +20,11 @@ export type SonderAudioStatus = {
   playbackRate?: number;
   bufferedEnd?: number;
   src?: string;
+  /** Optional Android bridge fields; older native shells do not provide them. */
+  seekGeneration?: number;
+  seekId?: string;
+  seekOrigin?: "external";
+  seekRejected?: boolean;
 };
 
 export interface SonderAudioPluginInterface {
@@ -35,7 +40,7 @@ export interface SonderAudioPluginInterface {
   }): Promise<SonderAudioStatus>;
   play(): Promise<SonderAudioStatus>;
   pause(): Promise<SonderAudioStatus>;
-  seek(options: { position: number }): Promise<SonderAudioStatus>;
+  seek(options: { position: number; seekId?: string; seekGeneration?: number }): Promise<SonderAudioStatus>;
   setPlaybackRate(options: { rate: number }): Promise<SonderAudioStatus>;
   setMetadata(options: {
     title?: string;
@@ -51,6 +56,7 @@ export interface SonderAudioPluginInterface {
 }
 
 const DEFAULT_PLUGIN = registerPlugin<SonderAudioPluginInterface>("SonderAudio");
+let nextSeekId = 0;
 
 const PLUGIN_EVENTS: AudioBackendEvent[] = [
   "timeupdate",
@@ -83,10 +89,12 @@ export class NativeAudioBackend implements AudioBackend {
   private _playbackRate = 1;
   private _bufferedEnd = 0;
   private pendingSeekTarget: number | null = null;
-  private activeSeek: { target: number } | null = null;
+  private activeSeek: { target: number; id: string | null } | null = null;
   private queuedSeek: number | null = null;
   private previousSeekLanding: number | null = null;
   private seekCheck: ReturnType<typeof setTimeout> | null = null;
+  private seekGeneration: number | null = null;
+  private lastExternalGeneration: number | null = null;
   private lastMetadata: AudioBackendMetadata | null = null;
 
   constructor(plugin: SonderAudioPluginInterface = DEFAULT_PLUGIN) {
@@ -121,11 +129,23 @@ export class NativeAudioBackend implements AudioBackend {
 
   private finishSeek(status: SonderAudioStatus, confirmed = false): void {
     const active = this.activeSeek;
+    if (typeof status.seekGeneration === "number" && this.seekGeneration !== null &&
+        status.seekGeneration < this.seekGeneration) return;
+    if (status.seekOrigin === "external" && status.seekGeneration !== undefined &&
+        status.seekGeneration === this.lastExternalGeneration) return;
+    if (status.seekOrigin === "external" || status.seekRejected ||
+        (typeof status.seekGeneration === "number" && this.seekGeneration !== null &&
+         status.seekGeneration > this.seekGeneration)) {
+      this.finishExternalSeek(status);
+      return;
+    }
+    // Tagged completions belong to exactly one native command, even if an old callback arrives late.
+    if (status.seekId !== undefined && (!active || status.seekId !== active.id)) return;
     const position = typeof status.currentTime === "number" && Number.isFinite(status.currentTime)
       ? status.currentTime : null;
     // Media3 can emit a second completion for a no-op seek. It belongs to the previous
     // command, not to the queued seek that was just sent in response to the first one.
-    if (!confirmed && active && this.previousSeekLanding !== null && position !== null &&
+    if (!confirmed && status.seekId === undefined && active && this.previousSeekLanding !== null && position !== null &&
         Math.abs(position - this.previousSeekLanding) <= 0.5 && Math.abs(position - active.target) > 0.5) return;
 
     this.clearSeekCheck();
@@ -148,20 +168,50 @@ export class NativeAudioBackend implements AudioBackend {
     this.emit("seeked");
   }
 
+  private finishExternalSeek(status: SonderAudioStatus): void {
+    this.clearSeekCheck();
+    this.activeSeek = null;
+    this.queuedSeek = null;
+    this.previousSeekLanding = null;
+    this.pendingSeekTarget = null;
+    this._seeking = false;
+    if (typeof status.seekGeneration === "number") {
+      this.seekGeneration = status.seekGeneration;
+      this.lastExternalGeneration = status.seekGeneration;
+    }
+    this.applyStatus(status);
+    this.emit("seeked");
+  }
+
   private startSeek(target: number): void {
-    const request = { target };
+    const generation = this.seekGeneration;
+    const request = { target, id: generation === null ? null : String(++nextSeekId) };
     this.activeSeek = request;
-    void this.plugin.seek({ position: target }).then((status) => {
+    void this.plugin.seek({ position: target, ...(request.id === null ? {} : {
+      seekId: request.id, seekGeneration: generation!,
+    }) }).then((status) => {
       if (this.activeSeek !== request) return;
+      if (status.seekRejected || (typeof status.seekGeneration === "number" && generation !== null &&
+          status.seekGeneration > generation)) {
+        this.finishExternalSeek(status);
+        return;
+      }
       this.applyStatus(status);
       // A clamped final seek can land exactly where the previous seek did, so its completion
-      // looks like a duplicate. If no unambiguous completion arrives, ask native for the result.
-      this.seekCheck = setTimeout(() => {
-        this.seekCheck = null;
-        void this.plugin.getStatus().then((current) => {
-          if (this.activeSeek === request && current.seeking === false) this.finishSeek(current, true);
-        }).catch(() => {});
-      }, 500);
+      // looks like a duplicate on older shells. Keep checking if the first status is still seeking.
+      let checks = 0;
+      const check = () => {
+        const delay = Math.min(500 * 2 ** Math.max(0, Math.min(checks++ - 1, 4)), 5000);
+        this.seekCheck = setTimeout(() => {
+          this.seekCheck = null;
+          void this.plugin.getStatus().then((current) => {
+            if (this.activeSeek !== request) return;
+            if (current.seeking === false) this.finishSeek(current, true);
+            else check();
+          }).catch(() => { if (this.activeSeek === request) check(); });
+        }, delay);
+      };
+      check();
     }).catch((error) => {
       if (this.activeSeek !== request) return;
       console.warn("NativeAudioBackend.seek failed", error);
@@ -182,6 +232,14 @@ export class NativeAudioBackend implements AudioBackend {
 
   private applyStatus(status: SonderAudioStatus | null | undefined): void {
     if (!status) return;
+    if (typeof status.seekGeneration === "number" && Number.isFinite(status.seekGeneration)) {
+      if (this.seekGeneration !== null && status.seekGeneration < this.seekGeneration) return;
+      if (this.seekGeneration !== null && status.seekGeneration > this.seekGeneration) {
+        this.finishExternalSeek(status);
+        return;
+      }
+      this.seekGeneration = status.seekGeneration;
+    }
     if (typeof status.src === "string" && status.src) this._src = status.src;
     if (typeof status.currentTime === "number" && Number.isFinite(status.currentTime)) {
       if (this.pendingSeekTarget !== null) {

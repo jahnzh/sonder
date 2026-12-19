@@ -2,6 +2,7 @@ package no.pecori.sonder;
 
 import android.content.ComponentName;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import androidx.annotation.NonNull;
@@ -13,6 +14,7 @@ import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
+import androidx.media3.common.util.UnstableApi;
 import androidx.media3.session.MediaController;
 import androidx.media3.session.SessionToken;
 import com.getcapacitor.JSObject;
@@ -26,6 +28,7 @@ import java.util.Iterator;
 import java.util.Map;
 
 @CapacitorPlugin(name = "SonderAudio")
+@UnstableApi
 public class SonderAudioPlugin extends Plugin {
 
     private static final long TICK_INTERVAL_MS = 250L;
@@ -58,6 +61,22 @@ public class SonderAudioPlugin extends Plugin {
     private boolean loadingItem = false;
     private boolean lastPlayWhenReady = false;
     private boolean seekInFlight = false;
+    private boolean correlatedSeeks = false;
+
+    private final SonderAudioService.ExternalSeekListener externalSeekListener = player -> {
+        if (!correlatedSeeks) return;
+        seekInFlight = false;
+        JSObject status = buildStatus(player);
+        status.put("seekOrigin", "external");
+        notifyListeners("seeked", status);
+        notifyListeners("state", status);
+    };
+
+    @Override
+    public void load() {
+        super.load();
+        SonderAudioService.setExternalSeekListener(externalSeekListener);
+    }
 
     private interface ControllerTask {
         void run(@NonNull MediaController ctrl);
@@ -74,7 +93,10 @@ public class SonderAudioPlugin extends Plugin {
                     getContext(),
                     new ComponentName(getContext(), SonderAudioService.class)
                 );
-                controllerFuture = new MediaController.Builder(getContext(), token).buildAsync();
+                Bundle hints = new Bundle();
+                hints.putBoolean(SonderAudioService.BRIDGE_CONTROLLER, true);
+                controllerFuture = new MediaController.Builder(getContext(), token)
+                    .setConnectionHints(hints).buildAsync();
             }
             ListenableFuture<MediaController> future = controllerFuture;
             future.addListener(
@@ -107,7 +129,9 @@ public class SonderAudioPlugin extends Plugin {
         mainHandler.removeCallbacks(ticker);
     }
 
-    private JSObject buildStatus(@NonNull MediaController ctrl) {
+    private JSObject buildStatus(@NonNull Player controllerPlayer) {
+        Player servicePlayer = correlatedSeeks ? SonderAudioService.getActivePlayer() : null;
+        Player ctrl = servicePlayer != null ? servicePlayer : controllerPlayer;
         JSObject status = new JSObject();
         long posMs = Math.max(0L, ctrl.getCurrentPosition());
         long durMs = ctrl.getDuration();
@@ -131,6 +155,7 @@ public class SonderAudioPlugin extends Plugin {
         status.put("playbackRate", ctrl.getPlaybackParameters().speed);
         status.put("bufferedEnd", bufMs / 1000.0);
         status.put("src", currentSrc != null ? currentSrc : "");
+        status.put("seekGeneration", SonderAudioService.getSeekGeneration());
         return status;
     }
 
@@ -211,7 +236,7 @@ public class SonderAudioPlugin extends Plugin {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 seekInFlight = false;
                 JSObject status = buildStatus(ctrl);
-                notifyListeners("seeked", status);
+                if (!correlatedSeeks) notifyListeners("seeked", status);
                 notifyListeners("state", status);
             }
         }
@@ -317,8 +342,25 @@ public class SonderAudioPlugin extends Plugin {
             call.reject("Invalid position");
             return;
         }
+        String seekId = call.getString("seekId");
+        Double generation = call.getDouble("seekGeneration");
         long targetMs = (long) (position * 1000.0);
         withController(call, ctrl -> {
+            if (seekId != null && generation != null) {
+                correlatedSeeks = true;
+                seekInFlight = false;
+                if (SonderAudioService.getActivePlayer() == null) {
+                    call.reject("Audio service is unavailable");
+                    return;
+                }
+                boolean accepted = SonderAudioService.seekFromBridge(generation.longValue(), targetMs);
+                JSObject status = buildStatus(ctrl);
+                status.put("seekId", seekId);
+                if (accepted) notifyListeners("seeked", status);
+                else status.put("seekRejected", true);
+                call.resolve(status);
+                return;
+            }
             boolean alreadyAtTarget = Math.abs(ctrl.getCurrentPosition() - targetMs) < 50L;
             seekInFlight = !alreadyAtTarget;
             ctrl.seekTo(targetMs);
@@ -381,6 +423,7 @@ public class SonderAudioPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        SonderAudioService.clearExternalSeekListener(externalSeekListener);
         stopTicker();
         if (controller != null) {
             controller.removeListener(playerListener);
