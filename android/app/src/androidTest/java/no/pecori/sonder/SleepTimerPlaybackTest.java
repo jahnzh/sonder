@@ -179,14 +179,15 @@ public class SleepTimerPlaybackTest {
         main(() -> { controller.seekTo(20_000); return null; });
         eventually("the external seek lands", 5000, () -> main(player::getCurrentPosition) >= 20_000);
         assertTrue(main(SonderAudioService::getSeekGeneration) > generation);
-        long deadline = System.currentTimeMillis() + 5000;
-        long progressTime = System.currentTimeMillis() + 10_000;
+        long deadline = System.currentTimeMillis() + 12_000;
+        long progressTime = System.currentTimeMillis() + 30_000;
         invoke("noteProgress", plugin::noteProgress, new JSObject().put("updatedAt", progressTime));
-        setClock(deadline, 5);
+        setClock(deadline, 12);
 
         shell("input keyevent KEYCODE_SLEEP");
+        Log.i("SonderFadeTest", "after sleep interactive=" + power.isInteractive() + ", keyguard=" + keyguard.isKeyguardLocked());
         eventually("screen is off and keyguard is locked", 5000, () -> !power.isInteractive() && keyguard.isKeyguardLocked());
-        eventually("gain begins to fade", 3000, () -> main(player::getVolume) < INTENDED_VOLUME * 0.85f);
+        eventually("gain begins to fade", 5000, () -> main(player::getVolume) < INTENDED_VOLUME * 0.85f);
         float first = main(player::getVolume);
         eventually("gain continues declining", 2500, () -> main(player::getVolume) < first - 0.08f);
         float second = main(player::getVolume);
@@ -194,7 +195,7 @@ public class SleepTimerPlaybackTest {
         main(() -> { controller.setVolume(changedVolume); return null; });
         eventually("a volume change is scaled by the fade", 1500,
             () -> main(player::getVolume) < changedVolume * 0.9f);
-        eventually("timer pauses the service", 6000, () -> !main(player::getPlayWhenReady));
+        eventually("timer pauses the service", 14_000, () -> !main(player::getPlayWhenReady));
         long stoppedAtWallTime = System.currentTimeMillis();
         assertTrue("pause is on schedule", stoppedAtWallTime >= deadline - 200 && stoppedAtWallTime < deadline + 1500);
         assertTrue("the bridge emits sleepended", sleepEnded.completed.await(3, TimeUnit.SECONDS));
@@ -205,7 +206,7 @@ public class SleepTimerPlaybackTest {
         assertNotNull(checkpoint);
         assertEquals("fade-test-track", checkpoint.getString("trackId"));
         assertTrue("the stop keeps the external seek", checkpoint.getDouble("position") >= 20);
-        assertTrue("the stop is near the timer expiry", checkpoint.getDouble("position") < 28);
+        assertTrue("the stop is near the timer expiry", checkpoint.getDouble("position") < 35);
         assertTrue("the checkpoint follows the latest acknowledged progress", checkpoint.getLong("updatedAt") > progressTime);
         Log.i("SonderFadeTest", "locked gain=" + first + " then " + second + ", restored=" +
             main(player::getVolume) + ", checkpoint=" + checkpoint.getDouble("position") + ", system=" + systemVolume +
