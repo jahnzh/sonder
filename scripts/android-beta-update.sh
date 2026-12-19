@@ -184,7 +184,18 @@ BETA_PARTIAL=''
 printf 'Beta build and transfer: %s ms\n' "$(( $(date +%s%3N) - BETA_STARTED ))"
 if [[ $BETA_MODE == --update ]]; then
   BETA_STARTED=$(date +%s%3N)
-  printf 'local\n' > "$BETA_RUN/device-phase"
+  # A parent default ACL can override umask for shell redirection. Restrict the
+  # creation mode itself so the phase file is never group- or world-readable.
+  python3 - "$BETA_RUN/device-phase" <<'PY'
+import os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+try:
+    if os.write(fd, b'local\n') != 6:
+        raise OSError('Could not initialize private device phase')
+    os.fsync(fd)
+finally:
+    os.close(fd)
+PY
   BETA_PHASE=device
   BETA_TRANSFER_CONFIRMED=0
   node "$BETA_REPO/scripts/android-beta-device.mjs" update "$BETA_SELECTION" "$BETA_OUTPUT" "$BETA_RUN/installed.apk" "$BETA_STAGE" "$BETA_RUN/device-phase"

@@ -51,7 +51,7 @@ function simulateRunner(f) {
   const apk = join(f.root, 'synthetic.apk');
   const lease = join(f.root, 'lease.py');
   writeFileSync(apk, 'synthetic beta package', { mode: 0o600 });
-  writeFileSync(join(bin, 'node'), '#!/bin/sh\nprintf "%s\\n" "$2" >> "$STUB_OPERATIONS"\nif [ "$2" = update ] && [ -n "${STUB_UPDATE_FAILURE:-}" ]; then if [ -n "${7:-}" ]; then if [ "$STUB_UPDATE_FAILURE" = pending ]; then printf "pending transfer-candidate-finished\\n" > "$7"; else printf "local\\n" > "$7"; fi; fi; exit 1; fi\nexit 0\n', { mode: 0o700 });
+  writeFileSync(join(bin, 'node'), '#!/bin/sh\nprintf "%s\\n" "$2" >> "$STUB_OPERATIONS"\nif [ "$2" = update ] && [ "${STUB_REQUIRE_PRIVATE_PHASE:-}" = 1 ] && [ "$(stat -c %a "$7")" != 600 ]; then echo "The phase file is not private" >&2; exit 1; fi\nif [ "$2" = update ] && [ -n "${STUB_UPDATE_FAILURE:-}" ]; then if [ -n "${7:-}" ]; then if [ "$STUB_UPDATE_FAILURE" = pending ]; then printf "pending transfer-candidate-finished\\n" > "$7"; else printf "local\\n" > "$7"; fi; fi; exit 1; fi\nexit 0\n', { mode: 0o700 });
   writeFileSync(join(bin, 'ssh'), `#!/usr/bin/env python3
 import os, pathlib, re, shutil, subprocess, sys
 command = ' '.join(sys.argv[1:])
@@ -151,6 +151,25 @@ test('one command coordinates a build and updates only after the build succeeds'
   assert.deepEqual(readFileSync(simulation.operations, 'utf8').trim().split('\n'), ['verify', 'acquire', 'build', 'update', 'release']);
 });
 
+test('the full updater creates its phase file privately under an inherited default ACL', () => {
+  const f = fixture();
+  const acl = `import ctypes,sys
+lib=ctypes.CDLL('libacl.so.1',use_errno=True)
+lib.acl_from_text.argtypes=[ctypes.c_char_p]; lib.acl_from_text.restype=ctypes.c_void_p
+lib.acl_set_file.argtypes=[ctypes.c_char_p,ctypes.c_int,ctypes.c_void_p]; lib.acl_set_file.restype=ctypes.c_int
+lib.acl_free.argtypes=[ctypes.c_void_p]
+value=lib.acl_from_text(b'u::rwx,g::rwx,o::rwx')
+if not value or lib.acl_set_file(sys.argv[1].encode(),0x4000,value): raise OSError(ctypes.get_errno(),'could not set fixture ACL')
+lib.acl_free(value)
+`;
+  const configured = spawnSync('python3', ['-c', acl, f.root], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(configured.status, 0, configured.stderr);
+  const simulation = simulateRunner(f);
+  const result = f.run(['--update', 'private-selection', join(f.root, 'acl.apk')], { ...simulation.env, STUB_REQUIRE_PRIVATE_PHASE: '1' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readFileSync(simulation.operations, 'utf8').trim().split('\n'), ['verify', 'acquire', 'build', 'update', 'release']);
+});
+
 for (const stage of ['source', 'baseline', 'extract']) {
   for (const pending of [false, true]) {
     test(`${stage} transfer failure ${pending ? 'retains an uncertain lease' : 'cleans a verified completed run'}`, () => {
@@ -212,7 +231,7 @@ test('build-only never reads a selection or invokes ADB, while updates require o
 });
 
 test('rejects indexed signing material before making an archive or contacting the host', () => {
-  for (const filename of ['signing.properties', 'release-signing-config.json', 'private_key.txt', 'docs/private-key.md', 'docs/signing-secrets.md', 'fixture.PEM', 'nested/private.key', 'release.p12', 'release.jks', 'certificate.crt', 'id_ed25519']) {
+  for (const filename of ['signing.properties', 'release-signing-config.json', 'android/release-signing-password.txt', 'android/release-signing-passphrase.json', 'android/keystore-passwd.txt', 'android/signing-credential.json', 'android/signing-token.json', 'android/release-keypass.txt', 'keys/alias-passphrase.txt', 'private_key.txt', 'docs/private-key.md', 'docs/signing-secrets.md', 'fixture.PEM', 'nested/private.key', 'release.p12', 'release.jks', 'certificate.crt', 'id_ed25519']) {
     const f = fixture();
     const repo = join(f.root, 'repo');
     mkdirSync(join(repo, 'scripts'), { recursive: true });
