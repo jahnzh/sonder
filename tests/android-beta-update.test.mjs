@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { tempDir } from './temp-dir.ts';
 
@@ -231,7 +231,7 @@ test('build-only never reads a selection or invokes ADB, while updates require o
 });
 
 test('rejects indexed signing material before making an archive or contacting the host', () => {
-  for (const filename of ['signing.properties', 'release-signing-config.json', 'android/release-signing-password.txt', 'android/release-signing-passphrase.json', 'android/keystore-passwd.txt', 'android/signing-credential.json', 'android/signing-token.json', 'android/release-keypass.txt', 'keys/alias-passphrase.txt', 'private_key.txt', 'docs/private-key.md', 'docs/signing-secrets.md', 'fixture.PEM', 'nested/private.key', 'release.p12', 'release.jks', 'certificate.crt', 'id_ed25519']) {
+  for (const filename of ['signing.properties', 'release-signing-config.json', 'android/release-signing-password.txt', 'android/release-signing-passphrase.json', 'android/keystore-passwd.txt', 'android/signing-credential.json', 'android/signing-token.json', 'android/release-keypass.txt', 'keys/alias-passphrase.txt', 'docs/sign-in/signing-password.txt', 'docs/sign/in/signing/password.md', 'tests/android-sign-in-sign-password.ts', 'src/auth/sign.in.keystore.secret.txt', 'private_key.txt', 'docs/private-key.md', 'docs/signing-secrets.md', 'fixture.PEM', 'nested/private.key', 'release.p12', 'release.jks', 'certificate.crt', 'id_ed25519']) {
     const f = fixture();
     const repo = join(f.root, 'repo');
     mkdirSync(join(repo, 'scripts'), { recursive: true });
@@ -293,11 +293,18 @@ test('permits ordinary design and Android signing documentation in the source li
   for (const name of ['android-password-reset.test.ts', 'release-auth-token.test.ts']) {
     writeFileSync(join(repo, 'tests', name), 'ordinary test');
   }
+  for (const name of ['tests/android-sign-in-token.test.ts', 'docs/android-sign-in-password.md', 'src/auth/sign-in-token.ts',
+    'docs/sign_in_token.md', 'docs/sign.in.password.md', 'docs/sign in token.md', 'docs/sign/in/password.md']) {
+    const file = join(repo, name);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, 'ordinary authentication');
+  }
   assert.equal(spawnSync('git', ['init', '-q', repo]).status, 0);
   assert.equal(spawnSync('git', ['-C', repo, 'add', '.']).status, 0);
   writeFileSync(join(f.root, 'bin', 'tar'), '#!/bin/sh\nprintf archived > "$STUB_DEVICE_MARKER"\nexit 99\n', { mode: 0o700 });
-  spawnSync('bash', [join(repo, 'scripts/android-beta-update.sh'), '--build-only', join(f.root, 'out.apk')], {
+  const result = spawnSync('bash', [join(repo, 'scripts/android-beta-update.sh'), '--build-only', join(f.root, 'out.apk')], {
     cwd: repo, env: { ...process.env, PATH: `${join(f.root, 'bin')}:${process.env.PATH}`, SONDER_BETA_SCRATCH: f.root, STUB_DEVICE_MARKER: f.marker }, encoding: 'utf8', timeout: 10000,
   });
+  assert.equal(existsSync(f.marker), true, result.stderr);
   assert.equal(readFileSync(f.marker, 'utf8'), 'archived');
 });
