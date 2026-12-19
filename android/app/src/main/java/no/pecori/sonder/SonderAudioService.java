@@ -7,6 +7,7 @@ import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.ForwardingPlayer;
+import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
@@ -46,15 +47,22 @@ public class SonderAudioService extends MediaSessionService {
         return seekGeneration;
     }
 
+    /** Invalidates bridge seeks that may still be waiting to execute. */
+    static void invalidateBridgeSeeks() {
+        seekGeneration++;
+    }
+
     @Nullable
     static Player getActivePlayer() {
         return activeService != null ? activeService.player : null;
     }
 
     /** Runs on the player/application looper, atomically with session commands. */
-    static boolean seekFromBridge(long expectedGeneration, long targetMs) {
+    static boolean seekFromBridge(long expectedGeneration, long targetMs, @Nullable String expectedLoadId) {
         Player current = getActivePlayer();
         if (current == null || expectedGeneration != seekGeneration) return false;
+        MediaItem item = current.getCurrentMediaItem();
+        if (expectedLoadId != null && (item == null || !expectedLoadId.equals(item.mediaId))) return false;
         current.seekTo(targetMs);
         return true;
     }

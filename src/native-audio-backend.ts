@@ -28,6 +28,8 @@ export type SonderAudioStatus = {
   seekId?: string;
   seekOrigin?: "external";
   seekRejected?: boolean;
+  seekDeferred?: boolean;
+  seekInvalidated?: boolean;
 };
 
 export interface SonderAudioPluginInterface {
@@ -43,8 +45,8 @@ export interface SonderAudioPluginInterface {
     position?: number;
   }): Promise<SonderAudioStatus>;
   play(): Promise<SonderAudioStatus>;
-  pause(): Promise<SonderAudioStatus>;
-  seek(options: { position: number; seekId?: string; seekGeneration?: number }): Promise<SonderAudioStatus>;
+  pause(options?: { invalidateSeek?: boolean; loadId?: string }): Promise<SonderAudioStatus>;
+  seek(options: { position: number; seekId?: string; seekGeneration?: number; loadId?: string }): Promise<SonderAudioStatus>;
   setPlaybackRate(options: { rate: number }): Promise<SonderAudioStatus>;
   setMetadata(options: {
     title?: string;
@@ -103,7 +105,13 @@ export class NativeAudioBackend implements AudioBackend {
   private previousSeekLanding: number | null = null;
   private seekCheck: ReturnType<typeof setTimeout> | null = null;
   private seekTimeout: ReturnType<typeof setTimeout> | null = null;
-  private supportsPositionSource = false;
+  private loadRevision = 0;
+  private loadSnapshot: SonderAudioStatus | null | undefined;
+  private loadResponse: Promise<SonderAudioStatus | null> | null = null;
+  private recoveringSeek = false;
+  private recoveryFloor: number | null = null;
+  private requireGeneration = false;
+  private uncertainPosition = false;
   private seekGeneration: number | null = null;
   private lastExternalGeneration: number | null = null;
   private lastMetadata: AudioBackendMetadata | null = null;
@@ -143,6 +151,12 @@ export class NativeAudioBackend implements AudioBackend {
 
   // The same URL can be loaded more than once; Android tags each native media item separately.
   private isCurrentStatus(status: SonderAudioStatus | null | undefined): boolean {
+    if (this.requireGeneration && (typeof status?.seekGeneration !== "number" ||
+        !Number.isFinite(status.seekGeneration) ||
+        (this.recoveryFloor !== null && status.seekGeneration <= this.recoveryFloor))) return false;
+    if (this.recoveringSeek && (status?.seekOrigin !== "external" ||
+        (this.recoveryFloor !== null && (typeof status.seekGeneration !== "number" ||
+         status.seekGeneration <= this.recoveryFloor)))) return false;
     if (this.loadId !== null && status?.loadId !== undefined && status.loadId !== this.loadId) return false;
     return !status?.src || !this._src || status.src === this._src;
   }
@@ -185,6 +199,7 @@ export class NativeAudioBackend implements AudioBackend {
     this.previousSeekLanding = null;
     this.pendingSeekTarget = null;
     this._seeking = false;
+    this.uncertainPosition = false;
     this.applyStatus(status);
     this.emit("seeked");
   }
@@ -196,6 +211,7 @@ export class NativeAudioBackend implements AudioBackend {
     this.previousSeekLanding = null;
     this.pendingSeekTarget = null;
     this._seeking = false;
+    this.uncertainPosition = false;
     if (typeof status.seekGeneration === "number") {
       this.seekGeneration = status.seekGeneration;
       this.lastExternalGeneration = status.seekGeneration;
@@ -205,93 +221,178 @@ export class NativeAudioBackend implements AudioBackend {
     this.emit("seeked");
   }
 
+  private timeoutSeek(baseline: number | null = null): void {
+    const loadId = this.loadId;
+    this.clearSeekCheck();
+    this.activeSeek = null;
+    this.queuedSeek = null;
+    this.pendingSeekTarget = null;
+    this.previousSeekLanding = null;
+    this._seeking = false;
+    this._paused = true;
+    this._currentTime = Number.NaN;
+    this.uncertainPosition = true;
+    const known = [this.seekGeneration, baseline, this.loadSnapshot?.seekGeneration]
+      .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+    this.recoveryFloor = known.length ? Math.max(...known) : null;
+    this.seekGeneration = null;
+    const revision = ++this.loadRevision;
+    this.loadSnapshot = undefined;
+    this.recoveringSeek = true;
+    this.requireGeneration = true;
+    // The native pause invalidates earlier tagged commands before reporting its actual place.
+    this.loadResponse = this.plugin.pause({ invalidateSeek: true, ...(loadId ? { loadId } : {}) })
+      .then((status) => {
+        if (this.loadRevision !== revision || this.loadId !== loadId) return null;
+        this.recoveringSeek = false;
+        this.loadSnapshot = status;
+        if (status.seekInvalidated === true && typeof status.seekGeneration === "number" &&
+            Number.isFinite(status.seekGeneration) &&
+            (this.recoveryFloor === null || status.seekGeneration > this.recoveryFloor)) {
+          this.seekGeneration = status.seekGeneration;
+          this.recoveryFloor = null;
+          this.requireGeneration = false;
+        }
+        if (!this.activeSeek && this.isCurrentStatus(status) && status.loadId === loadId &&
+            status.positionSource === "service" && typeof status.currentTime === "number" &&
+            Number.isFinite(status.currentTime) && status.currentTime > 0) {
+          this.finishExternalSeek({ ...status, seeking: false, paused: true });
+        }
+        return status;
+      }).catch(() => {
+        if (this.loadRevision === revision) this.recoveringSeek = false;
+        return null;
+      });
+    this.emit("error");
+  }
+
   private startSeek(target: number): void {
-    const generation = this.seekGeneration;
+    let generation = this.recoveringSeek ? null : this.seekGeneration;
     const request = { target, id: generation === null ? null : String(++nextSeekId) };
-    const startedAt = Date.now();
+    const loadId = this.loadId;
+    const revision = this.loadRevision;
     this.activeSeek = request;
     let timedOut = false;
-    let timeoutArmed = false;
-    const armTimeout = () => {
-      if (timeoutArmed) return;
-      timeoutArmed = true;
-      this.seekTimeout = setTimeout(() => {
-        this.seekTimeout = null;
-        if (this.activeSeek !== request) return;
-        timedOut = true;
-        if (this.seekCheck !== null) clearTimeout(this.seekCheck);
+    let waitingForService = false;
+    let masked = false;
+    let checks = 0;
+    const live = () => this.activeSeek === request && this.loadRevision === revision && !timedOut;
+
+    // A cold bridge can hang before it reports capabilities, so bound the first seek as well.
+    if (loadId !== null) this.seekTimeout = setTimeout(() => {
+      this.seekTimeout = null;
+      if (!live()) return;
+      timedOut = true;
+      this.timeoutSeek(generation);
+    }, MASKED_SEEK_TIMEOUT_MS);
+
+    const check = () => {
+      if (!live()) return;
+      const delay = Math.min(500 * 2 ** Math.max(0, Math.min(checks++ - 1, 4)), 5000);
+      this.seekCheck = setTimeout(() => {
         this.seekCheck = null;
-        // Keep the optimistic place held; treating an unknown place as a landing could save it.
-        this.emit("error");
-      }, Math.max(0, startedAt + MASKED_SEEK_TIMEOUT_MS - Date.now()));
+        void this.plugin.getStatus().then((current) => {
+          if (!live()) return;
+          if (!this.isCurrentStatus(current)) { check(); return; }
+          if (generation !== null && typeof current.seekGeneration === "number" &&
+              current.seekGeneration > generation) {
+            // Wait for the external seek's own callback; this status may be older than it.
+            check();
+            return;
+          }
+          if (generation !== null && typeof current.seekGeneration === "number" &&
+              current.seekGeneration < generation) { check(); return; }
+          if (waitingForService) {
+            if (current.loadId !== loadId || current.positionSource !== "service" ||
+                typeof current.seekGeneration !== "number") { check(); return; }
+            generation = current.seekGeneration;
+            waitingForService = false;
+            send();
+            return;
+          }
+          if (masked) {
+            const end = typeof current.duration === "number" && current.duration > 0 ? current.duration : target;
+            const reached = current.loadId === loadId && current.positionSource === "service" &&
+              typeof current.currentTime === "number" && Number.isFinite(current.currentTime) &&
+              current.seekGeneration === generation &&
+              ((current.seekConfirmed === true && current.seeking === false) ||
+               Math.abs(current.currentTime - Math.min(target, end)) <= 0.5);
+            if (reached) { this.finishSeek({ ...current, seeking: false }, true); return; }
+          } else if (current.seeking === false) {
+            this.finishSeek(current, true);
+            return;
+          }
+          check();
+        }).catch(() => { if (live()) check(); });
+      }, delay);
     };
-    if (request.id === null && this.loadId !== null && this.supportsPositionSource) armTimeout();
-    void this.plugin.seek({ position: target, ...(request.id === null ? {} : {
-      seekId: request.id, seekGeneration: generation!,
-    }) }).then((status) => {
-      if (this.activeSeek !== request || timedOut) return;
-      if (this.isCurrentStatus(status) && (status.seekRejected || (typeof status.seekGeneration === "number" && generation !== null &&
-          status.seekGeneration > generation))) {
-        this.finishExternalSeek(status);
-        return;
-      }
-      this.applyStatus(status);
-      if (this.activeSeek !== request || timedOut) return;
-      // A new Android bridge can report an old service item while MediaController masks a
-      // seek on the new item. Only its matching service position can confirm that seek.
-      const masked = request.id === null && this.loadId !== null && status.positionSource === "service";
-      const baseline = status.seekGeneration;
-      if (masked) armTimeout();
-      const reachedTarget = (current: SonderAudioStatus) => {
-        if (!this.isCurrentStatus(current) || current.loadId !== this.loadId ||
-            current.positionSource !== "service" || !Number.isFinite(current.currentTime) ||
-            typeof baseline !== "number" || !Number.isFinite(baseline) ||
-            current.seekGeneration !== baseline) return false;
-        if (current.seekConfirmed === true && current.seeking === false) return true;
-        const end = typeof current.duration === "number" && current.duration > 0 ? current.duration : target;
-        return Math.abs(current.currentTime! - Math.min(target, end)) <= 0.5;
-      };
-      // A clamped final seek can land exactly where the previous seek did, so its completion
-      // looks like a duplicate on older shells. Keep checking if the first status is still seeking.
-      let checks = 0;
-      const check = () => {
-        if (timedOut) return;
-        const delay = Math.min(500 * 2 ** Math.max(0, Math.min(checks++ - 1, 4)), 5000);
-        this.seekCheck = setTimeout(() => {
-          this.seekCheck = null;
-          void this.plugin.getStatus().then((current) => {
-            if (this.activeSeek !== request || timedOut) return;
-            if (masked && reachedTarget(current)) this.finishSeek({ ...current, seeking: false }, true);
-            else if (!masked && this.isCurrentStatus(current) && current.seeking === false) this.finishSeek(current, true);
-            else check();
-          }).catch(() => { if (this.activeSeek === request) check(); });
-        }, delay);
-      };
+
+    const send = () => {
+      if (!live()) return;
+      if (generation !== null && request.id === null) request.id = String(++nextSeekId);
+      void this.plugin.seek({ position: target, ...(request.id === null ? {} : {
+        seekId: request.id, seekGeneration: generation!, ...(loadId ? { loadId } : {}),
+      }) }).then((status) => {
+        if (!live()) return;
+        if (status.seekDeferred) { waitingForService = true; check(); return; }
+        if (this.isCurrentStatus(status) && (status.seekRejected ||
+            (typeof status.seekGeneration === "number" && generation !== null && status.seekGeneration > generation))) {
+          if (status.seekRejected && (!Number.isFinite(status.currentTime) || status.currentTime === 0)) {
+            this.timeoutSeek(generation);
+          } else this.finishExternalSeek(status);
+          return;
+        }
+        this.applyStatus(status);
+        if (!live()) return;
+        masked = request.id === null && loadId !== null && status.positionSource === "service";
+        if (masked && typeof status.seekGeneration === "number") generation = status.seekGeneration;
+        check();
+      }).catch((error) => {
+        if (!live()) return;
+        console.warn("NativeAudioBackend.seek failed", error);
+        this.clearSeekCheck();
+        this.activeSeek = null;
+        if (this.queuedSeek !== null) {
+          const next = this.queuedSeek;
+          this.queuedSeek = null;
+          this.previousSeekLanding = null;
+          this.startSeek(next);
+        } else {
+          this.pendingSeekTarget = null;
+          this.previousSeekLanding = null;
+          this._seeking = false;
+        }
+      });
+    };
+
+    if (generation !== null || loadId === null) send();
+    else if (this.loadSnapshot !== undefined) {
+      if (typeof this.loadSnapshot?.seekGeneration === "number" && !this.requireGeneration)
+        generation = this.loadSnapshot.seekGeneration;
+      if (this.requireGeneration || this.loadSnapshot === null) { waitingForService = true; check(); }
+      else send();
+    } else if (this.loadResponse) {
+      void this.loadResponse.then((status) => {
+        if (!live()) return;
+        if (typeof status?.seekGeneration === "number" && !this.requireGeneration) generation = status.seekGeneration;
+        if (this.requireGeneration || status === null) { waitingForService = true; check(); }
+        else send();
+      });
+    } else {
+      waitingForService = true;
       check();
-    }).catch((error) => {
-      if (this.activeSeek !== request || timedOut) return;
-      console.warn("NativeAudioBackend.seek failed", error);
-      this.clearSeekCheck();
-      this.activeSeek = null;
-      if (this.queuedSeek !== null) {
-        const next = this.queuedSeek;
-        this.queuedSeek = null;
-        this.previousSeekLanding = null;
-        this.startSeek(next);
-      } else {
-        this.pendingSeekTarget = null;
-        this.previousSeekLanding = null;
-        this._seeking = false;
-      }
-    });
+    }
   }
 
   private applyStatus(status: SonderAudioStatus | null | undefined): void {
-    if (status?.positionSource === "service" || status?.positionSource === "controller") this.supportsPositionSource = true;
     if (!status || !this.isCurrentStatus(status)) return;
     if (typeof status.seekGeneration === "number" && Number.isFinite(status.seekGeneration)) {
       if (this.seekGeneration !== null && status.seekGeneration < this.seekGeneration) return;
       if (this.seekGeneration !== null && status.seekGeneration > this.seekGeneration) {
+        if (this.uncertainPosition && status.seekOrigin !== "external") {
+          this.seekGeneration = status.seekGeneration;
+          return;
+        }
         this.finishExternalSeek(status);
         return;
       }
@@ -303,8 +404,9 @@ export class NativeAudioBackend implements AudioBackend {
         if (Math.abs(status.currentTime - this.pendingSeekTarget) <= 0.5) {
           this._currentTime = status.currentTime;
         }
-      } else {
+      } else if (!this.uncertainPosition || status.currentTime > 0) {
         this._currentTime = status.currentTime;
+        this.uncertainPosition = false;
       }
     }
     if (typeof status.duration === "number" && Number.isFinite(status.duration) && status.duration > 0) {
@@ -366,7 +468,13 @@ export class NativeAudioBackend implements AudioBackend {
   load(source: AudioBackendSource): void {
     this.clearSeekCheck();
     const loadId = `${loadSession}-${++nextLoadId}`;
+    const revision = ++this.loadRevision;
     this.loadId = loadId;
+    this.recoveringSeek = false;
+    this.recoveryFloor = null;
+    this.requireGeneration = false;
+    this.uncertainPosition = false;
+    this.loadSnapshot = undefined;
     this._src = source.url;
     this._currentTime = 0;
     this._duration = Number.NaN;
@@ -383,7 +491,7 @@ export class NativeAudioBackend implements AudioBackend {
     this.lastExternalGeneration = null;
     this._readyState = 0;
     this._bufferedEnd = 0;
-    void this.plugin
+    this.loadResponse = this.plugin
       .load({
         url: source.url,
         loadId,
@@ -394,28 +502,37 @@ export class NativeAudioBackend implements AudioBackend {
         ...(this.lastMetadata?.album ? { album: this.lastMetadata.album } : {}),
         ...(this.lastMetadata?.artwork ? { artworkUrl: this.lastMetadata.artwork } : {}),
       })
-      .then((status) => { if (this.loadId === loadId) this.applyStatus(status); })
+      .then((status) => {
+        if (this.loadId !== loadId || this.loadRevision !== revision) return null;
+        this.loadSnapshot = status;
+        this.applyStatus(status);
+        return status;
+      })
       .catch((error) => {
-        if (this.loadId !== loadId) return;
+        if (this.loadId !== loadId || this.loadRevision !== revision) return null;
+        this.loadSnapshot = null;
         console.warn("NativeAudioBackend.load failed", error);
         this.emit("error");
+        return null;
       });
   }
 
   async play(): Promise<void> {
     const loadId = this.loadId;
+    const revision = this.loadRevision;
     this._paused = false;
     this._ended = false;
     const status = await this.plugin.play();
-    if (this.loadId === loadId) this.applyStatus(status);
+    if (this.loadId === loadId && this.loadRevision === revision) this.applyStatus(status);
   }
 
   pause(): void {
     const loadId = this.loadId;
+    const revision = this.loadRevision;
     this._paused = true;
     void this.plugin
       .pause()
-      .then((status) => { if (this.loadId === loadId) this.applyStatus(status); })
+      .then((status) => { if (this.loadId === loadId && this.loadRevision === revision) this.applyStatus(status); })
       .catch((error) => {
         console.warn("NativeAudioBackend.pause failed", error);
       });
@@ -432,11 +549,12 @@ export class NativeAudioBackend implements AudioBackend {
 
   setPlaybackRate(rate: number): void {
     const loadId = this.loadId;
+    const revision = this.loadRevision;
     const clamped = Math.max(0.5, Math.min(3.0, rate));
     this._playbackRate = clamped;
     void this.plugin
       .setPlaybackRate({ rate: clamped })
-      .then((status) => { if (this.loadId === loadId) this.applyStatus(status); })
+      .then((status) => { if (this.loadId === loadId && this.loadRevision === revision) this.applyStatus(status); })
       .catch((error) => {
         console.warn("NativeAudioBackend.setPlaybackRate failed", error);
       });

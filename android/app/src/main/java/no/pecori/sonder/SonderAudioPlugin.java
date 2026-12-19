@@ -391,9 +391,23 @@ public class SonderAudioPlugin extends Plugin {
 
     @PluginMethod
     public void pause(PluginCall call) {
+        boolean invalidateSeek = Boolean.TRUE.equals(call.getBoolean("invalidateSeek"));
+        String pauseLoadId = call.getString("loadId");
         withController(call, ctrl -> {
+            if (invalidateSeek && pauseLoadId != null && !pauseLoadId.equals(currentLoadId)) {
+                call.resolve(buildStatus(ctrl));
+                return;
+            }
+            if (invalidateSeek) {
+                SonderAudioService.invalidateBridgeSeeks();
+                clearMaskedSeek();
+                Player service = SonderAudioService.getActivePlayer();
+                if (service != null) service.pause();
+            }
             ctrl.pause();
-            call.resolve(buildStatus(ctrl));
+            JSObject status = buildStatus(ctrl);
+            if (invalidateSeek) status.put("seekInvalidated", true);
+            call.resolve(status);
         });
     }
 
@@ -405,6 +419,7 @@ public class SonderAudioPlugin extends Plugin {
             return;
         }
         String seekId = call.getString("seekId");
+        String seekLoadId = call.getString("loadId");
         Double generation = call.getDouble("seekGeneration");
         long targetMs = (long) (position * 1000.0);
         withController(call, ctrl -> {
@@ -415,7 +430,17 @@ public class SonderAudioPlugin extends Plugin {
                     call.reject("Audio service is unavailable");
                     return;
                 }
-                boolean accepted = SonderAudioService.seekFromBridge(generation.longValue(), targetMs);
+                Player service = SonderAudioService.getActivePlayer();
+                MediaItem item = service != null ? service.getCurrentMediaItem() : null;
+                if (seekLoadId != null && (!seekLoadId.equals(currentLoadId) || item == null ||
+                    !seekLoadId.equals(item.mediaId))) {
+                    JSObject status = buildStatus(ctrl);
+                    status.put("seekId", seekId);
+                    status.put("seekDeferred", true);
+                    call.resolve(status);
+                    return;
+                }
+                boolean accepted = SonderAudioService.seekFromBridge(generation.longValue(), targetMs, seekLoadId);
                 JSObject status = buildStatus(ctrl);
                 status.put("seekId", seekId);
                 if (accepted) notifyListeners("seeked", status);

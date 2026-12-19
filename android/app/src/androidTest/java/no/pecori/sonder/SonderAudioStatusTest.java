@@ -40,6 +40,53 @@ public class SonderAudioStatusTest {
     }
 
     @Test
+    public void bridgeSeekRequiresBothTheExpectedItemAndGeneration() throws Exception {
+        Field active = SonderAudioService.class.getDeclaredField("activeService");
+        active.setAccessible(true);
+        Object previous = active.get(null);
+        Field generation = SonderAudioService.class.getDeclaredField("seekGeneration");
+        generation.setAccessible(true);
+        long previousGeneration = generation.getLong(null);
+        try {
+            MediaItem oldItem = new MediaItem.Builder().setUri("https://example.test/track")
+                .setMediaId("old-load").build();
+            MediaItem newItem = new MediaItem.Builder().setUri("https://example.test/track")
+                .setMediaId("new-load").build();
+            final MediaItem[] current = { oldItem };
+            final long[] position = { 95_000L };
+            ExoPlayer player = (ExoPlayer) Proxy.newProxyInstance(ExoPlayer.class.getClassLoader(),
+                new Class<?>[]{ExoPlayer.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("getCurrentMediaItem")) return current[0];
+                    if (method.getName().equals("seekTo")) { position[0] = (long) args[0]; return null; }
+                    throw new AssertionError("Unexpected Player method: " + method.getName());
+                });
+            SonderAudioService service = new SonderAudioService();
+            Field servicePlayer = SonderAudioService.class.getDeclaredField("player");
+            servicePlayer.setAccessible(true);
+            servicePlayer.set(service, player);
+            active.set(null, service);
+
+            generation.setLong(null, 7);
+            assertFalse(SonderAudioService.seekFromBridge(7, 160_000, "new-load"));
+            assertEquals(95_000L, position[0]);
+            current[0] = newItem;
+            generation.setLong(null, 8); // A newer external seek executed before the bridge command.
+            assertFalse(SonderAudioService.seekFromBridge(7, 160_000, "new-load"));
+            assertEquals(95_000L, position[0]);
+            assertTrue(SonderAudioService.seekFromBridge(8, 220_000, "new-load"));
+            assertEquals(220_000L, position[0]);
+            SonderAudioService.invalidateBridgeSeeks();
+            assertFalse(SonderAudioService.seekFromBridge(8, 160_000, "new-load"));
+            assertEquals(220_000L, position[0]);
+            assertTrue(SonderAudioService.seekFromBridge(9, 250_000, "new-load"));
+            assertEquals(250_000L, position[0]);
+        } finally {
+            generation.setLong(null, previousGeneration);
+            active.set(null, previous);
+        }
+    }
+
+    @Test
     public void maskedSeekWaitsForTheRequestedServiceItemAndPosition() throws Exception {
         Field active = SonderAudioService.class.getDeclaredField("activeService");
         active.setAccessible(true);
