@@ -159,7 +159,7 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
     @Override public void onPageFinished(WebView view, String url) {
         super.onPageFinished(view, url);
         if (!live && (ORIGIN + PROBE).equals(url)) probeGuard();
-        else if (live && url.equals(liveUrl(revision))) {
+        else if (live && BetaLivePathPolicy.liveDocument(url, revision)) {
             // A completed navigation alone can precede the first React frame.
             // Confirm the session's actual revision after visible root content.
             view.evaluateJavascript("(()=>{let n=0;const check=()=>{const r=document.getElementById('root');"
@@ -173,7 +173,7 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
 
     private void markRendered(Context context, String value) {
         if (closed.get() || !live || !apiConfirmed || rendered.get() || !BetaBridgeGate.ready(bridge, webView)
-                || !Long.toString(revision).equals(value) || !liveUrl(revision).equals(webView.getUrl())) return;
+                || !Long.toString(revision).equals(value) || !BetaLivePathPolicy.liveDocument(webView.getUrl(), revision)) return;
         BetaLiveSessionConfig current = BetaLiveSessionConfig.read(context);
         if (current == null || !current.profileId.equals(session.profileId)
                 || !current.capability.equals(session.capability) || current.relayPort != session.relayPort) return;

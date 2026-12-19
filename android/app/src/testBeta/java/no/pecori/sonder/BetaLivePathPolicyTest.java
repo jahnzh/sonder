@@ -12,6 +12,14 @@ import java.util.Comparator;
 import org.junit.Test;
 
 public class BetaLivePathPolicyTest {
+    @Test public void liveRevisionAllowsOnlyTheSameDocumentAndItsNavigationFragment() {
+        assertTrue(BetaLivePathPolicy.liveDocument("https://localhost/?__sonder_beta_revision=7", 7));
+        assertTrue(BetaLivePathPolicy.liveDocument("https://localhost/?__sonder_beta_revision=7#library", 7));
+        assertFalse(BetaLivePathPolicy.liveDocument("https://localhost/?__sonder_beta_revision=8#library", 7));
+        assertFalse(BetaLivePathPolicy.liveDocument("https://localhost/other?__sonder_beta_revision=7", 7));
+        assertFalse(BetaLivePathPolicy.liveDocument("https://other/?__sonder_beta_revision=7", 7));
+        assertFalse(BetaLivePathPolicy.liveDocument("https://localhost/?__sonder_beta_revision=7&extra=1", 7));
+    }
     @Test public void rejectsTraversalAndAbsoluteDevicePaths() {
         assertTrue(BetaLivePathPolicy.relativePath("sonder-audio/fixture_123.audio"));
         assertFalse(BetaLivePathPolicy.relativePath("../bundled-token"));

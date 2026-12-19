@@ -35,6 +35,17 @@ public final class BetaLivePathPolicy {
         } catch (Exception error) { return false; }
     }
 
+    /** The app may navigate by fragment while the verified revision stays loaded. */
+    public static boolean liveDocument(String url, long revision) {
+        if (url == null || revision < 0) return false;
+        try {
+            URI uri = new URI(url);
+            return "https".equals(uri.getScheme()) && "localhost".equals(uri.getHost()) && uri.getUserInfo() == null
+                    && (uri.getPort() == -1 || uri.getPort() == 443) && "/".equals(uri.getRawPath())
+                    && ("__sonder_beta_revision=" + revision).equals(uri.getRawQuery());
+        } catch (Exception error) { return false; }
+    }
+
     /** Return the safe relative API resource for an app-origin URL, else null. */
     public static String apiResource(String url) {
         if (url == null || url.length() > 4096) return null;
