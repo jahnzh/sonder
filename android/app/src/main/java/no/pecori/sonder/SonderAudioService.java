@@ -72,6 +72,7 @@ public class SonderAudioService extends MediaSessionService {
             .build();
 
         mediaSession = new MediaSession.Builder(this, player).build();
+        SonderSleepTimer.INSTANCE.attach(player, this);
     }
 
     @Nullable
@@ -94,6 +95,7 @@ public class SonderAudioService extends MediaSessionService {
             mediaSession.release();
             mediaSession = null;
         }
+        SonderSleepTimer.INSTANCE.detach();
         if (player != null) {
             player.release();
             player = null;

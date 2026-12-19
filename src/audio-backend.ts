@@ -15,12 +15,28 @@ export type AudioBackendEvent =
   | "stalled"
   | "seeked"
   | "progress"
-  | "canplay";
+  | "canplay"
+  | "sleepended";
+
+/** Native timers live with the player so they keep running while the web view is suspended. */
+export type NativeSleepTimer =
+  | { kind: "clock"; deadline: number; fade?: boolean; fadeSeconds?: number }
+  | { kind: "chapter"; trackId: string; position: number | null; boundaries?: number[]; duration?: number;
+      tailSeconds?: number; continues?: boolean; fade?: boolean; fadeSeconds?: number }
+  | null;
 
 export type AudioBackendSource = {
   url: string;
+  trackId?: string;
+  position?: number;
+  checkpoint?: { recordingId: string; trackId: string; userId: number; serverOrigin: string; updatedAt: number };
   headers?: Record<string, string>;
   mimeType?: string;
+};
+
+export type NativePlaybackCheckpoint = {
+  recordingId: string; trackId: string; userId: number; serverOrigin: string;
+  position: number; duration: number; updatedAt: number;
 };
 
 export type AudioBackendMetadata = {
@@ -47,6 +63,12 @@ export type AudioBackendActionHandlers = {
 };
 
 export interface AudioBackend {
+  readonly supportsNativeQueue?: boolean;
+  setNativeSleep?(timer: NativeSleepTimer): void;
+  getNativeCheckpoint?(): Promise<NativePlaybackCheckpoint | null>;
+  clearNativeCheckpoint?(checkpoint: NativePlaybackCheckpoint): Promise<void>;
+  noteNativeProgress?(updatedAt: number): void;
+  refreshNativeStatus?(): Promise<void>;
   load(source: AudioBackendSource): void;
   play(): Promise<void>;
   pause(): void;

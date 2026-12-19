@@ -1,0 +1,13 @@
+# Sleep fade integration for the unmerged iOS player
+
+The iOS native queue at `b399a81c` is not in this branch. Its `SonderAudioPlugin.swift` already owns clock and chapter sleep stops, saves native checkpoints, and advances its `AVQueuePlayer` while the web view is suspended. The shared `NativeSleepTimer` carries `fade` and `fadeSeconds`; the JavaScript player sends the final chapter target when `supportsNativeQueue` is true. The Swift player at `b399a81c` ignores those fade fields, so merging that revision alone does not implement the fade on iOS.
+
+When integrating the queue branch:
+
+1. Reconcile the two `NativeAudioBackend` implementations rather than gating `setNativeSleep`, checkpoint recovery, or `noteNativeProgress` on `supportsNativeQueue`: Android now provides these without a native queue. Keep iOS's session and status sequence checks, and use its existing checkpoint reconciliation once per foreground/reload rather than writing a second competing checkpoint.
+2. In iOS `setSleep`, read `fade` and `fadeSeconds` with defaults of `false` and 30. Drive a native gain envelope on the player's queue while playback is active in the background. Adjust `AVQueuePlayer.volume` relative to the intended player volume; never change `AVAudioSession` or the device's output volume. Keep the clock deadline as wall time, independent of pause; calculate chapter time from the current item through the target track and position, divided by the current playback rate.
+3. Retarget after a seek, chapter edit, queue rebuild, or rate change. Carry the current gain through an item transition, including a chapter continued in the next file; do not restart the envelope or stop at the intermediate file. A short timer fades over its available duration. Smooth recovery when an active timer is cancelled, extended, or fade is switched off.
+4. At expiry pause before restoring intended volume, then keep the existing forced checkpoint, `sleepended`, pause event, and Now Playing updates. Ensure an old timer callback cannot pause a new timer or playback session. A pause followed by a seek must checkpoint the final seek position. Restore gain on teardown and on a subsequent play.
+5. Add deterministic Swift tests for the envelope, cancellation, volume changes, pause/resume, seeks, chapter continuations, and checkpoint ordering. Build on the Mac and verify audio and progress with the app backgrounded and the screen locked on a physical device. The Linux worker cannot run Xcode or verify iOS playback.
+
+WebKit can restrict programmatic `HTMLMediaElement.volume` on iOS, so the web fade alone is not evidence that the native queue fades or that a locked browser will execute timers on schedule.

@@ -330,9 +330,25 @@ test("the sleep timer picker offers today's choices and the row shows the minute
   await listen(page).getByRole("button", { name: "Sleep timer Off", exact: true }).click();
   const picker = page.getByRole("dialog", { name: "Sleep timer", exact: true });
   await expect(picker.getByRole("radio")).toHaveText(["Off", "5 minutes", "15 minutes", "30 minutes", "45 minutes", "60 minutes", "End of chapter"]);
+  const fade = picker.getByRole("switch", { name: "Fade out", exact: true });
+  await expect(fade).toHaveAttribute("aria-checked", "false");
+  await fade.click();
+  await expect(fade).toHaveAttribute("aria-checked", "true");
   await picker.getByRole("radio", { name: "15 minutes", exact: true }).click();
   await expect(picker).toBeHidden();
   await expect(listen(page).getByRole("button", { name: /^Sleep timer 1[45] min$/ })).toBeVisible();
+  await page.reload();
+  await expect(listen(page)).toBeVisible();
+  await listen(page).getByRole("button", { name: "Sleep timer Off", exact: true }).click();
+  await expect(fade).toHaveAttribute("aria-checked", "true");
+  await picker.getByRole("button", { name: "Done", exact: true }).click();
+  await faces(page).getByRole("radio", { name: "Read", exact: true }).click();
+  await showReadControls(page);
+  await page.locator(".now-playing-screen .reader-player").getByRole("button", { name: /^Sleep timer: / }).click();
+  const readerFade = page.getByRole("group", { name: "Sleep timer", exact: true }).getByRole("button", { name: "Fade out", exact: true });
+  await expect(readerFade).toHaveAttribute("aria-pressed", "true");
+  await readerFade.click();
+  await expect(readerFade).toHaveAttribute("aria-pressed", "false");
 });
 
 for (const boundary of ["an embedded marker", "the next file", "a marker inside the next file"]) {
@@ -365,6 +381,11 @@ for (const boundary of ["an embedded marker", "the next file", "a marker inside 
     await expect(play).toBeVisible();
     expect((await audio(page)).paused).toBe(true);
     await expect.poll(async () => (await audio(page)).position).toBeCloseTo(start, 1);
+    await expect.poll(async () => {
+      const answer = await (await page.request.get(`/api/progress/${encodeURIComponent(recordingId)}`)).json();
+      const saved = answer.progress;
+      return saved?.trackId === tracks[embedded ? 0 : 1].id && Math.abs(saved.position - start) < 0.2;
+    }).toBe(true);
     await play.click();
     await expect.poll(async () => (await audio(page)).position).toBeGreaterThan(start + 0.25);
   });

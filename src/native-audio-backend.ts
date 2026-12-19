@@ -8,6 +8,8 @@ import type {
   AudioBackendMetadata,
   AudioBackendPositionState,
   AudioBackendSource,
+  NativeSleepTimer,
+  NativePlaybackCheckpoint,
 } from "./audio-backend";
 
 export type SonderAudioStatus = {
@@ -25,6 +27,8 @@ export type SonderAudioStatus = {
 export interface SonderAudioPluginInterface {
   load(options: {
     url: string;
+    trackId?: string;
+    checkpoint?: AudioBackendSource["checkpoint"];
     headers?: Record<string, string>;
     mimeType?: string;
     title?: string;
@@ -37,6 +41,10 @@ export interface SonderAudioPluginInterface {
   pause(): Promise<SonderAudioStatus>;
   seek(options: { position: number }): Promise<SonderAudioStatus>;
   setPlaybackRate(options: { rate: number }): Promise<SonderAudioStatus>;
+  setSleep(options: Exclude<NativeSleepTimer, null> | { kind: "off" }): Promise<void>;
+  getCheckpoint(): Promise<{ checkpoint?: NativePlaybackCheckpoint }>;
+  clearCheckpoint(options: NativePlaybackCheckpoint): Promise<void>;
+  noteProgress(options: { updatedAt: number }): Promise<void>;
   setMetadata(options: {
     title?: string;
     artist?: string;
@@ -65,6 +73,7 @@ const PLUGIN_EVENTS: AudioBackendEvent[] = [
   "seeked",
   "progress",
   "canplay",
+  "sleepended",
 ];
 
 export class NativeAudioBackend implements AudioBackend {
@@ -193,6 +202,9 @@ export class NativeAudioBackend implements AudioBackend {
     void this.plugin
       .load({
         url: source.url,
+        ...(source.trackId ? { trackId: source.trackId } : {}),
+        ...(source.position !== undefined ? { position: source.position } : {}),
+        ...(source.checkpoint ? { checkpoint: source.checkpoint } : {}),
         ...(source.headers ? { headers: source.headers } : {}),
         ...(source.mimeType ? { mimeType: source.mimeType } : {}),
         ...(this.lastMetadata?.title ? { title: this.lastMetadata.title } : {}),
@@ -250,6 +262,31 @@ export class NativeAudioBackend implements AudioBackend {
       .catch((error) => {
         console.warn("NativeAudioBackend.setPlaybackRate failed", error);
       });
+  }
+
+  setNativeSleep(timer: NativeSleepTimer): void {
+    void this.plugin.setSleep(timer ?? { kind: "off" }).catch((error) => {
+      console.warn("NativeAudioBackend.setSleep failed", error);
+    });
+  }
+
+  async getNativeCheckpoint(): Promise<NativePlaybackCheckpoint | null> {
+    return (await this.plugin.getCheckpoint()).checkpoint ?? null;
+  }
+
+  async clearNativeCheckpoint(checkpoint: NativePlaybackCheckpoint): Promise<void> {
+    await this.plugin.clearCheckpoint(checkpoint);
+  }
+
+  noteNativeProgress(updatedAt: number): void {
+    void this.plugin.noteProgress({ updatedAt }).catch((error) => console.warn("NativeAudioBackend.noteProgress failed", error));
+  }
+
+  async refreshNativeStatus(): Promise<void> {
+    const wasPaused = this._paused;
+    const status = await this.plugin.getStatus();
+    this.applyStatus(status);
+    if (!wasPaused && this._paused) this.emit("pause");
   }
 
   setPreload(_preload: "none" | "metadata" | "auto"): void {

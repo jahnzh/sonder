@@ -32,6 +32,12 @@ function makeMockPlugin() {
       calls.push({ method: "setPlaybackRate", args: options });
       return { playbackRate: options.rate };
     },
+    async setSleep(options) {
+      calls.push({ method: "setSleep", args: options });
+    },
+    async getCheckpoint() { return {}; },
+    async clearCheckpoint() {},
+    async noteProgress() {},
     async setMetadata(options) {
       calls.push({ method: "setMetadata", args: options });
     },
