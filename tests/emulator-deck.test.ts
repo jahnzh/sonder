@@ -20,6 +20,9 @@ while [[ $# -gt 0 && $1 == -* ]]; do if [[ $1 == -o ]]; then shift 2; else shift
 shift
 echo "$*" >>"$STUB_LOG.ssh"
 [[ \${STUB_SSH_MODE:-local} == down ]] && exit 255
+if [[ $* == 'hostname -s' ]]; then echo "\${STUB_REMOTE_HOST:-steamdeck}"; exit 0; fi
+if [[ \${STUB_SSH_FAIL_STEP:-} == preflight && $* == *" -- preflight "* ]]; then exit 255; fi
+if [[ \${STUB_SSH_FAIL_STEP:-} == guard && $* == *"android-release-active"* ]]; then exit 255; fi
 if [[ $* == *" -- preflight "* ]]; then
   export STUB_DF_FREE_KB=\$(( \${STUB_DF_FREE_GB:-50} * 1024 * 1024 ))
   df() {
@@ -27,7 +30,11 @@ if [[ $* == *" -- preflight "* ]]; then
   }
   export -f df
 fi
-exec bash -c "$*"
+cmd=$*
+if [[ $cmd == *android-release-active* ]]; then
+  cmd=$(printf '%s' "$cmd" | sed "s|/home/jahn/sonder-ci-tmp|$TEST_GUARD_ROOT|g")
+fi
+exec bash -c "$cmd"
 `;
 
 const scpStub = `#!/usr/bin/env bash
@@ -134,7 +141,7 @@ exit 0
 
 function cleanEnv() {
   const env = { ...process.env };
-  for (const key of Object.keys(env)) if (key.startsWith("SONDER_EMU_") || key.startsWith("SONDER_ANDROID_")) delete env[key];
+  for (const key of Object.keys(env)) if (key.startsWith("SONDER_EMU_") || key.startsWith("SONDER_ANDROID_") || key.startsWith("STUB_")) delete env[key];
   return env;
 }
 
@@ -164,6 +171,7 @@ function fixture(t?: TestContext, { unpacked = true }: { unpacked?: boolean } = 
     "systemd-run": systemdRunStub,
     systemctl: systemctlStub,
     loginctl: loginctlStub,
+    hostname: '#!/bin/sh\necho lisa\n',
     curl: curlStub,
   }))
     fs.writeFileSync(path.join(bin, name), body, { mode: 0o755 });
@@ -188,6 +196,7 @@ function fixture(t?: TestContext, { unpacked = true }: { unpacked?: boolean } = 
         SONDER_EMU_POLL_INTERVAL: "0.1",
         STUB_LOG: log,
         STUB_STATE: state,
+        TEST_GUARD_ROOT: path.join(base, "lisa-guard"),
         ...env,
       },
     });
@@ -214,6 +223,20 @@ function fixture(t?: TestContext, { unpacked = true }: { unpacked?: boolean } = 
   if (t) t.after(cleanup);
   return { base, remote, state, kvm, run, read, containers, runCalls, stopUnits, cleanup };
 }
+
+test("SSH fixture uses its fake host and preserves ordinary paths under the lisa base", (t) => {
+  const f = fixture(t);
+  const fakeSsh = path.join(f.base, "bin", "ssh");
+  const env = { ...cleanEnv(), PATH: `${path.join(f.base, "bin")}:${process.env.PATH}`,
+    STUB_LOG: path.join(f.base, "log"), TEST_GUARD_ROOT: path.join(f.base, "lisa-guard") };
+  const host = spawnSync(fakeSsh, ["deck@steamdeck", "hostname -s"], { encoding: "utf8", env });
+  assert.equal(host.status, 0, host.stderr);
+  assert.equal(host.stdout.trim(), "steamdeck");
+  const original = "/home/jahn/sonder-ci-tmp/fixture/kvm";
+  const command = spawnSync(fakeSsh, ["deck@steamdeck", `printf '%s' '${original}'`], { encoding: "utf8", env });
+  assert.equal(command.status, 0, command.stderr);
+  assert.equal(command.stdout, original);
+});
 
 test("start boots sonder-emu-<name> as a user unit with KVM, headless, and reports the boot time", (t) => {
   const f = fixture(t);
@@ -259,6 +282,102 @@ test("start re-checks for a CI run at launch after preflight, and maps exit 18 t
   assert.match(out.output, /a CI run is active/);
   assert.equal(f.read("systemd").includes("--unit"), false);
   assert.equal(f.runCalls().length, 0);
+});
+
+function testLeaseOps(f: ReturnType<typeof fixture>) {
+  const ops = path.join(f.base, "test-andi-ops.py");
+  fs.writeFileSync(ops, [
+      "import os",
+      "def tool_fleet_resources():",
+      '    return {"hosts": {"lisa": {"reachable": True, "memory_mib": {"available": 8192}}}}',
+      "def tool_advisory_lease(args):",
+      '    with open(os.environ["STUB_LOG"] + ".lease", "a") as log:',
+      '        log.write(args["action"] + "\\n")',
+      '    if args["action"] == "acquire":',
+      '        return {"acquired": os.environ["STUB_LEASE_BLOCK"] != "1"}',
+      '    return {"released": True}',
+  ].join("\n"));
+  return ops;
+}
+
+test("lisa emulator startup holds the shared lease and refuses a busy lease", (t) => {
+  for (const blocked of [false, true]) {
+    const f = fixture(t);
+    const ops = testLeaseOps(f);
+    const out = f.run(["start"], { SONDER_EMU_HOST: "jahn@lisa", STUB_REMOTE_HOST: "lisa",
+      SONDER_ANDI_OPS_MODULE: ops, STUB_LEASE_BLOCK: blocked ? "1" : "0" });
+    assert.equal(out.status, blocked ? 8 : 0, out.output);
+    assert.deepEqual(f.read("lease").trim().split("\n"), blocked ? ["acquire"] : ["acquire", "release"]);
+    assert.equal(f.runCalls().length, blocked ? 0 : 1);
+    if (blocked) {
+      assert.doesNotMatch(f.read("ssh"), /preflight|setup/);
+      assert.equal(f.read("curl"), "");
+    } else {
+      assert.match(f.read("ssh"), /timeout --signal=TERM --kill-after=30s 1200s .* -- preflight /);
+      assert.match(f.read("ssh"), /timeout --signal=TERM --kill-after=30s 1200s .* -- setup /);
+    }
+  }
+});
+
+test("lisa keeps its lease if preflight loses SSH and cleanup is unknown", (t) => {
+  const f = fixture(t);
+  const ops = testLeaseOps(f);
+  const out = f.run(["start"], { SONDER_EMU_HOST: "jahn@lisa", STUB_REMOTE_HOST: "lisa",
+    SONDER_ANDI_OPS_MODULE: ops, STUB_LEASE_BLOCK: "0", STUB_SSH_FAIL_STEP: "preflight" });
+  assert.equal(out.status, 5, out.output);
+  assert.deepEqual(f.read("lease").trim().split("\n"), ["acquire"]);
+  assert.match(out.output, /lease retained until expiry/);
+  assert.equal(f.runCalls().length, 0);
+});
+
+test("an expired lease does not let the emulator bypass an Android build guard", (t) => {
+  for (const marker of ["android-release-active", "android-release-cache/cleanup-pending"]) {
+    const f = fixture(t);
+    const ops = testLeaseOps(f);
+    const guard = path.join(f.base, "lisa-guard", marker);
+    fs.mkdirSync(path.dirname(guard), { recursive: true });
+    fs.writeFileSync(guard, "previous build requires inspection");
+    const out = f.run(["start"], { SONDER_EMU_HOST: "jahn@lisa", STUB_REMOTE_HOST: "lisa",
+      SONDER_ANDI_OPS_MODULE: ops, STUB_LEASE_BLOCK: "0" });
+    assert.equal(out.status, 8, out.output);
+    assert.match(out.output, /previous Android build requires cleanup/);
+    assert.deepEqual(f.read("lease").trim().split("\n"), ["acquire", "release"]);
+    assert.doesNotMatch(f.read("ssh"), /preflight|setup/);
+    assert.equal(fs.existsSync(guard), true);
+  }
+});
+
+test("lisa keeps its lease if the build guard cannot be checked", (t) => {
+  const f = fixture(t);
+  const ops = testLeaseOps(f);
+  const out = f.run(["start"], { SONDER_EMU_HOST: "jahn@lisa", STUB_REMOTE_HOST: "lisa",
+    SONDER_ANDI_OPS_MODULE: ops, STUB_LEASE_BLOCK: "0", STUB_SSH_FAIL_STEP: "guard" });
+  assert.equal(out.status, 5, out.output);
+  assert.deepEqual(f.read("lease").trim().split("\n"), ["acquire"]);
+  assert.doesNotMatch(f.read("ssh"), /preflight|setup/);
+});
+
+test("lisa releases its lease when a completed preflight or setup fails", (t) => {
+  for (const scenario of ["preflight", "setup"] as const) {
+    const f = fixture(t, { unpacked: scenario !== "setup" });
+    const ops = testLeaseOps(f);
+    const out = f.run(["start"], { SONDER_EMU_HOST: "jahn@lisa", STUB_REMOTE_HOST: "lisa",
+      SONDER_ANDI_OPS_MODULE: ops, STUB_LEASE_BLOCK: "0", ...(scenario === "preflight" ? { STUB_LINGER: "no" } : {}) });
+    assert.equal(out.status, scenario === "preflight" ? 3 : 10, out.output);
+    assert.deepEqual(f.read("lease").trim().split("\n"), ["acquire", "release"]);
+    assert.equal(f.runCalls().length, 0);
+  }
+});
+
+test("lisa refuses startup durations that could outlive its lease", (t) => {
+  const options: Record<string, string>[] = [{ SONDER_EMU_BOOT_TIMEOUT: "1501" }, { SONDER_EMU_POLL_INTERVAL: "31" }];
+  for (const option of options) {
+    const f = fixture(t);
+    const out = f.run(["start"], { SONDER_EMU_HOST: "jahn@lisa", STUB_REMOTE_HOST: "lisa", ...option });
+    assert.equal(out.status, 2, out.output);
+    assert.doesNotMatch(f.read("ssh"), /preflight|setup/);
+    assert.equal(f.read("lease"), "");
+  }
 });
 
 test("stop removes only this container and stops only this unit", (t) => {

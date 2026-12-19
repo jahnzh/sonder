@@ -36,14 +36,14 @@
 }
 .reader-presets {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: var(--space-8) var(--space-4);
   font-variant-numeric: tabular-nums;
 }
 .reader-presets .part-chip {
   padding: 0;
 }
-.reader-sleep-chapter {
+.reader-sleep-chapter, .reader-sleep-fade {
   grid-column: span 2;
 }
 .reader-foot-setting {

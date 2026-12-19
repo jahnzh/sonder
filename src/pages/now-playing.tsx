@@ -14,10 +14,11 @@ import { PlaybackTimeline } from "../components/PlaybackTimeline";
 import { ReaderView } from "../components/Reader";
 import { Button } from "../parts/Button";
 import { Group } from "../parts/Group";
-import { Picker } from "../parts/Picker";
+import { Picker, PickerChoices, PickerDialog } from "../parts/Picker";
 import { Row } from "../parts/Row";
 import { Segmented } from "../parts/Segmented";
 import { Stepper } from "../parts/Stepper";
+import { Switch } from "../parts/Switch";
 import { InfoMark } from "../parts/Tooltip";
 import { goBackFrom, useAddress } from "../navigation";
 import { useWork } from "../library-works-store";
@@ -441,14 +442,15 @@ function ListenFace({
           {rows}
         </div>
       )}
-      <Picker
-        open={sleepOpen}
-        title="Sleep timer"
-        options={sleepOptions}
-        value={sleepValue}
-        onClose={() => setSleepOpen(false)}
-        onChoose={(value) => p.setSleep(value === "chapter" ? value : SLEEP_CHOICES.find((minutes) => String(minutes) === value) ?? null)}
-      />
+      <PickerDialog open={sleepOpen} title="Sleep timer" onClose={() => setSleepOpen(false)}>
+        <PickerChoices label="Sleep timer" options={sleepOptions} value={sleepValue} onChoose={(value) => {
+          p.setSleep(value === "chapter" ? value : SLEEP_CHOICES.find((minutes) => String(minutes) === value) ?? null);
+          setSleepOpen(false);
+        }} />
+        <ul className="part-picker-list">
+          <Row label="Fade out" control={<Switch label="Fade out" on={p.sleepFade} onChange={p.setSleepFade} />} />
+        </ul>
+      </PickerDialog>
       <PositionHistoryDialog open={historyOpen} onOpenChange={setHistoryOpen} triggerRef={earlier} />
     </div>
   );

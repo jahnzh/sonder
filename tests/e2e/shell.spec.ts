@@ -32,9 +32,9 @@ test.afterEach(async ({ page }) => {
     expect((await page.request.delete(`/api/works/${encodeURIComponent(workId)}/library`)).ok()).toBe(true);
 });
 /** A book with audio in the library, so the mini player shows. */
-async function importAudio(page: Page, title: string) {
+async function importAudio(page: Page, title: string, author = "Shell QA") {
   const response = await page.request.post("/api/import", {
-    multipart: { title, author: "Shell QA", file: { name: "Narration.mp3", mimeType: "audio/mpeg", buffer: readFileSync("server/demo/alice-01.mp3") } },
+    multipart: { title, author, file: { name: "Narration.mp3", mimeType: "audio/mpeg", buffer: readFileSync("server/demo/alice-01.mp3") } },
   });
   expect(response.ok()).toBe(true);
   const id = (await response.json()).id as string;
@@ -78,9 +78,20 @@ async function nothingOfTheOldShell(page: Page) {
 
 test("phone: the tab bar under the mini player holds the four places, each adding one history entry", { tag: "@smoke" }, async ({ page }) => {
   await page.setViewportSize(PHONE);
-  await importAudio(page, `Shell phone ${Date.now()}`);
+  const title = `Shell phone ${Date.now()} ${"Extraordinary ".repeat(10)}end`;
+  const author = `${"Long author ".repeat(10)}end`;
+  await importAudio(page, title, author);
   await page.goto("/#library");
   await expect(page.getByRole("heading", { name: "Library", level: 1 })).toBeVisible();
+  // Android WebView can apply the button's native flex-start alignment to these tiles.
+  await page.addStyleTag({ content: ".library-tile-open { align-items: flex-start; }" });
+  const tile = page.getByRole("button", { name: `About ${title}`, exact: true });
+  await expect(tile).toBeVisible();
+  const tileBox = (await tile.boundingBox())!;
+  for (const selector of [".library-tile-title", ".library-tile-author"]) {
+    const textBox = (await tile.locator(selector).boundingBox())!;
+    expect(textBox.width).toBeLessThanOrEqual(tileBox.width + 0.5);
+  }
   await nothingOfTheOldShell(page);
   await expect(page.getByText("Sonder", { exact: true })).toBeHidden();
   // The tab bar is the screen's last band, 64 high; the mini player stands on it.

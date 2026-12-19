@@ -18,7 +18,7 @@ import {
   writeFileSync,
   realpathSync,
 } from "node:fs";
-import { stat } from "node:fs/promises";
+import { open, stat, type FileHandle } from "node:fs/promises";
 import { resolve, join, extname, relative, isAbsolute } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
@@ -236,6 +236,8 @@ export async function createApp(options?: {
   storage?: StorageProbe;
   /** Tests and Guide features share this one outbound provider boundary. */
   guideProvider?: GuideProvider;
+  /** Tests: observe an APK after it has been opened. */
+  openAndroidApk?: (path: string) => Promise<FileHandle>;
 }) {
   checkPoolHostsSetting();
   ensureMediaStorage();
@@ -434,27 +436,52 @@ export async function createApp(options?: {
       updatedAt: info.mtime.toISOString(),
     };
   });
-  app.get("/api/app/android.apk", async (req, reply) => {
-    const apkPath = androidApkPath();
-    const info = await statAndroidApk(apkPath);
-    if (!info) {
-      return reply.code(404).send({ error: "Android app package is not available on this server." });
-    }
-    reply
-      .header("Content-Type", "application/vnd.android.package-archive")
-      .header("Content-Disposition", `attachment; filename="${ANDROID_APK_FILENAME}"`)
-      .header("Content-Length", String(info.size))
-      .header("Cache-Control", "no-store");
-    const stream = createReadStream(apkPath);
-    stream.on("error", (error) => {
-      req.log.error({ err: error, apkPath }, "failed to stream Android APK");
-      if (!reply.raw.headersSent) {
-        reply.code(500).send({ error: "Failed to read Android app package." });
-      } else {
-        reply.raw.destroy(error);
+  app.route({
+    method: ["GET", "HEAD"],
+    url: "/api/app/android.apk",
+    handler: async (req, reply) => {
+      const apkPath = androidApkPath();
+      let file: FileHandle | undefined;
+      let stream: Readable | undefined;
+      try {
+        file = await (options?.openAndroidApk ?? ((path) => open(path, "r")))(apkPath);
+        const info = await file.stat();
+        if (!info.isFile()) {
+          await file.close();
+          file = undefined;
+          return reply.code(404).send({ error: "Android app package is not available on this server." });
+        }
+        // The client may have gone away while open or stat was in progress.
+        if (req.raw.aborted || reply.raw.destroyed) {
+          await file.close();
+          file = undefined;
+          return;
+        }
+        reply
+          .header("Content-Type", "application/vnd.android.package-archive")
+          .header("Content-Disposition", `attachment; filename="${ANDROID_APK_FILENAME}"`)
+          .header("Content-Length", String(info.size))
+          .header("Cache-Control", "no-store");
+        if (req.method === "HEAD") {
+          await file.close();
+          file = undefined;
+          return reply.send();
+        }
+        // The stream owns the opened descriptor. Fastify destroys it on an aborted response
+        // and handles stream errors; autoClose releases the descriptor on either path.
+        stream = file.createReadStream();
+        file = undefined;
+        return reply.send(stream);
+      } catch (error) {
+        if (stream) stream.destroy();
+        else if (file) await file.close().catch(() => {});
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") {
+          return reply.code(404).send({ error: "Android app package is not available on this server." });
+        }
+        throw error;
       }
-    });
-    return reply.send(stream);
+    },
   });
   app.get("/api/auth/status", async (req) => ({ required: !!process.env.APP_PASSWORD, authenticated: !!sessionUser(req), user: sessionUser(req) }));
   app.post(
