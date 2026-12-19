@@ -5,8 +5,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { tempDir } from "./temp-dir.ts";
+import { shortTempDir } from "./short-temp-dir.mjs";
 
 // Files that used to leak. Add a file here when it starts creating temp folders.
 const FILES = [
@@ -19,18 +20,22 @@ const FILES = [
 const RUNNER_OWNED = /^(tsx-\d+|node-compile-cache)$/;
 
 test("test files leave nothing behind in the temp folder", () => {
-  const tmp = tempDir("sonder-leftovers-");
-  const tsx = path.resolve("node_modules", ".bin", "tsx");
-  // The runner marks its children through NODE_TEST_CONTEXT; with it set, this inner run would not report.
-  const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
-  const run = spawnSync(tsx, ["--test", "--test-isolation=process", "--test-reporter=tap", ...FILES], {
-    env: { ...env, TMPDIR: tmp },
-    encoding: "utf8",
-    timeout: 240_000,
-  });
-  assert.equal(run.status, 0, `the test files failed:\n${run.stdout.slice(-2000)}\n${run.stderr.slice(-2000)}`);
-  const passed = Number(/^# pass (\d+)$/m.exec(run.stdout)?.[1] ?? 0);
-  assert.ok(passed > 50, `expected the inner run to report its tests, got:\n${run.stdout.slice(-500)}`);
-  const left = fs.readdirSync(tmp).filter((name) => !RUNNER_OWNED.test(name));
-  assert.deepEqual(left, []);
+  const tmp = shortTempDir(os.tmpdir());
+  try {
+    const tsx = path.resolve("node_modules", ".bin", "tsx");
+    // The runner marks its children through NODE_TEST_CONTEXT; with it set, this inner run would not report.
+    const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
+    const run = spawnSync(tsx, ["--test", "--test-isolation=process", "--test-reporter=tap", ...FILES], {
+      env: { ...env, TMPDIR: tmp, TEMP: tmp, TMP: tmp },
+      encoding: "utf8",
+      timeout: 240_000,
+    });
+    assert.equal(run.status, 0, `the test files failed:\n${run.stdout.slice(-2000)}\n${run.stderr.slice(-2000)}`);
+    const passed = Number(/^# pass (\d+)$/m.exec(run.stdout)?.[1] ?? 0);
+    assert.ok(passed > 50, `expected the inner run to report its tests, got:\n${run.stdout.slice(-500)}`);
+    const left = fs.readdirSync(tmp).filter((name) => !RUNNER_OWNED.test(name));
+    assert.deepEqual(left, []);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
