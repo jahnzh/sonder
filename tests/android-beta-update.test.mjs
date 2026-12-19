@@ -139,7 +139,7 @@ test('build-only never reads a selection or invokes ADB, while updates require o
 });
 
 test('rejects indexed signing material before making an archive or contacting the host', () => {
-  for (const filename of ['signing.properties', 'fixture.PEM', 'nested/private.key', 'release.p12', 'release.jks', 'id_ed25519']) {
+  for (const filename of ['signing.properties', 'release-signing-config.json', 'private_key.txt', 'fixture.PEM', 'nested/private.key', 'release.p12', 'release.jks', 'certificate.crt', 'id_ed25519']) {
     const f = fixture();
     const repo = join(f.root, 'repo');
     mkdirSync(join(repo, 'scripts'), { recursive: true });
