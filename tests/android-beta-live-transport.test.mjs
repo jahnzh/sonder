@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import path from 'node:path';
 import { test } from 'node:test';
 import { tempDir } from './temp-dir.ts';
-import { betaConfigPublishCommand, betaReadConfigCommand, startLiveTransport, verifyPrivateListeners } from '../scripts/android-beta-live-transport.mjs';
+import { betaConfigPublishCommand, betaInspectConfigCommand, betaInspectTemporaryCommand, startLiveTransport, verifyPrivateListeners } from '../scripts/android-beta-live-transport.mjs';
 
 function fixture() {
   const capability = 'a'.repeat(64);
@@ -38,7 +38,13 @@ function fixture() {
         if (command.at(-1).includes('rm -rf')) cleanedProfiles++;
         return '';
       }
-      if (command.includes('sh') && command.at(-1).includes('if test -f')) return config;
+      if (command.includes('sh') && command.at(-1).includes('SONDER_CONFIG_STATE')) return config ? `PRESENT\n${config}` : 'ABSENT\n';
+      if (command.includes('sh') && command.at(-1).includes('SONDER_TEMP_STATE')) return config ? `PRESENT\n${config}` : 'ABSENT\n';
+      if (command.includes('sh') && command.at(-1).includes('SONDER_REMOVE_CONFIG')) {
+        if (config !== extra?.input) throw Error('fixture mismatch');
+        config = ''; return '';
+      }
+      if (command.includes('sh') && command.at(-1).includes('SONDER_REMOVE_TEMP')) return '';
       if (command.includes('sh') && command.at(-1).includes('files/.sonder-beta-live-')) return '';
       if (command.includes('sh') && command.at(-1).includes('test ! -e') && !extra?.input) return '';
       if (command.includes('sh') && extra?.input) { config = extra.input; return ''; }
@@ -113,9 +119,9 @@ test('configuration publication is atomic and never replaces another session', (
   assert.equal(lstatSync(path.join(root3, 'files/sonder-beta-live.json')).isSymbolicLink(), true);
   assert.equal(readlinkSync(path.join(root3, 'files/sonder-beta-live.json')), temporary);
   assert.equal(readFileSync(path.join(root3, 'files', temporary), 'utf8'), 'new fixture');
-  const read = spawnSync('sh', ['-c', betaReadConfigCommand(temporary).slice(1, -1)], { cwd: root3, encoding: 'utf8' });
+  const read = spawnSync('sh', ['-c', betaInspectConfigCommand(temporary).slice(1, -1)], { cwd: root3, encoding: 'utf8' });
   assert.equal(read.status, 0);
-  assert.equal(read.stdout, 'new fixture');
+  assert.equal(read.stdout, 'PRESENT\nnew fixture');
 });
 
 test('session config reads reject foreign, dangling and indirect links', () => {
@@ -124,28 +130,64 @@ test('session config reads reject foreign, dangling and indirect links', () => {
   const temporary = '.sonder-beta-live-0123456789abcdef';
   const other = '.sonder-beta-live-fedcba9876543210';
   const config = path.join(files, 'sonder-beta-live.json');
-  const read = name => spawnSync('sh', ['-c', betaReadConfigCommand(name).slice(1, -1)], { cwd: root, encoding: 'utf8' });
-  assert.equal(read(null).status, 0);
+  const read = name => spawnSync('sh', ['-c', betaInspectConfigCommand(name).slice(1, -1)], { cwd: root, encoding: 'utf8' });
+  assert.equal(read(null).stdout, 'ABSENT\n');
   writeFileSync(config, 'foreign');
-  assert.notEqual(read(temporary).status, 0);
+  assert.equal(read(temporary).stdout, 'FOREIGN\n');
   assert.equal(readFileSync(config, 'utf8'), 'foreign');
   const cases = [
-    { target: temporary, actual: other },
-    { target: '../outside', actual: temporary },
-    { target: temporary, actual: temporary }, // dangling
+    { target: temporary, actual: other, state: 'FOREIGN\n' },
+    { target: '../outside', actual: temporary, state: 'FOREIGN\n' },
+    { target: temporary, actual: temporary, state: 'DANGLING\n' },
   ];
-  for (const { target, actual } of cases) {
+  for (const { target, actual, state } of cases) {
     const dir = tempDir('sonder-live-read-case-'); mkdirSync(path.join(dir, 'files'));
     symlinkSync(target, path.join(dir, 'files/sonder-beta-live.json'));
-    const result = spawnSync('sh', ['-c', betaReadConfigCommand(actual).slice(1, -1)], { cwd: dir, encoding: 'utf8' });
-    assert.notEqual(result.status, 0);
+    const result = spawnSync('sh', ['-c', betaInspectConfigCommand(actual).slice(1, -1)], { cwd: dir, encoding: 'utf8' });
+    assert.equal(result.stdout, state);
   }
+  const mismatched = tempDir('sonder-live-wrong-owner-'); mkdirSync(path.join(mismatched, 'files'));
+  writeFileSync(path.join(mismatched, 'files', other), 'other session');
+  symlinkSync(other, path.join(mismatched, 'files/sonder-beta-live.json'));
+  const wrongOwner = spawnSync('sh', ['-c', betaInspectConfigCommand(temporary).slice(1, -1)], { cwd: mismatched, encoding: 'utf8' });
+  assert.equal(wrongOwner.stdout, 'FOREIGN\n');
+  assert.equal(readFileSync(path.join(mismatched, 'files', other), 'utf8'), 'other session');
   const linked = tempDir('sonder-live-indirect-'); mkdirSync(path.join(linked, 'files'));
   writeFileSync(path.join(linked, 'secret'), 'foreign');
   symlinkSync('../secret', path.join(linked, 'files', temporary));
   symlinkSync(temporary, path.join(linked, 'files/sonder-beta-live.json'));
-  const indirect = spawnSync('sh', ['-c', betaReadConfigCommand(temporary).slice(1, -1)], { cwd: linked, encoding: 'utf8' });
-  assert.notEqual(indirect.status, 0);
+  const indirect = spawnSync('sh', ['-c', betaInspectConfigCommand(temporary).slice(1, -1)], { cwd: linked, encoding: 'utf8' });
+  assert.equal(indirect.stdout, 'FOREIGN\n');
+});
+
+test('session inspection distinguishes absent, dangling, empty, unreadable and foreign state', () => {
+  const root = tempDir('sonder-live-inspect-'); const files = path.join(root, 'files'); mkdirSync(files);
+  const name = '.sonder-beta-live-0123456789abcdef', stage = path.join(files, name), link = path.join(files, 'sonder-beta-live.json');
+  const inspect = command => spawnSync('sh', ['-c', command.slice(1, -1)], { cwd: root, encoding: 'utf8' }).stdout;
+  assert.equal(inspect(betaInspectConfigCommand(name)), 'ABSENT\n');
+  assert.equal(inspect(betaInspectTemporaryCommand(name)), 'ABSENT\n');
+  symlinkSync(name, link);
+  assert.equal(inspect(betaInspectConfigCommand(name)), 'DANGLING\n');
+  writeFileSync(stage, '');
+  assert.equal(inspect(betaInspectConfigCommand(name)), 'EMPTY\n');
+  assert.equal(inspect(betaInspectTemporaryCommand(name)), 'EMPTY\n');
+  writeFileSync(stage, 'fixture');
+  assert.equal(inspect(betaInspectConfigCommand(name)), 'PRESENT\nfixture');
+  assert.equal(inspect(betaInspectTemporaryCommand(name)), 'PRESENT\nfixture');
+  const bin = path.join(root, 'bin'); mkdirSync(bin);
+  writeFileSync(path.join(bin, 'readlink'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  const failedReadlink = spawnSync('sh', ['-c', betaInspectConfigCommand(name).slice(1, -1)],
+    { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH } });
+  assert.equal(failedReadlink.stdout, 'UNREADABLE\n');
+  if (process.geteuid() !== 0) {
+    chmodSync(stage, 0);
+    assert.equal(inspect(betaInspectConfigCommand(name)), 'UNREADABLE\n');
+    assert.equal(inspect(betaInspectTemporaryCommand(name)), 'UNREADABLE\n');
+    chmodSync(stage, 0o600);
+  }
+  unlinkSync(link); symlinkSync('foreign-target', link);
+  assert.equal(inspect(betaInspectConfigCommand(name)), 'FOREIGN\n');
+  assert.equal(readFileSync(stage, 'utf8'), 'fixture');
 });
 
 test('concurrent atomic publications have one winner and preserve an existing directory', async () => {
@@ -167,6 +209,12 @@ test('concurrent atomic publications have one winner and preserve an existing di
   const refused = spawnSync('sh', ['-c', betaConfigPublishCommand(names[0]).slice(1, -1)], { cwd: other, input: 'fixture', encoding: 'utf8' });
   assert.notEqual(refused.status, 0);
   assert.equal(lstatSync(existing).isDirectory(), true);
+  const dangling = tempDir('sonder-live-publish-dangling-'); mkdirSync(path.join(dangling, 'files'));
+  const existingLink = path.join(dangling, 'files/sonder-beta-live.json');
+  symlinkSync('foreign', existingLink);
+  const refusedLink = spawnSync('sh', ['-c', betaConfigPublishCommand(names[0]).slice(1, -1)], { cwd: dangling, input: 'fixture', encoding: 'utf8' });
+  assert.notEqual(refusedLink.status, 0);
+  assert.equal(readlinkSync(existingLink), 'foreign');
 });
 
 test('a failed signer or listener check performs no device mutation', async () => {
@@ -179,13 +227,13 @@ test('a failed signer or listener check performs no device mutation', async () =
   }
 });
 
-test('a replaced session file is preserved while owned tunnels are removed', async () => {
+test('a replaced session file and tunnel remain until ownership is clear', async () => {
   const f = fixture();
   const session = await startLiveTransport(f.options, f.deps);
   f.setConfig('another session');
   await assert.rejects(session.close(), /could not be fully cleaned up/);
   assert.equal(f.mappings.size, 1);
-  assert.equal(f.calls.some(args => Array.isArray(args) && args.includes('rm') && args.at(-1) === 'files/sonder-beta-live.json'), false);
+  assert.equal(f.calls.some(args => Array.isArray(args) && args.at(-1)?.includes('SONDER_REMOVE_CONFIG')), false);
   f.setConfig('');
   await session.close();
   assert.equal(f.mappings.size, 0);
@@ -297,7 +345,7 @@ test('confirmed stale ownership is recovered before a new selected-device sessio
   let recovered = false;
   f.options.recovery.abandoned = () => [{
     state: { profileId: 'e'.repeat(32), config: oldConfig, configAttempted: true, profileAttempted: true,
-      reverseUncertain: false, launchUncertain: false, temporary: null, mappings: [{ device: 42000, host: 30012 }] },
+      reverseUncertain: false, launchUncertain: false, temporary: '.sonder-beta-live-eeeeeeeeeeeeeeee', mappings: [{ device: 42000, host: 30012 }] },
     write() {}, finish() { recovered = true; },
   }];
   const session = await startLiveTransport(f.options, f.deps);

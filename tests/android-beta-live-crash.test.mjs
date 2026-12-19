@@ -29,10 +29,12 @@ if(c[0]==='reverse'&&c[1]==='--no-rebind'){save('mapping','41000 '+c[3].slice(4)
 else if(c[0]==='reverse'&&c[1]==='--list'){const x=read('mapping').trim().split(' ');if(x.length===2)console.log('emulator-5554 tcp:'+x[0]+' tcp:'+x[1]);}
 else if(c[0]==='reverse'&&c[1]==='--remove'){delay('reverse');remove('mapping');save('finished','reverse');}
 else if(c.includes('sh')&&last.includes('pidof'))console.log('inactive');
-else if(c.includes('sh')&&last.includes('if test -f files/sonder-beta-live.json'))process.stdout.write(read('config'));
+else if(c.includes('sh')&&last.includes('SONDER_CONFIG_STATE'))process.stdout.write(has('config')?'PRESENT\\n'+read('config'):'ABSENT\\n');
+else if(c.includes('sh')&&last.includes('SONDER_TEMP_STATE'))process.stdout.write(has('config')?'PRESENT\\n'+read('config'):'ABSENT\\n');
+else if(c.includes('sh')&&last.includes('SONDER_REMOVE_CONFIG')){if(read('config')!==fs.readFileSync(0,'utf8'))process.exit(1);delay('config');remove('config');save('finished','config');}
+else if(c.includes('sh')&&last.includes('SONDER_REMOVE_TEMP')){}
 else if(c.includes('sh')&&last.includes('test ! -e files/sonder-beta-live.json')){if(has('config'))process.exit(1);}
 else if(c.includes('sh')&&last.includes('cat > files/.sonder-beta-live-')){if(has('config'))process.exit(1);save('config',fs.readFileSync(0,'utf8'));}
-else if(c.includes('rm')&&last==='files/sonder-beta-live.json'){delay('config');remove('config');save('finished','config');}
 else if(c.includes('am')&&c.includes('start'))save('profile','synthetic');
 else if(c.includes('sh')&&last.includes('sonder-beta-live-profile-')&&last.includes('rm -rf'))remove('profile');
 `, { mode: 0o700 });

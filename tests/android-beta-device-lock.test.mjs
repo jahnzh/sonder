@@ -81,9 +81,11 @@ test('competing full transports have one winner and the loser performs no device
       if(c[0]==='reverse'&&c[1]==='--list') return mapped?'emulator-5554 tcp:41000 tcp:30010\\n':'';
       if(c[0]==='reverse'&&c[1]==='--remove'){mapped=false;return '';}
       if(c.includes('sh')&&last.includes('pidof'))return 'inactive\\n';
+      if(c.includes('sh')&&last.includes('SONDER_CONFIG_STATE'))return config?'PRESENT\\n'+config:'ABSENT\\n';
+      if(c.includes('sh')&&last.includes('SONDER_TEMP_STATE'))return config?'PRESENT\\n'+config:'ABSENT\\n';
+      if(c.includes('sh')&&last.includes('SONDER_REMOVE_CONFIG')){if(config!==extra?.input)throw Error('fixture mismatch');config='';return '';}
+      if(c.includes('sh')&&last.includes('SONDER_REMOVE_TEMP'))return '';
       if(c.includes('sh')&&extra?.input){config=extra.input;return '';}
-      if(c.includes('sh')&&last.includes('if test -f'))return config;
-      if(c.includes('rm')&&last==='files/sonder-beta-live.json'){config='';return '';}
       return '';
     }};
     try { const session=await startLiveTransport(options,deps);process.stdout.write('ready\\n');process.stdin.resume();await once(process.stdin,'end');await session.close(); }

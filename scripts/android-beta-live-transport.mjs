@@ -30,11 +30,78 @@ export function betaConfigPublishCommand(temporary) {
   return `'umask 077; set -C; cat > files/${temporary} && ln -s -T ${temporary} files/sonder-beta-live.json'`;
 }
 
-/** Read only a publication whose relative link names this session's private file. */
-export function betaReadConfigCommand(temporary) {
-  if (temporary !== null && !/^\.sonder-beta-live-[a-f0-9]{16}$/.test(temporary ?? '')) throw Error('Invalid private beta temporary file.');
-  const expected = temporary ?? '';
-  return `'if test -f files/sonder-beta-live.json; then test -L files/sonder-beta-live.json && test "$(readlink files/sonder-beta-live.json)" = "${expected}" && test ! -L files/${expected} && cat files/${expected} || exit 1; elif test ! -e files/sonder-beta-live.json && test ! -L files/sonder-beta-live.json; then :; else exit 1; fi'`;
+function validTemporary(temporary) {
+  if (!/^\.sonder-beta-live-[a-f0-9]{16}$/.test(temporary ?? '')) throw Error('Invalid private beta temporary file.');
+  return temporary;
+}
+
+/** Preserve the difference between an absent publication and an empty or unsafe one. */
+export function betaInspectConfigCommand(temporary) {
+  const expected = temporary === null ? '' : validTemporary(temporary);
+  const staged = `files/${expected}`;
+  const lines = [
+    ': SONDER_CONFIG_STATE',
+    'if ! test -d files || ! test -r files || ! test -x files; then printf "UNREADABLE\\n"; exit 0; fi',
+    'entries=$(ls -1A files) || { printf "UNREADABLE\\n"; exit 0; }',
+    'if test -L files/sonder-beta-live.json; then',
+    '  linkTarget=$(readlink files/sonder-beta-live.json) || { printf "UNREADABLE\\n"; exit 0; }',
+    `  if test "$linkTarget" != "${expected}" || test -L ${staged}; then printf "FOREIGN\\n"`,
+    `  elif test ! -e ${staged}; then`,
+    `    if printf "%s\\n" "$entries" | grep -Fx "${expected}" >/dev/null; then printf "UNREADABLE\\n"; else printf "DANGLING\\n"; fi`,
+    `  elif ! test -f ${staged}; then printf "FOREIGN\\n"`,
+    `  elif ! test -r ${staged}; then printf "UNREADABLE\\n"`,
+    `  elif ! test -s ${staged}; then printf "EMPTY\\n"`,
+    `  else printf "PRESENT\\n"; cat ${staged} || exit 1; fi`,
+    'elif test -e files/sonder-beta-live.json; then printf "FOREIGN\\n"',
+    'elif printf "%s\\n" "$entries" | grep -Fx "sonder-beta-live.json" >/dev/null; then printf "UNREADABLE\\n"',
+    'else printf "ABSENT\\n"; fi',
+  ];
+  return `'${lines.join('\n')}'`;
+}
+
+export function betaInspectTemporaryCommand(temporary) {
+  const staged = `files/${validTemporary(temporary)}`;
+  const lines = [
+    ': SONDER_TEMP_STATE',
+    'if ! test -d files || ! test -r files || ! test -x files; then printf "UNREADABLE\\n"; exit 0; fi',
+    'entries=$(ls -1A files) || { printf "UNREADABLE\\n"; exit 0; }',
+    `if test -L ${staged}; then printf "FOREIGN\\n"`,
+    `elif test -f ${staged}; then`,
+    `  if ! test -r ${staged}; then printf "UNREADABLE\\n"`,
+    `  elif ! test -s ${staged}; then printf "EMPTY\\n"`,
+    `  else printf "PRESENT\\n"; cat ${staged} || exit 1; fi`,
+    `elif test -e ${staged}; then printf "FOREIGN\\n"`,
+    `elif printf "%s\\n" "$entries" | grep -Fx "${temporary}" >/dev/null; then printf "UNREADABLE\\n"`,
+    'else printf "ABSENT\\n"; fi',
+  ];
+  return `'${lines.join('\n')}'`;
+}
+
+/** Compare the private staged bytes again immediately before removing either owned path. */
+export function betaRemovePublicationCommand(temporary) {
+  const name = validTemporary(temporary);
+  return `': SONDER_REMOVE_CONFIG; test -L files/sonder-beta-live.json && test "$(readlink files/sonder-beta-live.json)" = "${name}" && test ! -L files/${name} && test -f files/${name} && cmp -s files/${name} - && rm -- files/sonder-beta-live.json && rm -- files/${name}'`;
+}
+
+export function betaRemoveTemporaryCommand(temporary) {
+  const name = validTemporary(temporary);
+  return `': SONDER_REMOVE_TEMP; test ! -L files/${name} && test -f files/${name} && cmp -s files/${name} - && rm -- files/${name}'`;
+}
+
+function parseInspection(output) {
+  const newline = output.indexOf('\n');
+  if (newline < 0) throw Error('The private beta session state is unavailable.');
+  const state = output.slice(0, newline), content = output.slice(newline + 1);
+  if (!['ABSENT', 'DANGLING', 'EMPTY', 'FOREIGN', 'UNREADABLE', 'PRESENT'].includes(state) ||
+      state !== 'PRESENT' && content !== '') throw Error('The private beta session state is unavailable.');
+  return { state, content };
+}
+
+function classifyOwnership(inspection, expected) {
+  if (inspection.state === 'PRESENT' && (typeof expected !== 'string' || inspection.content !== expected)) {
+    return { state: 'MISMATCH', content: '' };
+  }
+  return inspection;
 }
 
 export function verifyPrivateListeners(relayPort, apiPort) {
@@ -93,8 +160,10 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
     if (state !== 'active' && state !== 'inactive') throw Error('The live process state is unavailable.');
     return state === 'active';
   };
-  const currentConfig = expectedTemporary => call(target(['shell', 'run-as', PACKAGE, 'sh', '-c',
-    betaReadConfigCommand(expectedTemporary)]));
+  const inspectConfig = expectedTemporary => parseInspection(call(target(['shell', '-T', 'run-as', PACKAGE, 'sh', '-c',
+    betaInspectConfigCommand(expectedTemporary)])));
+  const inspectTemporary = name => parseInspection(call(target(['shell', '-T', 'run-as', PACKAGE, 'sh', '-c',
+    betaInspectTemporaryCommand(name)])));
   const mappingRows = () => call(target(['reverse', '--list'])).split(/\r?\n/).map(row => row.trim().split(/\s+/));
   const waitForLiveExit = async () => {
     for (let attempt = 0; attempt < 120; attempt++) {
@@ -155,7 +224,8 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
   };
   const mutate = (owner, kind, args, { input = false, host = null } = {}, confirmed = () => {}) => {
     if (dependencies.adb) {
-      const output = call(args, input ? { input: config } : undefined);
+      const state = owner.snapshot ? owner.snapshot() : owner.state;
+      const output = call(args, input ? { input: state.config } : undefined);
       confirmed(output); owner.write(); return output;
     }
     const operation = prepareLiveOperation(owner.directory, { kind, port: adbPort, args, input: input ? 'config' : null, host });
@@ -165,10 +235,34 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
     finishLiveOperation(owner.directory, operation);
     return output;
   };
-  const removeTemporary = (owner, name, confirmed = () => {}) => {
-    if (!name) return;
-    mutate(owner, 'remove-temp', target(['shell', 'run-as', PACKAGE, 'sh', '-c',
-      `'if test -e files/${name}; then test ! -L files/${name} && rm -- files/${name} || exit 1; else test ! -L files/${name}; fi'`]), {}, confirmed);
+  const updateOwner = (owner, changes, write = false) => {
+    const state = owner.snapshot ? owner.snapshot() : owner.state;
+    Object.assign(state, changes);
+    if (owner.restore) owner.restore(state);
+    if (write) owner.write();
+  };
+  const cleanupPublication = owner => {
+    const state = owner.snapshot ? owner.snapshot() : owner.state;
+    if (!state.configAttempted && !state.temporary) return;
+    const current = classifyOwnership(inspectConfig(state.temporary), state.config);
+    if (current.state === 'PRESENT') {
+      if (!state.configAttempted || !state.temporary) {
+        throw Error('The private beta session requires cleanup.');
+      }
+      mutate(owner, 'remove-config', target(['shell', '-T', 'run-as', PACKAGE, 'sh', '-c', betaRemovePublicationCommand(state.temporary)]),
+        { input: true }, () => updateOwner(owner, { configAttempted: false, temporary: null }));
+      return;
+    }
+    if (current.state !== 'ABSENT') throw Error('The private beta session requires cleanup.');
+    if (state.temporary) {
+      const staged = classifyOwnership(inspectTemporary(state.temporary), state.config);
+      if (staged.state === 'PRESENT') {
+        mutate(owner, 'remove-temp', target(['shell', '-T', 'run-as', PACKAGE, 'sh', '-c', betaRemoveTemporaryCommand(state.temporary)]),
+          { input: true }, () => updateOwner(owner, { temporary: null }));
+      } else if (staged.state === 'ABSENT') updateOwner(owner, { temporary: null }, true);
+      else throw Error('The private beta session requires cleanup.');
+    }
+    if (state.configAttempted) updateOwner(owner, { configAttempted: false }, true);
   };
 
   // Recover only records whose previous host process is gone, whose selected
@@ -180,8 +274,10 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
       resolveOwner(orphan);
       if (old.reverseUncertain || old.launchUncertain) throw Error('The private beta session requires cleanup.');
       sameDevice();
-      const current = currentConfig(old.temporary);
-      if (current !== '' && (!old.configAttempted || current !== old.config)) throw Error('The private beta session requires cleanup.');
+      const current = classifyOwnership(inspectConfig(old.temporary), old.config);
+      if (current.state !== 'ABSENT' && (current.state !== 'PRESENT' || !old.configAttempted)) {
+        throw Error('The private beta session requires cleanup.');
+      }
       if (old.profileAttempted) call(target(['shell', 'run-as', PACKAGE, 'sh', '-c', profileCommand(old.profileId, false)]));
       const rows = mappingRows();
       for (const mapping of old.mappings) {
@@ -192,13 +288,8 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
       }
       // A live process with no matching config might belong to a different
       // session that is stopping. Wait, without modifying it or its mapping.
-      if (current === '' && liveProcessRunning()) await waitForLiveExit();
-      if (current === old.config && old.configAttempted) {
-        sameDevice(); mutate(orphan, 'remove-config', target(['shell', 'run-as', PACKAGE, 'rm', 'files/sonder-beta-live.json']), {},
-          () => { old.configAttempted = false; });
-      }
-      if (current === '' && old.configAttempted) { old.configAttempted = false; orphan.write(); }
-      if (old.temporary) { sameDevice(); removeTemporary(orphan, old.temporary, () => { old.temporary = null; }); }
+      if (current.state === 'ABSENT' && liveProcessRunning()) await waitForLiveExit();
+      sameDevice(); cleanupPublication(orphan);
       dropCompletedConfig(orphan);
       for (const mapping of [...old.mappings]) {
         sameDevice();
@@ -239,14 +330,9 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
     let failed = reverseUncertain || launchUncertain;
     try {
       sameDevice();
-      if (configAttempted) {
+      if (configAttempted || temporary) {
         try {
-          const current = currentConfig(temporary);
-          if (current === config) mutate(own, 'remove-config', target(['shell', 'run-as', PACKAGE, 'rm', 'files/sonder-beta-live.json']), {},
-            () => { configAttempted = false; });
-          else if (current !== '') failed = true;
-          if (current === config || current === '') configAttempted = false;
-          if (temporary) removeTemporary(own, temporary, () => { temporary = null; });
+          cleanupPublication(own);
         } catch { failed = true; }
       }
       if (failed) throw Error('The private beta session could not be fully cleaned up.');
