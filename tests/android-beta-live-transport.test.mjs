@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
 import { test } from 'node:test';
-import { startLiveTransport, verifyPrivateListeners } from '../scripts/android-beta-live-transport.mjs';
+import { tempDir } from './temp-dir.ts';
+import { betaConfigPublishCommand, startLiveTransport, verifyPrivateListeners } from '../scripts/android-beta-live-transport.mjs';
 
 function fixture() {
   const capability = 'a'.repeat(64);
@@ -12,7 +15,7 @@ function fixture() {
   const options = { selectionFile: '/fixture/selection', adbPort: 15037, relayPort: 30010, apiPort: 30011, capability,
     profileId: 'c'.repeat(32), configureAuthorities: mapping => { calls.push(mapping); },
     verifyInstalled: async () => { calls.push('signer'); },
-    recovery: { abandoned: () => [], create: () => ({ write() {}, finish() {} }) } };
+    recovery: { acquire: () => ({ release() {} }), assert() {}, abandoned: () => [], create: () => ({ write() {}, finish() {} }) } };
   const deps = {
     select: () => changed ? { ...selected, identity: 'c'.repeat(64) } : selected,
     verifyListeners: async () => { calls.push('listeners'); },
@@ -82,6 +85,30 @@ test('only privileged debugging callers can enter the beta live launcher', () =>
   const entry = manifest.match(/<activity\s+[^>]*android:name="\.BetaLiveLauncherActivity"[^>]*\/>/)?.[0] ?? '';
   assert.match(entry, /android:exported="true"/);
   assert.match(entry, /android:permission="android\.permission\.DUMP"/);
+});
+
+test('configuration publication is atomic and never replaces another session', () => {
+  const root = tempDir('sonder-live-publish-');
+  mkdirSync(path.join(root, 'files'));
+  const config = path.join(root, 'files/sonder-beta-live.json');
+  const temporary = '.sonder-beta-live-0123456789abcdef';
+  const run = () => spawnSync('sh', ['-c', betaConfigPublishCommand(temporary).slice(1, -1)], { cwd: root, input: 'new fixture', encoding: 'utf8' });
+  writeFileSync(config, 'existing fixture');
+  assert.notEqual(run().status, 0);
+  assert.equal(readFileSync(config, 'utf8'), 'existing fixture');
+  const root2 = tempDir('sonder-live-publish-');
+  mkdirSync(path.join(root2, 'files'));
+  const target = path.join(root2, 'other');
+  writeFileSync(target, 'preserve');
+  symlinkSync(target, path.join(root2, 'files', temporary));
+  const refused = spawnSync('sh', ['-c', betaConfigPublishCommand(temporary).slice(1, -1)], { cwd: root2, input: 'new fixture', encoding: 'utf8' });
+  assert.notEqual(refused.status, 0);
+  assert.equal(readFileSync(target, 'utf8'), 'preserve');
+  const root3 = tempDir('sonder-live-publish-');
+  mkdirSync(path.join(root3, 'files'));
+  const created = spawnSync('sh', ['-c', betaConfigPublishCommand(temporary).slice(1, -1)], { cwd: root3, input: 'new fixture', encoding: 'utf8' });
+  assert.equal(created.status, 0);
+  assert.equal(readFileSync(path.join(root3, 'files/sonder-beta-live.json'), 'utf8'), 'new fixture');
 });
 
 test('a failed signer or listener check performs no device mutation', async () => {
@@ -206,11 +233,11 @@ test('confirmed stale ownership is recovered before a new selected-device sessio
   const f = fixture();
   const oldConfig = JSON.stringify({ version: 1, relayPort: 42000, apiPort: 42000, capability: 'd'.repeat(64), profileId: 'e'.repeat(32) }) + '\n';
   f.setConfig(oldConfig); f.mappings.set(42000, 30012);
-  let locked = false, recovered = false;
+  let recovered = false;
   f.options.recovery.abandoned = () => [{
     state: { profileId: 'e'.repeat(32), config: oldConfig, configAttempted: true, profileAttempted: true,
       reverseUncertain: false, launchUncertain: false, temporary: null, mappings: [{ device: 42000, host: 30012 }] },
-    lock() { locked = true; }, unlock() { locked = false; }, finish() { assert.equal(locked, true); recovered = true; locked = false; },
+    finish() { recovered = true; },
   }];
   const session = await startLiveTransport(f.options, f.deps);
   assert.equal(recovered, true);
@@ -225,7 +252,7 @@ test('ambiguous or replaced stale sessions are not touched', async () => {
     f.setConfig('another session'); f.mappings.set(42000, 30012);
     const state = { profileId: 'e'.repeat(32), config: 'owned session', configAttempted: true, profileAttempted: true,
       reverseUncertain: ambiguous, launchUncertain: false, temporary: null, mappings: [{ device: 42000, host: 30012 }] };
-    f.options.recovery.abandoned = () => [{ state, lock() {}, unlock() {}, finish() { throw Error('must not finish'); } }];
+    f.options.recovery.abandoned = () => [{ state, finish() { throw Error('must not finish'); } }];
     await assert.rejects(startLiveTransport(f.options, f.deps));
     assert.equal(f.mappings.get(42000), 30012);
     assert.equal(f.calls.some(args => Array.isArray(args) && args.includes('--remove')), false);

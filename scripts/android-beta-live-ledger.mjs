@@ -1,10 +1,11 @@
 // Private, durable ownership records for an explicitly selected beta session.
 // They contain session capabilities and device selections: never print them.
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync,
   readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseSelection } from './android-beta-device.mjs';
+import { assertBetaDeviceLock } from './android-beta-device-lock.mjs';
 
 const PREFIX = 'sonder-beta-live-env.';
 const NAME = 'session.json';
@@ -81,7 +82,8 @@ function alive(pid) {
   catch (error) { if (error.code === 'ESRCH') return false; return true; }
 }
 
-export function abandonedLiveLedgers(scratch, currentDir, selected, adbPort) {
+export function abandonedLiveLedgers(scratch, currentDir, selected, adbPort, lock) {
+  assertBetaDeviceLock(lock, selected.identity);
   const result = [];
   for (const name of readdirSync(scratch)) {
     if (!name.startsWith(PREFIX)) continue;
@@ -95,19 +97,13 @@ export function abandonedLiveLedgers(scratch, currentDir, selected, adbPort) {
     if (record.adbPort !== adbPort || record.selected.transport !== selected.transport ||
         record.selected.identity !== selected.identity || record.selected.model !== selected.model) continue;
     if (alive(record.pid)) throw Error('Another private beta session is active.');
-    let held = false;
-    const lock = path.join(directory, 'recovery.lock');
+    const expected = JSON.stringify(record);
     result.push({
       state: record,
-      lock() {
-        try { mkdirSync(lock, { mode: 0o700 }); held = true; }
-        catch { throw Error('The private beta recovery is already in progress.'); }
-      },
-      unlock() { if (held) { rmdirSync(lock); held = false; } },
       finish() {
-        if (!held) throw Error('The private beta recovery is not owned.');
+        assertBetaDeviceLock(lock, selected.identity);
+        if (JSON.stringify(readPrivate(path.join(directory, NAME))) !== expected) throw Error('The private beta recovery record changed.');
         unlinkSync(path.join(directory, NAME));
-        rmdirSync(lock); held = false;
         try { rmdirSync(directory); } catch (error) { if (error.code !== 'ENOTEMPTY') throw error; }
       },
     });

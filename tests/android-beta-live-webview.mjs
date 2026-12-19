@@ -110,7 +110,8 @@ const expression = `(async () => {
     for(let i=0;i<150 && !document.querySelector('.library-shelf')?.innerText.includes('Synthetic Fixture Book');i++) await wait(100);
     const libraryRendered=!!document.querySelector('.library-shelf')?.innerText.includes('Synthetic Fixture Book');
     let redirectBlocked=false;
-    try { await bounded(fetch('/api/beta/redirect?port='+badPort,{headers})); } catch { redirectBlocked=true; }
+    try { redirectBlocked=!(await bounded(fetch('/api/beta/redirect?port='+badPort,{headers}))).ok; }
+    catch { redirectBlocked=true; }
     return {rendered:true,authenticated:response.ok && result.userHeader==='7',redirectBlocked,
       books:books.ok && bookList[0]?.recordingId==='fixture-recording',
       library:library.ok && workList[0]?.workId==='fixture-work' && libraryRendered};

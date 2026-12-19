@@ -56,6 +56,8 @@ SONDER_BETA_SCRATCH=/mnt/usb_4t_1/private/scratch \
 
 The session verifies the installed beta signer, starts loopback-only development and disposable API services, and uses ADB reverse only for that selection. It prints the fixture server address and disposable account. Use only those fixture credentials and data. Live editing runs in a separate process with a temporary WebView profile and session-only preferences, so it does not use the bundled beta account. Live saves and native audio use disposable session-only data; they do not use bundled files or playback state. Android 9 or later is required; if isolation or bridge restrictions cannot be established, the bundled app opens instead. New or changed source files must be in Git's index for the private source check. Press Ctrl+C to stop the session; the beta returns to its bundled app when the relay disconnects. If the command reports incomplete device or host cleanup, inspect the owned session before starting another.
 
+Live sessions use a private, crash-released lock on the external volume for the selected device. Restart with the same scratch directory to recover a confirmed interrupted session; if ownership or an ADB operation cannot be verified, the command stops and preserves the record for inspection.
+
 Private live reload is tracked separately. Do not expose ADB or a development server publicly.
 
 ## Verification

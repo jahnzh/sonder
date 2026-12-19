@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { startLiveTransport } from './android-beta-live-transport.mjs';
 import { abandonedLiveLedgers, createLiveLedger } from './android-beta-live-ledger.mjs';
+import { acquireBetaDeviceLock, assertBetaDeviceLock } from './android-beta-device-lock.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let envDir, development, api, session;
@@ -41,8 +42,13 @@ try {
   if (stopping) throw Error('The private beta session was stopped.');
   session = await startLiveTransport({ selectionFile: selection, adbPort, relayPort: development.relayPort, isStopped: () => stopping,
     recovery: {
-      abandoned: selected => abandonedLiveLedgers(scratch, envDir, selected, adbPort),
-      create: selected => createLiveLedger(envDir, { selected, adbPort, profileId }),
+      acquire: selected => acquireBetaDeviceLock('/mnt/usb_4t_1/.sonder-beta-live-locks', selected.identity),
+      assert: (lock, selected) => assertBetaDeviceLock(lock, selected.identity),
+      abandoned: (selected, lock) => abandonedLiveLedgers(scratch, envDir, selected, adbPort, lock),
+      create: (selected, lock) => {
+        assertBetaDeviceLock(lock, selected.identity);
+        return createLiveLedger(envDir, { selected, adbPort, profileId });
+      },
     },
     apiPort: api.port, capability, profileId, configureAuthorities: ({ relayDevicePort, apiDevicePort }) => {
       if (apiDevicePort !== relayDevicePort) throw Error('The private relay mapping is inconsistent.');

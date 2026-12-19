@@ -21,6 +21,12 @@ function validPort(port) {
   return Number.isInteger(port) && port >= 1024 && port <= 65535;
 }
 
+/** Publish a private session file without ever replacing an existing one. */
+export function betaConfigPublishCommand(temporary) {
+  if (!/^\.sonder-beta-live-[a-f0-9]{16}$/.test(temporary ?? '')) throw Error('Invalid private beta temporary file.');
+  return `'umask 077; set -C; cat > files/${temporary} && ln -- files/${temporary} files/sonder-beta-live.json && rm -- files/${temporary}'`;
+}
+
 export function verifyPrivateListeners(relayPort, apiPort) {
   for (const port of [relayPort, apiPort]) {
     const result = spawnSync('ss', ['-H', '-ltnp', 'sport', '=', `:${port}`], { encoding: 'utf8', timeout: 10000 });
@@ -42,17 +48,20 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
   if (!selectionFile || !validPort(adbPort) || !validPort(relayPort) || !validPort(apiPort) || relayPort === apiPort ||
       typeof capability !== 'string' || !CAPABILITY.test(capability) || !/^[a-f0-9]{32}$/.test(profileId ?? '') ||
       typeof configureAuthorities !== 'function' || typeof verifyInstalled !== 'function' || typeof isStopped !== 'function' ||
-      !recovery || typeof recovery.abandoned !== 'function' || typeof recovery.create !== 'function') {
+      !recovery || typeof recovery.acquire !== 'function' || typeof recovery.assert !== 'function' ||
+      typeof recovery.abandoned !== 'function' || typeof recovery.create !== 'function') {
     throw Error('Invalid private beta session.');
   }
   const select = dependencies.select ?? (() => readSelectedDevice(selectionFile, adbPort));
   const call = dependencies.adb ?? ((args, options) => adb(adbPort, args, options));
   const selected = select();
+  const deviceLock = await recovery.acquire(selected);
   try {
     await (dependencies.verifyListeners ?? verifyPrivateListeners)(relayPort, apiPort);
     await verifyInstalled(selected);
-  } catch { throw Error('The private beta session verification failed.'); }
+  } catch { deviceLock.release(); throw Error('The private beta session verification failed.'); }
   const sameDevice = () => {
+    recovery.assert(deviceLock, selected);
     const current = select();
     if (current.transport !== selected.transport || current.identity !== selected.identity || current.model !== selected.model) {
       throw Error('The selected beta device changed.');
@@ -103,9 +112,8 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
   // Recover only records whose previous host process is gone, whose selected
   // device still matches, and whose exact config and reverse mapping still
   // belong to that record. Ambiguous operations remain untouched.
-  for (const orphan of await recovery.abandoned(selected)) {
-    orphan.lock();
-    try {
+  try {
+    for (const orphan of await recovery.abandoned(selected, deviceLock)) {
       const old = orphan.state;
       if (old.reverseUncertain || old.launchUncertain) throw Error('The private beta session requires cleanup.');
       sameDevice();
@@ -141,9 +149,14 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
         sameDevice(); call(target(['shell', 'run-as', PACKAGE, 'sh', '-c', profileCommand(old.profileId, true)]));
       }
       orphan.finish();
-    } catch (error) { orphan.unlock(); throw error; }
+    }
+  } catch (error) {
+    deviceLock.release();
+    throw error;
   }
-  const ledger = recovery.create(selected);
+  let ledger;
+  try { ledger = recovery.create(selected, deviceLock); }
+  catch (error) { deviceLock.release(); throw error; }
   const saveOwnership = () => ledger.write({ config, configAttempted, temporary, reverseUncertain,
     launchUncertain, profileAttempted, mappings: mappings.map(mapping => ({ ...mapping })) });
   async function close() {
@@ -181,6 +194,7 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
     } catch { failed = true; }
     if (failed) throw Error('The private beta session could not be fully cleaned up.');
     ledger.finish();
+    deviceLock.release();
     closed = true;
   }
   try {
@@ -206,7 +220,7 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
     await configureAuthorities({ relayDevicePort: mappings[0].device, apiDevicePort: mappings[0].device });
     config = JSON.stringify({ version: 1, relayPort: mappings[0].device, apiPort: mappings[0].device, capability, profileId }) + '\n';
     temporary = `.sonder-beta-live-${randomBytes(8).toString('hex')}`;
-    const write = `'umask 077; test ! -e files/sonder-beta-live.json || exit 1; cat > files/${temporary} && mv files/${temporary} files/sonder-beta-live.json'`;
+    const write = betaConfigPublishCommand(temporary);
     sameDevice();
     configAttempted = true;
     saveOwnership();
