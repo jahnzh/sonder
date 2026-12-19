@@ -7,11 +7,13 @@ BETA_MODE=${1:-}
 case "$BETA_MODE" in
   --build-only) [[ $# -ge 2 ]] || exit 2; BETA_SELECTION=''; BETA_OUTPUT=$2; shift 2 ;;
   --update) [[ $# -ge 3 ]] || exit 2; BETA_SELECTION=$2; BETA_OUTPUT=$3; shift 3 ;;
-  *) echo 'Choose --build-only OUTPUT_APK or --update PRIVATE_SELECTION OUTPUT_APK [--initialize BASELINE_APK]' >&2; exit 2 ;;
+  *) echo 'Choose --build-only OUTPUT_APK or --update PRIVATE_SELECTION OUTPUT_APK [--initialize|--adopt-history BASELINE_APK]' >&2; exit 2 ;;
 esac
 BETA_BASELINE=''
+BETA_HISTORY_ACTION=''
 if [[ $# != 0 ]]; then
-  [[ $# == 2 && $1 == --initialize && -n $2 ]] || { echo 'Use --initialize with one baseline APK only for first initialization' >&2; exit 2; }
+  [[ $# == 2 && ( $1 == --initialize || $1 == --adopt-history ) && -n $2 ]] || { echo 'Use --initialize or --adopt-history with one verified baseline APK' >&2; exit 2; }
+  BETA_HISTORY_ACTION=$1
   BETA_BASELINE=$2
 fi
 [[ -n ${SONDER_BETA_SCRATCH:-} ]] || { echo 'Set SONDER_BETA_SCRATCH to a private directory on the approved external volume' >&2; exit 2; }
@@ -37,14 +39,19 @@ BETA_STAGE=''
 BETA_PARTIAL=''
 BETA_PHASE=none
 BETA_TRANSFER_MARKER=''
+BETA_TRANSFER_CONFIRMED=0
 BETA_LEASED=0
 BETA_GUARD_HELD=0
 cleanup() {
   local rc=$? safe=1
   trap - EXIT INT TERM HUP
-  if [[ $BETA_PHASE == transfer ]]; then
-    [[ $BETA_TRANSFER_MARKER =~ ^transfer-(source|baseline|extract|output)-finished$ ]] && \
-      timeout 25s "${BETA_SSH[@]}" "for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do test -f '$BETA_STAGE/$BETA_TRANSFER_MARKER' && exit 0; sleep 0.2; done; exit 1" || safe=0
+  if [[ $BETA_PHASE == transfer || $BETA_PHASE == device ]]; then
+    if (( BETA_TRANSFER_CONFIRMED )); then
+      timeout 25s "${BETA_SSH[@]}" "flock -n '$BETA_STAGE/transfer.lock' true" || safe=0
+    else
+      [[ $BETA_TRANSFER_MARKER =~ ^transfer-(source|baseline|extract|output|device)-finished$ ]] && \
+        timeout 25s "${BETA_SSH[@]}" "for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do test -f '$BETA_STAGE/$BETA_TRANSFER_MARKER' && flock -n '$BETA_STAGE/transfer.lock' true && exit 0; sleep 0.2; done; exit 1" || safe=0
+    fi
   elif [[ $BETA_PHASE == build ]]; then
     timeout 25s "${BETA_SSH[@]}" "test -f '$BETA_STAGE/finished' && test ! -e '$BETA_CACHE/cleanup-pending' && flock -n '$BETA_CACHE/.lock' true" || safe=0
   fi
@@ -71,16 +78,10 @@ for process in pathlib.Path('/proc').iterdir():
         if process.stat().st_uid != os.getuid():
             continue
         command = (process / 'cmdline').read_bytes().replace(b'\0', b' ')
-        directory = os.readlink(process / 'cwd')
-        if os.fsencode(stage) in command or directory == str(stage) or directory.startswith(str(stage) + '/'):
+        # Transfers inherit the stage lock, and the build runs in a verified
+        # empty scope. Other same-user processes may deny cwd/fd inspection.
+        if os.fsencode(stage) in command:
             raise SystemExit('Beta staging directory is still in use')
-        for descriptor in (process / 'fd').iterdir():
-            try:
-                target = os.readlink(descriptor)
-            except (FileNotFoundError, ProcessLookupError):
-                continue
-            if target == str(stage) or target.startswith(str(stage) + '/'):
-                raise SystemExit('Beta staging directory is still in use')
     except (FileNotFoundError, ProcessLookupError):
         continue
     except PermissionError:
@@ -104,6 +105,15 @@ PY
 }
 trap cleanup EXIT
 trap 'exit 124' INT TERM HUP
+transfer() {
+  local seconds=$1 command=$2 status=0
+  BETA_TRANSFER_CONFIRMED=0
+  timeout "$seconds" "${BETA_SSH[@]}" "$command" || status=$?
+  # OpenSSH returns 255 for transport errors. Timeout and signal statuses are
+  # ambiguous; an ordinary remote exit status confirms the command finished.
+  if (( status < 124 )); then BETA_TRANSFER_CONFIRMED=1; fi
+  return "$status"
+}
 mkdir "$BETA_RUN/tmp"
 export TMPDIR="$BETA_RUN/tmp" TEMP="$BETA_RUN/tmp" TMP="$BETA_RUN/tmp"
 # Validate the exact NUL-delimited index list used by tar before creating an
@@ -131,30 +141,30 @@ if ! timeout 25s "${BETA_SSH[@]}" "test ! -e '$BETA_LEGACY' && mkdir -- '$BETA_G
 fi
 BETA_STAGE="/home/jahn/sonder-ci-tmp/sonder-beta-stage.${BETA_RUN##*.}"
 [[ $BETA_STAGE =~ ^/home/jahn/sonder-ci-tmp/sonder-beta-stage\.[A-Za-z0-9]+$ ]] || { BETA_STAGE=''; echo 'Invalid remote staging path' >&2; exit 1; }
-timeout 25s "${BETA_SSH[@]}" "mkdir -m 700 '$BETA_STAGE' && umask 077 && printf '%s\n' '$BETA_HOLDER' > '$BETA_STAGE/.owner'"
+timeout 25s "${BETA_SSH[@]}" "mkdir -m 700 '$BETA_STAGE' && umask 077 && printf '%s\n' '$BETA_HOLDER' > '$BETA_STAGE/.owner' && : > '$BETA_STAGE/transfer.lock'"
 BETA_SOURCE_HASH=$(sha256sum "$BETA_RUN/source.tgz" | cut -d' ' -f1)
 BETA_TRANSFER_MARKER=transfer-source-finished
 BETA_PHASE=transfer
-timeout 120s "${BETA_SSH[@]}" "trap 'touch \"$BETA_STAGE/$BETA_TRANSFER_MARKER\"' EXIT; set -e; cat > '$BETA_STAGE/source.tgz'; printf '%s  %s\\n' '$BETA_SOURCE_HASH' '$BETA_STAGE/source.tgz' | sha256sum -c --status" < "$BETA_RUN/source.tgz"
+transfer 120s "umask 077; flock -x '$BETA_STAGE/transfer.lock' bash -c 'trap \"touch $BETA_STAGE/$BETA_TRANSFER_MARKER\" EXIT; set -e; cat > $BETA_STAGE/source.tgz; echo \"$BETA_SOURCE_HASH  $BETA_STAGE/source.tgz\" | sha256sum -c --status'" < "$BETA_RUN/source.tgz"
 BETA_REMOTE_BASELINE=''
 if [[ -n $BETA_BASELINE ]]; then
   BETA_BASELINE_HASH=$(sha256sum "$BETA_BASELINE" | cut -d' ' -f1)
   BETA_TRANSFER_MARKER=transfer-baseline-finished
-  timeout 120s "${BETA_SSH[@]}" "trap 'touch \"$BETA_STAGE/$BETA_TRANSFER_MARKER\"' EXIT; set -e; cat > '$BETA_STAGE/baseline.apk'; chmod 600 '$BETA_STAGE/baseline.apk'; printf '%s  %s\\n' '$BETA_BASELINE_HASH' '$BETA_STAGE/baseline.apk' | sha256sum -c --status" < "$BETA_BASELINE"
+  transfer 120s "umask 077; flock -x '$BETA_STAGE/transfer.lock' bash -c 'trap \"touch $BETA_STAGE/$BETA_TRANSFER_MARKER\" EXIT; set -e; cat > $BETA_STAGE/baseline.apk; chmod 600 $BETA_STAGE/baseline.apk; echo \"$BETA_BASELINE_HASH  $BETA_STAGE/baseline.apk\" | sha256sum -c --status'" < "$BETA_BASELINE"
   BETA_REMOTE_BASELINE="$BETA_STAGE/baseline.apk"
 fi
 BETA_TRANSFER_MARKER=transfer-extract-finished
-timeout 60s "${BETA_SSH[@]}" "trap 'touch \"$BETA_STAGE/$BETA_TRANSFER_MARKER\"' EXIT; set -e; mkdir '$BETA_STAGE/source'; tar -xzf '$BETA_STAGE/source.tgz' -C '$BETA_STAGE/source'"
+transfer 60s "umask 077; flock -x '$BETA_STAGE/transfer.lock' bash -c 'trap \"touch $BETA_STAGE/$BETA_TRANSFER_MARKER\" EXIT; set -e; mkdir $BETA_STAGE/source; tar -xzf $BETA_STAGE/source.tgz -C $BETA_STAGE/source'"
 BETA_PHASE=build
 BETA_STARTED=$(date +%s%3N)
-if ! "${BETA_SSH[@]}" "timeout --signal=TERM --kill-after=60s 50m bash '$BETA_STAGE/source/scripts/android-beta-build-remote.sh' '$BETA_STAGE' '$BETA_CACHE' '$BETA_REMOTE_BASELINE'" > "$BETA_RUN/build.log" 2>&1; then
+if ! "${BETA_SSH[@]}" "timeout --signal=TERM --kill-after=60s 50m bash '$BETA_STAGE/source/scripts/android-beta-build-remote.sh' '$BETA_STAGE' '$BETA_CACHE' '$BETA_REMOTE_BASELINE' '$BETA_HISTORY_ACTION'" > "$BETA_RUN/build.log" 2>&1; then
   echo 'The private beta build failed; final log lines follow:' >&2
   tail -n 25 "$BETA_RUN/build.log" >&2
   exit 1
 fi
 BETA_PHASE=transfer
 BETA_TRANSFER_MARKER=transfer-output-finished
-timeout 120s "${BETA_SSH[@]}" "trap 'touch \"$BETA_STAGE/$BETA_TRANSFER_MARKER\"' EXIT; set -e; cat '$BETA_STAGE/signed.apk'" > "$BETA_RUN/candidate.apk"
+transfer 120s "umask 077; flock -x '$BETA_STAGE/transfer.lock' bash -c 'trap \"touch $BETA_STAGE/$BETA_TRANSFER_MARKER\" EXIT; set -e; cat $BETA_STAGE/signed.apk'" > "$BETA_RUN/candidate.apk"
 BETA_PHASE=inspect
 chmod 600 "$BETA_RUN/candidate.apk"
 BETA_PARTIAL=$(mktemp "$BETA_OUTPUT_DIR/.sonder-beta-apk.XXXXXXXX")
@@ -165,6 +175,9 @@ BETA_PARTIAL=''
 printf 'Beta build and transfer: %s ms\n' "$(( $(date +%s%3N) - BETA_STARTED ))"
 if [[ $BETA_MODE == --update ]]; then
   BETA_STARTED=$(date +%s%3N)
+  BETA_PHASE=device
+  BETA_TRANSFER_MARKER=transfer-device-finished
+  BETA_TRANSFER_CONFIRMED=0
   node "$BETA_REPO/scripts/android-beta-device.mjs" update "$BETA_SELECTION" "$BETA_OUTPUT" "$BETA_RUN/installed.apk" "$BETA_STAGE"
   printf 'Selected beta update: %s ms\n' "$(( $(date +%s%3N) - BETA_STARTED ))"
 fi

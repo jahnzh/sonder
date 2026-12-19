@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { tempDir } from './temp-dir.ts';
@@ -19,11 +19,12 @@ function fixture({ packageName = 'no.pecori.sonder.beta', signer = certificate, 
   writeFileSync(baseline, 'synthetic APK', { mode: 0o600 });
   writeFileSync(join(tools, 'aapt'), `#!/bin/sh\nprintf "%s\\n" "package: name='${packageName}' versionCode='${version}'"\n`, { mode: 0o700 });
   writeFileSync(join(tools, 'apksigner'), `#!/bin/sh\nprintf '%s\\n' 'Signer #1 certificate SHA-256 digest: ${signer}'\n`, { mode: 0o700 });
-  return { keys, tools, baseline, state: join(keys, 'version-code') };
+  return { dir, keys, tools, baseline, state: join(keys, 'version-code'), ledger: join(dir, 'independent-history') };
 }
 
 function allocate(f, initialize = false) {
-  return spawnSync('python3', [script, f.keys, f.tools, ...(initialize ? ['--initialize', f.baseline] : [])], { encoding: 'utf8', timeout: 10000 });
+  const option = initialize === 'adopt' ? '--adopt-history' : '--initialize';
+  return spawnSync('python3', [script, f.keys, f.tools, f.ledger, ...(initialize ? [option, f.baseline] : [])], { encoding: 'utf8', timeout: 10000 });
 }
 
 test('initializes only from an existing beta APK and allocates newer versions persistently', () => {
@@ -64,11 +65,34 @@ test('rejects a numerically valid counter rollback after allocating newer versio
   assert.equal(readFileSync(f.state, 'utf8'), '3\n');
 });
 
-test('upgrades the original empty lock once and rejects a damaged watermark or marker', () => {
+test('restoring the entire signing state after a newer allocation cannot reissue a version', () => {
   const f = fixture();
+  assert.equal(allocate(f, true).stdout.trim(), '4');
+  const backup = join(f.dir, 'old-signing-backup');
+  cpSync(f.keys, backup, { recursive: true, preserveTimestamps: true });
+  assert.equal(allocate(f).stdout.trim(), '5');
+  rmSync(f.keys, { recursive: true });
+  cpSync(backup, f.keys, { recursive: true, preserveTimestamps: true });
+  chmodSync(f.keys, 0o700);
+  assert.notEqual(allocate(f).status, 0);
+  assert.notEqual(allocate(f, true).status, 0);
+  assert.notEqual(allocate(f, 'adopt').status, 0);
+});
+
+test('missing independent history cannot be silently recreated', () => {
+  const f = fixture();
+  assert.equal(allocate(f, true).stdout.trim(), '4');
+  rmSync(f.ledger, { recursive: true });
+  assert.notEqual(allocate(f).status, 0);
+  assert.notEqual(allocate(f, 'adopt').status, 0);
+  assert.notEqual(allocate(f, true).status, 0);
+});
+
+test('adopts verified original history once and rejects a damaged watermark or marker', () => {
+  const f = fixture({ version: 7 });
   writeFileSync(join(f.keys, 'version.lock'), '', { mode: 0o600 });
   writeFileSync(f.state, '7\n', { mode: 0o600 });
-  assert.equal(allocate(f).stdout.trim(), '8');
+  assert.equal(allocate(f, 'adopt').stdout.trim(), '8');
   writeFileSync(join(f.keys, 'version.lock'), '');
   assert.notEqual(allocate(f).status, 0);
   assert.equal(readFileSync(f.state, 'utf8'), '8\n');
@@ -129,7 +153,7 @@ test('concurrent allocations stay unique even when the clock does not advance', 
   const f = fixture();
   assert.equal(allocate(f, true).stdout.trim(), '4');
   const versions = await Promise.all(Array.from({ length: 8 }, () => new Promise((done, reject) => {
-    const child = spawn('python3', [script, f.keys, f.tools]);
+    const child = spawn('python3', [script, f.keys, f.tools, f.ledger]);
     let output = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', part => { output += part; });

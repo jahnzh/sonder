@@ -8,7 +8,7 @@ import sys
 EXTENSION = re.compile(rb"\.(?:pem|key|p12|pfx|pkcs12|jks|keystore|pk8|der|crt|cer|cert|p7b|p7c|p7m|asc|gpg|jceks|bks|sks|uber|p8|kdb|kdbx|mobileprovision)$", re.I)
 NAME = re.compile(rb"^(?:(?:signing|keystore|key)\.properties|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|(?:password|passwords|credentials)(?:\..*)?|\.npmrc|\.env(?:\.(?!example$|sample$).*)?)$", re.I)
 PRIVATE_DIR = re.compile(rb"^\.(?:ssh|gnupg|android)$", re.I)
-SIGNING_NAME = re.compile(rb"(?:signing|keystore|private[-_.]?key)", re.I)
+SIGNING_NAME = re.compile(rb"(?:^|[-_.])(?:signing|keystore|private[-_.]?key)(?:[-_.]|$)", re.I)
 
 
 def validate(root, source_list):
@@ -20,7 +20,8 @@ def validate(root, source_list):
         parts = name.split(b"/")
         if any(part in (b"", b".", b"..") or PRIVATE_DIR.fullmatch(part) for part in parts):
             raise ValueError("Indexed source includes private signing material")
-        if any(SIGNING_NAME.search(part) for part in parts) or NAME.fullmatch(parts[-1]) or EXTENSION.search(parts[-1]):
+        documented = parts[0] == b"docs" and parts[-1].lower().endswith((b".md", b".rst", b".adoc"))
+        if NAME.fullmatch(parts[-1]) or EXTENSION.search(parts[-1]) or (not documented and any(SIGNING_NAME.search(part) for part in parts)):
             raise ValueError("Indexed source includes private signing material")
         for index in range(1, len(parts)):
             parent = os.lstat(os.path.join(root, *parts[:index]))

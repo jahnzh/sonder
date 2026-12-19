@@ -196,14 +196,19 @@ export function installBeta({ selectionFile, candidateFile, installedFile, port,
   if (!/^Success\s*$/m.test(output)) fail('The beta update did not complete.');
 }
 
-function inspectOnLeasedHost(candidate, installed, stage) {
+export function inspectOnLeasedHost(candidate, installed, stage, execute = run) {
   if (!/^\/home\/jahn\/sonder-ci-tmp\/sonder-beta-stage\.[A-Za-z0-9]+$/.test(stage)) fail('The private build stage is invalid.');
   const remoteCandidate = `${stage}/candidate-update.apk`;
   const remoteInstalled = `${stage}/installed-update.apk`;
-  run('scp', ['-q', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', candidate, `lisa:${remoteCandidate}`], { timeout: 120000 });
-  run('scp', ['-q', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', installed, `lisa:${remoteInstalled}`], { timeout: 120000 });
-  const script = `source ~/.profile >/dev/null 2>&1 || true; export ANDROID_HOME=\${ANDROID_HOME:-$HOME/Android/Sdk}; node ${stage}/source/scripts/android-beta-inspect.mjs ${remoteCandidate} ${remoteInstalled}`;
-  const output = run('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'lisa', `bash -lc '${script}'`], { timeout: 120000 });
+  const ssh = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'lisa'];
+  for (const [local, remote] of [[candidate, remoteCandidate], [installed, remoteInstalled]]) {
+    const bytes = privateFile(local, 256 * 1024 * 1024);
+    const checksum = createHash('sha256').update(bytes).digest('hex');
+    const script = `umask 077; cat > ${remote}; echo "${checksum}  ${remote}" | sha256sum -c --status`;
+    execute('ssh', [...ssh, `umask 077; flock -x '${stage}/transfer.lock' bash -ec '${script}'`], { input: bytes, timeout: 120000 });
+  }
+  const script = `source ~/.profile >/dev/null 2>&1 || true; export ANDROID_HOME=\${ANDROID_HOME:-$HOME/Android/Sdk}; node ${stage}/source/scripts/android-beta-inspect.mjs ${remoteCandidate} ${remoteInstalled} && touch ${stage}/transfer-device-finished`;
+  const output = execute('ssh', [...ssh, `umask 077; flock -x '${stage}/transfer.lock' bash -lc '${script}'`], { timeout: 120000 });
   try { return JSON.parse(output); } catch { fail('Could not verify the beta APKs on the leased host.'); }
 }
 

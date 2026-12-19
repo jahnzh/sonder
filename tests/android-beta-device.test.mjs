@@ -3,7 +3,7 @@ import { chmodSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { tempDir } from './temp-dir.ts';
-import { BetaDeviceError, identityOf, installBeta, parseApk, parseTransport, selectDevice, validateApks, validateDeviceList } from '../scripts/android-beta-device.mjs';
+import { BetaDeviceError, identityOf, inspectOnLeasedHost, installBeta, parseApk, parseTransport, selectDevice, validateApks, validateDeviceList } from '../scripts/android-beta-device.mjs';
 
 const cert = 'a'.repeat(64);
 const packageName = 'no.pecori.sonder.beta';
@@ -108,4 +108,24 @@ test('refuses an APK or target changed during inspection', () => {
       port: 5037, inspect: () => { change(f); return { candidate: apk(4), installed: apk(3), expectedCertificate: cert }; } }, f.deps), BetaDeviceError);
     assert.equal(installCalls(f).length, 0);
   }
+});
+
+test('leased inspection holds the owned transfer lock and records completed inspection', () => {
+  const f = fixture();
+  writeFileSync(f.installed, 'synthetic installed apk', { mode: 0o600 });
+  const calls = [];
+  const report = { candidate: apk(4), installed: apk(3), expectedCertificate: cert };
+  const result = inspectOnLeasedHost(f.candidate, f.installed, '/home/jahn/sonder-ci-tmp/sonder-beta-stage.fixture01', (command, args, options) => {
+    calls.push({ command, args, options });
+    return calls.length === 3 ? JSON.stringify(report) : '';
+  });
+  assert.deepEqual(result, report);
+  assert.equal(calls.length, 3);
+  for (const call of calls) {
+    assert.equal(call.command, 'ssh');
+    assert.match(call.args.at(-1), /flock -x/);
+  }
+  assert.equal(calls[0].options.input.toString(), 'synthetic beta apk');
+  assert.equal(calls[1].options.input.toString(), 'synthetic installed apk');
+  assert.match(calls[2].args.at(-1), /transfer-device-finished/);
 });

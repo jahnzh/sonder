@@ -6,8 +6,10 @@ umask 077
 STAGE=$1
 CACHE=$2
 BETA_BASELINE=$3
+BETA_HISTORY_ACTION=${4:-}
 [[ $STAGE =~ ^/home/jahn/sonder-ci-tmp/sonder-beta-stage\.[A-Za-z0-9]+$ && $CACHE =~ ^/home/jahn/sonder-ci-tmp/sonder-beta-cache-[a-z0-9]{8,40}$ ]] || { echo 'Invalid private beta build paths' >&2; exit 1; }
 [[ -z $BETA_BASELINE || $BETA_BASELINE == "$STAGE/baseline.apk" ]] || { echo 'Invalid beta baseline path' >&2; exit 1; }
+[[ ( -z $BETA_BASELINE && -z $BETA_HISTORY_ACTION ) || ( -n $BETA_BASELINE && ( $BETA_HISTORY_ACTION == --initialize || $BETA_HISTORY_ACTION == --adopt-history ) ) ]] || { echo 'Invalid beta history action' >&2; exit 1; }
 [[ -d $STAGE && ! -L $STAGE && $(stat -c '%u:%a' "$STAGE") == "$EUID:700" ]] || { echo 'Beta build stage is not private' >&2; exit 1; }
 source ~/.profile >/dev/null 2>&1 || true
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
@@ -146,10 +148,11 @@ fi
 
 start=$(date +%s%3N)
 unset VITE_SONDER_ANDROID_BETA SONDER_ANDROID_BETA
+BETA_HISTORY="$HOME/.local/state/sonder-beta/version-ledger"
 if [[ -n $BETA_BASELINE ]]; then
-  VERSION_CODE=$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/android-beta-version.py "$HOME/.local/share/sonder-beta/signing" "$ANDROID_HOME/build-tools/35.0.0" --initialize "$BETA_BASELINE")
+  VERSION_CODE=$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/android-beta-version.py "$HOME/.local/share/sonder-beta/signing" "$ANDROID_HOME/build-tools/35.0.0" "$BETA_HISTORY" "$BETA_HISTORY_ACTION" "$BETA_BASELINE")
 else
-  VERSION_CODE=$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/android-beta-version.py "$HOME/.local/share/sonder-beta/signing" "$ANDROID_HOME/build-tools/35.0.0")
+  VERSION_CODE=$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/android-beta-version.py "$HOME/.local/share/sonder-beta/signing" "$ANDROID_HOME/build-tools/35.0.0" "$BETA_HISTORY")
 fi
 printf '%s\n' "$VERSION_CODE" > "$STAGE/version-code"
 VITE_SONDER_ANDROID_BETA=1 npm run build 9>&-

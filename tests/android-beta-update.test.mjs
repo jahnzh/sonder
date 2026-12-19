@@ -53,16 +53,33 @@ function simulateRunner(f) {
   writeFileSync(apk, 'synthetic beta package', { mode: 0o600 });
   writeFileSync(join(bin, 'node'), '#!/bin/sh\nprintf "%s\\n" "$2" >> "$STUB_OPERATIONS"\nexit 0\n', { mode: 0o700 });
   writeFileSync(join(bin, 'ssh'), `#!/usr/bin/env python3
-import os, sys
+import os, pathlib, re, shutil, subprocess, sys
 command = ' '.join(sys.argv[1:])
 if 'bash -s' in command:
     print('0')
+elif os.environ.get('STUB_REAL_ENOSPC') == '1' and 'transfer-source-finished' in command and 'flock -x' in command:
+    stage = os.environ['STUB_REMOTE_STAGE']
+    pathlib.Path(stage).mkdir(mode=0o700)
+    pathlib.Path(stage, 'transfer.lock').touch(mode=0o600)
+    command = re.sub(r'/home/jahn/sonder-ci-tmp/sonder-beta-stage\\.[A-Za-z0-9]+', stage, command.split('lisa ', 1)[1])
+    env = dict(os.environ, LD_PRELOAD=os.environ['STUB_ENOSPC_SHIM'], BETA_TEST_ENOSPC_ROOT=stage, BETA_TEST_ENOSPC_LOG=os.environ['STUB_ENOSPC_LOG'])
+    result = subprocess.run(['/bin/bash', '-c', command], stdin=sys.stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    sys.exit(result.returncode)
+elif os.environ.get('STUB_REAL_ENOSPC') == '1' and 'flock -n' in command and 'test -f' not in command:
+    sys.exit(subprocess.run(['flock', '-n', os.path.join(os.environ['STUB_REMOTE_STAGE'], 'transfer.lock'), 'true']).returncode)
+elif os.environ.get('STUB_REAL_ENOSPC') == '1' and 'python3 -' in command:
+    shutil.rmtree(os.environ['STUB_REMOTE_STAGE'])
+    with open(os.environ['STUB_OPERATIONS'], 'a') as out: out.write('stage-removed\\n')
 elif 'test -f' in command and 'transfer-' in command:
-    if 'transfer-finished' in command or os.environ.get('STUB_TRANSFER_PENDING') == '1': sys.exit(1)
+    if 'transfer-finished' in command or os.environ.get('STUB_TRANSFER_PENDING') == '1' or os.environ.get('STUB_INODE_EXHAUSTED') == '1' or ('flock -n' in command and os.environ.get('STUB_TRANSFER_LOCKED') == '1'): sys.exit(1)
+elif 'flock -n' in command and os.environ.get('STUB_TRANSFER_LOCKED') == '1':
+    sys.exit(1)
 elif 'transfer-output-finished' in command:
+    if 'flock -x' not in command: sys.exit(90)
     with open(os.environ['STUB_FAKE_APK'], 'rb') as source: sys.stdout.buffer.write(source.read())
 elif any(('transfer-' + name + '-finished') in command for name in ['source', 'baseline', 'extract']):
-    if ('transfer-' + os.environ.get('STUB_TRANSFER_FAIL', 'none') + '-finished') in command: sys.exit(1)
+    if 'flock -x' not in command: sys.exit(90)
+    if ('transfer-' + os.environ.get('STUB_TRANSFER_FAIL', 'none') + '-finished') in command: sys.exit(255 if os.environ.get('STUB_TRANSFER_PENDING') == '1' else 1)
 elif 'tar -xzf' in command and os.environ.get('STUB_TRANSFER_FAIL') == 'extract':
     sys.exit(1)
 elif 'android-beta-build-remote.sh' in command:
@@ -86,6 +103,43 @@ def tool_advisory_lease(payload):
 `);
   return { operations, env: { STUB_OPERATIONS: operations, STUB_FAKE_APK: apk, SONDER_ANDI_OPS_MODULE: lease } };
 }
+
+test('a completed marker with a still-held transfer lock retains the lease', () => {
+  const f = fixture();
+  const simulation = simulateRunner(f);
+  const result = f.run(['--build-only', join(f.root, 'failed.apk')], {
+    ...simulation.env, STUB_TRANSFER_FAIL: 'source', STUB_TRANSFER_LOCKED: '1',
+  });
+  assert.notEqual(result.status, 0);
+  assert.equal(readFileSync(simulation.operations, 'utf8').trim().split('\n').includes('release'), false);
+});
+
+test('a confirmed failed transfer cleans up when inode exhaustion also prevents its marker', () => {
+  const f = fixture();
+  const simulation = simulateRunner(f);
+  const result = f.run(['--build-only', join(f.root, 'failed.apk')], {
+    ...simulation.env, STUB_TRANSFER_FAIL: 'source', STUB_INODE_EXHAUSTED: '1',
+  });
+  assert.notEqual(result.status, 0);
+  assert.equal(readFileSync(simulation.operations, 'utf8').trim().split('\n').includes('release'), true);
+});
+
+test('injected ENOSPC on archive and exit marker still releases the verified owned run', () => {
+  const f = fixture();
+  const simulation = simulateRunner(f);
+  const shim = join(f.root, 'enospc.so');
+  const log = join(f.root, 'faults');
+  const remote = join(f.root, 'remote-stage');
+  const compiler = spawnSync('cc', ['-shared', '-fPIC', '-o', shim, resolve('tests/fixtures/android-beta-enospc.c'), '-ldl'], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(compiler.status, 0, compiler.stderr);
+  const result = f.run(['--build-only', join(f.root, 'failed.apk')], {
+    ...simulation.env, STUB_REAL_ENOSPC: '1', STUB_REMOTE_STAGE: remote, STUB_ENOSPC_SHIM: shim, STUB_ENOSPC_LOG: log,
+  });
+  assert.notEqual(result.status, 0);
+  assert.equal(readFileSync(log, 'utf8'), 'am');
+  assert.equal(existsSync(remote), false);
+  assert.deepEqual(readFileSync(simulation.operations, 'utf8').trim().split('\n'), ['acquire', 'stage-removed', 'release']);
+});
 
 test('one command coordinates a build and updates only after the build succeeds', () => {
   const f = fixture();
@@ -184,4 +238,21 @@ test('rejects an indexed path redirected through a symlink before contacting the
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /linked or non-directory parent/i);
   assert.equal(existsSync(f.marker), false);
+});
+
+test('permits ordinary design and Android signing documentation in the source list', () => {
+  const f = fixture();
+  const repo = join(f.root, 'repo');
+  mkdirSync(join(repo, 'scripts'), { recursive: true });
+  mkdirSync(join(repo, 'docs'));
+  copyFileSync(script, join(repo, 'scripts/android-beta-update.sh'));
+  copyFileSync(resolve('scripts/android-beta-source.py'), join(repo, 'scripts/android-beta-source.py'));
+  for (const name of ['designing-a-layout.md', 'android-signing-guide.md']) writeFileSync(join(repo, 'docs', name), 'ordinary documentation');
+  assert.equal(spawnSync('git', ['init', '-q', repo]).status, 0);
+  assert.equal(spawnSync('git', ['-C', repo, 'add', '.']).status, 0);
+  writeFileSync(join(f.root, 'bin', 'tar'), '#!/bin/sh\nprintf archived > "$STUB_DEVICE_MARKER"\nexit 99\n', { mode: 0o700 });
+  spawnSync('bash', [join(repo, 'scripts/android-beta-update.sh'), '--build-only', join(f.root, 'out.apk')], {
+    cwd: repo, env: { ...process.env, PATH: `${join(f.root, 'bin')}:${process.env.PATH}`, SONDER_BETA_SCRATCH: f.root, STUB_DEVICE_MARKER: f.marker }, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(readFileSync(f.marker, 'utf8'), 'archived');
 });
