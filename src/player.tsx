@@ -192,6 +192,8 @@ export function PlayerProvider({
   const [progressClock] = useState(createProgressClock);
   const checkpointReady = useRef<Promise<void>>(Promise.resolve());
   const pendingSeek = useRef<number | null>(null);
+  // Native seeks expose their target immediately, but it is not yet a durable playback position.
+  const saveWhenSeekLands = useRef(false);
   // The seek a load made from `loadedmetadata`, held as the place until it is seen to land (src/seek-landing.ts).
   const landing = useRef<Landing | null>(null);
   const generation = useRef(0);
@@ -331,6 +333,11 @@ export function PlayerProvider({
     // A failed or still-loading source reports 0 before the saved seek is
     // applied. Never replace the saved checkpoint with that temporary value.
     if (!book || !track || pendingSeek.current !== null || !Number.isFinite(el.currentTime)) return;
+    if (el.requiresSeekConfirmation && (el.seeking || landing.current?.generation === generation.current)) {
+      saveWhenSeekLands.current = true;
+      return;
+    }
+    saveWhenSeekLands.current = false;
     const p = {
       recordingId: book.recordingId,
       trackId: track.id,
@@ -1047,7 +1054,10 @@ export function PlayerProvider({
       if (step.action === "reseek") {
         landing.current = { ...landing.current!, tries: landing.current!.tries + 1 };
         el.seek(step.target);
-      } else if (step.action === "none" || step.action === "done") landing.current = null;
+      } else if (step.action === "none" || step.action === "done") {
+        landing.current = null;
+        if (saveWhenSeekLands.current && !el.seeking) persist();
+      }
       else if (step.recheck && landingCheck === undefined)
         landingCheck = setTimeout(() => {
           landingCheck = undefined;

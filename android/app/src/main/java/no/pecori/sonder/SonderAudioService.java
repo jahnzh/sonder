@@ -28,6 +28,7 @@ public class SonderAudioService extends MediaSessionService {
     private static volatile DefaultHttpDataSource.Factory activeHttpFactory;
     static final String BRIDGE_CONTROLLER = "no.pecori.sonder.audio.bridge";
     private static long seekGeneration = 0;
+    private static long sleepStopGeneration = -1;
     @Nullable private static SonderAudioService activeService;
     @Nullable private static ExternalSeekListener externalSeekListener;
 
@@ -50,6 +51,16 @@ public class SonderAudioService extends MediaSessionService {
     /** Invalidates bridge seeks that may still be waiting to execute. */
     static void invalidateBridgeSeeks() {
         seekGeneration++;
+    }
+
+    /** A sleep stop wins over bridge seeks that have not reached the player yet. */
+    static void invalidateBridgeSeeksForSleep() {
+        seekGeneration++;
+        sleepStopGeneration = seekGeneration;
+    }
+
+    static boolean isSleepStopGeneration() {
+        return seekGeneration == sleepStopGeneration;
     }
 
     @Nullable

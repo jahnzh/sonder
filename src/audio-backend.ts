@@ -64,6 +64,8 @@ export type AudioBackendActionHandlers = {
 
 export interface AudioBackend {
   readonly supportsNativeQueue?: boolean;
+  /** Its optimistic seek position is for display until the seek has landed. */
+  readonly requiresSeekConfirmation?: boolean;
   setNativeSleep?(timer: NativeSleepTimer): void;
   getNativeCheckpoint?(): Promise<NativePlaybackCheckpoint | null>;
   clearNativeCheckpoint?(checkpoint: NativePlaybackCheckpoint): Promise<void>;

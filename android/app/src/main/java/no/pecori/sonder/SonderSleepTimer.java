@@ -64,6 +64,7 @@ final class SonderSleepTimer implements Player.Listener {
             if (step.stop) {
                 chapter = null;
                 finishing = true;
+                SonderAudioService.invalidateBridgeSeeksForSleep();
                 current.pause();
                 if (step.seekTo >= 0) current.seekTo((long) (step.seekTo * 1000));
                 saveCheckpoint(current, step.seekTo);

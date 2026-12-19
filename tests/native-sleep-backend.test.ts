@@ -67,6 +67,135 @@ test("a late native sleep-ended event cannot cancel an extended or cancelled tim
   backend.destroy();
 });
 
+test("sleep completion uses timer identity even while seek recovery awaits native pause", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const { plugin, calls, emit } = nativePlayer();
+  let loadId = "";
+  plugin.load = async (options) => {
+    loadId = options.loadId!;
+    return { loadId, currentTime: 50, seekGeneration: 7, positionSource: "service" };
+  };
+  plugin.seek = () => new Promise(() => {});
+  plugin.pause = () => new Promise(() => {});
+  const backend = new NativeAudioBackend(plugin);
+  let ended = 0;
+  backend.on("sleepended", () => ended++);
+  try {
+    backend.load({ url: "https://example.test/book" });
+    await Promise.resolve();
+    backend.setNativeSleep({ kind: "chapter", trackId: "part", position: 120, duration: 300, boundaries: [120], fade: true });
+    const sleepId = (calls.at(-1)?.args as { sleepId: string }).sleepId;
+    backend.seek(190);
+    t.mock.timers.tick(20_000);
+    emit("sleepended", { sleepId: "old" });
+    assert.equal(ended, 0);
+    emit("sleepended", { sleepId });
+    assert.equal(ended, 1, "the current timer may finish without any seek generation in its event");
+    backend.setNativeSleep(null);
+    emit("sleepended", { sleepId });
+    assert.equal(ended, 1);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a native sleep stop reconciles its actual place and ignores older seek callbacks", async () => {
+  const { plugin, calls, emit } = nativePlayer();
+  let loadId = "";
+  const requests: { position: number; seekId?: string; seekGeneration?: number }[] = [];
+  plugin.load = async (options) => {
+    loadId = options.loadId!;
+    return { loadId, currentTime: 40, seekGeneration: 7, positionSource: "service" };
+  };
+  plugin.seek = (options) => { requests.push(options); return new Promise(() => {}); };
+  const backend = new NativeAudioBackend(plugin);
+  const persisted: number[] = [];
+  let ended = 0;
+  backend.onExternalSeek(() => persisted.push(backend.currentTime));
+  backend.on("sleepended", () => { ended++; backend.setNativeSleep(null); });
+  try {
+    backend.load({ url: "https://example.test/book" });
+    await Promise.resolve();
+    backend.setNativeSleep({ kind: "clock", deadline: 1000, fade: true });
+    const sleepId = (calls.at(-1)?.args as { sleepId: string }).sleepId;
+    backend.seek(190);
+    emit("sleepended", { sleepId, loadId, currentTime: 50, paused: true,
+      positionSource: "service", seekGeneration: 8 });
+    assert.equal(ended, 1);
+    assert.deepEqual(persisted, [50]);
+    assert.equal(backend.currentTime, 50);
+    assert.equal(backend.seeking, false);
+    emit("seeked", { loadId, currentTime: 190, seekId: requests[0].seekId,
+      seeking: false, seekGeneration: 7, positionSource: "service" });
+    assert.deepEqual(persisted, [50]);
+    assert.equal(backend.currentTime, 50);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a late sleep event clears its timer without replacing a newer external position", async () => {
+  const { plugin, calls, emit } = nativePlayer();
+  let loadId = "";
+  plugin.load = async (options) => {
+    loadId = options.loadId!;
+    return { loadId, currentTime: 40, seekGeneration: 7, positionSource: "service" };
+  };
+  const backend = new NativeAudioBackend(plugin);
+  const persisted: number[] = [];
+  let ended = 0;
+  backend.onExternalSeek(() => persisted.push(backend.currentTime));
+  backend.on("sleepended", () => ended++);
+  try {
+    backend.load({ url: "https://example.test/book" });
+    await Promise.resolve();
+    backend.setNativeSleep({ kind: "clock", deadline: 1000, fade: true });
+    const sleepId = (calls.at(-1)?.args as { sleepId: string }).sleepId;
+    emit("seeked", { loadId, currentTime: 95, seekOrigin: "external", seeking: false,
+      seekGeneration: 9, positionSource: "service" });
+    emit("sleepended", { sleepId, loadId, currentTime: 50, paused: true,
+      seekGeneration: 8, positionSource: "service" });
+    assert.equal(ended, 1);
+    assert.deepEqual(persisted, [95]);
+    assert.equal(backend.currentTime, 95);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a sleep event delayed behind a later same-generation UI seek keeps that seek", async () => {
+  const { plugin, calls, emit } = nativePlayer();
+  let loadId = "";
+  const requests: { position: number; seekId?: string; seekGeneration?: number }[] = [];
+  plugin.load = async (options) => {
+    loadId = options.loadId!;
+    return { loadId, currentTime: 40, seekGeneration: 7, positionSource: "service" };
+  };
+  plugin.seek = (options) => { requests.push(options); return new Promise(() => {}); };
+  const backend = new NativeAudioBackend(plugin);
+  let ended = 0;
+  backend.on("sleepended", () => ended++);
+  try {
+    backend.load({ url: "https://example.test/book" });
+    await Promise.resolve();
+    backend.setNativeSleep({ kind: "clock", deadline: 1000, fade: true });
+    const sleepId = (calls.at(-1)?.args as { sleepId: string }).sleepId;
+    emit("state", { loadId, currentTime: 50, paused: true, seekGeneration: 8, positionSource: "service" });
+    backend.seek(80);
+    emit("sleepended", { sleepId, loadId, currentTime: 50, paused: true,
+      seekGeneration: 8, positionSource: "service" });
+    assert.equal(ended, 1);
+    assert.equal(backend.currentTime, 80);
+    assert.equal(backend.seeking, true);
+    emit("seeked", { loadId, currentTime: 80, seeking: false, seekId: requests[0].seekId,
+      seekGeneration: 8, positionSource: "service" });
+    assert.equal(backend.currentTime, 80);
+    assert.equal(backend.seeking, false);
+  } finally {
+    backend.destroy();
+  }
+});
+
 test("a native timer stop saves the latest external seek instead of an older bridge seek", async () => {
   const { plugin, calls, emit } = nativePlayer();
   const backend = new NativeAudioBackend(plugin);

@@ -94,6 +94,7 @@ const PLUGIN_EVENTS: AudioBackendEvent[] = [
 ];
 
 export class NativeAudioBackend implements AudioBackend {
+  readonly requiresSeekConfirmation = true;
   private readonly plugin: SonderAudioPluginInterface;
   private readonly listeners = new Map<AudioBackendEvent, Set<() => void>>();
   private readonly externalSeekListeners = new Set<() => void>();
@@ -142,8 +143,24 @@ export class NativeAudioBackend implements AudioBackend {
     for (const event of PLUGIN_EVENTS) {
       this.pluginHandles.push(
         this.plugin.addListener(event, (status) => {
+          // Sleep completion identifies the timer, not a media position. Its native event may
+          // contain only sleepId, including while a seek is waiting for recovery.
+          if (event === "sleepended") {
+            if (status.sleepId !== undefined && status.sleepId !== this.sleepId) return;
+            // Newer Android shells include the service's stopped position. A strictly newer
+            // generation supersedes pending seeks, while a late sleep event cannot undo a
+            // newer external seek or a UI seek issued after this stop was already observed.
+            if (status.positionSource === "service" && status.loadId === this.loadId &&
+                typeof status.currentTime === "number" && Number.isFinite(status.currentTime) && status.currentTime >= 0 &&
+                typeof status.seekGeneration === "number" && Number.isFinite(status.seekGeneration) &&
+                (this.seekGeneration === null || status.seekGeneration > this.seekGeneration)) {
+              const stopped: SonderAudioStatus = { ...status, seeking: false, paused: true, seekOrigin: "external" };
+              if (this.isCurrentStatus(stopped)) this.finishExternalSeek(stopped);
+            }
+            this.emit(event);
+            return;
+          }
           if (!this.isCurrentStatus(status)) return;
-          if (event === "sleepended" && status.sleepId !== undefined && status.sleepId !== this.sleepId) return;
           if (event === "seeked") {
             this.finishSeek(status);
             return;
@@ -218,6 +235,8 @@ export class NativeAudioBackend implements AudioBackend {
   }
 
   private finishExternalSeek(status: SonderAudioStatus): void {
+    if (typeof status.seekGeneration === "number" && this.seekGeneration !== null &&
+        status.seekGeneration < this.seekGeneration) return;
     this.clearSeekCheck();
     this.activeSeek = null;
     this.queuedSeek = null;
@@ -258,14 +277,19 @@ export class NativeAudioBackend implements AudioBackend {
       .then((status) => {
         if (this.loadRevision !== revision || this.loadId !== loadId) return null;
         this.recoveringSeek = false;
-        this.loadSnapshot = status;
+        const newerExternal = typeof status.seekGeneration === "number" && this.seekGeneration !== null &&
+          status.seekGeneration < this.seekGeneration;
         if (status.seekInvalidated === true && typeof status.seekGeneration === "number" &&
             Number.isFinite(status.seekGeneration) &&
             (this.recoveryFloor === null || status.seekGeneration > this.recoveryFloor)) {
-          this.seekGeneration = status.seekGeneration;
+          if (!newerExternal) this.seekGeneration = status.seekGeneration;
           this.recoveryFloor = null;
           this.requireGeneration = false;
         }
+        // A later external callback may arrive before this earlier barrier response. Never
+        // downgrade the generation or hand the stale position to the player's persistence.
+        this.loadSnapshot = newerExternal ? null : status;
+        if (newerExternal) return null;
         if (!this.activeSeek && this.isCurrentStatus(status) && status.loadId === loadId &&
             status.positionSource === "service" && typeof status.currentTime === "number" &&
             Number.isFinite(status.currentTime) && status.currentTime > 0) {

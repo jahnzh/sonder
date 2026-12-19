@@ -634,6 +634,51 @@ test("a delayed external callback from before timeout cannot replace the recover
   }
 });
 
+test("a delayed timeout response cannot replace a newer external seek or lower its generation", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const { plugin, emit } = makeMockPlugin();
+  let loadId = "";
+  let finishPause!: (status: SonderAudioStatus) => void;
+  const requests: { position: number; seekGeneration?: number }[] = [];
+  plugin.load = async (options) => {
+    loadId = options.loadId!;
+    return { loadId, currentTime: 50, seekGeneration: 7, positionSource: "service" };
+  };
+  plugin.seek = (options) => { requests.push(options); return new Promise(() => {}); };
+  plugin.pause = () => new Promise((resolve) => { finishPause = resolve; });
+  plugin.getStatus = async () => ({ loadId, currentTime: 95, seeking: false,
+    seekGeneration: 9, positionSource: "service" });
+  const backend = new NativeAudioBackend(plugin);
+  const persisted: number[] = [];
+  backend.onExternalSeek(() => persisted.push(backend.currentTime));
+  try {
+    backend.load({ url: "https://example.test/book" });
+    await Promise.resolve();
+    backend.seek(190);
+    t.mock.timers.tick(20_000);
+    emit("seeked", { loadId, currentTime: 95, seeking: false,
+      seekOrigin: "external", seekGeneration: 9, positionSource: "service" });
+    assert.deepEqual(persisted, [95]);
+    finishPause({ loadId, currentTime: 50, paused: true, seekInvalidated: true,
+      seekGeneration: 8, positionSource: "service" });
+    await Promise.resolve();
+    assert.equal(backend.currentTime, 95);
+    assert.deepEqual(persisted, [95], "the stale pause never reaches player persistence");
+    backend.seek(220);
+    await Promise.resolve();
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(requests.at(-1)?.position, 220);
+    assert.equal(requests.at(-1)?.seekGeneration, 9);
+    emit("seeked", { loadId, currentTime: 110, seeking: false,
+      seekOrigin: "external", seekGeneration: 10, positionSource: "service" });
+    assert.deepEqual(persisted, [95, 110]);
+  } finally {
+    backend.destroy();
+  }
+});
+
 test("a timeout never saves an ambiguous zero and does not trust a legacy pause as an invalidation", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
   const { plugin } = makeMockPlugin();

@@ -7,6 +7,7 @@ import { skipOnMobile, skipWithoutBlobStore } from "./mobile";
 import { listenFace, openListen } from "./now-playing";
 import { listenOnBookPage, playFromLibrary } from "./library-play";
 import { externalSeekDuringLanding } from "./native-seek-fixture";
+import { sleepDuringPendingSeek } from "./native-sleep-progress-fixture";
 function wave() {
   const seconds = 10,
     n = 8000 * seconds,
@@ -228,6 +229,7 @@ test("real audio playback, speed, seek, pause and recording-specific resume afte
   const pause = page.locator(".player-dock").getByRole("button", { name: "Pause", exact: true });
   if (await pause.isVisible()) await pause.click();
   await externalSeekDuringLanding(page, browser, own.id, own.workId);
+  await sleepDuringPendingSeek(page, browser, own.id);
 });
 test("import, complete device download, service-worker ranges and offline relaunch", { tag: "@smoke" }, async ({
   page,

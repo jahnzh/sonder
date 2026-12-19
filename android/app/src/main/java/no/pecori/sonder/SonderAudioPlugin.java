@@ -36,7 +36,13 @@ public class SonderAudioPlugin extends Plugin {
     private static final long TICK_INTERVAL_MS = 250L;
     @Nullable private String sleepId;
     private final Runnable sleepFinished = () -> {
-        JSObject event = new JSObject();
+        MediaController ctrl = this.controller;
+        JSObject event = ctrl != null ? buildStatus(ctrl, true) : new JSObject();
+        if ("service".equals(event.optString("positionSource"))) {
+            clearMaskedSeek();
+            event.put("paused", true);
+            event.put("seeking", false);
+        }
         if (sleepId != null) event.put("sleepId", sleepId);
         notifyListeners("sleepended", event);
     };
@@ -183,7 +189,12 @@ public class SonderAudioPlugin extends Plugin {
     }
 
     private JSObject buildStatus(@NonNull Player controllerPlayer) {
-        Player servicePlayer = correlatedSeeks ? SonderAudioService.getActivePlayer() : null;
+        return buildStatus(controllerPlayer, false);
+    }
+
+    private JSObject buildStatus(@NonNull Player controllerPlayer, boolean preferService) {
+        Player servicePlayer = (correlatedSeeks || preferService || SonderAudioService.isSleepStopGeneration())
+            ? SonderAudioService.getActivePlayer() : null;
         Player ctrl = servicePlayer != null ? servicePlayer : controllerPlayer;
         MediaItem item = ctrl.getCurrentMediaItem();
         if (servicePlayer != null) reconcileMaskedSeek(servicePlayer, item);

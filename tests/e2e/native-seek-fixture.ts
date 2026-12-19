@@ -116,7 +116,8 @@ export async function externalSeekDuringLanding(page: Page, browser: Browser, bo
     expect(await progress()).toBeCloseTo(160, 0);
 
     await now.getByRole("button", { name: "Forward 30 seconds", exact: true }).click();
-    await expect.poll(progress).toBeCloseTo(190, 0);
+    await expect(now.getByRole("slider", { name: "Seek in audiobook", exact: true })).toHaveValue("190");
+    expect(await progress()).toBeCloseTo(160, 0);
     await native.evaluate(() => (window as any).__nativeSeekFixture.external(95));
     await expect.poll(progress).toBeCloseTo(95, 0);
     expect(writtenPositions.slice(beforeStale)).not.toContain(30);

@@ -294,4 +294,29 @@ public class SleepTimerPlaybackTest {
         assertEquals(13, saved.getDouble("position"), 0.15);
         Log.i("SonderFadeTest", "chapter boundary preserved track identity at " + saved.getDouble("position"));
     }
+
+    @Test public void sleepStopInvalidatesAnEarlierQueuedBridgeSeek() throws Exception {
+        main(() -> { controller.seekTo(10_000); return null; });
+        eventually("the actual playback position is established", 5000,
+            () -> main(player::getCurrentPosition) >= 10_000);
+        long beforeSleep = main(SonderAudioService::getSeekGeneration);
+        setClock(System.currentTimeMillis() + 1500, 1.5);
+        assertTrue("the real timer emits sleepended", sleepEnded.completed.await(5, TimeUnit.SECONDS));
+        JSObject checkpoint = NativeSleepCheckpoint.read(context);
+        assertNotNull(checkpoint);
+        assertTrue("the checkpoint is the stopped position", checkpoint.getDouble("position") >= 10);
+        assertTrue("the stopped player is paused", !main(player::getPlayWhenReady));
+        assertEquals("first-load", sleepEnded.result.getString("loadId"));
+        assertEquals("service", sleepEnded.result.getString("positionSource"));
+        assertTrue("sleep advances the native command generation",
+            sleepEnded.result.getLong("seekGeneration") > beforeSleep);
+
+        // This command was issued before sleep but reaches the session after its stop.
+        JSObject stale = invoke("seek", plugin::seek, new JSObject().put("position", 30)
+            .put("seekId", "before-sleep").put("loadId", "first-load")
+            .put("seekGeneration", (int) beforeSleep));
+        assertTrue("the older seek cannot execute after the sleep stop", stale.optBoolean("seekRejected"));
+        assertEquals(checkpoint.getDouble("position"), main(player::getCurrentPosition) / 1000.0, 0.25);
+        Log.i("SonderFadeTest", "sleep stop rejected an older bridge seek; checkpoint=" + checkpoint.getDouble("position"));
+    }
 }
