@@ -194,6 +194,27 @@ printf '{"name":"no.pecori.sonder","version":%s,"cert":"${cert}"}' "$SONDER_VERS
   return { ...f, repo, env, log };
 }
 
+const localSshStub = `#!/usr/bin/env bash
+while [[ $# -gt 0 && $1 == -* ]]; do [[ $1 == -o ]] && shift 2 || shift; done
+shift
+[[ -z \${TEST_SSH_LOG:-} ]] || echo "$*" >> "$TEST_SSH_LOG"
+if [[ $* == 'hostname -s' ]]; then echo lisa; exit 0; fi
+cmd=$*
+if [[ $cmd == *android-release-active* ]]; then
+  cmd=$(printf '%s' "$cmd" | sed "s|/home/jahn/sonder-ci-tmp|$TEST_GUARD_ROOT|g")
+fi
+exec bash -c "$cmd"
+`;
+
+test("release SSH fixture leaves unrelated paths under the lisa base intact", () => {
+  const f = hostFixture();
+  executable(join(f.bin, "ssh"), localSshStub);
+  const path = "/home/jahn/sonder-ci-tmp/fixture/ordinary-file";
+  const result = spawnSync(join(f.bin, "ssh"), ["jahn@lisa", `printf '%s' '${path}'`], { env: f.env, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, path);
+});
+
 test("tracked signing files are refused before any build-host connection", () => {
   for (const name of ["nested/release.P12", "android/keystore.properties", "nested/private.PEM", "android/signing.properties"]) {
     const f = hostFixture();
@@ -222,13 +243,7 @@ test("the complete update command builds, transfers and replaces only its isolat
   execFileSync("git", ["clone", "--bare", f.repo, remote], { stdio: "pipe" });
   execFileSync("git", ["remote", "add", "origin", remote], { cwd: f.repo });
   f.apk(f.current, { version: 0 });
-  executable(join(f.bin, "ssh"), `#!/usr/bin/env bash
-while [[ $# -gt 0 && $1 == -* ]]; do [[ $1 == -o ]] && shift 2 || shift; done
-shift
-if [[ $* == 'hostname -s' ]]; then echo lisa; exit 0; fi
-cmd=$(printf '%s' "$*" | sed "s|/home/jahn/sonder-ci-tmp|$TEST_GUARD_ROOT|g")
-exec bash -c "$cmd"
-`);
+  executable(join(f.bin, "ssh"), localSshStub);
   executable(join(f.bin, "ps"), '#!/bin/sh\nexit 0\n');
   executable(join(f.bin, "npm"), '#!/bin/sh\ncase "$1" in --version) echo 10;; ci) mkdir -p node_modules;; run) :;; esac\n');
   executable(join(f.bin, "npx"), '#!/bin/sh\nexit 0\n');
@@ -273,14 +288,7 @@ test("an expired lease does not let another build bypass the persistent guard", 
   const calls = join(f.dir, "ssh.log");
   mkdirSync(guard, { recursive: true });
   writeFileSync(join(guard, "owner"), "the previous build");
-  executable(join(f.bin, "ssh"), `#!/usr/bin/env bash
-while [[ $# -gt 0 && $1 == -* ]]; do [[ $1 == -o ]] && shift 2 || shift; done
-shift
-echo "$*" >> "$TEST_SSH_LOG"
-if [[ $* == 'hostname -s' ]]; then echo lisa; exit 0; fi
-cmd=$(printf '%s' "$*" | sed "s|/home/jahn/sonder-ci-tmp|$TEST_GUARD_ROOT|g")
-exec bash -c "$cmd"
-`);
+  executable(join(f.bin, "ssh"), localSshStub);
   executable(join(f.bin, "ps"), '#!/bin/sh\nexit 0\n');
   const result = spawnSync("bash", [join(f.repo, "scripts/build-android-release.sh")], {
     cwd: f.repo, env: { ...f.env, TEST_SSH_LOG: calls }, encoding: "utf8",

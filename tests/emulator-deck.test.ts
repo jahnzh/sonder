@@ -20,7 +20,7 @@ while [[ $# -gt 0 && $1 == -* ]]; do if [[ $1 == -o ]]; then shift 2; else shift
 shift
 echo "$*" >>"$STUB_LOG.ssh"
 [[ \${STUB_SSH_MODE:-local} == down ]] && exit 255
-if [[ $* == 'hostname -s' && -n \${STUB_REMOTE_HOST:-} ]]; then echo "$STUB_REMOTE_HOST"; exit 0; fi
+if [[ $* == 'hostname -s' ]]; then echo "\${STUB_REMOTE_HOST:-steamdeck}"; exit 0; fi
 if [[ \${STUB_SSH_FAIL_STEP:-} == preflight && $* == *" -- preflight "* ]]; then exit 255; fi
 if [[ \${STUB_SSH_FAIL_STEP:-} == guard && $* == *"android-release-active"* ]]; then exit 255; fi
 if [[ $* == *" -- preflight "* ]]; then
@@ -30,7 +30,10 @@ if [[ $* == *" -- preflight "* ]]; then
   }
   export -f df
 fi
-cmd=$(printf '%s' "$*" | sed "s|/home/jahn/sonder-ci-tmp|$TEST_GUARD_ROOT|g")
+cmd=$*
+if [[ $cmd == *android-release-active* ]]; then
+  cmd=$(printf '%s' "$cmd" | sed "s|/home/jahn/sonder-ci-tmp|$TEST_GUARD_ROOT|g")
+fi
 exec bash -c "$cmd"
 `;
 
@@ -138,7 +141,7 @@ exit 0
 
 function cleanEnv() {
   const env = { ...process.env };
-  for (const key of Object.keys(env)) if (key.startsWith("SONDER_EMU_") || key.startsWith("SONDER_ANDROID_")) delete env[key];
+  for (const key of Object.keys(env)) if (key.startsWith("SONDER_EMU_") || key.startsWith("SONDER_ANDROID_") || key.startsWith("STUB_")) delete env[key];
   return env;
 }
 
@@ -168,6 +171,7 @@ function fixture(t?: TestContext, { unpacked = true }: { unpacked?: boolean } = 
     "systemd-run": systemdRunStub,
     systemctl: systemctlStub,
     loginctl: loginctlStub,
+    hostname: '#!/bin/sh\necho lisa\n',
     curl: curlStub,
   }))
     fs.writeFileSync(path.join(bin, name), body, { mode: 0o755 });
@@ -219,6 +223,20 @@ function fixture(t?: TestContext, { unpacked = true }: { unpacked?: boolean } = 
   if (t) t.after(cleanup);
   return { base, remote, state, kvm, run, read, containers, runCalls, stopUnits, cleanup };
 }
+
+test("SSH fixture uses its fake host and preserves ordinary paths under the lisa base", (t) => {
+  const f = fixture(t);
+  const fakeSsh = path.join(f.base, "bin", "ssh");
+  const env = { ...cleanEnv(), PATH: `${path.join(f.base, "bin")}:${process.env.PATH}`,
+    STUB_LOG: path.join(f.base, "log"), TEST_GUARD_ROOT: path.join(f.base, "lisa-guard") };
+  const host = spawnSync(fakeSsh, ["deck@steamdeck", "hostname -s"], { encoding: "utf8", env });
+  assert.equal(host.status, 0, host.stderr);
+  assert.equal(host.stdout.trim(), "steamdeck");
+  const original = "/home/jahn/sonder-ci-tmp/fixture/kvm";
+  const command = spawnSync(fakeSsh, ["deck@steamdeck", `printf '%s' '${original}'`], { encoding: "utf8", env });
+  assert.equal(command.status, 0, command.stderr);
+  assert.equal(command.stdout, original);
+});
 
 test("start boots sonder-emu-<name> as a user unit with KVM, headless, and reports the boot time", (t) => {
   const f = fixture(t);
