@@ -8,7 +8,7 @@ export const DEFAULT_CORS_ORIGINS = [
 
 export const CORS_ALLOW_METHODS = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS";
 export const CORS_ALLOW_HEADERS =
-  "Authorization, Content-Type, X-Sonder-User-Id, X-Sonder-Device-Id, X-Sonder-Download, Range, If-Range";
+  "Authorization, Content-Type, X-Sonder-User-Id, X-Sonder-Device-Id, X-Sonder-Download, X-Sonder-Map-Version, Range, If-Range";
 export const CORS_EXPOSE_HEADERS =
   "X-Sonder-Media-Source, X-Sonder-Media-Version, Retry-After, Content-Range, Accept-Ranges, Content-Length";
 
