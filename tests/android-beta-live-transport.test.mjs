@@ -126,8 +126,11 @@ test('a replaced session file is preserved while owned tunnels are removed', asy
   const session = await startLiveTransport(f.options, f.deps);
   f.setConfig('another session');
   await assert.rejects(session.close(), /could not be fully cleaned up/);
-  assert.equal(f.mappings.size, 0);
+  assert.equal(f.mappings.size, 1);
   assert.equal(f.calls.some(args => Array.isArray(args) && args.includes('rm') && args.at(-1) === 'files/sonder-beta-live.json'), false);
+  f.setConfig('');
+  await session.close();
+  assert.equal(f.mappings.size, 0);
 });
 
 test('a device identity change prevents cleanup from touching another device', async () => {

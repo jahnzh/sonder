@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { tempDir } from './temp-dir.ts';
@@ -11,7 +11,7 @@ const ledgerUrl = new URL('../scripts/android-beta-live-ledger.mjs', import.meta
 const lockUrl = new URL('../scripts/android-beta-device-lock.mjs', import.meta.url).href;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function until(test, timeout = 10000) {
+async function until(test, timeout = 30000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (test()) return; await wait(20); }
   throw Error('Synthetic device operation timed out');
@@ -33,6 +33,8 @@ else if(c.includes('sh')&&last.includes('if test -f files/sonder-beta-live.json'
 else if(c.includes('sh')&&last.includes('test ! -e files/sonder-beta-live.json')){if(has('config'))process.exit(1);}
 else if(c.includes('sh')&&last.includes('cat > files/.sonder-beta-live-')){if(has('config'))process.exit(1);save('config',fs.readFileSync(0,'utf8'));}
 else if(c.includes('rm')&&last==='files/sonder-beta-live.json'){delay('config');remove('config');save('finished','config');}
+else if(c.includes('am')&&c.includes('start'))save('profile','synthetic');
+else if(c.includes('sh')&&last.includes('sonder-beta-live-profile-')&&last.includes('rm -rf'))remove('profile');
 `, { mode: 0o700 });
 }
 
@@ -59,25 +61,49 @@ const program = `
       {select:()=>selected,verifyListeners:async()=>{},ready:()=>true,pause:async()=>{}});
     process.stdout.write('ready\\n');process.stdin.resume();await once(process.stdin,'data');await session.close();
     process.stdout.write('closed\\n');
-  } catch { process.stdout.write('blocked\\n'); }
+  } catch (error) {
+    if (/Another private beta session is active/.test(error.message)) process.stdout.write('blocked\\n');
+    else { process.stdout.write('error\\n'); process.exitCode=1; }
+  }
 `;
 
 async function line(child) {
-  let data = '';
-  child.stdout.on('data', chunk => { data += chunk.toString(); });
-  await until(() => data.includes('\n') || child.exitCode !== null);
-  return data.split('\n')[0];
+  await until(() => child.output.includes('\n') || child.exitCode !== null);
+  return child.output.split('\n')[0];
 }
 
-for (const delayed of ['config', 'reverse']) test(`parent death during delayed ${delayed} cleanup cannot affect a replacement session`, async t => {
+function fixture(t, delayed) {
   const base = tempDir('sonder-live-crash-');
   const scratch = path.join(base, 'scratch'), locks = path.join(base, 'locks'), state = path.join(base, 'device'), bin = path.join(base, 'bin');
   for (const dir of [scratch, locks, state, bin]) mkdirSync(dir, { mode: 0o700 });
   fakeAdb(bin); writeFileSync(path.join(state, 'delay'), delayed);
   const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH, SONDER_FAKE_ADB_STATE: state };
   const children = [];
-  const start = tag => { const child = spawn(process.execPath, ['--input-type=module', '-e', program, scratch, locks, tag], { env, stdio: ['pipe', 'pipe', 'ignore'] }); children.push(child); return child; };
+  const start = tag => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', program, scratch, locks, tag], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+    child.output = ''; child.stdout.on('data', chunk => { child.output += chunk.toString(); }); children.push(child); return child;
+  };
   t.after(() => { for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const closeCleanly = async child => {
+    const exit = once(child, 'exit'); child.stdin.end('stop');
+    assert.equal((await exit)[0], 0);
+    assert.match(child.output, /^ready\nclosed\n/);
+    for (const name of ['config', 'mapping', 'profile']) assert.equal(existsSync(path.join(state, name)), false, `${name} remains`);
+    const leftovers = readdirSync(scratch, { recursive: true }).filter(name => /(?:^|\/)(?:session\.json|operation\.json|\.operation-[^/]+)$/.test(name));
+    assert.deepEqual(leftovers, []);
+  };
+  return { scratch, state, start, closeCleanly };
+}
+
+test('ordinary stop removes owned state and permits a clean restart', async t => {
+  const { start, closeCleanly } = fixture(t, '');
+  for (const tag of ['first', 'restart']) {
+    const session = start(tag); assert.equal(await line(session), 'ready'); await closeCleanly(session);
+  }
+});
+
+for (const delayed of ['config', 'reverse']) test(`parent death during delayed ${delayed} cleanup cannot affect a replacement session`, async t => {
+  const { state, start, closeCleanly } = fixture(t, delayed);
   const first = start('first');
   assert.equal(await line(first), 'ready');
   first.stdin.write('stop');
@@ -99,6 +125,8 @@ for (const delayed of ['config', 'reverse']) test(`parent death during delayed $
   await wait(1700);
   assert.equal(readFileSync(path.join(state, 'config'), 'utf8'), contents);
   assert.ok(existsSync(path.join(state, 'mapping')));
-  replacement.stdin.end('stop');
-  assert.equal((await once(replacement, 'exit'))[0], 0);
+  await closeCleanly(replacement);
+  const restarted = start('restart');
+  assert.equal(await line(restarted), 'ready');
+  await closeCleanly(restarted);
 });

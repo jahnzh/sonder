@@ -108,6 +108,13 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
     if (owner.restore) owner.restore(state);
     owner.write();
   };
+  const dropCompletedConfig = owner => {
+    const state = owner.snapshot ? owner.snapshot() : owner.state;
+    if (!state.configAttempted && !state.temporary && state.config !== null) {
+      state.config = null;
+      writeOwner(owner, state);
+    }
+  };
   const resolveOwner = owner => {
     if (dependencies.adb) return;
     const state = owner.snapshot ? owner.snapshot() : owner.state;
@@ -181,7 +188,9 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
         sameDevice(); mutate(orphan, 'remove-config', target(['shell', 'run-as', PACKAGE, 'rm', 'files/sonder-beta-live.json']), {},
           () => { old.configAttempted = false; });
       }
+      if (current === '' && old.configAttempted) { old.configAttempted = false; orphan.write(); }
       if (old.temporary) { sameDevice(); removeTemporary(orphan, old.temporary, () => { old.temporary = null; }); }
+      dropCompletedConfig(orphan);
       for (const mapping of [...old.mappings]) {
         sameDevice();
         const latest = mappingRows();
@@ -231,6 +240,8 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
           if (temporary) removeTemporary(own, temporary, () => { temporary = null; });
         } catch { failed = true; }
       }
+      if (failed) throw Error('The private beta session could not be fully cleaned up.');
+      dropCompletedConfig(own);
       for (const mapping of [...mappings].reverse()) {
         try {
           sameDevice();
