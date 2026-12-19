@@ -71,19 +71,24 @@ are not created automatically.
 The command sends a committed `git archive` to lisa, reuses its own locked checkout and dependency
 cache, runs `npm ci` when the lockfile or runtime changes, then runs the same `npm run build`,
 `npx cap sync android` and release assembly. Gradle uses a private daemon and cache with two workers;
-the first build fills that cache, and the checkout is not cleaned between builds. Only the unsigned
-APK returns to andi: it is aligned,
+the first build fills that cache, and the checkout is not cleaned between builds. The build host
+needs a working user systemd manager and cgroup task accounting: each Gradle invocation runs in a
+transient scope, so cleanup can detect detached descendants even when Gradle reports that its daemon
+stopped. If any owned scope is still populated or cannot be checked, cleanup stays pending and the
+lease is not released. The new scoped Gradle home is separate from older, untracked caches. Only the
+unsigned APK returns to andi: it is aligned,
 signed using the local properties, and checked with `apksigner` and `aapt` before publication.
 The signed copy is kept at `artifacts/android/sonder-<versionCode>-<sha>.apk`. The command checks
 andi-ops resources and holds its `lisa-busy` lease while building, including when lisa is named by
 an SSH alias. It refuses to build while an Android emulator is running there. The repository's
-emulator launcher acquires that same lease before starting an emulator on lisa; separately launched
+emulator launcher acquires that same lease before preflight and SDK setup on lisa; separately launched
 emulators must coordinate with it too. The whole command is capped at 90 minutes and the remote
 build has time reserved to stop its own Gradle daemon; if cleanup cannot be confirmed, the lease is
 left to expire and the remote staging directory must be inspected before reusing lisa.
 `SONDER_ANDROID_HOST` and `SONDER_ANDROID_REMOTE_BASE` choose the build host and the location of its
-isolated reusable checkout. The build refuses unexpected signing files in either the source archive
-or cache before synchronizing them.
+isolated reusable checkout. Before contacting the build host, the command refuses tracked signing
+files in the requested commit, including files marked export-ignore; the remote build also refuses
+unexpected signing files in either its source archive or cache before synchronizing them.
 
 The build host must be trusted: signature, package and version checks do not prove the returned APK
 contains the requested source. The web build embeds a timestamp, so two builds of the same commit

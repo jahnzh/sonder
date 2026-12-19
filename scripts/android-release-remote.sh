@@ -7,8 +7,8 @@ CACHE=$2
 VERSION_CODE=$3
 source ~/.profile >/dev/null 2>&1 || true
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
-# A private daemon registry lets failure cleanup stop only this build's daemon.
-export GRADLE_USER_HOME="$CACHE/gradle-home"
+# A new private registry cannot connect to daemons started before scope tracking existed.
+export GRADLE_USER_HOME="$CACHE/gradle-home-scoped-v1"
 # A live writable dependency cache is not a safe Gradle read-only cache.
 unset GRADLE_RO_DEP_CACHE
 export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
@@ -20,6 +20,38 @@ exec 9>"$CACHE/.lock"
 flock -x 9
 WORK="$CACHE/checkout"
 mkdir -p "$WORK"
+SCOPES="$CACHE/gradle-scopes-v1"
+mkdir -p "$SCOPES"
+
+# Each invocation gets a transient scope, including a later --stop. Detached descendants
+# remain in their original cgroup even if their parent exits or they start a new session.
+run_scoped() {
+  local record scope load
+  record=$(mktemp "$SCOPES/scope.XXXXXXXX")
+  scope="sonder-android-gradle-${record##*.}.scope"
+  load=$(timeout 5s systemctl --user show "$scope" --property=LoadState --value) || { rm "$record"; return 1; }
+  if [[ $load != not-found ]]; then
+    rm "$record"
+    echo 'Refusing to reuse an existing Android Gradle scope' >&2
+    return 1
+  fi
+  printf '%s\n' "$scope" > "$record"
+  systemd-run --user --scope --quiet --unit "$scope" "$@" 9>&-
+}
+
+owned_scopes_empty() {
+  local record scope load tasks
+  for record in "$SCOPES"/scope.*; do
+    [[ -e $record ]] || continue
+    IFS= read -r scope < "$record" || return 1
+    [[ $scope =~ ^sonder-android-gradle-[A-Za-z0-9]{8}\.scope$ ]] || return 1
+    load=$(timeout 5s systemctl --user show "$scope" --property=LoadState --value) || return 1
+    [[ $load == not-found ]] && continue
+    [[ $load == loaded ]] || return 1
+    tasks=$(timeout 5s systemctl --user show "$scope" --property=TasksCurrent --value) || return 1
+    [[ $tasks =~ ^[0-9]+$ ]] && (( tasks == 0 )) || return 1
+  done
+}
 GRADLE_STARTED=0
 cleanup() {
   local rc=$?
@@ -27,7 +59,7 @@ cleanup() {
   trap - EXIT INT TERM HUP
   if (( rc != 0 && GRADLE_STARTED )); then
     touch "$CACHE/cleanup-pending"
-    if (cd "$WORK/android" && timeout --kill-after=5s 40s bash ./gradlew --stop 9>&-); then
+    if (cd "$WORK/android" && run_scoped timeout --kill-after=5s 40s bash ./gradlew --stop) && owned_scopes_empty; then
       rm "$CACHE/cleanup-pending"
     else
       echo 'Could not confirm that the isolated Gradle daemon stopped; inspect cleanup-pending' >&2
@@ -42,7 +74,9 @@ trap 'exit 124' INT TERM HUP
 [[ ! -e $CACHE/cleanup-pending ]] || { echo 'Previous Android build cleanup needs inspection' >&2; exit 1; }
 # Refuse before rsync can delete or overwrite an unexpected key or signing configuration.
 for dir in "$WORK" "$STAGE/source"; do
-  unexpected=$(find "$dir" \( -iname 'keystore.properties' -o -iname '*.jks' -o -iname '*.keystore' -o -iname '*.p12' -o -iname '*.pfx' \) -print -quit)
+  unexpected=$(find "$dir" \( -iname 'keystore.properties' -o -iname 'signing.properties' -o -iname 'key.properties' \
+    -o -iname '*.jks' -o -iname '*.keystore' -o -iname '*.p12' -o -iname '*.pfx' \
+    -o -iname '*.pk8' -o -iname '*.pem' -o -iname '*.key' -o -iname '*.der' \) -print -quit)
   [[ -z $unexpected ]] || { echo "Unexpected signing file in Android build directory: $unexpected" >&2; exit 1; }
 done
 start=$(date +%s%3N)
@@ -56,8 +90,11 @@ rsync -rlp --checksum --delete \
   --exclude='/android/app/src/main/assets/capacitor.plugins.json' \
   --exclude='/android/app/src/main/res/xml/config.xml' \
   --exclude='[Kk][Ee][Yy][Ss][Tt][Oo][Rr][Ee].[Pp][Rr][Oo][Pp][Ee][Rr][Tt][Ii][Ee][Ss]' \
+  --exclude='[Ss][Ii][Gg][Nn][Ii][Nn][Gg].[Pp][Rr][Oo][Pp][Ee][Rr][Tt][Ii][Ee][Ss]' \
+  --exclude='[Kk][Ee][Yy].[Pp][Rr][Oo][Pp][Ee][Rr][Tt][Ii][Ee][Ss]' \
   --exclude='*.[Jj][Kk][Ss]' --exclude='*.[Kk][Ee][Yy][Ss][Tt][Oo][Rr][Ee]' \
-  --exclude='*.[Pp]12' --exclude='*.[Pp][Ff][Xx]' \
+  --exclude='*.[Pp]12' --exclude='*.[Pp][Ff][Xx]' --exclude='*.[Pp][Kk]8' \
+  --exclude='*.[Pp][Ee][Mm]' --exclude='*.[Kk][Ee][Yy]' --exclude='*.[Dd][Ee][Rr]' \
   "$STAGE/source/" "$WORK/"
 cd "$WORK"
 [[ ! -e android/keystore.properties && ! -L android/keystore.properties ]] || { echo 'Unexpected Android signing properties in build cache' >&2; exit 1; }
@@ -83,8 +120,10 @@ npx cap sync android 9>&-
 printf '[android-release] Capacitor sync: %s ms\n' "$(( $(date +%s%3N) - start ))"
 start=$(date +%s%3N)
 cd android
+# Refuse to run when the host cannot provide cgroup ownership tracking.
+command -v systemd-run >/dev/null && timeout 5s systemctl --user show app.slice --property=LoadState --value >/dev/null || { echo 'User systemd scopes are required for Android Gradle cleanup' >&2; exit 1; }
 GRADLE_STARTED=1
-SONDER_VERSION_CODE="$VERSION_CODE" nice -n 10 bash ./gradlew --daemon --max-workers=2 assembleRelease 9>&-
+run_scoped env SONDER_VERSION_CODE="$VERSION_CODE" nice -n 10 bash ./gradlew --daemon --max-workers=2 assembleRelease
 printf '[android-release] Gradle: %s ms\n' "$(( $(date +%s%3N) - start ))"
 APK=app/build/outputs/apk/release/app-release-unsigned.apk
 [[ -f $APK ]] || { echo 'Expected an unsigned release APK' >&2; exit 1; }

@@ -28,6 +28,18 @@ SHA=$(git rev-parse --verify --end-of-options "$COMMIT^{commit}")
 if (( INSTALL )); then
   git merge-base --is-ancestor "$SHA" FETCH_HEAD || { echo 'Only a commit already on origin/main can be installed' >&2; exit 1; }
 fi
+# Inspect names, not key contents, and reject before any source is sent to a build host.
+# This intentionally also refuses tracked files marked export-ignore.
+git ls-tree -r -z --name-only "$SHA" | python3 -c '
+import os, sys
+for path in sys.stdin.buffer.read().split(b"\0"):
+    name = path.rsplit(b"/", 1)[-1].lower()
+    if name in (b"keystore.properties", b"signing.properties", b"key.properties") or name.endswith(
+        (b".p12", b".pfx", b".jks", b".keystore", b".pk8", b".pem", b".key", b".der")
+    ):
+        print("Refusing tracked signing file: " + os.fsdecode(path), file=sys.stderr)
+        raise SystemExit(1)
+'
 VERSION_CODE=$(git rev-list --count "$SHA")
 SHORT=${SHA:0:8}
 HOST=${SONDER_ANDROID_HOST:-lisa}

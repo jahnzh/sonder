@@ -105,7 +105,14 @@ remote_command() {
 
 # REMOTE_TIMEOUT overrides CALL_TIMEOUT for long steps (preflight image pull, install-firefox).
 remote_bash() {
-  timeout "${REMOTE_TIMEOUT:-$CALL_TIMEOUT}" ssh "${SSH_OPTS[@]}" "$SONDER_EMU_HOST" "$(remote_command "$@")"
+  local limit=${REMOTE_TIMEOUT:-$CALL_TIMEOUT}
+  if (( EMU_LEASED )); then
+    # The host also enforces the cap if SSH disconnects during a download or extraction.
+    timeout "$((limit + 40))" ssh "${SSH_OPTS[@]}" "$SONDER_EMU_HOST" \
+      "timeout --signal=TERM --kill-after=30s ${limit}s $(remote_command "$@")"
+  else
+    timeout "${REMOTE_TIMEOUT:-$CALL_TIMEOUT}" ssh "${SSH_OPTS[@]}" "$SONDER_EMU_HOST" "$(remote_command "$@")"
+  fi
 }
 
 # Shared by every remote step: the base directory, and whether a CI run is active.
@@ -233,13 +240,13 @@ disk.dataPartition.size=4G
 fastboot.forceColdBoot=yes
 EOF
 echo "avd=$base/avd/$name.avd"
-' | timeout "$SETUP_TIMEOUT" ssh "${SSH_OPTS[@]}" "$SONDER_EMU_HOST" "$(remote_command setup "$NAME" "${SDK_PACKAGES[@]}")" 2>&1)
+' | REMOTE_TIMEOUT=$SETUP_TIMEOUT remote_bash setup "$NAME" "${SDK_PACKAGES[@]}" 2>&1)
   rc=$?
   printf '%s\n' "$out" >&2
   case "$rc" in
     0) return 0 ;;
     15) log "An SDK download failed or did not match its checksum"; return 10 ;;
-    255) log "SSH failed during setup"; return 5 ;;
+    124|255) log "SSH failed or timed out during setup"; return 5 ;;
     *) log "Setup on ${SONDER_EMU_HOST} failed (status ${rc})"; return 1 ;;
   esac
 }
@@ -352,17 +359,29 @@ echo "stopped=$container"
 
 cmd_start() {
   local rc deadline state host_id
-  preflight || return $?
-  setup_remote || return $?
-  # The same lease protects the interval between checking for a build and starting qemu.
+  # Acquire before preflight or SDK setup: both can consume significant host resources.
   host_id=$(timeout 25s ssh "${SSH_OPTS[@]}" "$SONDER_EMU_HOST" 'hostname -s') || return 5
   [[ $host_id =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || { log 'Could not determine the emulator host identity'; return 5; }
   if [[ ${host_id,,} == lisa ]]; then
-    (( BOOT_TIMEOUT <= 3000 )) || { log 'The lisa emulator boot timeout must not exceed 3000 seconds'; return 2; }
+    (( BOOT_TIMEOUT <= 1500 )) || { log 'The lisa emulator boot timeout must not exceed 1500 seconds'; return 2; }
+    awk -v value="$POLL_INTERVAL" 'BEGIN { exit !(value <= 30) }' || { log 'The lisa emulator poll interval must not exceed 30 seconds'; return 2; }
+    SETUP_TIMEOUT=1200
     python3 "$ROOT/scripts/android-host-lease.py" acquire "$EMU_LEASE_HOLDER" 'Sonder Android emulator startup' >&2 || return 8
     EMU_LEASED=1
     trap 'EMU_LEASE_SAFE=0; exit 124' INT TERM HUP
     trap 'if (( EMU_LEASED && EMU_LEASE_SAFE )); then python3 "$ROOT/scripts/android-host-lease.py" release "$EMU_LEASE_HOLDER" >&2 || true; elif (( EMU_LEASED )); then log "Emulator cleanup is unconfirmed; lisa lease retained until expiry"; fi' EXIT
+  fi
+  preflight
+  rc=$?
+  if (( rc != 0 )); then
+    (( rc == 5 )) && EMU_LEASE_SAFE=0
+    return "$rc"
+  fi
+  setup_remote
+  rc=$?
+  if (( rc != 0 )); then
+    (( rc == 5 || rc == 1 )) && EMU_LEASE_SAFE=0
+    return "$rc"
   fi
   launch_remote >&2
   rc=$?

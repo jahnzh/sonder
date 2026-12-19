@@ -21,6 +21,7 @@ shift
 echo "$*" >>"$STUB_LOG.ssh"
 [[ \${STUB_SSH_MODE:-local} == down ]] && exit 255
 if [[ $* == 'hostname -s' && -n \${STUB_REMOTE_HOST:-} ]]; then echo "$STUB_REMOTE_HOST"; exit 0; fi
+if [[ \${STUB_SSH_FAIL_STEP:-} == preflight && $* == *" -- preflight "* ]]; then exit 255; fi
 if [[ $* == *" -- preflight "* ]]; then
   export STUB_DF_FREE_KB=\$(( \${STUB_DF_FREE_GB:-50} * 1024 * 1024 ))
   df() {
@@ -262,11 +263,9 @@ test("start re-checks for a CI run at launch after preflight, and maps exit 18 t
   assert.equal(f.runCalls().length, 0);
 });
 
-test("lisa emulator startup holds the shared lease and refuses a busy lease", (t) => {
-  for (const blocked of [false, true]) {
-    const f = fixture(t);
-    const ops = path.join(f.base, "test-andi-ops.py");
-    fs.writeFileSync(ops, [
+function testLeaseOps(f: ReturnType<typeof fixture>) {
+  const ops = path.join(f.base, "test-andi-ops.py");
+  fs.writeFileSync(ops, [
       "import os",
       "def tool_fleet_resources():",
       '    return {"hosts": {"lisa": {"reachable": True, "memory_mib": {"available": 8192}}}}',
@@ -276,12 +275,60 @@ test("lisa emulator startup holds the shared lease and refuses a busy lease", (t
       '    if args["action"] == "acquire":',
       '        return {"acquired": os.environ["STUB_LEASE_BLOCK"] != "1"}',
       '    return {"released": True}',
-    ].join("\n"));
+  ].join("\n"));
+  return ops;
+}
+
+test("lisa emulator startup holds the shared lease and refuses a busy lease", (t) => {
+  for (const blocked of [false, true]) {
+    const f = fixture(t);
+    const ops = testLeaseOps(f);
     const out = f.run(["start"], { SONDER_EMU_HOST: "jahn@lisa", STUB_REMOTE_HOST: "lisa",
       SONDER_ANDI_OPS_MODULE: ops, STUB_LEASE_BLOCK: blocked ? "1" : "0" });
     assert.equal(out.status, blocked ? 8 : 0, out.output);
     assert.deepEqual(f.read("lease").trim().split("\n"), blocked ? ["acquire"] : ["acquire", "release"]);
     assert.equal(f.runCalls().length, blocked ? 0 : 1);
+    if (blocked) {
+      assert.doesNotMatch(f.read("ssh"), /preflight|setup/);
+      assert.equal(f.read("curl"), "");
+    } else {
+      assert.match(f.read("ssh"), /timeout --signal=TERM --kill-after=30s 1200s .* -- preflight /);
+      assert.match(f.read("ssh"), /timeout --signal=TERM --kill-after=30s 1200s .* -- setup /);
+    }
+  }
+});
+
+test("lisa keeps its lease if preflight loses SSH and cleanup is unknown", (t) => {
+  const f = fixture(t);
+  const ops = testLeaseOps(f);
+  const out = f.run(["start"], { SONDER_EMU_HOST: "jahn@lisa", STUB_REMOTE_HOST: "lisa",
+    SONDER_ANDI_OPS_MODULE: ops, STUB_LEASE_BLOCK: "0", STUB_SSH_FAIL_STEP: "preflight" });
+  assert.equal(out.status, 5, out.output);
+  assert.deepEqual(f.read("lease").trim().split("\n"), ["acquire"]);
+  assert.match(out.output, /lease retained until expiry/);
+  assert.equal(f.runCalls().length, 0);
+});
+
+test("lisa releases its lease when a completed preflight or setup fails", (t) => {
+  for (const scenario of ["preflight", "setup"] as const) {
+    const f = fixture(t, { unpacked: scenario !== "setup" });
+    const ops = testLeaseOps(f);
+    const out = f.run(["start"], { SONDER_EMU_HOST: "jahn@lisa", STUB_REMOTE_HOST: "lisa",
+      SONDER_ANDI_OPS_MODULE: ops, STUB_LEASE_BLOCK: "0", ...(scenario === "preflight" ? { STUB_LINGER: "no" } : {}) });
+    assert.equal(out.status, scenario === "preflight" ? 3 : 10, out.output);
+    assert.deepEqual(f.read("lease").trim().split("\n"), ["acquire", "release"]);
+    assert.equal(f.runCalls().length, 0);
+  }
+});
+
+test("lisa refuses startup durations that could outlive its lease", (t) => {
+  const options: Record<string, string>[] = [{ SONDER_EMU_BOOT_TIMEOUT: "1501" }, { SONDER_EMU_POLL_INTERVAL: "31" }];
+  for (const option of options) {
+    const f = fixture(t);
+    const out = f.run(["start"], { SONDER_EMU_HOST: "jahn@lisa", STUB_REMOTE_HOST: "lisa", ...option });
+    assert.equal(out.status, 2, out.output);
+    assert.doesNotMatch(f.read("ssh"), /preflight|setup/);
+    assert.equal(f.read("lease"), "");
   }
 });
 
