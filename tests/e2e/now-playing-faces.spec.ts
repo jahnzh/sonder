@@ -351,6 +351,82 @@ test("the sleep timer picker offers today's choices and the row shows the minute
   await expect(readerFade).toHaveAttribute("aria-pressed", "false");
 });
 
+test("sleep fades the actual web player and restores its volume after a seek", async ({ page }) => {
+  await instrument(page);
+  const { title, recordingId, tracks } = await book(page, "Sleep fade", { epub: false });
+  await page.goto("/");
+  await playFromContinue(page, title);
+  await expect(page.locator(".player-dock").getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await audioThere(page);
+  await page.evaluate(() => {
+    const element = (window as any).__audio.find((item: HTMLAudioElement) => item.src) as HTMLAudioElement;
+    element.volume = 0.8;
+  });
+  await page.locator(".dock-book").click();
+  await page.clock.install();
+  await listen(page).getByRole("button", { name: "Sleep timer Off", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Sleep timer", exact: true });
+  await picker.getByRole("switch", { name: "Fade out", exact: true }).click();
+  await picker.getByRole("radio", { name: "5 minutes", exact: true }).click();
+  const volume = () => page.evaluate(() => ((window as any).__audio.find((item: HTMLAudioElement) => item.src) as HTMLAudioElement).volume);
+  await page.clock.fastForward(270_000);
+  expect(await volume()).toBeCloseTo(0.8, 1);
+  await page.clock.runFor(15_000);
+  expect(await volume()).toBeGreaterThan(0.3);
+  expect(await volume()).toBeLessThan(0.5);
+  await page.evaluate(() => {
+    const element = (window as any).__audio.find((item: HTMLAudioElement) => item.src) as HTMLAudioElement;
+    element.volume = 0.6;
+  });
+  await page.clock.runFor(200);
+  expect(await volume()).toBeGreaterThan(0.2);
+  expect(await volume()).toBeLessThan(0.4);
+  await seekAudio(page, 90);
+  await page.clock.runFor(15_200);
+  await expect.poll(async () => (await audio(page)).paused).toBe(true);
+  expect(await volume()).toBeCloseTo(0.6, 1);
+  await expect.poll(async () => {
+    const saved = (await (await page.request.get(`/api/progress/${encodeURIComponent(recordingId)}`)).json()).progress;
+    return saved?.trackId === tracks[0].id && saved.position >= 90 && saved.position < 95;
+  }).toBe(true);
+});
+
+test("cancelling or extending a fade restores volume without pausing at the old deadline", async ({ page }) => {
+  await instrument(page);
+  const { title } = await book(page, "Sleep fade change", { epub: false });
+  await page.goto("/");
+  await playFromContinue(page, title);
+  await expect(page.locator(".player-dock").getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await audioThere(page);
+  await page.evaluate(() => { ((window as any).__audio.find((item: HTMLAudioElement) => item.src) as HTMLAudioElement).volume = 0.8; });
+  await page.locator(".dock-book").click();
+  await page.clock.install();
+  const face = listen(page);
+  const picker = page.getByRole("dialog", { name: "Sleep timer", exact: true });
+  await face.getByRole("button", { name: "Sleep timer Off", exact: true }).click();
+  await picker.getByRole("switch", { name: "Fade out", exact: true }).click();
+  await picker.getByRole("radio", { name: "5 minutes", exact: true }).click();
+  const volume = () => page.evaluate(() => ((window as any).__audio.find((item: HTMLAudioElement) => item.src) as HTMLAudioElement).volume);
+  await page.clock.fastForward(285_000);
+  expect(await volume()).toBeLessThan(0.5);
+  await face.getByRole("button", { name: /^Sleep timer / }).click();
+  await picker.getByRole("radio", { name: "Off", exact: true }).click();
+  await page.clock.runFor(600);
+  expect(await volume()).toBeCloseTo(0.8, 1);
+  await page.clock.fastForward(16_000);
+  expect((await audio(page)).paused).toBe(false);
+  await face.getByRole("button", { name: "Sleep timer Off", exact: true }).click();
+  await picker.getByRole("radio", { name: "5 minutes", exact: true }).click();
+  await page.clock.fastForward(285_000);
+  expect(await volume()).toBeLessThan(0.5);
+  await face.getByRole("button", { name: /^Sleep timer / }).click();
+  await picker.getByRole("radio", { name: "15 minutes", exact: true }).click();
+  await page.clock.runFor(600);
+  expect(await volume()).toBeCloseTo(0.8, 1);
+  await page.clock.fastForward(16_000);
+  expect((await audio(page)).paused).toBe(false);
+});
+
 for (const boundary of ["an embedded marker", "the next file", "a marker inside the next file"]) {
   test(`chapter timer stops at ${boundary} and resumes there`, async ({ page }) => {
     await instrument(page);

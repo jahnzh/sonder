@@ -21,9 +21,9 @@ test("the fade respects volume changes and ramps back after cancellation or exte
   audio.volume = 0.6; // The listener changes the element's intended volume while the fade runs.
   fade.update(0.5, 600);
   close(audio.volume, 0.3);
-  fade.update(1, 700);
+  assert.equal(fade.update(1, 700), true);
   close(audio.volume, 0.42);
-  fade.update(1, 1000);
+  assert.equal(fade.update(1, 1000), false);
   close(audio.volume, 0.6);
 });
 

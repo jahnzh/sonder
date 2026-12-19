@@ -38,9 +38,50 @@ test("native sleep receives fade settings and a pause after a seek keeps the sou
   emit("seeked", { currentTime: 83, paused: true, seeking: false });
   assert.equal(backend.currentTime, 83);
   assert.equal(finished, 1);
-  assert.deepEqual(calls.find((call) => call.method === "setSleep"), {
-    method: "setSleep", args: { kind: "clock", deadline: 9000, fade: true, fadeSeconds: 30 },
-  });
+  const args = calls.find((call) => call.method === "setSleep")?.args as Record<string, unknown>;
+  assert.equal(args.kind, "clock");
+  assert.equal(args.deadline, 9000);
+  assert.equal(args.fade, true);
+  assert.equal(args.fadeSeconds, 30);
+  assert.equal(typeof args.sleepId, "string");
+  backend.destroy();
+});
+
+test("a late native sleep-ended event cannot cancel an extended or cancelled timer", () => {
+  const { plugin, calls, emit } = nativePlayer();
+  const backend = new NativeAudioBackend(plugin);
+  let ended = 0;
+  backend.on("sleepended", () => ended++);
+  backend.setNativeSleep({ kind: "clock", deadline: 1000, fade: true });
+  const first = (calls.at(-1)?.args as { sleepId: string }).sleepId;
+  backend.setNativeSleep({ kind: "clock", deadline: 5000, fade: true });
+  const extended = (calls.at(-1)?.args as { sleepId: string }).sleepId;
+  assert.notEqual(first, extended);
+  emit("sleepended", { sleepId: first });
+  assert.equal(ended, 0);
+  emit("sleepended", { sleepId: extended });
+  assert.equal(ended, 1);
+  backend.setNativeSleep(null);
+  emit("sleepended", { sleepId: extended });
+  assert.equal(ended, 1);
+  backend.destroy();
+});
+
+test("a native timer stop saves the latest external seek instead of an older bridge seek", async () => {
+  const { plugin, calls, emit } = nativePlayer();
+  const backend = new NativeAudioBackend(plugin);
+  backend.load({ url: "https://example.test/book" });
+  await backend.play();
+  emit("state", { currentTime: 10, paused: false, seekGeneration: 10 });
+  backend.setNativeSleep({ kind: "clock", deadline: 1000, fade: true });
+  const sleepId = (calls.at(-1)?.args as { sleepId: string }).sleepId;
+  backend.seek(35);
+  emit("seeked", { currentTime: 55, paused: false, seekGeneration: 11, seekOrigin: "external" });
+  emit("sleepended", { sleepId });
+  emit("pause", { currentTime: 55, paused: true, seekGeneration: 11 });
+  emit("seeked", { currentTime: 35, seekGeneration: 10 });
+  assert.equal(backend.currentTime, 55);
+  assert.equal(backend.paused, true);
   backend.destroy();
 });
 

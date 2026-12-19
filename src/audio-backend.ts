@@ -20,9 +20,9 @@ export type AudioBackendEvent =
 
 /** Native timers live with the player so they keep running while the web view is suspended. */
 export type NativeSleepTimer =
-  | { kind: "clock"; deadline: number; fade?: boolean; fadeSeconds?: number }
+  | { kind: "clock"; deadline: number; fade?: boolean; fadeSeconds?: number; sleepId?: string }
   | { kind: "chapter"; trackId: string; position: number | null; boundaries?: number[]; duration?: number;
-      tailSeconds?: number; continues?: boolean; fade?: boolean; fadeSeconds?: number }
+      tailSeconds?: number; continues?: boolean; fade?: boolean; fadeSeconds?: number; sleepId?: string }
   | null;
 
 export type AudioBackendSource = {
@@ -89,6 +89,8 @@ export interface AudioBackend {
   setPlaybackState(state: "playing" | "paused" | "none"): void;
   setPositionState(state: AudioBackendPositionState): void;
   setActionHandlers(handlers: AudioBackendActionHandlers): void;
+  /** A seek from a native controller, reported before the ordinary `seeked` event. */
+  onExternalSeek?(handler: () => void): () => void;
   on(event: AudioBackendEvent, handler: () => void): () => void;
   destroy(): void;
 }

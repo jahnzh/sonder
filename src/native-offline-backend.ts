@@ -8,8 +8,9 @@ export type NativeFilesystemDeps = {
   directory: unknown;
   convertFileSrc(filePath: string): string;
   filesystem: {
-    stat(options: { path: string; directory: unknown }): Promise<{ size: number }>;
+    stat(options: { path: string; directory: unknown }): Promise<{ size: number; type?: "file" | "directory" }>;
     getUri(options: { path: string; directory: unknown }): Promise<{ uri: string }>;
+    mkdir(options: { path: string; directory: unknown; recursive: boolean }): Promise<void>;
     downloadFile(options: {
       url: string;
       path: string;
@@ -93,6 +94,18 @@ export async function createNativeOfflineBackend(
     }
   };
 
+  // Filesystem.downloadFile on Android does not create parent directories, even with recursive set.
+  // mkdir may reject an existing directory (including one made by another concurrent save).
+  const ensureParent = async (path: string): Promise<void> => {
+    const parent = path.slice(0, path.lastIndexOf("/"));
+    try {
+      await filesystem.mkdir({ path: parent, directory, recursive: true });
+    } catch (error) {
+      const existing = await filesystem.stat({ path: parent, directory }).catch(() => null);
+      if (existing?.type !== "directory") throw error;
+    }
+  };
+
   return {
     async hasAudio(trackId: string): Promise<boolean> {
       try {
@@ -120,6 +133,8 @@ export async function createNativeOfflineBackend(
     ): Promise<{ size: number; mimeType: string }> {
       options.signal?.throwIfAborted();
       const path = audioStoragePath(options.trackId);
+      await ensureParent(path);
+      options.signal?.throwIfAborted();
       let handle: PluginListenerHandle | null = null;
       try {
         if (options.onProgress) {
@@ -187,6 +202,7 @@ export async function createNativeOfflineBackend(
       } catch {
         // Not cached yet; download below.
       }
+      await ensureParent(path);
       try {
         await filesystem.downloadFile({
           url,

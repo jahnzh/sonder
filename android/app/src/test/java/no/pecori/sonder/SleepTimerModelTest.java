@@ -35,6 +35,7 @@ public class SleepTimerModelTest {
         assertEquals(.5, step(model, 5000, 5, 1, false, false).gain, 0.001);
         model.clock(20000, true, 10);
         assertEquals(.7, step(model, 5100, 5, 1, false, false).gain, 0.001);
+        assertEquals("gain recovery continues promptly after an extension", 100, model.delay(5100, 5, 1, false));
         model.clear();
         assertEquals(.9, step(model, 5200, 5, 1, false, false).gain, 0.001);
         assertEquals(1, step(model, 5300, 5, 1, false, false).gain, 0.001);

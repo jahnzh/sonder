@@ -23,7 +23,8 @@ export class SleepFade {
     this.intended = this.applied = audio.volume;
   }
 
-  update(target: number, now: number): void {
+  /** Returns true while gain is still moving toward the requested level. */
+  update(target: number, now: number): boolean {
     const observed = this.audio.volume;
     if (Math.abs(observed - this.applied) > 0.00001) this.intended = observed;
     const elapsed = this.last === null ? 0 : Math.max(0, now - this.last);
@@ -37,6 +38,7 @@ export class SleepFade {
       try { this.audio.volume = volume; } catch { /* Some browsers do not expose an adjustable element volume. */ }
     }
     this.applied = this.audio.volume;
+    return Math.abs(this.gain - desired) > 0.00001;
   }
 
   restore(): void {

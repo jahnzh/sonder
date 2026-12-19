@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { skipOnMobile, skipWithoutBlobStore } from "./mobile";
 import { listenFace, openListen } from "./now-playing";
 import { listenOnBookPage, playFromLibrary } from "./library-play";
+import { externalSeekDuringLanding } from "./native-seek-fixture";
 function wave() {
   const seconds = 10,
     n = 8000 * seconds,
@@ -140,7 +141,7 @@ test("dark mobile library, browsing, filters, favorites and ebook sources", asyn
   expect(errors).toEqual([]);
 });
 test("real audio playback, speed, seek, pause and recording-specific resume after reload", { tag: "@smoke" }, async ({
-  page,
+  page, browser,
 }) => {
   const own = await importOwnBook(page, "Playback resume");
   await page.goto(`/#book/${encodeURIComponent(own.workId)}`);
@@ -224,6 +225,9 @@ test("real audio playback, speed, seek, pause and recording-specific resume afte
   await openListen(page);
   await expect(listenFace(page).getByRole("spinbutton", { name: "Playback speed", exact: true })).toHaveAttribute("aria-valuetext", "2.4×");
   await page.getByRole("button", { name: "Close now playing", exact: true }).click();
+  const pause = page.locator(".player-dock").getByRole("button", { name: "Pause", exact: true });
+  if (await pause.isVisible()) await pause.click();
+  await externalSeekDuringLanding(page, browser, own.id, own.workId);
 });
 test("import, complete device download, service-worker ranges and offline relaunch", { tag: "@smoke" }, async ({
   page,

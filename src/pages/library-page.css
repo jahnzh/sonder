@@ -310,6 +310,10 @@
   align-items: center;
   gap: var(--space-4);
 }
+.library-tile-title,
+.library-tile-author {
+  max-width: 100%;
+}
 .library-tile-title {
   display: block;
   white-space: nowrap;

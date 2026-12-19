@@ -1208,6 +1208,16 @@ export function PlayerProvider({
       if (!rawEl) armChapter(el.currentTime);
       setPosition(elementPlace());
     };
+    // An external controller's seek is newer than a load's held target and any optimistic UI seek.
+    // Clear both before `seeked` can retry the old landing, and save the actual place even when paused.
+    const externalSeek = () => {
+      pendingSeek.current = null;
+      landing.current = null;
+      if (landingCheck !== undefined) clearTimeout(landingCheck);
+      landingCheck = undefined;
+      setPosition(el.currentTime);
+      persist();
+    };
     const ready = () => setLoading(false);
     const pagehide = () => {
       persist();
@@ -1269,6 +1279,7 @@ export function PlayerProvider({
       el.on("error", failed),
       el.on("waiting", waiting),
       el.on("stalled", stalling),
+      ...(el.onExternalSeek ? [el.onExternalSeek(externalSeek)] : []),
       el.on("seeked", seeked),
       // More of a device copy read: a load's seek that landed short of it can now land.
       el.on("progress", checkLanding),
@@ -1343,12 +1354,12 @@ export function PlayerProvider({
         if (plan) remaining = plan.remaining / Math.max(0.01, audio.current.playbackRate);
       }
       if (current) idleSince = now;
-      webFade?.update(current && sleepFadeRef.current && remaining !== null
-        ? fadeTarget(remaining, sleepFadeWindow.current) : 1, now);
+      const transitioning = webFade?.update(current && sleepFadeRef.current && remaining !== null
+        ? fadeTarget(remaining, sleepFadeWindow.current) : 1, now) ?? false;
       if (!timer.current && now - idleSince >= 600) return;
       const fading = webFade && current && sleepFadeRef.current && remaining !== null &&
         remaining <= sleepFadeWindow.current + 1;
-      const interval = !current || fading ? 100 : 1000;
+      const interval = !current || fading || transitioning ? 100 : 1000;
       timeout = setTimeout(tick, current?.kind === "clock" && remaining !== null
         ? Math.min(interval, Math.max(1, remaining * 1000)) : interval);
     };

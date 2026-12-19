@@ -66,6 +66,7 @@ final class SleepTimerModel {
         double remainingMs = kind.equals("clock") ? deadline - wallTime
             : (Math.max(0, target - position) + (target >= duration ? tail : 0)) / Math.max(0.01, rate) * 1000;
         double beforeFade = remainingMs - (fade ? fadeSeconds * 1000 : 0);
+        if (gain < 0.9999f && beforeFade > 0) return 100;
         return (long) Math.max(100, beforeFade - 100);
     }
 
