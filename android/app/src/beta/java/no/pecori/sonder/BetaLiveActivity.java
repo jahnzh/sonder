@@ -1,6 +1,7 @@
 package no.pecori.sonder;
 
 import android.os.Bundle;
+import android.content.SharedPreferences;
 import com.capacitorjs.plugins.app.AppPlugin;
 import com.capacitorjs.plugins.statusbar.StatusBarPlugin;
 import com.getcapacitor.BridgeActivity;
@@ -23,6 +24,11 @@ public final class BetaLiveActivity extends BridgeActivity {
             if (getBridge() != null) client = BetaLiveClient.installIfConfigured(this, getBridge(), session);
             if (client == null) BetaLiveLauncherActivity.returnToBundle(this);
         }
+    }
+
+    @Override
+    public SharedPreferences getSharedPreferences(String name, int mode) {
+        return BetaLiveMemoryPreferences.named(name);
     }
 
     @Override

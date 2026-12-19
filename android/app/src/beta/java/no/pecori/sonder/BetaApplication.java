@@ -2,6 +2,7 @@ package no.pecori.sonder;
 
 import android.app.Application;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.system.Os;
 import android.system.OsConstants;
@@ -16,11 +17,13 @@ import java.nio.file.LinkOption;
 /** Give the separate live process its own WebView data directory before initialization. */
 public final class BetaApplication extends Application {
     private static volatile String liveProfile;
+    private static volatile boolean liveProcess;
 
     @Override
     protected void attachBaseContext(Context base) {
         super.attachBaseContext(base);
-        if (!isLiveProcess(base) || Build.VERSION.SDK_INT < 28) return;
+        liveProcess = isLiveProcess(base);
+        if (!liveProcess || Build.VERSION.SDK_INT < 28) return;
         FileDescriptor fd = null;
         try {
             BetaLiveSessionConfig session = BetaLiveSessionConfig.read(base);
@@ -50,6 +53,11 @@ public final class BetaApplication extends Application {
             int end = 0; while (end < length && bytes[end] != 0) end++;
             return new String(bytes, 0, end, StandardCharsets.UTF_8).equals(context.getPackageName() + ":sonder_live");
         } catch (Exception error) { return false; }
+    }
+
+    @Override
+    public SharedPreferences getSharedPreferences(String name, int mode) {
+        return liveProcess ? BetaLiveMemoryPreferences.named(name) : super.getSharedPreferences(name, mode);
     }
 
     public static boolean isIsolated(BetaLiveSessionConfig session) {

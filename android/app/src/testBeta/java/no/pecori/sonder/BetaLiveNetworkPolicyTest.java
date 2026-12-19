@@ -28,6 +28,7 @@ public class BetaLiveNetworkPolicyTest {
     @Test
     public void preservesRequiredBridgeWithoutExposingBundledFilesOrAudio() {
         assertTrue(allowed("App", "getInfo", null, null));
+        assertTrue(allowed("App", "minimizeApp", null, null));
         assertTrue(allowed("Preferences", "get", null, null));
         assertFalse(allowed("Filesystem", "readFile", null, null));
         assertFalse(allowed("SonderAudio", "load", "file:///fixture/files/audio.wav", null));

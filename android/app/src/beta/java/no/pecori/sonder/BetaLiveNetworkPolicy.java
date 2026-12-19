@@ -8,7 +8,7 @@ import java.util.Set;
 /** Narrow plugin capabilities while unbundled live content is active. */
 public final class BetaLiveNetworkPolicy {
     private static final Set<String> LISTENERS = set("addListener", "removeListener", "removeAllListeners");
-    private static final Set<String> APP = set("getInfo", "getState");
+    private static final Set<String> APP = set("getInfo", "getState", "minimizeApp");
     private static final Set<String> STATUS = set("setStyle", "setBackgroundColor", "show", "hide", "getInfo");
     private static final Set<String> PREFERENCES = set("get", "set", "remove", "keys", "clear");
 
