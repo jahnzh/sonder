@@ -75,6 +75,8 @@ export async function externalSeekDuringLanding(page: Page, browser: Browser, bo
         Object.assign(state, { currentTime: position, seeking: false, paused: true, seekGeneration: 2 });
         emit("seeked", { ...state, seekOrigin: "external" });
       },
+      stalePreviousSource: () => emit("seeked", { ...state, src: `${location.origin}/old-track`,
+        currentTime: 12, seekGeneration: 3, seekOrigin: "external" }),
     };
   });
 
@@ -94,6 +96,9 @@ export async function externalSeekDuringLanding(page: Page, browser: Browser, bo
     await expect.poll(progress).toBeCloseTo(95, 0);
     expect(await native.evaluate(() => (window as any).__nativeSeekFixture.seeks)).toEqual([160]);
     await expect(now.getByRole("slider", { name: "Seek in audiobook", exact: true })).toHaveValue("95");
+    await native.evaluate(() => (window as any).__nativeSeekFixture.stalePreviousSource());
+    await expect(now.getByRole("slider", { name: "Seek in audiobook", exact: true })).toHaveValue("95");
+    expect(await progress()).toBeCloseTo(95, 0);
   } finally {
     await nativeContext.close();
   }

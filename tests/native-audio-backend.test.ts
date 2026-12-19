@@ -341,6 +341,87 @@ test("an external seek tells the player before the generic seeked event, once pe
   }
 });
 
+test("an external seek from the previous source cannot cancel a new load or save its position", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  const external: number[] = [];
+  let ended = 0;
+  backend.onExternalSeek(() => external.push(backend.currentTime));
+  backend.on("ended", () => ended++);
+  try {
+    backend.load({ url: "https://example.test/new-track" });
+    await Promise.resolve();
+    backend.seek(160);
+    emit("state", { src: "https://example.test/old-track", currentTime: 12,
+      seeking: false, seekGeneration: 2 });
+    emit("ended", { src: "https://example.test/old-track", currentTime: 12, ended: true });
+    emit("seeked", { src: "https://example.test/old-track", currentTime: 12,
+      seeking: false, seekOrigin: "external", seekGeneration: 2 });
+    assert.equal(backend.src, "https://example.test/new-track");
+    assert.equal(backend.currentTime, 160);
+    assert.equal(backend.seeking, true);
+    assert.deepEqual(external, []);
+    assert.equal(ended, 0);
+    emit("seeked", { src: "https://example.test/new-track", currentTime: 95,
+      seeking: false, seekOrigin: "external", seekGeneration: 2 });
+    assert.deepEqual(external, [95], "a seek on the new source still takes effect");
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("status confirmation keeps waiting when the native response is for the previous source", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { plugin } = makeMockPlugin();
+  let checks = 0;
+  plugin.getStatus = async () => ++checks === 1
+    ? { src: "https://example.test/old-track", currentTime: 12, seeking: false }
+    : { src: "https://example.test/new-track", currentTime: 150, seeking: false };
+  const backend = new NativeAudioBackend(plugin);
+  try {
+    backend.load({ url: "https://example.test/new-track" });
+    await Promise.resolve();
+    backend.seek(160);
+    await Promise.resolve();
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    assert.equal(backend.currentTime, 160);
+    assert.equal(backend.seeking, true);
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    assert.equal(backend.currentTime, 150);
+    assert.equal(backend.seeking, false);
+    assert.equal(checks, 2);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a new source adopts its initial generation without treating an old external seek as its own", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  const external: number[] = [];
+  backend.onExternalSeek(() => external.push(backend.currentTime));
+  try {
+    backend.load({ url: "https://example.test/old-track" });
+    await Promise.resolve();
+    emit("state", { src: "https://example.test/old-track", currentTime: 40, seekGeneration: 1 });
+    backend.load({ url: "https://example.test/new-track" });
+    await Promise.resolve();
+    backend.seek(160);
+    // Generation 2 came from an external seek on the old track before this load reached native.
+    emit("state", { src: "https://example.test/new-track", currentTime: 0, seeking: false, seekGeneration: 2 });
+    assert.deepEqual(external, []);
+    assert.equal(backend.currentTime, 160);
+    assert.equal(backend.seeking, true);
+    emit("seeked", { src: "https://example.test/new-track", currentTime: 95,
+      seeking: false, seekOrigin: "external", seekGeneration: 3 });
+    assert.deepEqual(external, [95]);
+  } finally {
+    backend.destroy();
+  }
+});
+
 test("a native generation change rejects a UI seek already sent across the bridge", async () => {
   const { plugin, emit } = makeMockPlugin();
   const requests: { seekId?: string; seekGeneration?: number; resolve: (status: SonderAudioStatus) => void }[] = [];
