@@ -1,5 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-dir.ts";
 
@@ -270,6 +271,71 @@ test("CORS preflight, allowed/disallowed origins, and custom CORS_ORIGINS env va
   } finally {
     delete process.env.CORS_ORIGINS;
   }
+});
+
+test("Android can fetch and confirm a map across origins without widening access", async () => {
+  const url = "/api/alignments/mobile-cors-map/map";
+  const requestedHeaders = "authorization,x-sonder-device-id,x-sonder-map-version,x-sonder-user-id";
+  for (const origin of ["https://localhost", "capacitor://localhost", "http://localhost"]) {
+    const preflight = await app.inject({
+      method: "OPTIONS",
+      url,
+      headers: { origin, "access-control-request-method": "GET", "access-control-request-headers": requestedHeaders },
+    });
+    assert.equal(preflight.statusCode, 204);
+    assert.equal(preflight.headers["access-control-allow-origin"], origin);
+    const allowed = String(preflight.headers["access-control-allow-headers"]).toLowerCase().split(/\s*,\s*/);
+    for (const header of requestedHeaders.split(",")) assert.ok(allowed.includes(header), `${origin} cannot send ${header}`);
+  }
+  const denied = await app.inject({
+    method: "OPTIONS",
+    url,
+    headers: { origin: "https://untrusted.example", "access-control-request-method": "GET", "access-control-request-headers": requestedHeaders },
+  });
+  assert.equal(denied.headers["access-control-allow-origin"], undefined);
+
+  const { db } = await import("../server/db.ts");
+  const schema = await import("../server/schema.ts");
+  const { readerFixture } = await import("./reader-fixture.ts");
+  const { ebookFingerprint } = await import("../server/reader.ts");
+  const { audioFingerprint } = await import("../server/alignment.ts");
+  const ebook = join(temp, "media", "ebooks", "mobile-cors.epub");
+  mkdirSync(join(temp, "media", "ebooks"), { recursive: true });
+  writeFileSync(ebook, await readerFixture());
+  db.insert(schema.works).values({ id: "mobile-cors-work", title: "Fixture", author: "A", description: "", genre: "", year: 2000 }).run();
+  db.insert(schema.editions).values({ id: "mobile-cors-edition", workId: "mobile-cors-work", cover: "", narrator: "N", rating: 0, sourceLabel: "test" }).run();
+  db.insert(schema.recordings).values({ id: "mobile-cors-recording", editionId: "mobile-cors-edition" }).run();
+  db.insert(schema.tracks).values({ id: "mobile-cors-track", recordingId: "mobile-cors-recording", title: "Track", index: 0, duration: 60, source: ebook, sourceType: "local", chapters: [] }).run();
+  db.insert(schema.ebookEditions).values({ id: "mobile-cors-ebook", workId: "mobile-cors-work", format: "epub", source: ebook }).run();
+  const intervals = [{ paragraphId: "0:0", section: 0, trackId: "mobile-cors-track", start: 1, end: 3, confidence: 1 }];
+  const map = {
+    id: "mobile-cors-map", ebookId: "mobile-cors-ebook", recordingId: "mobile-cors-recording", status: "ready", progress: 1,
+    fingerprint: await ebookFingerprint("mobile-cors-ebook"), audioFingerprint: audioFingerprint("mobile-cors-recording"),
+    intervals, createdAt: 1, updatedAt: 1,
+  };
+  sqlite.prepare("INSERT INTO alignment_jobs(id,ebook_id,recording_id,data,updated_at) VALUES(?,?,?,?,?)")
+    .run(map.id, map.ebookId, map.recordingId, JSON.stringify(map), map.updatedAt);
+
+  const origin = "https://localhost";
+  const login = await app.inject({ method: "POST", url: "/api/auth/login", headers: { origin }, payload: { password: "admin-password", token: true } });
+  assert.equal(login.statusCode, 200, login.body);
+  const bearer = `Bearer ${login.json().token}`;
+  const headers = { origin, authorization: bearer, "x-sonder-device-id": "fixture-device-0123456789abcdef", "x-sonder-user-id": "1" };
+  const first = await app.inject({ url, headers: { ...headers, "x-sonder-map-version": "full" } });
+  assert.equal(first.statusCode, 200, first.body);
+  assert.deepEqual(first.json().intervals, intervals);
+  assert.match(first.json().mapVersion, /^[a-f0-9]{64}$/);
+  const version = first.json().mapVersion;
+  const confirmed = await app.inject({ url, headers: { ...headers, "x-sonder-map-version": version } });
+  assert.equal(confirmed.statusCode, 200, confirmed.body);
+  assert.deepEqual(confirmed.json(), { unchanged: version });
+
+  for (const authorization of [undefined, "Bearer invalid-token"]) {
+    const result = await app.inject({ url, headers: { origin, "x-sonder-map-version": "full", ...(authorization ? { authorization } : {}) } });
+    assert.equal(result.statusCode, 401);
+  }
+  const untrusted = await app.inject({ url, headers: { ...headers, origin: "https://untrusted.example", "x-sonder-map-version": "full" } });
+  assert.equal(untrusted.headers["access-control-allow-origin"], undefined);
 });
 
 test("X-Sonder-Device-Id header works for device-keep with Bearer auth and rejects invalid ids", async () => {
