@@ -124,6 +124,7 @@ export class NativeAudioBackend implements AudioBackend {
     for (const event of PLUGIN_EVENTS) {
       this.pluginHandles.push(
         this.plugin.addListener(event, (status) => {
+          if (!this.isCurrentStatus(status)) return;
           if (event === "sleepended" && status.sleepId !== undefined && status.sleepId !== this.sleepId) return;
           if (event === "seeked") {
             this.finishSeek(status);
@@ -141,7 +142,13 @@ export class NativeAudioBackend implements AudioBackend {
     this.seekCheck = null;
   }
 
+  // A late callback from a previous track must not be applied to the newly selected recording.
+  private isCurrentStatus(status: SonderAudioStatus | null | undefined): boolean {
+    return !status?.src || !this._src || status.src === this._src;
+  }
+
   private finishSeek(status: SonderAudioStatus, confirmed = false): void {
+    if (!this.isCurrentStatus(status)) return;
     const active = this.activeSeek;
     if (typeof status.seekGeneration === "number" && this.seekGeneration !== null &&
         status.seekGeneration < this.seekGeneration) return;
@@ -206,8 +213,8 @@ export class NativeAudioBackend implements AudioBackend {
       seekId: request.id, seekGeneration: generation!,
     }) }).then((status) => {
       if (this.activeSeek !== request) return;
-      if (status.seekRejected || (typeof status.seekGeneration === "number" && generation !== null &&
-          status.seekGeneration > generation)) {
+      if (this.isCurrentStatus(status) && (status.seekRejected || (typeof status.seekGeneration === "number" && generation !== null &&
+          status.seekGeneration > generation))) {
         this.finishExternalSeek(status);
         return;
       }
@@ -221,7 +228,7 @@ export class NativeAudioBackend implements AudioBackend {
           this.seekCheck = null;
           void this.plugin.getStatus().then((current) => {
             if (this.activeSeek !== request) return;
-            if (current.seeking === false) this.finishSeek(current, true);
+            if (this.isCurrentStatus(current) && current.seeking === false) this.finishSeek(current, true);
             else check();
           }).catch(() => { if (this.activeSeek === request) check(); });
         }, delay);
@@ -246,7 +253,7 @@ export class NativeAudioBackend implements AudioBackend {
   }
 
   private applyStatus(status: SonderAudioStatus | null | undefined): void {
-    if (!status) return;
+    if (!status || !this.isCurrentStatus(status)) return;
     if (typeof status.seekGeneration === "number" && Number.isFinite(status.seekGeneration)) {
       if (this.seekGeneration !== null && status.seekGeneration < this.seekGeneration) return;
       if (this.seekGeneration !== null && status.seekGeneration > this.seekGeneration) {
@@ -333,6 +340,10 @@ export class NativeAudioBackend implements AudioBackend {
     this.activeSeek = null;
     this.queuedSeek = null;
     this.previousSeekLanding = null;
+    // An external seek on the previous track may have advanced native's generation before this load arrived.
+    // The first status for the new source establishes its baseline instead of becoming a seek on this track.
+    this.seekGeneration = null;
+    this.lastExternalGeneration = null;
     this._readyState = 0;
     this._bufferedEnd = 0;
     void this.plugin
