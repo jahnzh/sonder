@@ -128,7 +128,7 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
     call(target(['shell', 'run-as', PACKAGE, 'sh', '-c', "'test ! -e files/sonder-beta-live.json'"]));
     sameDevice();
     if (liveProcessRunning()) throw Error('A private beta live process is already active.');
-    for (const host of [relayPort, apiPort]) {
+    for (const host of [relayPort]) {
       sameDevice();
       reverseUncertain = true;
       const value = call(target(['reverse', '--no-rebind', 'tcp:0', `tcp:${host}`])).trim();
@@ -139,8 +139,8 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
       mappings.push({ host, device });
       reverseUncertain = false;
     }
-    await configureAuthorities({ relayDevicePort: mappings[0].device, apiDevicePort: mappings[1].device });
-    config = JSON.stringify({ version: 1, relayPort: mappings[0].device, apiPort: mappings[1].device, capability, profileId }) + '\n';
+    await configureAuthorities({ relayDevicePort: mappings[0].device, apiDevicePort: mappings[0].device });
+    config = JSON.stringify({ version: 1, relayPort: mappings[0].device, apiPort: mappings[0].device, capability, profileId }) + '\n';
     temporary = `.sonder-beta-live-${randomBytes(8).toString('hex')}`;
     const write = `'umask 077; test ! -e files/sonder-beta-live.json || exit 1; cat > files/${temporary} && mv files/${temporary} files/sonder-beta-live.json'`;
     sameDevice();

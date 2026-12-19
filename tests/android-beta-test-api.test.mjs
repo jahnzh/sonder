@@ -50,4 +50,16 @@ test('disposable API uses only synthetic login and bearer-authenticated fixture 
   api.setDeviceAuthority(mapped);
   assert.equal((await request(api.port, '/api/beta/check', { headers: { ...headers, host: `127.0.0.1:${mapped}` } })).status, 200);
   assert.equal((await request(api.port, '/api/beta/check', { headers })).status, 403);
+  const mappedHeaders = { ...headers, host: `127.0.0.1:${mapped}` };
+  const books = await request(api.port, '/api/books', { headers: mappedHeaders });
+  const library = await request(api.port, '/api/library', { headers: mappedHeaders });
+  assert.equal(books.status, 200); assert.equal(library.status, 200);
+  assert.equal(JSON.parse(books.body)[0].title, 'Synthetic Fixture Book');
+  assert.equal(JSON.parse(library.body)[0].workId, 'fixture-work');
+  assert.equal((await request(api.port, '/api/auth/logout', { method: 'POST', headers: mappedHeaders })).status, 200);
+  assert.equal((await request(api.port, '/api/beta/check', { headers: mappedHeaders })).status, 401);
+  const nextLogin = await request(api.port, '/api/auth/login', { method: 'POST', headers: { ...origin, host: `127.0.0.1:${mapped}` },
+    body: { username: 'fixture', password: 'fixture-only', token: true } });
+  assert.equal(nextLogin.status, 200);
+  assert.notEqual(JSON.parse(nextLogin.body).token, token);
 });

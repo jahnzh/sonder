@@ -25,7 +25,7 @@ public final class BetaLiveSessionConfig {
         fixtureBridgeFailure = json.optBoolean("fixtureBridgeFailure", false);
         fixtureProbeFailure = json.optBoolean("fixtureProbeFailure", false);
         if (json.getInt("version") != 1 || relayPort < 1024 || relayPort > 65535 || apiPort < 1024 || apiPort > 65535
-                || relayPort == apiPort || !capability.matches("[a-f0-9]{64}") || !profileId.matches("[a-f0-9]{32}")) {
+                || relayPort != apiPort || !capability.matches("[a-f0-9]{64}") || !profileId.matches("[a-f0-9]{32}")) {
             throw new IllegalArgumentException();
         }
     }

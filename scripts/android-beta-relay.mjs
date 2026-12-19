@@ -52,14 +52,39 @@ export function isAllowedAssetRequest(req, secret, port, origin = TRUSTED_ORIGIN
     req.headers['transfer-encoding'] === undefined;
 }
 
+
+export function isApiPath(raw) {
+  if (typeof raw !== 'string' || raw.length > 4096 || !/^\/api(?:\/|\?|$)/.test(raw)) return false;
+  const path = raw.split('?', 1)[0];
+  if (/[\\\x00-\x1f\x7f]/.test(path) || /%(?:2f|5c|2e|25)/i.test(path)) return false;
+  let decoded;
+  try { decoded = decodeURIComponent(path); } catch { return false; }
+  return !/[\\\x00-\x1f\x7f]/.test(decoded) &&
+    !decoded.split('/').some(part => part === '.' || part === '..');
+}
+
+export function isAllowedApiRequest(req, secret, port, origin = TRUSTED_ORIGIN) {
+  if (typeof secret !== 'string' || !CAPABILITY.test(secret) || !Number.isInteger(port) ||
+      req.socket.remoteAddress !== '127.0.0.1' || req.headers.host !== `127.0.0.1:${port}` ||
+      (req.headers.origin !== undefined && req.headers.origin !== origin) ||
+      !authorized(req.headers['x-sonder-beta-session'], secret) || !isApiPath(req.url) ||
+      !['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(req.method) ||
+      req.headers['transfer-encoding'] !== undefined) return false;
+  const length = req.headers['content-length'];
+  if (length !== undefined && (!/^(?:0|[1-9][0-9]*)$/.test(length) || Number(length) > 65536)) return false;
+  return !['GET', 'HEAD', 'OPTIONS'].includes(req.method) || length === undefined || length === '0';
+}
+
 /** Start the session listener on IPv4 loopback only. */
-export async function startGuardedRelay(secret, onRequest, origin = TRUSTED_ORIGIN) {
+export async function startGuardedRelay(secret, onRequest, origin = TRUSTED_ORIGIN, { allowApi = false } = {}) {
   if (typeof secret !== 'string' || !CAPABILITY.test(secret) || typeof onRequest !== 'function' || typeof origin !== 'string') throw Error('Invalid private relay configuration');
   let deviceAuthority;
   const server = http.createServer({ maxHeaderSize: 8192 }, (req, res) => {
     const address = server.address();
     const port = deviceAuthority ?? (address && typeof address !== 'string' ? address.port : 0);
-    if (!isAllowedAssetRequest(req, secret, port, origin)) { req.resume(); denyPrivateRequest(res); return; }
+    if (!isAllowedAssetRequest(req, secret, port, origin) && !(allowApi && isAllowedApiRequest(req, secret, port, origin))) {
+      req.resume(); denyPrivateRequest(res); return;
+    }
     res.setHeader('Cache-Control', 'no-store');
     Promise.resolve().then(() => onRequest(req, res)).catch(() => {
       if (!res.headersSent) res.writeHead(502, { 'Cache-Control': 'no-store' });

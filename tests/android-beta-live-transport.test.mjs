@@ -57,8 +57,8 @@ test('verified beta sessions use only selected, owned tunnels and remove them on
   const session = await startLiveTransport(f.options, f.deps);
   assert.deepEqual(f.calls.slice(0, 2), ['listeners', 'signer']);
   assert.equal(session.apiOrigin, 'https://localhost');
-  assert.deepEqual(f.calls.find(value => !Array.isArray(value) && value?.relayDevicePort), { relayDevicePort: 41000, apiDevicePort: 41001 });
-  assert.equal(f.mappings.size, 2);
+  assert.deepEqual(f.calls.find(value => !Array.isArray(value) && value?.relayDevicePort), { relayDevicePort: 41000, apiDevicePort: 41000 });
+  assert.equal(f.mappings.size, 1);
   for (const args of f.calls.filter(Array.isArray)) {
     assert.equal(args[1], f.selected.transport);
     assert.equal(args.join(' ').includes(f.capability), false);
@@ -99,12 +99,12 @@ test('a device identity change prevents cleanup from touching another device', a
   assert.equal(f.mappings.size, 0);
 });
 
-test('an uncertain tunnel failure removes only confirmed session mappings and reports incomplete cleanup', async () => {
+test('an uncertain tunnel failure reports incomplete cleanup without guessing a mapping', async () => {
   const f = fixture();
-  f.failReverseAt(2);
+  f.failReverseAt(1);
   await assert.rejects(startLiveTransport(f.options, f.deps), /requires cleanup/);
   assert.equal(f.mappings.size, 0);
-  assert.equal(f.calls.filter(args => Array.isArray(args) && args.includes('--remove')).length, 1);
+  assert.equal(f.calls.filter(args => Array.isArray(args) && args.includes('--remove')).length, 0);
 });
 
 
@@ -141,4 +141,13 @@ test('an unverifiable process state preserves its owned profile for inspection',
   f.setUnknownProcess(false);
   await session.close();
   assert.equal(f.cleanedProfiles(), 1);
+});
+
+
+test('a failed authority setup removes the single confirmed session mapping', async () => {
+  const f = fixture();
+  f.options.configureAuthorities = () => { throw Error('fixture authority refusal'); };
+  await assert.rejects(startLiveTransport(f.options, f.deps), /fixture authority refusal/);
+  assert.equal(f.mappings.size, 0);
+  assert.equal(f.calls.filter(args => Array.isArray(args) && args.includes('--remove')).length, 1);
 });

@@ -16,7 +16,21 @@ function matches(left, right) {
 
 export async function startDisposableApi({ secret, origin }) {
   if (typeof secret !== 'string' || !SESSION.test(secret) || origin !== ORIGIN) throw Error('Invalid disposable API session');
-  const token = randomBytes(32).toString('hex');
+  let token = randomBytes(32).toString('hex');
+  let activeSession = false;
+  const track = { id: 'fixture-track', recordingId: 'fixture-recording', title: 'Synthetic chapter', index: 0,
+    duration: 2, source: 'fixture', sourceType: 'local', serverAvailable: true };
+  const book = { id: 'fixture-recording', workId: 'fixture-work', editionId: 'fixture-edition',
+    recordingId: 'fixture-recording', title: 'Synthetic Fixture Book', author: 'Fixture Author', narrator: 'Fixture Narrator',
+    description: 'Disposable test data.', cover: '', genre: 'Fixture', duration: 2, rating: 0, year: 2024,
+    tracks: [track], inLibrary: true, status: 'unread', addedAt: 1, serverStored: true, sourceLabel: 'Fixture' };
+  const recording = { recordingId: book.recordingId, editionId: book.editionId, narrator: book.narrator,
+    language: 'en', releaseTitle: null, sourceLabel: book.sourceLabel, cover: '', duration: book.duration,
+    tracks: [track], serverStored: true, faults: {}, progress: null, serverCopy: null };
+  const work = { workId: book.workId, title: book.title, author: book.author, description: book.description,
+    genre: book.genre, year: book.year, cover: '', inLibrary: true, addedAt: 1, finished: false,
+    completionOverride: null, chosenRecordingId: book.recordingId, recordings: [recording], chosenEbookId: null,
+    ebooks: [], readingSync: [], series: [], mediaState: { state: 'available' }, hardcover: null };
   let deviceAuthority;
   const server = http.createServer({ maxHeaderSize: 8192 }, (req, res) => {
     const address = server.address();
@@ -28,12 +42,12 @@ export async function startDisposableApi({ secret, origin }) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type, x-sonder-device-id, x-sonder-user-id, x-sonder-beta-session');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader('Cache-Control', 'no-store');
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
     if (!matches(req.headers['x-sonder-beta-session'], secret)) { req.resume(); res.writeHead(403); res.end(); return; }
     const reply = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
-    const authenticated = matches(req.headers.authorization, `Bearer ${token}`);
+    const authenticated = activeSession && matches(req.headers.authorization, `Bearer ${token}`);
     if (req.method === 'GET' && req.url === '/api/auth/status') {
       reply(200, authenticated ? { required: true, authenticated: true, user: { id: 7, username: USER, role: 'user' } }
         : { required: true, authenticated: false });
@@ -46,11 +60,23 @@ export async function startDisposableApi({ secret, origin }) {
       req.on('end', () => {
         try {
           const value = JSON.parse(body);
-          if (value.username === USER && value.password === PASSWORD && value.token === true) { reply(200, { ok: true, token }); return; }
+          if (value.username === USER && value.password === PASSWORD && value.token === true) {
+            token = randomBytes(32).toString('hex'); activeSession = true; reply(200, { ok: true, token }); return;
+          }
         } catch { /* reject malformed fixture credentials */ }
         reply(401, { ok: false });
       });
       return;
+    }
+    if (req.method === 'POST' && req.url === '/api/auth/logout' && authenticated) {
+      activeSession = false; reply(200, { ok: true }); return;
+    }
+    if (req.method === 'GET' && req.url === '/api/books' && authenticated) { reply(200, [book]); return; }
+    if (req.method === 'GET' && req.url === '/api/library' && authenticated) { reply(200, [work]); return; }
+    if (req.method === 'GET' && req.url === '/api/works/fixture-work' && authenticated) { reply(200, work); return; }
+    if (req.method === 'GET' && req.url === '/api/ebooks' && authenticated) { reply(200, []); return; }
+    if (req.method === 'GET' && req.url === '/api/media/fixture-track/location' && authenticated) {
+      reply(200, { source: 'server' }); return;
     }
     if (req.method === 'GET' && req.url === '/api/beta/check' && authenticated) {
       reply(200, { ok: true, userHeader: req.headers['x-sonder-user-id'] ?? null }); return;

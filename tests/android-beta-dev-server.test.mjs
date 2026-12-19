@@ -7,14 +7,16 @@ import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import { tempDir } from './temp-dir.ts';
 import { startPrivateDevelopment } from '../scripts/android-beta-dev-server.mjs';
+import { startDisposableApi } from '../scripts/android-beta-test-api.mjs';
 
-function request(port, path, headers = {}) {
+function request(port, path, headers = {}, { method = 'GET', body } = {}) {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port, path, headers }, res => {
+    const req = http.request({ host: '127.0.0.1', port, path, headers, method }, res => {
       let body = '';
       res.setEncoding('utf8'); res.on('data', chunk => { body += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode, body }));
-    }).on('error', reject);
+      res.on('end', () => resolve({ status: res.statusCode, body, headers: res.headers }));
+    });
+    req.on('error', reject); req.end(body);
   });
 }
 function upgrade(port) {
@@ -71,4 +73,44 @@ test('private Vite denies direct clients and serves authenticated edits without 
   assert.match(second.body, /second-fixture/);
   writeFileSync(join(root, 'index.html'), '<html><main>missing body</main></html>');
   assert.notEqual((await request(session.relayPort, '/', auth)).status, 200);
+});
+
+
+test('one mapped relay authenticates assets and routes a separate disposable API', async t => {
+  for (const key of Object.keys(process.env)) if (key.startsWith('VITE_')) delete process.env[key];
+  process.env.VITE_SONDER_ANDROID_BETA = '1';
+  const base = tempDir('sonder-private-multiplex-');
+  const root = join(base, 'app'), envDir = join(base, 'empty-env');
+  mkdirSync(root, { mode: 0o700 }); mkdirSync(envDir, { mode: 0o700 });
+  writeFileSync(join(root, 'index.html'), '<html><body>fixture</body></html>');
+  const secret = randomBytes(32).toString('hex');
+  const api = await startDisposableApi({ secret, origin: 'https://localhost' });
+  const session = await startPrivateDevelopment({ root, emptyEnvDir: envDir, secret, apiPort: api.port });
+  t.after(async () => { await session.close(); await api.close(); });
+  const devicePort = session.relayPort === 45678 ? 45679 : 45678;
+  session.setDeviceAuthority(devicePort);
+  const authority = { host: `127.0.0.1:${devicePort}` };
+  const auth = { ...authority, origin: 'https://localhost', 'x-sonder-beta-session': secret };
+  const loginBody = JSON.stringify({ username: 'fixture', password: 'fixture-only', token: true });
+  const loginHeaders = { ...auth, 'content-type': 'application/json', 'content-length': Buffer.byteLength(loginBody) };
+  assert.equal((await request(session.relayPort, '/api/auth/login', { ...authority, 'content-type': 'application/json', 'content-length': Buffer.byteLength(loginBody) }, { method: 'POST', body: loginBody })).status, 403);
+  assert.equal((await request(session.relayPort, '/api/auth/login', { ...loginHeaders, host: `127.0.0.1:${session.relayPort}` }, { method: 'POST', body: loginBody })).status, 403);
+  assert.equal((await request(session.relayPort, '/', auth)).status, 200);
+  const login = await request(session.relayPort, '/api/auth/login', loginHeaders, { method: 'POST', body: loginBody });
+  assert.equal(login.status, 200);
+  const token = JSON.parse(login.body).token;
+  const user = { ...auth, authorization: `Bearer ${token}`, 'x-sonder-user-id': '7' };
+  const check = await request(session.relayPort, '/api/beta/check', user);
+  assert.equal(check.status, 200);
+  assert.equal(JSON.parse(check.body).userHeader, '7');
+  const preflight = await request(session.relayPort, '/api/beta/check', { ...auth,
+    'access-control-request-method': 'GET', 'access-control-request-headers': 'authorization,x-sonder-user-id' }, { method: 'OPTIONS' });
+  assert.equal(preflight.status, 204);
+  assert.match(preflight.headers['access-control-allow-headers'] ?? '', /x-sonder-user-id/i);
+  assert.equal((await request(session.relayPort, '/api/beta/check', user, { method: 'TRACE' })).status, 403);
+  const oversized = 'x'.repeat(65537);
+  assert.equal((await request(session.relayPort, '/api/auth/login', { ...auth, 'content-length': Buffer.byteLength(oversized) }, { method: 'POST', body: oversized })).status, 403);
+  assert.equal((await request(session.relayPort, '/api/beta/redirect?port=12345', user)).status, 502);
+  assert.equal((await request(session.relayPort, '/api/%2e%2e/private', user)).status, 403);
+  assert.equal((await request(api.port, '/api/beta/check')).status, 403);
 });

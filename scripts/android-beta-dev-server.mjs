@@ -6,9 +6,10 @@ import path from 'node:path';
 import { createServer } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
-import { denyPrivateRequest, isAllowedAssetRequest, startGuardedRelay } from './android-beta-relay.mjs';
+import { denyPrivateRequest, isAllowedAssetRequest, isApiPath, startGuardedRelay } from './android-beta-relay.mjs';
 
-export async function startPrivateDevelopment({ root, emptyEnvDir, secret, origin = 'https://localhost' }) {
+export async function startPrivateDevelopment({ root, emptyEnvDir, secret, origin = 'https://localhost', apiPort }) {
+  if (apiPort !== undefined && (!Number.isInteger(apiPort) || apiPort < 1024 || apiPort > 65535)) throw Error('Invalid private API port');
   if (!path.isAbsolute(root) || !path.isAbsolute(emptyEnvDir) || !fs.statSync(root).isDirectory()) throw Error('Invalid private development paths');
   const envDir = fs.lstatSync(emptyEnvDir);
   if (!envDir.isDirectory() || envDir.uid !== process.geteuid() || (envDir.mode & 0o777) !== 0o700 || fs.readdirSync(emptyEnvDir).length) {
@@ -61,11 +62,19 @@ export async function startPrivateDevelopment({ root, emptyEnvDir, secret, origi
         res.end(JSON.stringify({ revision }));
         return;
       }
-      const upstream = http.request({ host: '127.0.0.1', port: address.port, method: req.method, path: req.url,
-        agent, headers: { host: `127.0.0.1:${address.port}`, 'x-sonder-beta-session': secret } }, response => {
+      const api = apiPort !== undefined && isApiPath(req.url);
+      const targetPort = api ? apiPort : address.port;
+      const forwarded = { host: `127.0.0.1:${targetPort}`, 'x-sonder-beta-session': secret };
+      if (api) for (const name of ['origin', 'authorization', 'content-type', 'content-length', 'x-sonder-device-id',
+        'x-sonder-user-id', 'access-control-request-method', 'access-control-request-headers', 'range', 'accept']) {
+        if (req.headers[name] !== undefined) forwarded[name] = req.headers[name];
+      }
+      const upstream = http.request({ host: '127.0.0.1', port: targetPort, method: req.method, path: req.url,
+        agent, headers: forwarded }, response => {
         if (response.statusCode >= 300 && response.statusCode < 400) { response.resume(); res.writeHead(502); res.end(); return; }
         const headers = { 'Cache-Control': 'no-store' };
-        for (const name of ['content-type', 'content-length', 'content-encoding']) {
+        for (const name of ['content-type', 'content-length', 'content-encoding', 'content-range', 'accept-ranges',
+          'access-control-allow-origin', 'access-control-allow-headers', 'access-control-allow-methods', 'vary']) {
           if (response.headers[name] !== undefined) headers[name] = response.headers[name];
         }
         res.writeHead(response.statusCode || 502, headers);
@@ -73,8 +82,8 @@ export async function startPrivateDevelopment({ root, emptyEnvDir, secret, origi
       });
       upstream.setTimeout(10000, () => upstream.destroy());
       upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
-      upstream.end();
-    }, origin);
+      if (api) req.pipe(upstream); else upstream.end();
+    }, origin, { allowApi: apiPort !== undefined });
     return {
       relayPort: relay.address().port,
       vitePort: address.port,
