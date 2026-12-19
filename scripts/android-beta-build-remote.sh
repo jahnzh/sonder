@@ -171,6 +171,6 @@ bash "$WORK/scripts/android-beta-sign.sh" "$STAGE" "$VERSION_CODE"
 
 # Refuse to run when the host cannot provide cgroup ownership tracking.
 command -v systemd-run >/dev/null && timeout 5s systemctl --user show app.slice --property=LoadState --value >/dev/null || { echo 'User systemd scopes are required for Android build cleanup' >&2; exit 1; }
-export STAGE CACHE BETA_BASELINE WORK
+export STAGE CACHE BETA_BASELINE BETA_HISTORY_ACTION WORK
 WORKLOAD_STARTED=1
 run_scoped bash -euo pipefail -c "$(declare -f build_workload); build_workload"
