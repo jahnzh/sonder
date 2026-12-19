@@ -21,6 +21,7 @@ export type SonderAudioStatus = {
   bufferedEnd?: number;
   src?: string;
   /** Optional Android bridge fields; older native shells do not provide them. */
+  loadId?: string;
   seekGeneration?: number;
   seekId?: string;
   seekOrigin?: "external";
@@ -30,6 +31,7 @@ export type SonderAudioStatus = {
 export interface SonderAudioPluginInterface {
   load(options: {
     url: string;
+    loadId?: string;
     headers?: Record<string, string>;
     mimeType?: string;
     title?: string;
@@ -57,6 +59,8 @@ export interface SonderAudioPluginInterface {
 
 const DEFAULT_PLUGIN = registerPlugin<SonderAudioPluginInterface>("SonderAudio");
 let nextSeekId = 0;
+const loadSession = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+let nextLoadId = 0;
 
 const PLUGIN_EVENTS: AudioBackendEvent[] = [
   "timeupdate",
@@ -81,6 +85,7 @@ export class NativeAudioBackend implements AudioBackend {
   private destroyed = false;
 
   private _src = "";
+  private loadId: string | null = null;
   private _currentTime = 0;
   private _duration = Number.NaN;
   private _paused = true;
@@ -129,8 +134,9 @@ export class NativeAudioBackend implements AudioBackend {
     this.seekCheck = null;
   }
 
-  // A late callback from a previous track must not be applied to the newly selected recording.
+  // The same URL can be loaded more than once; Android tags each native media item separately.
   private isCurrentStatus(status: SonderAudioStatus | null | undefined): boolean {
+    if (this.loadId !== null && status?.loadId !== undefined && status.loadId !== this.loadId) return false;
     return !status?.src || !this._src || status.src === this._src;
   }
 
@@ -317,6 +323,8 @@ export class NativeAudioBackend implements AudioBackend {
 
   load(source: AudioBackendSource): void {
     this.clearSeekCheck();
+    const loadId = `${loadSession}-${++nextLoadId}`;
+    this.loadId = loadId;
     this._src = source.url;
     this._currentTime = 0;
     this._duration = Number.NaN;
@@ -336,6 +344,7 @@ export class NativeAudioBackend implements AudioBackend {
     void this.plugin
       .load({
         url: source.url,
+        loadId,
         ...(source.headers ? { headers: source.headers } : {}),
         ...(source.mimeType ? { mimeType: source.mimeType } : {}),
         ...(this.lastMetadata?.title ? { title: this.lastMetadata.title } : {}),
@@ -343,25 +352,28 @@ export class NativeAudioBackend implements AudioBackend {
         ...(this.lastMetadata?.album ? { album: this.lastMetadata.album } : {}),
         ...(this.lastMetadata?.artwork ? { artworkUrl: this.lastMetadata.artwork } : {}),
       })
-      .then((status) => this.applyStatus(status))
+      .then((status) => { if (this.loadId === loadId) this.applyStatus(status); })
       .catch((error) => {
+        if (this.loadId !== loadId) return;
         console.warn("NativeAudioBackend.load failed", error);
         this.emit("error");
       });
   }
 
   async play(): Promise<void> {
+    const loadId = this.loadId;
     this._paused = false;
     this._ended = false;
     const status = await this.plugin.play();
-    this.applyStatus(status);
+    if (this.loadId === loadId) this.applyStatus(status);
   }
 
   pause(): void {
+    const loadId = this.loadId;
     this._paused = true;
     void this.plugin
       .pause()
-      .then((status) => this.applyStatus(status))
+      .then((status) => { if (this.loadId === loadId) this.applyStatus(status); })
       .catch((error) => {
         console.warn("NativeAudioBackend.pause failed", error);
       });
@@ -377,11 +389,12 @@ export class NativeAudioBackend implements AudioBackend {
   }
 
   setPlaybackRate(rate: number): void {
+    const loadId = this.loadId;
     const clamped = Math.max(0.5, Math.min(3.0, rate));
     this._playbackRate = clamped;
     void this.plugin
       .setPlaybackRate({ rate: clamped })
-      .then((status) => this.applyStatus(status))
+      .then((status) => { if (this.loadId === loadId) this.applyStatus(status); })
       .catch((error) => {
         console.warn("NativeAudioBackend.setPlaybackRate failed", error);
       });

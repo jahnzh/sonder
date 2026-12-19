@@ -55,6 +55,9 @@ public class SonderAudioPlugin extends Plugin {
     private String currentSrc;
 
     @Nullable
+    private String currentLoadId;
+
+    @Nullable
     private MediaMetadata pendingMetadata;
 
     private boolean metadataEmittedForCurrentItem = false;
@@ -158,6 +161,10 @@ public class SonderAudioPlugin extends Plugin {
         status.put("playbackRate", ctrl.getPlaybackParameters().speed);
         status.put("bufferedEnd", bufMs / 1000.0);
         status.put("src", currentSrc != null ? currentSrc : "");
+        // Read the identity from the same player as the position. A MediaController can already
+        // be masking a newer item while the service is still reporting the previous one.
+        MediaItem item = ctrl.getCurrentMediaItem();
+        status.put("loadId", item != null ? item.mediaId : "");
         status.put("seekGeneration", SonderAudioService.getSeekGeneration());
         return status;
     }
@@ -185,7 +192,8 @@ public class SonderAudioPlugin extends Plugin {
             if (ctrl == null) return;
             JSObject status = buildStatus(ctrl);
             if (playbackState == Player.STATE_READY) {
-                if (!metadataEmittedForCurrentItem) {
+                if (!metadataEmittedForCurrentItem &&
+                    (currentLoadId == null || currentLoadId.equals(status.optString("loadId")))) {
                     metadataEmittedForCurrentItem = true;
                     notifyListeners("loadedmetadata", status);
                 }
@@ -237,8 +245,14 @@ public class SonderAudioPlugin extends Plugin {
             MediaController ctrl = controller;
             if (ctrl == null) return;
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
-                seekInFlight = false;
                 JSObject status = buildStatus(ctrl);
+                // A queued controller event may belong to an older item even after the service
+                // has advanced. Never attach that event to a different item's position.
+                String statusLoadId = status.optString("loadId");
+                if (newPosition.mediaItem != null && !newPosition.mediaItem.mediaId.equals(statusLoadId)) return;
+                if (currentLoadId != null && !currentLoadId.equals(statusLoadId)) return;
+                seekInFlight = false;
+                status.put("seeking", false);
                 if (!correlatedSeeks) notifyListeners("seeked", status);
                 notifyListeners("state", status);
             }
@@ -274,6 +288,7 @@ public class SonderAudioPlugin extends Plugin {
             return;
         }
         String mimeType = call.getString("mimeType");
+        String loadId = call.getString("loadId");
         JSObject headersObj = call.getObject("headers");
         Map<String, String> headers = new HashMap<>();
         if (headersObj != null && !url.startsWith("file://")) {
@@ -296,12 +311,14 @@ public class SonderAudioPlugin extends Plugin {
             stopTicker();
             seekInFlight = false;
             currentSrc = url;
+            currentLoadId = loadId;
             metadataEmittedForCurrentItem = false;
 
             ctrl.setPlayWhenReady(false);
             lastPlayWhenReady = false;
 
             MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
+            if (loadId != null && !loadId.isEmpty()) itemBuilder.setMediaId(loadId);
             if (mimeType != null && !mimeType.isEmpty()) {
                 itemBuilder.setMimeType(mimeType);
             }
