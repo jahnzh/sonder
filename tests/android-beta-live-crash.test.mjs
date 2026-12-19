@@ -62,15 +62,90 @@ const program = `
     process.stdout.write('ready\\n');process.stdin.resume();await once(process.stdin,'data');await session.close();
     process.stdout.write('closed\\n');
   } catch (error) {
-    if (/Another private beta session is active/.test(error.message)) process.stdout.write('blocked\\n');
+    if (/Another private beta session is active/.test(error.message)) { process.stdout.write('blocked\\n'); process.exitCode=75; }
     else { process.stdout.write('error\\n'); process.exitCode=1; }
   }
 `;
 
+function observe(child) {
+  child.output = '';
+  child.stdout.on('data', chunk => { child.output += chunk.toString(); });
+  child.on('error', error => { child.spawnError = error; });
+  child.completed = new Promise(resolve => child.once('close', (code, signal) => {
+    child.outcome = { code, signal };
+    resolve(child.outcome);
+  }));
+  return child;
+}
+
 async function line(child) {
-  await until(() => child.output.includes('\n') || child.exitCode !== null);
+  await until(() => child.output.includes('\n') || child.exitCode !== null || child.signalCode !== null || child.spawnError);
+  if (child.spawnError) throw child.spawnError;
   return child.output.split('\n')[0];
 }
+
+async function replacementAfterContention(start) {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const replacement = start('replacement');
+    const response = await line(replacement);
+    if (response === 'ready' && replacement.output === 'ready\n' && replacement.exitCode === null && replacement.signalCode === null) return replacement;
+    if (response !== 'blocked') throw Error(`Unexpected child response: ${JSON.stringify(replacement.output)}`);
+    await until(() => replacement.outcome || replacement.spawnError);
+    const { code, signal } = await replacement.completed;
+    if (replacement.spawnError) throw replacement.spawnError;
+    if (code !== 75 || signal !== null || replacement.output !== 'blocked\n') {
+      throw Error(`Unexpected child outcome: status=${code}, signal=${signal}, response=${JSON.stringify(replacement.output)}`);
+    }
+    await wait(50);
+  }
+  throw Error('Temporary session contention did not clear');
+}
+
+for (const [name, source] of [
+  ['error', "process.stdout.write('error\\n'); process.exitCode = 1"],
+  ['wrong status', "process.stdout.write('blocked\\n'); process.exitCode = 1"],
+  ['malformed response', "process.stdout.write('unexpected\\n'); process.exitCode = 75"],
+  ['signal', "process.kill(process.pid, 'SIGTERM')"],
+]) test(`unexpected child ${name} is never retried even if another attempt could succeed`, async t => {
+  let attempts = 0;
+  const children = [];
+  t.after(() => { for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const start = () => {
+    const code = ++attempts === 1
+      ? source
+      : "process.stdout.write('ready\\n'); process.stdin.resume()";
+    const child = observe(spawn(process.execPath, ['-e', code], { stdio: ['pipe', 'pipe', 'ignore'] }));
+    children.push(child);
+    return child;
+  };
+  await assert.rejects(replacementAfterContention(start), /unexpected|error/i);
+  assert.equal(attempts, 1);
+});
+
+test('only the explicit temporary contention response is retried', async t => {
+  let attempts = 0;
+  const children = [];
+  t.after(() => { for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const start = () => {
+    const source = ++attempts === 1
+      ? "process.stdout.write('blocked\\n'); process.exitCode = 75"
+      : "process.stdout.write('ready\\n'); process.stdin.resume()";
+    const child = observe(spawn(process.execPath, ['-e', source], { stdio: ['pipe', 'pipe', 'ignore'] }));
+    children.push(child);
+    return child;
+  };
+  await replacementAfterContention(start);
+  assert.equal(attempts, 2);
+});
+
+test('a child spawn exception fails immediately without another attempt', async () => {
+  let attempts = 0;
+  await assert.rejects(replacementAfterContention(() => {
+    attempts++;
+    throw Error('synthetic spawn error');
+  }), /synthetic spawn error/);
+  assert.equal(attempts, 1);
+});
 
 function fixture(t, delayed) {
   const base = tempDir('sonder-live-crash-');
@@ -80,12 +155,12 @@ function fixture(t, delayed) {
   const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH, SONDER_FAKE_ADB_STATE: state };
   const children = [];
   const start = tag => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', program, scratch, locks, tag], { env, stdio: ['pipe', 'pipe', 'ignore'] });
-    child.output = ''; child.stdout.on('data', chunk => { child.output += chunk.toString(); }); children.push(child); return child;
+    const child = observe(spawn(process.execPath, ['--input-type=module', '-e', program, scratch, locks, tag], { env, stdio: ['pipe', 'pipe', 'ignore'] }));
+    children.push(child); return child;
   };
   t.after(() => { for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
   const closeCleanly = async child => {
-    const exit = once(child, 'exit'); child.stdin.end('stop');
+    const exit = once(child, 'close'); child.stdin.end('stop');
     assert.equal((await exit)[0], 0);
     assert.match(child.output, /^ready\nclosed\n/);
     for (const name of ['config', 'mapping', 'profile']) assert.equal(existsSync(path.join(state, name)), false, `${name} remains`);
@@ -111,14 +186,10 @@ for (const delayed of ['config', 'reverse']) test(`parent death during delayed $
   first.kill('SIGKILL'); await once(first, 'exit');
   const competing = start('competing');
   assert.equal(await line(competing), 'blocked');
+  assert.deepEqual(await competing.completed, { code: 75, signal: null });
   await until(() => existsSync(path.join(state, 'finished')));
   writeFileSync(path.join(state, 'delay'), '');
-  let replacement;
-  for (let attempt = 0; attempt < 40; attempt++) {
-    replacement = start('replacement');
-    if (await line(replacement) === 'ready') break;
-    await wait(50);
-  }
+  const replacement = await replacementAfterContention(start);
   assert.ok(replacement && replacement.exitCode === null);
   const contents = readFileSync(path.join(state, 'config'), 'utf8');
   assert.equal(JSON.parse(contents).profileId, 'd'.repeat(32));
