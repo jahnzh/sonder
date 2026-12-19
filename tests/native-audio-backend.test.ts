@@ -80,9 +80,12 @@ test("NativeAudioBackend forwards load with Authorization headers, play, pause, 
   await Promise.resolve();
 
   assert.equal(backend.src, "https://sonder.pecori.no/api/media/track-1");
+  const { loadId } = calls[0].args as { loadId?: string };
+  assert.ok(loadId);
   assert.deepEqual(calls[0], {
     method: "load",
     args: {
+      loadId,
       url: "https://sonder.pecori.no/api/media/track-1",
       headers: { Authorization: "Bearer secret-tok" },
       mimeType: "audio/mp4",
@@ -371,6 +374,175 @@ test("an external seek from the previous source cannot cancel a new load or save
     emit("seeked", { src: "https://example.test/new-track", currentTime: 95,
       seeking: false, seekOrigin: "external", seekGeneration: 2 });
     assert.deepEqual(external, [95], "a seek on the new source still takes effect");
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a delayed external seek from an earlier load of the same source cannot replace its new landing", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const loadIds: string[] = [];
+  plugin.load = async (options) => {
+    const id = (options as typeof options & { loadId?: string }).loadId ?? `missing-${loadIds.length}`;
+    loadIds.push(id);
+    return { src: options.url, loadId: id, readyState: 4, seekGeneration: 7 } as SonderAudioStatus;
+  };
+  plugin.seek = () => new Promise(() => {});
+  const backend = new NativeAudioBackend(plugin);
+  const external: number[] = [];
+  backend.onExternalSeek(() => external.push(backend.currentTime));
+  const url = "https://example.test/same-track";
+  try {
+    backend.load({ url });
+    await Promise.resolve();
+    backend.load({ url });
+    await Promise.resolve();
+    assert.notEqual(loadIds[0], loadIds[1], "each load has its own identity");
+    backend.seek(160);
+
+    // This callback was made by the old media item but reached the WebView after the reload.
+    emit("state", { src: url, loadId: "", currentTime: 0, seeking: false, seekGeneration: 8 });
+    emit("state", { src: url, loadId: loadIds[0], currentTime: 30, seeking: false,
+      seekGeneration: 8 } as SonderAudioStatus);
+    emit("seeked", { src: url, loadId: loadIds[0], currentTime: 30, seeking: false,
+      seekOrigin: "external", seekGeneration: 8 } as SonderAudioStatus);
+    assert.equal(backend.currentTime, 160, "the new landing remains the place to save");
+    assert.equal(backend.seeking, true, "the new landing is not cancelled");
+    assert.deepEqual(external, [], "the previous load does not trigger progress persistence");
+
+    emit("seeked", { src: url, loadId: loadIds[1], currentTime: 95, seeking: false,
+      seekOrigin: "external", seekGeneration: 8 } as SonderAudioStatus);
+    assert.deepEqual(external, [95], "a current external seek still wins");
+    assert.equal(backend.currentTime, 95);
+    assert.equal(backend.seeking, false);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a delayed legacy play response cannot alter a reloaded source", async () => {
+  const { plugin } = makeMockPlugin();
+  let finishPlay!: (status: SonderAudioStatus) => void;
+  plugin.play = () => new Promise((resolve) => { finishPlay = resolve; });
+  const backend = new NativeAudioBackend(plugin);
+  const url = "https://example.test/same-track";
+  try {
+    backend.load({ url });
+    await Promise.resolve();
+    const play = backend.play();
+    backend.load({ url });
+    await Promise.resolve();
+    finishPlay({ src: url, currentTime: 30, paused: false });
+    await play;
+    assert.equal(backend.currentTime, 0);
+    assert.equal(backend.paused, true);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a reload waits for the new media item before adopting the seek generation", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const ids: string[] = [];
+  plugin.load = async (options) => {
+    ids.push(options.loadId!);
+    // The controller masks the new item before the service has left the old item.
+    return { src: options.url, loadId: ids[0], currentTime: 30, seekGeneration: 8 };
+  };
+  plugin.seek = () => new Promise(() => {});
+  const backend = new NativeAudioBackend(plugin);
+  const external: number[] = [];
+  backend.onExternalSeek(() => external.push(backend.currentTime));
+  const url = "https://example.test/same-track";
+  try {
+    backend.load({ url });
+    await Promise.resolve();
+    backend.load({ url });
+    await Promise.resolve();
+    backend.seek(160);
+    emit("state", { src: url, loadId: ids[1], currentTime: 0, seekGeneration: 8 });
+    assert.equal(backend.currentTime, 160);
+    assert.equal(backend.seeking, true);
+    assert.deepEqual(external, []);
+    emit("seeked", { src: url, loadId: ids[1], currentTime: 95, seeking: false,
+      seekOrigin: "external", seekGeneration: 9 });
+    assert.deepEqual(external, [95]);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("an older load response without native identities cannot replace the newer load", async () => {
+  const { plugin } = makeMockPlugin();
+  const complete: ((status: SonderAudioStatus) => void)[] = [];
+  plugin.load = () => new Promise((resolve) => complete.push(resolve));
+  const backend = new NativeAudioBackend(plugin);
+  const url = "https://example.test/same-track";
+  try {
+    backend.load({ url });
+    backend.load({ url });
+    complete[1]({ src: url, currentTime: 160, paused: true });
+    await Promise.resolve();
+    complete[0]({ src: url, currentTime: 30, paused: false });
+    await Promise.resolve();
+    assert.equal(backend.currentTime, 160);
+    assert.equal(backend.paused, true);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a legacy native shell without load identities still accepts its current external seek", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  plugin.seek = () => new Promise(() => {});
+  const backend = new NativeAudioBackend(plugin);
+  const external: number[] = [];
+  backend.onExternalSeek(() => external.push(backend.currentTime));
+  try {
+    backend.load({ url: "https://example.test/legacy" });
+    await Promise.resolve();
+    emit("state", { currentTime: 0, seekGeneration: 7 });
+    backend.seek(160);
+    emit("seeked", { currentTime: 95, seeking: false, seekOrigin: "external", seekGeneration: 8 });
+    assert.deepEqual(external, [95]);
+    assert.equal(backend.seeking, false);
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("seek confirmation ignores the prior load of the same source", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { plugin } = makeMockPlugin();
+  const ids: string[] = [];
+  plugin.load = async (options) => {
+    ids.push(options.loadId!);
+    return { src: options.url, loadId: options.loadId, readyState: 4 };
+  };
+  let checks = 0;
+  const url = "https://example.test/same-track";
+  plugin.getStatus = async () => ++checks === 1
+    ? { src: url, loadId: ids[0], currentTime: 30, seeking: false }
+    : { src: url, loadId: ids[1], currentTime: 160, seeking: false };
+  const backend = new NativeAudioBackend(plugin);
+  const landings: number[] = [];
+  backend.on("seeked", () => landings.push(backend.currentTime));
+  try {
+    backend.load({ url });
+    await Promise.resolve();
+    backend.load({ url });
+    await Promise.resolve();
+    backend.seek(160);
+    await Promise.resolve();
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    assert.equal(backend.currentTime, 160);
+    assert.equal(backend.seeking, true);
+    assert.deepEqual(landings, []);
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    assert.deepEqual(landings, [160]);
+    assert.equal(backend.seeking, false);
   } finally {
     backend.destroy();
   }

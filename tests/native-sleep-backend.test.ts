@@ -91,8 +91,10 @@ test("native track loads carry their initial position and checkpoint context int
   const checkpoint = { recordingId: "book", trackId: "part", userId: 1,
     serverOrigin: "https://example.test", updatedAt: 10 };
   backend.load({ url: "https://example.test/part", trackId: "part", position: 83, checkpoint });
+  const loadId = (calls.find((call) => call.method === "load")?.args as { loadId: string }).loadId;
+  assert.ok(loadId);
   assert.deepEqual(calls.find((call) => call.method === "load"), {
-    method: "load", args: { url: "https://example.test/part", trackId: "part", position: 83, checkpoint },
+    method: "load", args: { url: "https://example.test/part", trackId: "part", position: 83, checkpoint, loadId },
   });
   backend.destroy();
 });

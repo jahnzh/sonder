@@ -13,6 +13,13 @@ export async function externalSeekDuringLanding(page: Page, browser: Browser, bo
   // A separate browser context has another device's storage, as the native app does.
   const nativeContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const native = await nativeContext.newPage();
+  const writtenPositions: number[] = [];
+  native.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/progress") {
+      const position = request.postDataJSON()?.position;
+      if (typeof position === "number") writtenPositions.push(position);
+    }
+  });
   await native.addInitScript(() => {
     const w = window as any;
     w.CapacitorCustomPlatform = { name: "android" };
@@ -20,6 +27,7 @@ export async function externalSeekDuringLanding(page: Page, browser: Browser, bo
     const state: any = { src: "", currentTime: 0, duration: 640, paused: true, ended: false,
       seeking: false, readyState: 4, playbackRate: 1, bufferedEnd: 640, seekGeneration: 1 };
     const seeks: number[] = [];
+    const loads: { url: string; loadId: string }[] = [];
     const emit = (name: string, status: unknown = { ...state }) => {
       for (const listener of listeners.get(name) ?? []) listener(status);
     };
@@ -50,7 +58,8 @@ export async function externalSeekDuringLanding(page: Page, browser: Browser, bo
         if (plugin === "Filesystem" && method === "stat") return Promise.reject(new Error("not kept"));
         if (plugin !== "SonderAudio") return Promise.resolve({});
         if (method === "load") {
-          Object.assign(state, { src: options.url, currentTime: 0, paused: true, seeking: false });
+          loads.push({ url: options.url, loadId: options.loadId });
+          Object.assign(state, { src: options.url, loadId: options.loadId, currentTime: 0, paused: true, seeking: false });
           setTimeout(() => emit("loadedmetadata"), 50);
         } else if (method === "play") {
           state.paused = false;
@@ -70,7 +79,9 @@ export async function externalSeekDuringLanding(page: Page, browser: Browser, bo
       },
     };
     w.__nativeSeekFixture = {
-      seeks,
+      seeks, loads,
+      staleSameSource: () => emit("seeked", { ...state, loadId: loads[0].loadId,
+        currentTime: 30, seekGeneration: 2, seekOrigin: "external" }),
       external: (position: number) => {
         Object.assign(state, { currentTime: position, seeking: false, paused: true, seekGeneration: 2 });
         emit("seeked", { ...state, seekOrigin: "external" });
@@ -86,15 +97,30 @@ export async function externalSeekDuringLanding(page: Page, browser: Browser, bo
     await expect.poll(() => native.evaluate(() => (window as any).__nativeSeekFixture?.seeks)).toEqual([160]);
     const now = native.getByRole("dialog", { name: "Now playing", exact: true });
     await now.getByRole("button", { name: "Pause", exact: true }).click();
-    await now.getByRole("button", { name: "Forward 30 seconds", exact: true }).click();
     const progress = async () => {
       const current = await (await page.request.get("/api/books")).json();
       return current.find((entry: { id: string }) => entry.id === bookId)?.progress?.position;
     };
+
+    // Picking the current Plays from choice reloads the same URL while its landing is held.
+    await now.getByRole("button", { name: "Plays from", exact: true }).click();
+    await native.getByRole("dialog", { name: "Plays from", exact: true })
+      .getByRole("radio", { name: "Automatic", exact: true }).click();
+    await expect.poll(() => native.evaluate(() => (window as any).__nativeSeekFixture.seeks)).toEqual([160, 160]);
+    const loads = await native.evaluate(() => (window as any).__nativeSeekFixture.loads);
+    expect(loads[0].url).toBe(loads[1].url);
+    expect(loads[0].loadId).not.toBe(loads[1].loadId);
+    const beforeStale = writtenPositions.length;
+    await native.evaluate(() => (window as any).__nativeSeekFixture.staleSameSource());
+    await expect(now.getByRole("slider", { name: "Seek in audiobook", exact: true })).toHaveValue("160");
+    expect(await progress()).toBeCloseTo(160, 0);
+
+    await now.getByRole("button", { name: "Forward 30 seconds", exact: true }).click();
     await expect.poll(progress).toBeCloseTo(190, 0);
     await native.evaluate(() => (window as any).__nativeSeekFixture.external(95));
     await expect.poll(progress).toBeCloseTo(95, 0);
-    expect(await native.evaluate(() => (window as any).__nativeSeekFixture.seeks)).toEqual([160]);
+    expect(writtenPositions.slice(beforeStale)).not.toContain(30);
+    expect(await native.evaluate(() => (window as any).__nativeSeekFixture.seeks)).toEqual([160, 160]);
     await expect(now.getByRole("slider", { name: "Seek in audiobook", exact: true })).toHaveValue("95");
     await native.evaluate(() => (window as any).__nativeSeekFixture.stalePreviousSource());
     await expect(now.getByRole("slider", { name: "Seek in audiobook", exact: true })).toHaveValue("95");

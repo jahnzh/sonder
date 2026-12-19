@@ -19,6 +19,7 @@ import androidx.media3.session.SessionToken;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.PluginCall;
 import com.google.common.util.concurrent.ListenableFuture;
 import java.io.DataOutputStream;
@@ -126,7 +127,9 @@ public class SleepTimerPlaybackTest {
         player = main(SonderAudioService::getActivePlayer);
         assertNotNull(player);
         main(() -> {
-            plugin = new SonderAudioPlugin();
+            plugin = new SonderAudioPlugin() {
+                @Override public Context getContext() { return context; }
+            };
             plugin.load();
             Field field = SonderAudioPlugin.class.getDeclaredField("controller");
             field.setAccessible(true);
@@ -138,7 +141,7 @@ public class SleepTimerPlaybackTest {
         JSObject checkpoint = new JSObject().put("recordingId", "fade-test-book").put("trackId", "fade-test-track")
             .put("userId", 1).put("serverOrigin", "https://fixture.invalid").put("updatedAt", 0);
         invoke("load", plugin::load, new JSObject().put("url", Uri.fromFile(audio).toString())
-            .put("trackId", "fade-test-track").put("checkpoint", checkpoint));
+            .put("loadId", "first-load").put("trackId", "fade-test-track").put("checkpoint", checkpoint));
         main(() -> { controller.setVolume(INTENDED_VOLUME); return null; });
         invoke("play", plugin::play, new JSObject());
         eventually("the real player starts", 10000, () -> main(player::isPlaying));
@@ -170,12 +173,15 @@ public class SleepTimerPlaybackTest {
         int systemVolume = systemAudio.getStreamVolume(AudioManager.STREAM_MUSIC);
         long generation = main(SonderAudioService::getSeekGeneration);
         JSObject seek = invoke("seek", plugin::seek, new JSObject().put("position", 12).put("seekId", "bridge-seek")
-            .put("seekGeneration", generation));
+            .put("seekGeneration", (int) generation));
         assertFalse(seek.optBoolean("seekRejected"));
+        assertEquals("bridge-seek", seek.getString("seekId"));
         main(() -> { controller.seekTo(20_000); return null; });
         eventually("the external seek lands", 5000, () -> main(player::getCurrentPosition) >= 20_000);
         assertTrue(main(SonderAudioService::getSeekGeneration) > generation);
         long deadline = System.currentTimeMillis() + 5000;
+        long progressTime = System.currentTimeMillis() + 10_000;
+        invoke("noteProgress", plugin::noteProgress, new JSObject().put("updatedAt", progressTime));
         setClock(deadline, 5);
 
         shell("input keyevent KEYCODE_SLEEP");
@@ -200,6 +206,7 @@ public class SleepTimerPlaybackTest {
         assertEquals("fade-test-track", checkpoint.getString("trackId"));
         assertTrue("the stop keeps the external seek", checkpoint.getDouble("position") >= 20);
         assertTrue("the stop is near the timer expiry", checkpoint.getDouble("position") < 28);
+        assertTrue("the checkpoint follows the latest acknowledged progress", checkpoint.getLong("updatedAt") > progressTime);
         Log.i("SonderFadeTest", "locked gain=" + first + " then " + second + ", restored=" +
             main(player::getVolume) + ", checkpoint=" + checkpoint.getDouble("position") + ", system=" + systemVolume +
             ", stop delay ms=" + (stoppedAtWallTime - deadline));
@@ -211,6 +218,8 @@ public class SleepTimerPlaybackTest {
         eventually("the next play resumes at full intended volume", 5000,
             () -> main(player::isPlaying) && main(player::getCurrentPosition) > stoppedAt + 300);
         assertEquals(changedVolume, main(player::getVolume), 0.02);
+        invoke("clearCheckpoint", plugin::clearCheckpoint, checkpoint);
+        assertNull("a checkpoint with a long timestamp can be cleared", NativeSleepCheckpoint.read(context));
     }
 
     @Test public void cancelAndExtendRestoreGainWithoutStoppingPlayback() throws Exception {
@@ -229,5 +238,53 @@ public class SleepTimerPlaybackTest {
         while (System.currentTimeMillis() < originalDeadline + 300) SystemClock.sleep(100);
         assertTrue("the original deadline no longer pauses", main(player::getPlayWhenReady));
         Log.i("SonderFadeTest", "cancel and extension both kept playback running and restored gain=" + main(player::getVolume));
+    }
+
+    @Test public void sameUrlReloadKeepsNewIdentityAndExternalSeekThroughPause() throws Exception {
+        String url = Uri.fromFile(audio).toString();
+        invoke("pause", plugin::pause, new JSObject());
+        eventually("the first load pauses", 5000, () -> !main(player::getPlayWhenReady));
+        JSObject checkpoint = new JSObject().put("recordingId", "fade-test-book").put("trackId", "fade-test-track")
+            .put("userId", 1).put("serverOrigin", "https://fixture.invalid").put("updatedAt", 0);
+        invoke("load", plugin::load, new JSObject().put("url", url).put("loadId", "second-load")
+            .put("trackId", "fade-test-track").put("position", 12).put("checkpoint", checkpoint));
+        eventually("the service uses the new load identity", 5000, () ->
+            "second-load".equals(main(() -> player.getCurrentMediaItem().mediaId)));
+        JSObject status = invoke("getStatus", plugin::getStatus, new JSObject());
+        assertEquals("second-load", status.getString("loadId"));
+        invoke("play", plugin::play, new JSObject());
+        eventually("the reloaded source plays", 5000, () -> main(player::isPlaying));
+        main(() -> { controller.seekTo(25_000); return null; });
+        eventually("the external seek lands on the reloaded source", 5000,
+            () -> main(player::getCurrentPosition) >= 25_000);
+        invoke("pause", plugin::pause, new JSObject());
+        eventually("pause preserves the external seek", 5000,
+            () -> !main(player::getPlayWhenReady) && main(player::getCurrentPosition) >= 25_000);
+        invoke("play", plugin::play, new JSObject());
+        eventually("resume advances from that seek", 5000,
+            () -> main(player::isPlaying) && main(player::getCurrentPosition) > 25_300);
+        setClock(System.currentTimeMillis() + 1500, 1.5);
+        eventually("the timer pauses the reloaded source", 4000, () -> !main(player::getPlayWhenReady));
+        JSObject saved = NativeSleepCheckpoint.read(context);
+        assertNotNull(saved);
+        assertEquals("fade-test-track", saved.getString("trackId"));
+        assertTrue("the checkpoint preserves the later seek", saved.getDouble("position") >= 25);
+        Log.i("SonderFadeTest", "same URL reloaded as second-load; external seek and pause/resume preserved " + saved.getDouble("position"));
+    }
+
+    @Test public void chapterTimerUsesTrackIdentityRatherThanLoadIdentity() throws Exception {
+        main(() -> { controller.seekTo(10_000); return null; });
+        eventually("the chapter seek lands", 5000, () -> main(player::getCurrentPosition) >= 10_000);
+        JSArray boundaries = new JSArray();
+        boundaries.put(13);
+        invoke("setSleep", plugin::setSleep, new JSObject().put("kind", "chapter")
+            .put("trackId", "fade-test-track").put("duration", 45).put("boundaries", boundaries)
+            .put("fade", true).put("fadeSeconds", 3));
+        eventually("the chapter timer pauses at the marker", 6000, () -> !main(player::getPlayWhenReady));
+        JSObject saved = NativeSleepCheckpoint.read(context);
+        assertNotNull(saved);
+        assertEquals("fade-test-track", saved.getString("trackId"));
+        assertEquals(13, saved.getDouble("position"), 0.15);
+        Log.i("SonderFadeTest", "chapter boundary preserved track identity at " + saved.getDouble("position"));
     }
 }

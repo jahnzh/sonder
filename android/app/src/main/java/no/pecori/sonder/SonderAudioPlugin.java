@@ -42,6 +42,12 @@ public class SonderAudioPlugin extends Plugin {
 
     private static boolean finite(double value) { return !Double.isNaN(value) && !Double.isInfinite(value); }
 
+    // Capacitor's getDouble accepts Integer but not Long, which is how JSON epoch milliseconds arrive.
+    @Nullable private static Double number(PluginCall call, String name) {
+        Object value = call.getData().opt(name);
+        return value instanceof Number ? ((Number) value).doubleValue() : null;
+    }
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable ticker = new Runnable() {
         @Override
@@ -62,6 +68,9 @@ public class SonderAudioPlugin extends Plugin {
 
     @Nullable
     private String currentSrc;
+
+    @Nullable
+    private String currentLoadId;
 
     @Nullable
     private MediaMetadata pendingMetadata;
@@ -167,6 +176,10 @@ public class SonderAudioPlugin extends Plugin {
         status.put("playbackRate", ctrl.getPlaybackParameters().speed);
         status.put("bufferedEnd", bufMs / 1000.0);
         status.put("src", currentSrc != null ? currentSrc : "");
+        // Read the identity from the same player as the position. A MediaController can already
+        // be masking a newer item while the service is still reporting the previous one.
+        MediaItem item = ctrl.getCurrentMediaItem();
+        status.put("loadId", item != null ? item.mediaId : "");
         status.put("seekGeneration", SonderAudioService.getSeekGeneration());
         return status;
     }
@@ -194,7 +207,8 @@ public class SonderAudioPlugin extends Plugin {
             if (ctrl == null) return;
             JSObject status = buildStatus(ctrl);
             if (playbackState == Player.STATE_READY) {
-                if (!metadataEmittedForCurrentItem) {
+                if (!metadataEmittedForCurrentItem &&
+                    (currentLoadId == null || currentLoadId.equals(status.optString("loadId")))) {
                     metadataEmittedForCurrentItem = true;
                     notifyListeners("loadedmetadata", status);
                 }
@@ -246,8 +260,14 @@ public class SonderAudioPlugin extends Plugin {
             MediaController ctrl = controller;
             if (ctrl == null) return;
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
-                seekInFlight = false;
                 JSObject status = buildStatus(ctrl);
+                // A queued controller event may belong to an older item even after the service
+                // has advanced. Never attach that event to a different item's position.
+                String statusLoadId = status.optString("loadId");
+                if (newPosition.mediaItem != null && !newPosition.mediaItem.mediaId.equals(statusLoadId)) return;
+                if (currentLoadId != null && !currentLoadId.equals(statusLoadId)) return;
+                seekInFlight = false;
+                status.put("seeking", false);
                 if (!correlatedSeeks) notifyListeners("seeked", status);
                 notifyListeners("state", status);
             }
@@ -285,6 +305,7 @@ public class SonderAudioPlugin extends Plugin {
         String mimeType = call.getString("mimeType");
         String trackId = call.getString("trackId");
         JSObject checkpoint = call.getObject("checkpoint");
+        String loadId = call.getString("loadId");
         JSObject headersObj = call.getObject("headers");
         Map<String, String> headers = new HashMap<>();
         if (headersObj != null && !url.startsWith("file://")) {
@@ -315,13 +336,20 @@ public class SonderAudioPlugin extends Plugin {
             stopTicker();
             seekInFlight = false;
             currentSrc = url;
+            currentLoadId = loadId;
             metadataEmittedForCurrentItem = false;
 
             ctrl.setPlayWhenReady(false);
             lastPlayWhenReady = false;
 
             MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
-            if (trackId != null && !trackId.isEmpty()) itemBuilder.setMediaId(trackId);
+            if (loadId != null && !loadId.isEmpty()) itemBuilder.setMediaId(loadId);
+            else if (trackId != null && !trackId.isEmpty()) itemBuilder.setMediaId(trackId);
+            if (trackId != null && !trackId.isEmpty()) {
+                Bundle extras = new Bundle();
+                extras.putString(SonderSleepTimer.TRACK_ID_EXTRA, trackId);
+                itemBuilder.setRequestMetadata(new MediaItem.RequestMetadata.Builder().setExtras(extras).build());
+            }
             if (mimeType != null && !mimeType.isEmpty()) {
                 itemBuilder.setMimeType(mimeType);
             }
@@ -413,7 +441,7 @@ public class SonderAudioPlugin extends Plugin {
     public void setSleep(PluginCall call) {
         String kind = call.getString("kind", "off");
         String sleepId = call.getString("sleepId");
-        Double deadline = call.getDouble("deadline");
+        Double deadline = number(call, "deadline");
         Double duration = call.getDouble("duration");
         String trackId = call.getString("trackId");
         Double fadeSeconds = call.getDouble("fadeSeconds", 30.0);
@@ -462,15 +490,15 @@ public class SonderAudioPlugin extends Plugin {
         String trackId = call.getString("trackId");
         String origin = call.getString("serverOrigin");
         Integer userId = call.getInt("userId");
-        Double updatedAt = call.getDouble("updatedAt");
-        if (recordingId != null && trackId != null && origin != null && userId != null && updatedAt != null)
+        Double updatedAt = number(call, "updatedAt");
+        if (recordingId != null && trackId != null && origin != null && userId != null && updatedAt != null && finite(updatedAt))
             NativeSleepCheckpoint.clear(getContext(), recordingId, trackId, userId, origin, updatedAt);
         call.resolve();
     }
 
     @PluginMethod
     public void noteProgress(PluginCall call) {
-        Double updatedAt = call.getDouble("updatedAt");
+        Double updatedAt = number(call, "updatedAt");
         if (updatedAt == null || !finite(updatedAt)) { call.reject("Invalid progress time"); return; }
         withController(call, ctrl -> {
             SonderSleepTimer.INSTANCE.noteProgress(updatedAt.longValue());

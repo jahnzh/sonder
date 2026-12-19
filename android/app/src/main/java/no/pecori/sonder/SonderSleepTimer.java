@@ -3,6 +3,7 @@ package no.pecori.sonder;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.os.Bundle;
 import android.content.Context;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -16,6 +17,7 @@ import java.util.Map;
 
 /** Runs on the playback service's looper even when the Capacitor web view is suspended. */
 final class SonderSleepTimer implements Player.Listener {
+    static final String TRACK_ID_EXTRA = "no.pecori.sonder.trackId";
     static final SonderSleepTimer INSTANCE = new SonderSleepTimer();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final SleepTimerModel model = new SleepTimerModel();
@@ -111,13 +113,13 @@ final class SonderSleepTimer implements Player.Listener {
 
     void noteProgress(long updatedAt) {
         if (player == null || player.getCurrentMediaItem() == null) return;
-        ProgressContext context = progressContexts.get(player.getCurrentMediaItem().mediaId);
+        ProgressContext context = progressContexts.get(trackId(player.getCurrentMediaItem()));
         if (context != null) context.updatedAt = Math.max(context.updatedAt, updatedAt);
     }
 
     private void saveCheckpoint(Player player, double sought) {
         if (appContext == null || player.getCurrentMediaItem() == null) return;
-        ProgressContext context = progressContexts.get(player.getCurrentMediaItem().mediaId);
+        ProgressContext context = progressContexts.get(trackId(player.getCurrentMediaItem()));
         if (context == null) return;
         long measured = player.getDuration();
         double duration = measured == C.TIME_UNSET ? 0 : Math.max(0, measured / 1000.0);
@@ -157,12 +159,18 @@ final class SonderSleepTimer implements Player.Listener {
     private void applyChapter() {
         if (player == null || chapter == null) return;
         MediaItem item = player.getCurrentMediaItem();
-        if (item == null || !chapter.trackId.equals(item.mediaId)) {
+        if (item == null || !chapter.trackId.equals(trackId(item))) {
             model.waitForTrack();
             return;
         }
         model.chapter(chapter.boundaries, chapter.duration, chapter.tail, chapter.continues,
             player.getCurrentPosition() / 1000.0, chapter.fade, chapter.fadeSeconds);
+    }
+
+    private static String trackId(MediaItem item) {
+        Bundle extras = item.requestMetadata.extras;
+        String trackId = extras != null ? extras.getString(TRACK_ID_EXTRA) : null;
+        return trackId != null ? trackId : item.mediaId;
     }
 
     private void schedule() {
