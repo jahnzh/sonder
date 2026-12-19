@@ -5,11 +5,12 @@ import java.io.File;
 import org.junit.Test;
 
 public class BetaLiveAudioAccessTest {
-    @Test public void onlyTheOwnBridgeCanReplaceMediaWhileTrustedControlsRemainAvailable() {
+    @Test public void controllersCannotReplaceMediaWhileTrustedControlsRemainAvailable() {
         assertTrue(BetaLiveAudioAccess.accepts(123, 123, false));
         assertTrue(BetaLiveAudioAccess.accepts(456, 123, true));
         assertFalse(BetaLiveAudioAccess.accepts(456, 123, false));
-        assertTrue(BetaLiveAudioAccess.mayLoad(123, 123, true));
+        // Another process of the same app can forge the connection hint.
+        assertFalse(BetaLiveAudioAccess.mayLoad(123, 123, true));
         assertFalse(BetaLiveAudioAccess.mayLoad(123, 123, false));
         assertFalse(BetaLiveAudioAccess.mayLoad(456, 123, true));
     }

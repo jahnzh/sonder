@@ -130,10 +130,8 @@ public class BetaLiveAudioPlugin extends Plugin {
                     getContext(),
                     new ComponentName(getContext(), BetaLiveAudioService.class)
                 );
-                Bundle hints = new Bundle();
-                hints.putBoolean(BetaLiveAudioService.BRIDGE_CONTROLLER, true);
                 controllerFuture = new MediaController.Builder(getContext(), token)
-                    .setConnectionHints(hints).buildAsync();
+                    .buildAsync();
             }
             ListenableFuture<MediaController> future = controllerFuture;
             future.addListener(
@@ -414,7 +412,6 @@ public class BetaLiveAudioPlugin extends Plugin {
             currentLoadId = loadId;
             metadataEmittedForCurrentItem = false;
 
-            ctrl.setPlayWhenReady(false);
             lastPlayWhenReady = false;
 
             MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
@@ -435,13 +432,14 @@ public class BetaLiveAudioPlugin extends Plugin {
                 itemBuilder.setMediaMetadata(pendingMetadata);
             }
 
-            ctrl.setMediaItem(itemBuilder.build());
-            if (position != null && position > 0) {
-                ctrl.seekTo((long) (position * 1000.0));
+            long positionMs = position != null && position > 0 ? (long) (position * 1000.0) : 0L;
+            if (!BetaLiveAudioService.loadFromBridge(itemBuilder.build(), positionMs)) {
+                loadingItem = false;
+                call.reject("Live audio service is unavailable or media is restricted", "SONDER_LIVE_DENIED");
+                return;
             }
-            ctrl.prepare();
             loadingItem = false;
-            call.resolve(buildStatus(ctrl));
+            call.resolve(buildStatus(ctrl, true));
         });
     }
 
@@ -525,7 +523,9 @@ public class BetaLiveAudioPlugin extends Plugin {
             maskedSeekTargetMs = maskedSeekLoadId != null ? targetMs : null;
             maskedSeekGeneration = BetaLiveAudioService.getSeekGeneration();
             maskedSeekStartedAtMs = SystemClock.elapsedRealtime();
-            ctrl.seekTo(targetMs);
+            Player service = BetaLiveAudioService.getActivePlayer();
+            if (service == null) { call.reject("Audio service is unavailable"); return; }
+            service.seekTo(targetMs);
             JSObject status = buildStatus(ctrl);
             if (alreadyAtTarget) {
                 notifyListeners("seeked", status);
@@ -636,12 +636,9 @@ public class BetaLiveAudioPlugin extends Plugin {
             }
             pendingMetadata = builder.build();
 
-            MediaItem current = ctrl.getCurrentMediaItem();
-            if (current != null) {
-                ctrl.replaceMediaItem(
-                    ctrl.getCurrentMediaItemIndex(),
-                    current.buildUpon().setMediaMetadata(pendingMetadata).build()
-                );
+            if (!BetaLiveAudioService.replaceMetadataFromBridge(pendingMetadata)) {
+                call.reject("Live audio service is unavailable or media is restricted", "SONDER_LIVE_DENIED");
+                return;
             }
             call.resolve();
         });

@@ -7,7 +7,8 @@ import java.net.URI;
 public final class BetaLiveAudioAccess {
     private BetaLiveAudioAccess() { }
     public static boolean accepts(int uid, int ownUid, boolean trusted) { return uid == ownUid || trusted; }
-    public static boolean mayLoad(int uid, int ownUid, boolean bridge) { return uid == ownUid && bridge; }
+    // A MediaController hint and the shared app UID cannot identify the live bridge process.
+    public static boolean mayLoad(int uid, int ownUid, boolean bridge) { return false; }
     public static boolean mediaUri(File root, String url, int port) {
         if (BetaLivePathPolicy.sessionFileUri(root, url)) return true;
         if (url == null || port < 1024 || port > 65535) return false;

@@ -1,6 +1,7 @@
 package no.pecori.sonder;
 
 import android.content.Intent;
+import android.os.Looper;
 import android.os.Process;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -8,6 +9,7 @@ import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DataSource;
@@ -30,7 +32,6 @@ public class BetaLiveAudioService extends MediaSessionService {
 
     private static final ConcurrentHashMap<String, String> REQUEST_HEADERS = new ConcurrentHashMap<>();
     private static volatile DefaultHttpDataSource.Factory activeHttpFactory;
-    static final String BRIDGE_CONTROLLER = "no.pecori.sonder.audio.bridge";
     private static long seekGeneration = 0;
     private static long sleepStopGeneration = -1;
     @Nullable private static BetaLiveAudioService activeService;
@@ -72,6 +73,40 @@ public class BetaLiveAudioService extends MediaSessionService {
         return activeService != null ? activeService.player : null;
     }
 
+    /** These methods touch only the player in this process; they are never exposed over Binder. */
+    @Nullable
+    private static BetaLiveAudioService bridgeService() {
+        BetaLiveAudioService service = activeService;
+        if (Looper.myLooper() != Looper.getMainLooper() || service == null || service.player == null
+                || !BetaApplication.isIsolated(BetaLiveSessionConfig.read(service))) return null;
+        return service;
+    }
+
+    static boolean loadFromBridge(@NonNull MediaItem item, long positionMs) {
+        BetaLiveAudioService service = bridgeService();
+        if (service == null || positionMs < 0 || item.localConfiguration == null) return false;
+        BetaLiveSessionConfig config = BetaLiveSessionConfig.read(service);
+        if (!BetaApplication.isIsolated(config) || !BetaLiveAudioAccess.mediaUri(
+                BetaApplication.liveFiles(), item.localConfiguration.uri.toString(), config.relayPort)) return false;
+        service.player.setPlayWhenReady(false);
+        service.player.setMediaItem(item);
+        if (positionMs > 0) service.player.seekTo(positionMs);
+        service.player.prepare();
+        return true;
+    }
+
+    static boolean replaceMetadataFromBridge(@NonNull MediaMetadata metadata) {
+        BetaLiveAudioService service = bridgeService();
+        if (service == null) return false;
+        MediaItem current = service.player.getCurrentMediaItem();
+        if (current == null) return true;
+        BetaLiveSessionConfig config = BetaLiveSessionConfig.read(service);
+        if (!BetaApplication.isIsolated(config) || current.localConfiguration == null || !BetaLiveAudioAccess.mediaUri(
+                BetaApplication.liveFiles(), current.localConfiguration.uri.toString(), config.relayPort)) return false;
+        service.player.replaceMediaItem(service.player.getCurrentMediaItemIndex(), current.buildUpon().setMediaMetadata(metadata).build());
+        return true;
+    }
+
     /** Runs on the player/application looper, atomically with session commands. */
     static boolean seekFromBridge(long expectedGeneration, long targetMs, @Nullable String expectedLoadId) {
         Player current = getActivePlayer();
@@ -87,13 +122,10 @@ public class BetaLiveAudioService extends MediaSessionService {
         SessionPlayer(@NonNull Player player) { super(player); }
 
         private void sessionSeek(@NonNull Runnable action) {
-            MediaSession.ControllerInfo caller = mediaSession != null
-                ? mediaSession.getControllerForCurrentRequest() : null;
-            boolean fromBridge = caller != null && caller.getUid() == Process.myUid()
-                && caller.getConnectionHints().getBoolean(BRIDGE_CONTROLLER, false);
-            if (!fromBridge) seekGeneration++;
+            // Every MediaSession controller is external to the bridge's direct process-local path.
+            seekGeneration++;
             action.run();
-            if (!fromBridge && externalSeekListener != null && player != null) {
+            if (externalSeekListener != null && player != null) {
                 externalSeekListener.onExternalSeek(player);
             }
         }
@@ -171,7 +203,7 @@ public class BetaLiveAudioService extends MediaSessionService {
                 int uid = controller.getUid();
                 if (!BetaLiveAudioAccess.accepts(uid, Process.myUid(), controller.isTrusted())) return MediaSession.ConnectionResult.reject();
                 MediaSession.ConnectionResult.AcceptedResultBuilder result = new MediaSession.ConnectionResult.AcceptedResultBuilder(session);
-                if (!BetaLiveAudioAccess.mayLoad(uid, Process.myUid(), controller.getConnectionHints().getBoolean(BRIDGE_CONTROLLER, false))) {
+                if (!BetaLiveAudioAccess.mayLoad(uid, Process.myUid(), false)) {
                     result.setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
                             .remove(Player.COMMAND_SET_MEDIA_ITEM).remove(Player.COMMAND_CHANGE_MEDIA_ITEMS).build());
                 }
@@ -181,18 +213,7 @@ public class BetaLiveAudioService extends MediaSessionService {
             @NonNull @Override
             public ListenableFuture<List<MediaItem>> onAddMediaItems(@NonNull MediaSession session,
                     @NonNull MediaSession.ControllerInfo controller, @NonNull List<MediaItem> items) {
-                BetaLiveSessionConfig config = BetaLiveSessionConfig.read(BetaLiveAudioService.this);
-                if (!BetaApplication.isIsolated(config) || !BetaLiveAudioAccess.mayLoad(controller.getUid(), Process.myUid(),
-                        controller.getConnectionHints().getBoolean(BRIDGE_CONTROLLER, false))) {
-                    return Futures.immediateFailedFuture(new SecurityException("Live media is restricted"));
-                }
-                for (MediaItem item : items) {
-                    if (item.localConfiguration == null || item.localConfiguration.uri == null ||
-                            !BetaLiveAudioAccess.mediaUri(BetaApplication.liveFiles(), item.localConfiguration.uri.toString(), config.relayPort)) {
-                        return Futures.immediateFailedFuture(new SecurityException("Live media is restricted"));
-                    }
-                }
-                return Futures.immediateFuture(items);
+                return Futures.immediateFailedFuture(new SecurityException("Live playlists are restricted to the in-process bridge"));
             }
         };
         mediaSession = new MediaSession.Builder(this, new SessionPlayer(player)).setCallback(callback).build();
