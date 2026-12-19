@@ -1,101 +1,96 @@
 #!/usr/bin/env bash
-# Build the release-signed Android APK of a committed revision on a build host (lisa by default),
-# like the debug builds, and bring it back here. See docs/ANDROID_RELEASE.md.
-#
-# Usage: scripts/build-android-release.sh [--install] [<commit>]     (default commit: HEAD)
-#
-# 1. Sends `git archive <commit>` to a fresh directory under SONDER_ANDROID_REMOTE_BASE on the host,
-#    runs npm ci, npm run build and npx cap sync android there.
-# 2. Copies the keystore and its keystore.properties (SONDER_ANDROID_SIGNING_DIR, default
-#    ~/.config/sonder/android-release) into a mode-700 directory on the host's tmpfs /tmp, builds
-#    ./gradlew assembleRelease with SONDER_KEYSTORE_PROPERTIES pointing at it, and deletes it on exit.
-#    No password is passed on a command line or printed.
-# 3. versionCode is the commit count of <commit> here (SONDER_VERSION_CODE), so every newer build
-#    installs over an older one; versionName is package.json's version plus that count.
-# 4. Verifies the signature with apksigner, copies the APK to artifacts/android/, and with --install
-#    to $SONDER_APK_TARGET (default /home/jahn/audiobook_streamer/data/sonder-android.apk), which
-#    Settings > App serves. The remote build directory is removed at the end.
-#
-# Environment: SONDER_ANDROID_HOST (default lisa), SONDER_ANDROID_REMOTE_BASE (default
-# /home/jahn/sonder-ci-tmp; lisa's /tmp is a small tmpfs), SONDER_ANDROID_SIGNING_DIR, SONDER_APK_TARGET.
+# Build a committed Android release on lisa and sign it on this machine. See docs/ANDROID_RELEASE.md.
+# Usage: scripts/build-android-release.sh [--install] [<commit>]  (default: HEAD, or fetched main with --install)
 set -euo pipefail
 
 INSTALL=0
-COMMIT=HEAD
+COMMIT=''
 for arg in "$@"; do
   case "$arg" in
     --install) INSTALL=1 ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
-    -*) echo "Usage: scripts/build-android-release.sh [--install] [<commit>]" >&2; exit 2 ;;
+    -h|--help) sed -n '2,3p' "$0"; exit 0 ;;
+    -*) echo 'Usage: scripts/build-android-release.sh [--install] [<commit>]' >&2; exit 2 ;;
     *) COMMIT=$arg ;;
   esac
 done
 
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+[[ $(git rev-parse --is-shallow-repository) == false ]] || { echo 'A full git history is required for versionCode' >&2; exit 1; }
+if (( INSTALL )); then
+  # A main descendant has a greater commit count. A branch-only build could block a later main release.
+  git fetch --no-tags origin main
+  COMMIT=${COMMIT:-FETCH_HEAD}
+else
+  COMMIT=${COMMIT:-HEAD}
+fi
+SHA=$(git rev-parse --verify --end-of-options "$COMMIT^{commit}")
+if (( INSTALL )); then
+  git merge-base --is-ancestor "$SHA" FETCH_HEAD || { echo 'Only a commit already on origin/main can be installed' >&2; exit 1; }
+fi
+VERSION_CODE=$(git rev-list --count "$SHA")
+SHORT=${SHA:0:8}
 HOST=${SONDER_ANDROID_HOST:-lisa}
 REMOTE_BASE=${SONDER_ANDROID_REMOTE_BASE:-/home/jahn/sonder-ci-tmp}
 SIGNING_DIR=${SONDER_ANDROID_SIGNING_DIR:-$HOME/.config/sonder/android-release}
 TARGET=${SONDER_APK_TARGET:-/home/jahn/audiobook_streamer/data/sonder-android.apk}
+OUT_DIR=${SONDER_ANDROID_OUTPUT_DIR:-$ROOT/artifacts/android}
+[[ $REMOTE_BASE =~ ^/[a-zA-Z0-9._/-]+$ && $REMOTE_BASE != / ]] || { echo 'Remote base must be a safe absolute path' >&2; exit 2; }
+[[ -f $SIGNING_DIR/keystore.properties ]] || { echo "No signing properties in $SIGNING_DIR" >&2; exit 1; }
+if [[ -n ${JAVA_HOME:-} ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
+command -v java >/dev/null || { echo 'Java is required on the signing host' >&2; exit 1; }
+if [[ -n ${SONDER_ANDROID_BUILD_TOOLS:-} ]]; then
+  BUILD_TOOLS=$SONDER_ANDROID_BUILD_TOOLS
+else
+  SDK=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}
+  BUILD_TOOLS=$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
+fi
+for tool in apksigner aapt zipalign; do
+  [[ -x $BUILD_TOOLS/$tool ]] || { echo "Android build tool $tool is required on the signing host" >&2; exit 1; }
+done
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST")
+if (( INSTALL )); then
+  [[ -f $TARGET ]] || { echo 'The current served APK is required to verify its signing identity' >&2; exit 1; }
+  exec 8>"$TARGET.lock"
+  flock -n 8 || { echo 'Another Android update is already running' >&2; exit 1; }
+fi
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
-cd "$ROOT"
-SHA=$(git rev-parse --verify "$COMMIT^{commit}")
-VERSION_CODE=$(git rev-list --count "$SHA")
-SHORT=${SHA:0:8}
-log() { echo "[android-release] $*"; }
-
-[[ -f $SIGNING_DIR/keystore.properties ]] || { echo "[android-release] no keystore.properties in $SIGNING_DIR" >&2; exit 3; }
-KEYSTORE=$(sed -n 's/^storeFile=//p' "$SIGNING_DIR/keystore.properties")
-[[ -f $KEYSTORE ]] || { echo "[android-release] keystore named in keystore.properties is missing" >&2; exit 3; }
-
-WORK=$("${SSH[@]}" "mkdir -p '$REMOTE_BASE' && mktemp -d '$REMOTE_BASE/android-release-$SHORT.XXXXXX'")
-SECRETS=""
+mkdir -p "$OUT_DIR"
+OUT_DIR=$(cd "$OUT_DIR" && pwd)
+TMP=$(mktemp -d "$OUT_DIR/.android-transfer.XXXXXXXX")
+STAGE=''
+LEASED=0
+HOLDER="sonder-android-$$"
 cleanup() {
-  local dirs="$WORK"
-  [[ -n $SECRETS ]] && dirs="$dirs $SECRETS"
-  "${SSH[@]}" "rm -rf $dirs" || echo "[android-release] could not remove $dirs on $HOST; remove it by hand" >&2
+  if [[ -n $STAGE ]]; then "${SSH[@]}" "rm -rf -- '$STAGE'" || echo "Remove $HOST:$STAGE by hand" >&2; fi
+  rm -rf -- "$TMP"
+  if (( LEASED )); then python3 "$ROOT/scripts/android-host-lease.py" release "$HOLDER" || true; fi
 }
 trap cleanup EXIT
 
-log "commit $SHA, versionCode $VERSION_CODE, building on $HOST:$WORK"
-git archive --format=tar "$SHA" | "${SSH[@]}" "tar -xf - -C '$WORK'"
-
-# Keystore to the host's tmpfs, never to its disk; storeFile rewritten to that copy.
-SECRETS=$("${SSH[@]}" 'umask 077 && mktemp -d /tmp/sonder-signing.XXXXXX')
-tar -C "$(dirname "$KEYSTORE")" -cf - "$(basename "$KEYSTORE")" | "${SSH[@]}" "umask 077 && tar -xf - -C '$SECRETS'"
-sed "s|^storeFile=.*|storeFile=$SECRETS/$(basename "$KEYSTORE")|" "$SIGNING_DIR/keystore.properties" \
-  | "${SSH[@]}" "umask 077 && cat > '$SECRETS/keystore.properties'"
-
-"${SSH[@]}" bash -s -- "$WORK" "$SECRETS" "$VERSION_CODE" <<'REMOTE'
-set -euo pipefail
-WORK=$1 SECRETS=$2 VERSION_CODE=$3
-source ~/.profile >/dev/null 2>&1 || true
-export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
-cd "$WORK"
-export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 TMPDIR="$WORK/.tmp"
-mkdir -p "$TMPDIR"
-npm ci --no-audit --no-fund --loglevel=error >/dev/null
-npm run build >/dev/null
-npx cap sync android >/dev/null
-cd android
-chmod +x gradlew
-SONDER_KEYSTORE_PROPERTIES="$SECRETS/keystore.properties" SONDER_VERSION_CODE="$VERSION_CODE" \
-  ./gradlew --no-daemon -q assembleRelease
-rm -rf "$SECRETS"
-APK=app/build/outputs/apk/release/app-release.apk
-[[ -f $APK ]] || { echo "[android-release] no signed APK (unsigned build?)" >&2; exit 4; }
-APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-"$APKSIGNER" verify --print-certs "$APK" | grep -E 'Signer #1 certificate (DN|SHA-256)'
-REMOTE
-SECRETS=""
-
-mkdir -p artifacts/android
-OUT="artifacts/android/sonder-$VERSION_CODE-$SHORT.apk"
-scp -q -o BatchMode=yes "$HOST:$WORK/android/app/build/outputs/apk/release/app-release.apk" "$OUT"
-log "signed APK: $ROOT/$OUT"
-
-if (( INSTALL )); then
-  install -m 644 "$OUT" "$TARGET.tmp"
-  mv -f "$TARGET.tmp" "$TARGET"
-  log "installed to $TARGET"
+if [[ $HOST == lisa ]]; then
+  python3 "$ROOT/scripts/android-host-lease.py" acquire "$HOLDER"
+  LEASED=1
+  # The emulator may not use the advisory lease yet. Do not contend with it.
+  EMULATORS=$("${SSH[@]}" 'ps -eo args | awk '\''$1 ~ /qemu-system/ && /-avd/ { count++ } END { print count+0 }'\''')
+  if (( EMULATORS > 0 )); then
+    echo 'An Android emulator is running on lisa; retry after it finishes' >&2
+    exit 1
+  fi
 fi
+
+echo "[android-release] commit $SHA, versionCode $VERSION_CODE, build host $HOST"
+STAGE=$("${SSH[@]}" "mkdir -p -- '$REMOTE_BASE' && mktemp -d '$REMOTE_BASE/android-stage.XXXXXXXX'")
+start=$(date +%s%3N)
+git archive --format=tar "$SHA" | "${SSH[@]}" "mkdir -p '$STAGE/source' && tar -xf - -C '$STAGE/source'"
+echo "[android-release] source transfer: $(( $(date +%s%3N) - start )) ms"
+"${SSH[@]}" bash -s -- "$STAGE" "$REMOTE_BASE/android-release-cache" "$VERSION_CODE" < "$ROOT/scripts/android-release-remote.sh"
+start=$(date +%s%3N)
+scp -q -o BatchMode=yes "$HOST:$STAGE/unsigned.apk" "$TMP/unsigned.apk"
+echo "[android-release] APK transfer: $(( $(date +%s%3N) - start )) ms"
+ARGS=("$TMP/unsigned.apk" "$OUT_DIR/sonder-$VERSION_CODE-$SHORT.apk" "$SIGNING_DIR/keystore.properties" "$BUILD_TOOLS" "$VERSION_CODE")
+if (( INSTALL )); then ARGS+=("$TARGET"); fi
+start=$(date +%s%3N)
+node "$ROOT/scripts/android-sign-release.mjs" "${ARGS[@]}"
+echo "[android-release] local signing and verification: $(( $(date +%s%3N) - start )) ms"
+if (( INSTALL )); then echo '[android-release] Phone: open the authenticated /api/app/android.apk link and confirm the Android update.'; fi
