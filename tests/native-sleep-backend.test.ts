@@ -85,6 +85,45 @@ test("a native timer stop saves the latest external seek instead of an older bri
   backend.destroy();
 });
 
+test("sleep expiry after a masked reload keeps a newer external seek and drops the queued skip", async () => {
+  const { plugin, calls, emit } = nativePlayer();
+  const ids: string[] = [];
+  const requests: number[] = [];
+  const url = "https://example.test/book";
+  plugin.load = async ({ loadId }) => {
+    ids.push(loadId!);
+    return { src: url, loadId: ids[0], currentTime: 30, seekGeneration: 7, positionSource: "service" };
+  };
+  plugin.seek = async ({ position }) => {
+    requests.push(position);
+    return { src: url, loadId: ids[0], currentTime: 30, seeking: true,
+      seekGeneration: 7, positionSource: "service" };
+  };
+  const backend = new NativeAudioBackend(plugin);
+  try {
+    backend.load({ url });
+    await Promise.resolve();
+    backend.load({ url });
+    await Promise.resolve();
+    backend.seek(160);
+    await Promise.resolve();
+    backend.seek(190);
+    backend.setNativeSleep({ kind: "clock", deadline: 1000, fade: true });
+    const sleepId = (calls.at(-1)?.args as { sleepId: string }).sleepId;
+    emit("seeked", { src: url, loadId: ids[1], currentTime: 95, seeking: false,
+      seekGeneration: 8, seekOrigin: "external", positionSource: "service" });
+    emit("sleepended", { sleepId });
+    emit("pause", { src: url, loadId: ids[1], currentTime: 95, paused: true,
+      seekGeneration: 8, positionSource: "service" });
+    assert.deepEqual(requests, [160]);
+    assert.equal(backend.currentTime, 95);
+    assert.equal(backend.paused, true);
+    assert.equal(backend.seeking, false);
+  } finally {
+    backend.destroy();
+  }
+});
+
 test("native track loads carry their initial position and checkpoint context into the service", () => {
   const { plugin, calls } = nativePlayer();
   const backend = new NativeAudioBackend(plugin);

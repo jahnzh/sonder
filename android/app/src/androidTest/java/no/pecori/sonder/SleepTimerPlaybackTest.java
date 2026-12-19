@@ -243,12 +243,18 @@ public class SleepTimerPlaybackTest {
 
     @Test public void sameUrlReloadKeepsNewIdentityAndExternalSeekThroughPause() throws Exception {
         String url = Uri.fromFile(audio).toString();
+        long generation = main(SonderAudioService::getSeekGeneration);
+        invoke("seek", plugin::seek, new JSObject().put("position", 5).put("seekId", "before-reload")
+            .put("seekGeneration", (int) generation));
         invoke("pause", plugin::pause, new JSObject());
         eventually("the first load pauses", 5000, () -> !main(player::getPlayWhenReady));
         JSObject checkpoint = new JSObject().put("recordingId", "fade-test-book").put("trackId", "fade-test-track")
             .put("userId", 1).put("serverOrigin", "https://fixture.invalid").put("updatedAt", 0);
         invoke("load", plugin::load, new JSObject().put("url", url).put("loadId", "second-load")
             .put("trackId", "fade-test-track").put("position", 12).put("checkpoint", checkpoint));
+        // Issue skips immediately after the reload, before waiting for the service item to catch up.
+        invoke("seek", plugin::seek, new JSObject().put("position", 16));
+        invoke("seek", plugin::seek, new JSObject().put("position", 19));
         eventually("the service uses the new load identity", 5000, () ->
             "second-load".equals(main(() -> player.getCurrentMediaItem().mediaId)));
         JSObject status = invoke("getStatus", plugin::getStatus, new JSObject());
@@ -270,7 +276,7 @@ public class SleepTimerPlaybackTest {
         assertNotNull(saved);
         assertEquals("fade-test-track", saved.getString("trackId"));
         assertTrue("the checkpoint preserves the later seek", saved.getDouble("position") >= 25);
-        Log.i("SonderFadeTest", "same URL reloaded as second-load; external seek and pause/resume preserved " + saved.getDouble("position"));
+        Log.i("SonderFadeTest", "same URL reloaded as second-load; early skips and external seek/pause/resume preserved " + saved.getDouble("position"));
     }
 
     @Test public void chapterTimerUsesTrackIdentityRatherThanLoadIdentity() throws Exception {

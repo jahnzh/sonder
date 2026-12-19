@@ -40,6 +40,78 @@ public class SonderAudioStatusTest {
     }
 
     @Test
+    public void maskedSeekWaitsForTheRequestedServiceItemAndPosition() throws Exception {
+        Field active = SonderAudioService.class.getDeclaredField("activeService");
+        active.setAccessible(true);
+        Object previous = active.get(null);
+        try {
+            MediaItem oldItem = new MediaItem.Builder().setUri("https://example.test/track")
+                .setMediaId("old-load").build();
+            MediaItem newItem = new MediaItem.Builder().setUri("https://example.test/track")
+                .setMediaId("new-load").build();
+            SonderAudioService service = new SonderAudioService();
+            Field player = SonderAudioService.class.getDeclaredField("player");
+            player.setAccessible(true);
+            player.set(service, player(ExoPlayer.class, false, 160_000, oldItem));
+            active.set(null, service);
+
+            SonderAudioPlugin plugin = new SonderAudioPlugin();
+            Field correlated = SonderAudioPlugin.class.getDeclaredField("correlatedSeeks");
+            correlated.setAccessible(true);
+            correlated.setBoolean(plugin, true);
+            Field inFlight = SonderAudioPlugin.class.getDeclaredField("seekInFlight");
+            inFlight.setAccessible(true);
+            inFlight.setBoolean(plugin, true);
+            Field loadId = SonderAudioPlugin.class.getDeclaredField("maskedSeekLoadId");
+            loadId.setAccessible(true);
+            loadId.set(plugin, "new-load");
+            Field target = SonderAudioPlugin.class.getDeclaredField("maskedSeekTargetMs");
+            target.setAccessible(true);
+            target.set(plugin, 160_000L);
+            Field generation = SonderAudioPlugin.class.getDeclaredField("maskedSeekGeneration");
+            generation.setAccessible(true);
+            generation.setLong(plugin, SonderAudioService.getSeekGeneration());
+
+            Method status = SonderAudioPlugin.class.getDeclaredMethod("buildStatus", Player.class);
+            status.setAccessible(true);
+            Player controller = (Player) player(Player.class, false, 160_000, newItem);
+            JSObject previousItem = (JSObject) status.invoke(plugin, controller);
+            assertTrue(previousItem.getBool("seeking"));
+            assertEquals("old-load", previousItem.getString("loadId"));
+
+            player.set(service, player(ExoPlayer.class, false, 0, newItem));
+            JSObject initialPlace = (JSObject) status.invoke(plugin, controller);
+            assertTrue(initialPlace.getBool("seeking"));
+            assertFalse(initialPlace.getBool("seekConfirmed"));
+
+            player.set(service, player(ExoPlayer.class, false, 160_000, newItem));
+            generation.setLong(plugin, SonderAudioService.getSeekGeneration() - 1);
+            JSObject superseded = (JSObject) status.invoke(plugin, controller);
+            assertTrue(superseded.getBool("seeking"));
+            assertFalse(superseded.getBool("seekConfirmed"));
+
+            generation.setLong(plugin, SonderAudioService.getSeekGeneration());
+            JSObject landed = (JSObject) status.invoke(plugin, controller);
+            assertEquals("service", landed.getString("positionSource"));
+            assertFalse(landed.getBool("seeking"));
+            assertTrue(landed.getBool("seekConfirmed"));
+            assertEquals(160.0, landed.getDouble("currentTime"), 0.001);
+
+            // A seek past the known end is confirmed at the actual duration.
+            inFlight.setBoolean(plugin, true);
+            loadId.set(plugin, "new-load");
+            target.set(plugin, 700_000L);
+            player.set(service, player(ExoPlayer.class, false, 600_000, newItem));
+            JSObject clamped = (JSObject) status.invoke(plugin, controller);
+            assertFalse(clamped.getBool("seeking"));
+            assertTrue(clamped.getBool("seekConfirmed"));
+            assertEquals(600.0, clamped.getDouble("currentTime"), 0.001);
+        } finally {
+            active.set(null, previous);
+        }
+    }
+
+    @Test
     public void correlatedStatusIdentifiesTheItemThatSuppliedItsPosition() throws Exception {
         Field active = SonderAudioService.class.getDeclaredField("activeService");
         active.setAccessible(true);
