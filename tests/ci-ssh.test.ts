@@ -46,6 +46,11 @@ echo "cwd=$PWD args=$* base=$(git rev-parse --verify refs/remotes/origin/main 2>
 # The real scripts/check-local.mjs, whose first stage (npm ci) is this stub's trivial exit: STUB_CI_EXIT.
 if [[ $1 == ci ]]; then exit "\${STUB_CI_EXIT:-0}"; fi
 if [[ $1 == run && $2 == check ]]; then
+  if [[ -n \${STUB_TMP_REPORT:-} ]]; then
+    printf '%s\\n' "$SONDER_CI_UNIT_TMPDIR" >"$STUB_TMP_REPORT"
+    printf '%s\\n' "\${TMPDIR:-}" >"$STUB_TMP_REPORT.base"
+    mkdir "$SONDER_CI_UNIT_TMPDIR/sonder-live-fixture"
+  fi
   case "\${STUB_NPM_MODE:-pass}" in
     real-check) exec node "$STUB_CHECK_LOCAL" "\${@:4}" ;;
     fail) exit "\${STUB_NPM_EXIT:-7}" ;;
@@ -241,6 +246,69 @@ function ciStopHangEnv(f: ReturnType<typeof fixture>) {
 }
 
 describe("scripts/ci-ssh.sh", { concurrency: false }, () => {
+
+test("a killed check cleans only its own temp directory while a concurrent check stays intact", async (t) => {
+  const f = fixture(t);
+  const tempRoot = path.join(f.base, "remote-tmp");
+  fs.mkdirSync(tempRoot);
+  const unrelated = path.join(tempRoot, "sonder-tmp-unrelated");
+  fs.mkdirSync(unrelated);
+  fs.writeFileSync(path.join(unrelated, "keep"), "other run");
+  const reports = [path.join(f.base, "tmp-a"), path.join(f.base, "tmp-b")];
+  const env = { ...ciStopHangEnv(f), STUB_SSH_PROBE: "", SONDER_CI_TMPDIR: tempRoot };
+  const children = reports.map((report) => spawn("bash", [path.join(f.repo, "scripts", "ci-ssh.sh"), f.second], {
+    cwd: f.repo, env: { ...env, STUB_TMP_REPORT: report }, stdio: "ignore",
+  }));
+  const tempPaths: string[] = [];
+  t.after(() => {
+    for (const tmp of tempPaths) {
+      try {
+        const pid = Number(fs.readFileSync(path.join(tmp, "check.pid"), "utf8"));
+        const group = Number(execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim());
+        if (pid > 1 && group === pid) process.kill(-pid, "SIGKILL");
+      } catch { /* the owned check has already exited */ }
+    }
+    for (const child of children) if (child.exitCode === null) child.kill("SIGKILL");
+  });
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if (reports.every((report) => fs.existsSync(report))) {
+      const paths = reports.map((report) => fs.readFileSync(report, "utf8").trim());
+      if (paths.every((tmp) => fs.existsSync(path.join(tmp, "check.pid")) && fs.existsSync(path.join(tmp, "sonder-live-fixture")))) {
+        tempPaths.push(...paths);
+        break;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(tempPaths.length, 2, "both checks entered their own temp directories");
+  assert.notEqual(tempPaths[0], tempPaths[1]);
+  for (const report of reports) assert.equal(fs.readFileSync(`${report}.base`, "utf8").trim(), tempRoot, "host-wide TMPDIR remains shared");
+  for (const tmp of tempPaths) {
+    assert.equal(path.dirname(tmp), tempRoot);
+    assert.equal(fs.statSync(tmp).mode & 0o777, 0o700);
+    assert.ok(fs.existsSync(path.join(tmp, "sonder-live-fixture")));
+  }
+  const killedPid = Number(fs.readFileSync(path.join(tempPaths[0]!, "check.pid"), "utf8"));
+  const group = Number(execFileSync("ps", ["-o", "pgid=", "-p", String(killedPid)], { encoding: "utf8" }).trim());
+  assert.ok(killedPid > 1 && group === killedPid, "only the owned check group is signaled");
+  process.kill(-killedPid, "SIGKILL");
+  const cleanupDeadline = Date.now() + 30_000;
+  while (fs.existsSync(tempPaths[0]!) && Date.now() < cleanupDeadline) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(fs.existsSync(tempPaths[0]!), false, "the killed check's temp directory was removed");
+  assert.ok(fs.existsSync(path.join(tempPaths[1]!, "sonder-live-fixture")), "the other check is untouched");
+  assert.equal(fs.readFileSync(path.join(unrelated, "keep"), "utf8"), "other run");
+  children[1]!.kill("SIGTERM");
+  const finishDeadline = Date.now() + 30_000;
+  while (fs.existsSync(tempPaths[1]!) && Date.now() < finishDeadline) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(fs.existsSync(tempPaths[1]!), false, "the second check cleans its own temp directory");
+  assert.ok(fs.existsSync(unrelated), "unrelated storage was preserved");
+  const exitDeadline = Date.now() + 15_000;
+  while (children.some((child) => child.exitCode === null && child.signalCode === null) && Date.now() < exitDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(children.every((child) => child.exitCode !== null || child.signalCode !== null), "both check runners exited");
+});
 
 test("ci-stop stops a hung ci-ssh run and cleans up the remote run dir", async (t) => {
   const f = fixture(t);
@@ -529,11 +597,14 @@ test("a dead remote run fails fast instead of waiting for the cap", (t) => {
 
 test("a vanished remote run directory fails fast", (t) => {
   const f = fixture(t);
-  const out = f.run(f.second, { STUB_NPM_MODE: "vanish", SONDER_CI_MAX_WAIT: "300" });
+  const tmpRoot = path.join(f.base, "owned-tmp");
+  fs.mkdirSync(tmpRoot);
+  const out = f.run(f.second, { STUB_NPM_MODE: "vanish", SONDER_CI_MAX_WAIT: "300", SONDER_CI_TMPDIR: tmpRoot });
   assert.equal(out.status, 4, out.output);
   // Which detail the probe sees first depends on timing (run dir, pid file or the pid itself), so
   // the test checks the outcome, not one detail string.
   assert.match(out.output, /gone (run-dir|pid-file)|dead|remote_run_died/);
+  assert.deepEqual(fs.readdirSync(tmpRoot), [], "the run's temp directory is removed even after its run directory vanishes");
 });
 
 test("three consecutive failed polls count as connectivity loss", (t) => {
@@ -657,6 +728,15 @@ test("SONDER_CI_REMOTE_BASE overrides the remote TMPDIR", (t) => {
     out.output,
     new RegExp(`Remote run directory: .*:${remoteTmp.replaceAll("/", "\\/")}\\/sonder-ci-`),
   );
+});
+
+test("a relative remote TMPDIR is rejected before starting the check", (t) => {
+  const f = fixture(t);
+  const out = f.run(f.second, { SONDER_CI_TMPDIR: "relative-temp" });
+  assert.equal(out.status, 4, out.output);
+  assert.match(out.output, /Could not create the remote temporary directory/);
+  assert.equal(f.checkCalls().length, 0);
+  assert.deepEqual(fs.readdirSync(f.remote), []);
 });
 
 test("a remote check passes the WSL known-failures file by default", (t) => {

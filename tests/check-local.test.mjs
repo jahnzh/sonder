@@ -77,6 +77,8 @@ if (logPath) {
       SONDER_BROWSER_SHARDS: process.env.SONDER_BROWSER_SHARDS,
       SONDER_WORKER_PYTHON: process.env.SONDER_WORKER_PYTHON,
       SONDER_WORKER_TORCH: process.env.SONDER_WORKER_TORCH,
+      SONDER_TEST_TMPDIR: process.env.SONDER_TEST_TMPDIR,
+      TMPDIR: process.env.TMPDIR,
     },
     snapshotFiles: {
       hasUncommitted: fs.existsSync(path.join(process.cwd(), 'uncommitted.txt')),
@@ -620,6 +622,24 @@ test("the number of browser shards a runner sets reaches the browser stage; no o
         // A value that is no shard count is not passed on.
         assert.equal((await runCheckLocal(["--silent"], {cwd: fixture.repoDir, env: {...env, SONDER_BROWSER_SHARDS: "8; rm -rf /"}})).ok, true);
         assert.equal(readNpmLogs(fixture.npmLogPath)[3].env.SONDER_BROWSER_SHARDS, undefined);
+    } finally {
+        fixture.cleanup();
+    }
+});
+
+test("a runner's owned temp directory reaches only the unit guards without changing the shared TMPDIR", async () => {
+    const fixture = setupGitFixture();
+    try {
+        const shared = path.join(fixture.tempBase, "shared-tmp");
+        const owned = path.join(fixture.tempBase, "owned-tmp");
+        fs.mkdirSync(shared);
+        fs.mkdirSync(owned);
+        const env = {PATH: `${fixture.binDir}:${process.env.PATH}`, STUB_NPM_LOG: fixture.npmLogPath,
+            TMPDIR: shared, SONDER_CI_UNIT_TMPDIR: owned};
+        assert.equal((await runCheckLocal(["--silent"], {cwd: fixture.repoDir, env})).ok, true);
+        const stages = readNpmLogs(fixture.npmLogPath);
+        assert.deepEqual(stages.map((stage) => stage.env.TMPDIR), [shared, shared, shared, shared]);
+        assert.deepEqual(stages.map((stage) => stage.env.SONDER_TEST_TMPDIR), [undefined, undefined, owned, undefined]);
     } finally {
         fixture.cleanup();
     }

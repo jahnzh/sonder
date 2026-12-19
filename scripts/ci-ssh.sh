@@ -202,6 +202,7 @@ mkdir -p "$LOCAL_REPORT_DIR"
 echo $$ >"$LOCAL_REPORT_DIR/ci-ssh.pid"
 
 REMOTE_RUN_DIR=""
+REMOTE_RUN_TMP_DIR=""
 BUNDLE_PATH=""
 RESULT=""
 
@@ -410,16 +411,28 @@ REMOTE
 # this run's directory on the host.
 cleanup_remote() {
   [[ -n $REMOTE_RUN_DIR ]] || return 0
-  local dir=$REMOTE_RUN_DIR
+  local dir=$REMOTE_RUN_DIR tmp=$REMOTE_RUN_TMP_DIR
   REMOTE_RUN_DIR=""
-  remote_bash_capped cleanup "$dir" <<'REMOTE'
+  REMOTE_RUN_TMP_DIR=""
+  remote_bash_capped cleanup "$dir" "$tmp" <<'REMOTE'
 run_dir=$2
 case "$run_dir" in
   */sonder-ci-*) ;;
   *) echo "refusing to clean $run_dir"; exit 1 ;;
 esac
-if [ -s "$run_dir/check.pid" ]; then
-  pid=$(cat "$run_dir/check.pid")
+tmp_dir=${3:-}
+if [ -z "$tmp_dir" ]; then tmp_dir=$(cat "$run_dir/tmp-dir" 2>/dev/null); fi
+run_name=${run_dir##*/}
+owned_tmp=0
+case "$run_name:$tmp_dir" in
+  sonder-ci-*:*/*)
+    if [ "${tmp_dir##*/}" = "sonder-tmp-${run_name#sonder-ci-}" ] && [ -d "$tmp_dir" ] && [ ! -L "$tmp_dir" ] && [ "$(cat "$tmp_dir/.owner" 2>/dev/null)" = "$run_dir" ]; then owned_tmp=1; fi
+    ;;
+esac
+pid_file="$run_dir/check.pid"
+if [ ! -s "$pid_file" ] && [ "$owned_tmp" = 1 ]; then pid_file="$tmp_dir/check.pid"; fi
+if [ -s "$pid_file" ]; then
+  pid=$(cat "$pid_file")
   if kill -0 "$pid" 2>/dev/null && tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF "$run_dir"; then
     pgid=$(ps -o pgid= -p "$pid" | tr -d ' ')
     if [ "$pgid" = "$pid" ]; then kill -TERM -- "-$pid" 2>/dev/null; else kill -TERM "$pid" 2>/dev/null; fi
@@ -443,6 +456,22 @@ case "$checkout" in
     rm -rf "$checkout"
     ;;
 esac
+# The check's TMPDIR can be on a different configured filesystem. Remove only
+# the directory created for this run and bearing this run's ownership marker.
+if [ "$owned_tmp" = 1 ]; then
+  node - "$tmp_dir" <<'NODE'
+const fs = require("node:fs");
+const dir = process.argv[2];
+for (const pid of fs.readdirSync("/proc")) {
+  if (!/^\d+$/.test(pid) || Number(pid) === process.pid) continue;
+  try {
+    const cwd = fs.readlinkSync(`/proc/${pid}/cwd`).replace(/ \(deleted\)$/, "");
+    if (cwd === dir || cwd.startsWith(`${dir}/`)) process.kill(Number(pid), "SIGKILL");
+  } catch { /* exited, inaccessible, or outside this run */ }
+}
+NODE
+  rm -rf -- "$tmp_dir"
+fi
 rm -rf "$run_dir"
 exit 0
 REMOTE
@@ -649,6 +678,32 @@ REMOTE
   fi
   log "Remote run directory: ${SONDER_CI_HOST}:${REMOTE_RUN_DIR}"
 
+  # The temp root may be on a different configured filesystem. Record its
+  # private run directory locally as well, so cleanup survives a lost run dir.
+  REMOTE_RUN_TMP_DIR=$(remote_bash make_tmp_dir "$REMOTE_RUN_DIR" "${REMOTE_TMPDIR:-}" <<'REMOTE'
+set -e
+run_dir=$2
+tmp_base=${3:-${TMPDIR:-/tmp}}
+case "$tmp_base" in /*) ;; *) echo 'The remote temporary directory must be absolute' >&2; exit 1 ;; esac
+tmp_base=$(cd "$tmp_base" && pwd -P)
+run_name=${run_dir##*/}
+tmp_dir="$tmp_base/sonder-tmp-${run_name#sonder-ci-}"
+umask 077
+mkdir "$tmp_dir"
+printf '%s\n' "$run_dir" > "$tmp_dir/.owner"
+printf '%s\n' "$tmp_dir" > "$run_dir/tmp-dir"
+printf '%s\n' "$tmp_dir"
+REMOTE
+  )
+  rc=$?
+  if [[ $rc -ne 0 || -z $REMOTE_RUN_TMP_DIR ]]; then
+    log "Could not create the remote temporary directory (ssh status ${rc})"
+    cleanup_remote
+    if [[ $rc -eq 255 ]]; then record_result remote host_connectivity_lost 5; return 5; fi
+    record_result remote remote_setup_failed 4
+    return 4
+  fi
+
   if ! timeout "$TRANSFER_TIMEOUT" scp -q "${SSH_OPTS[@]}" "$BUNDLE_PATH" "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/${bundle_name}"; then
     log "Could not copy the bundle to ${SONDER_CI_HOST}"
     cleanup_remote
@@ -684,12 +739,14 @@ REMOTE
   # check.exit, or the wait loop can only conclude that the run died.
   # The host's shard count (its `estimate.shards`), unless the caller set one for this run.
   # The dispatcher's estimate of the browser stage (ci-run.sh): past 1.5 times it the check stops that stage as too slow (#904).
-  remote_bash start "$REMOTE_RUN_DIR" "$FULL_SHA" "$KNOWN_FAILURES" "${REMOTE_TMPDIR:-}" "${SONDER_BROWSER_SHARDS:-$CONFIG_SHARDS}" "${SONDER_WORKER_PYTHON:-$CONFIG_WORKER_PYTHON}" "${SONDER_WORKER_TORCH:-$CONFIG_WORKER_TORCH}" "${SONDER_BROWSER_ESTIMATE_SECONDS:-}" "${SONDER_CHECK_LEVEL:-}" <<'REMOTE'
-run_dir=$2 sha=$3 known_failures=$4 remote_tmpdir=${5:-} shards=${6:-} worker_python=${7:-} worker_torch=${8:-} browser_estimate=${9:-} level=${10:-}
+  remote_bash start "$REMOTE_RUN_DIR" "$FULL_SHA" "$KNOWN_FAILURES" "$REMOTE_RUN_TMP_DIR" "${SONDER_BROWSER_SHARDS:-$CONFIG_SHARDS}" "${SONDER_WORKER_PYTHON:-$CONFIG_WORKER_PYTHON}" "${SONDER_WORKER_TORCH:-$CONFIG_WORKER_TORCH}" "${SONDER_BROWSER_ESTIMATE_SECONDS:-}" "${SONDER_CHECK_LEVEL:-}" "${REMOTE_TMPDIR:-}" <<'REMOTE'
+set -e
+run_dir=$2 sha=$3 known_failures=$4 tmp_dir=$5 shards=${6:-} worker_python=${7:-} worker_torch=${8:-} browser_estimate=${9:-} level=${10:-} remote_tmpdir=${11:-}
 cd "$run_dir/checkout" || exit 1
 rm -f "$run_dir/check.exit" "$run_dir/check.pid"
 setsid nohup bash -c '
-  if [ -n "$5" ]; then export TMPDIR="$5"; fi
+  export SONDER_CI_UNIT_TMPDIR="$5"
+  if [ -n "${11}" ]; then export TMPDIR="${11}"; fi
   if [ -n "$6" ]; then export SONDER_BROWSER_SHARDS="$6"; fi
   if [ -n "$7" ]; then export SONDER_WORKER_PYTHON="$7"; fi
   if [ -n "$8" ]; then export SONDER_WORKER_TORCH="$8"; fi
@@ -698,8 +755,10 @@ setsid nohup bash -c '
   nice -n 10 npm run check -- --ref "$1" --known-failures "$4" --output-dir "$2"
   rc=$?
   echo "$rc" >"$3.tmp" && mv "$3.tmp" "$3"
-' _ "$sha" "$run_dir/report" "$run_dir/check.exit" "$known_failures" "$remote_tmpdir" "$shards" "$worker_python" "$worker_torch" "$browser_estimate" "$level" >"$run_dir/check.log" 2>&1 </dev/null &
-echo $! >"$run_dir/check.pid"
+' _ "$sha" "$run_dir/report" "$run_dir/check.exit" "$known_failures" "$tmp_dir" "$shards" "$worker_python" "$worker_torch" "$browser_estimate" "$level" "$remote_tmpdir" >"$run_dir/check.log" 2>&1 </dev/null &
+pid=$!
+printf '%s\n' "$pid" >"$run_dir/check.pid"
+printf '%s\n' "$pid" >"$tmp_dir/check.pid"
 REMOTE
   rc=$?
   if [[ $rc -ne 0 ]]; then

@@ -668,8 +668,8 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       ...process.env,
       ...overrides.env,
     };
-    // The stages get no SONDER_ setting of the caller's, with one exception: the number of browser shards, which a
-    // runner sets for its host (ci-ssh.sh, from the host's figures). It goes to the browser stages only: the unit
+    // The stages get only the explicit host settings below. The number of browser shards, which a
+    // runner sets for its host (ci-ssh.sh, from the host's figures), goes to the browser stages only: the unit
     // stage runs the runners' own tests, which must not inherit it.
     const shardSetting = /^(?:[1-9]|1[0-6])$/.test(baseEnv.SONDER_BROWSER_SHARDS ?? "") ? { SONDER_BROWSER_SHARDS: baseEnv.SONDER_BROWSER_SHARDS } : {};
     // And for the unit stage the interpreter a check host names for the worker's Python tests, which then fail
@@ -678,6 +678,11 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     // And whether that interpreter has torch: "1" makes the tests that need it fail instead of skip, "0" is a
     // host's stated gap, which the summary below says in one line (#878).
     if (workerPython.SONDER_WORKER_PYTHON && /^[01]$/.test(baseEnv.SONDER_WORKER_TORCH ?? "")) workerPython.SONDER_WORKER_TORCH = baseEnv.SONDER_WORKER_TORCH;
+    // The SSH runner owns and cleans this per-run directory; only the nested
+    // unit-test cleanup guards use it. The check's host-wide port lease still
+    // uses the shared TMPDIR, including across concurrent checks.
+    const testTmp = baseEnv.SONDER_CI_UNIT_TMPDIR && path.isAbsolute(baseEnv.SONDER_CI_UNIT_TMPDIR)
+      ? { SONDER_TEST_TMPDIR: baseEnv.SONDER_CI_UNIT_TMPDIR } : {};
     const workerTestsLine = workerTestsSummary(workerPython);
     const childEnv = sanitizeEnvironment(baseEnv, {
       PLAYWRIGHT_PORT: String(port),
@@ -768,7 +773,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       const stageArgs = jsonReport
         ? [...stageDef.args, "--", "--reporter=list,json", ...browserLevelArgs(level, selection.scope)]
         : stageDef.args;
-      const stageEnv = {...childEnv, ...(stageDef.name.startsWith("browser") ? shardSetting : {}), ...(stageDef.name === "unit" ? workerPython : {}), ...stageDef.env, NODE_ENV: stageDef.name === "build" ? "production" : "test"};
+      const stageEnv = {...childEnv, ...(stageDef.name.startsWith("browser") ? shardSetting : {}), ...(stageDef.name === "unit" ? {...workerPython, ...testTmp} : {}), ...stageDef.env, NODE_ENV: stageDef.name === "build" ? "production" : "test"};
       if (jsonReport) stageEnv.PLAYWRIGHT_JSON_OUTPUT_NAME = playwrightReportPath;
 
       let stageRes;

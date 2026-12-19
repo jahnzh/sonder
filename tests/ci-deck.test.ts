@@ -26,6 +26,13 @@ echo "$*" >>"$STUB_SSH_LOG"
 [[ \${STUB_SSH_MODE:-local} == down ]] && exit 255
 if [[ $* == *" -- probe "* && \${STUB_SSH_PROBE:-} == fail ]]; then cat >/dev/null; exit 255; fi
 if [[ $* == *" -- preflight "* ]]; then
+  if [[ \${STUB_MISSING_PODMAN:-} == 1 ]]; then
+    command() {
+      if [[ $1 == -v && \${2:-} == podman ]]; then return 1; fi
+      builtin command "$@"
+    }
+    export -f command
+  fi
   if [[ -n \${STUB_PREFLIGHT_HOLD:-} ]]; then
     touch "$STUB_PREFLIGHT_HOLD/entered"
     until [[ -f $STUB_PREFLIGHT_HOLD/release ]]; do sleep 0.05; done
@@ -549,10 +556,7 @@ test("a stalled bundle upload is cut at the transfer cap and counts as connectiv
 
 test("a missing podman stops the run before anything is sent", (t) => {
   const f = fixture(t);
-  fs.renameSync(path.join(f.bin, "podman"), path.join(f.bin, "podman.off"));
-  const real = spawnSync("bash", ["-c", "command -v podman"], { env: { ...process.env, PATH: `${f.bin}:${process.env.PATH}` } });
-  if (real.status === 0) return t.skip("a real podman on this machine's PATH cannot be hidden");
-  const out = f.run(f.second);
+  const out = f.run(f.second, { STUB_MISSING_PODMAN: "1" });
   assert.equal(out.status, 3, out.output);
   assert.equal(f.result(f.second).result, "host_tool_missing");
   assert.equal(f.checkCalls().length, 0);
