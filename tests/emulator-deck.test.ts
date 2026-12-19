@@ -22,6 +22,7 @@ echo "$*" >>"$STUB_LOG.ssh"
 [[ \${STUB_SSH_MODE:-local} == down ]] && exit 255
 if [[ $* == 'hostname -s' && -n \${STUB_REMOTE_HOST:-} ]]; then echo "$STUB_REMOTE_HOST"; exit 0; fi
 if [[ \${STUB_SSH_FAIL_STEP:-} == preflight && $* == *" -- preflight "* ]]; then exit 255; fi
+if [[ \${STUB_SSH_FAIL_STEP:-} == guard && $* == *"android-release-active"* ]]; then exit 255; fi
 if [[ $* == *" -- preflight "* ]]; then
   export STUB_DF_FREE_KB=\$(( \${STUB_DF_FREE_GB:-50} * 1024 * 1024 ))
   df() {
@@ -29,7 +30,8 @@ if [[ $* == *" -- preflight "* ]]; then
   }
   export -f df
 fi
-exec bash -c "$*"
+cmd=$(printf '%s' "$*" | sed "s|/home/jahn/sonder-ci-tmp|$TEST_GUARD_ROOT|g")
+exec bash -c "$cmd"
 `;
 
 const scpStub = `#!/usr/bin/env bash
@@ -190,6 +192,7 @@ function fixture(t?: TestContext, { unpacked = true }: { unpacked?: boolean } = 
         SONDER_EMU_POLL_INTERVAL: "0.1",
         STUB_LOG: log,
         STUB_STATE: state,
+        TEST_GUARD_ROOT: path.join(base, "lisa-guard"),
         ...env,
       },
     });
@@ -307,6 +310,33 @@ test("lisa keeps its lease if preflight loses SSH and cleanup is unknown", (t) =
   assert.deepEqual(f.read("lease").trim().split("\n"), ["acquire"]);
   assert.match(out.output, /lease retained until expiry/);
   assert.equal(f.runCalls().length, 0);
+});
+
+test("an expired lease does not let the emulator bypass an Android build guard", (t) => {
+  for (const marker of ["android-release-active", "android-release-cache/cleanup-pending"]) {
+    const f = fixture(t);
+    const ops = testLeaseOps(f);
+    const guard = path.join(f.base, "lisa-guard", marker);
+    fs.mkdirSync(path.dirname(guard), { recursive: true });
+    fs.writeFileSync(guard, "previous build requires inspection");
+    const out = f.run(["start"], { SONDER_EMU_HOST: "jahn@lisa", STUB_REMOTE_HOST: "lisa",
+      SONDER_ANDI_OPS_MODULE: ops, STUB_LEASE_BLOCK: "0" });
+    assert.equal(out.status, 8, out.output);
+    assert.match(out.output, /previous Android build requires cleanup/);
+    assert.deepEqual(f.read("lease").trim().split("\n"), ["acquire", "release"]);
+    assert.doesNotMatch(f.read("ssh"), /preflight|setup/);
+    assert.equal(fs.existsSync(guard), true);
+  }
+});
+
+test("lisa keeps its lease if the build guard cannot be checked", (t) => {
+  const f = fixture(t);
+  const ops = testLeaseOps(f);
+  const out = f.run(["start"], { SONDER_EMU_HOST: "jahn@lisa", STUB_REMOTE_HOST: "lisa",
+    SONDER_ANDI_OPS_MODULE: ops, STUB_LEASE_BLOCK: "0", STUB_SSH_FAIL_STEP: "guard" });
+  assert.equal(out.status, 5, out.output);
+  assert.deepEqual(f.read("lease").trim().split("\n"), ["acquire"]);
+  assert.doesNotMatch(f.read("ssh"), /preflight|setup/);
 });
 
 test("lisa releases its lease when a completed preflight or setup fails", (t) => {

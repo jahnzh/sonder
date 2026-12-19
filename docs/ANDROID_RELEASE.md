@@ -70,21 +70,27 @@ are not created automatically.
 
 The command sends a committed `git archive` to lisa, reuses its own locked checkout and dependency
 cache, runs `npm ci` when the lockfile or runtime changes, then runs the same `npm run build`,
-`npx cap sync android` and release assembly. Gradle uses a private daemon and cache with two workers;
-the first build fills that cache, and the checkout is not cleaned between builds. The build host
-needs a working user systemd manager and cgroup task accounting: each Gradle invocation runs in a
-transient scope, so cleanup can detect detached descendants even when Gradle reports that its daemon
-stopped. If any owned scope is still populated or cannot be checked, cleanup stays pending and the
-lease is not released. The new scoped Gradle home is separate from older, untracked caches. Only the
-unsigned APK returns to andi: it is aligned,
+`npx cap sync android` and release assembly. Gradle uses a private cache with two workers;
+the first build fills that cache, and the checkout is not cleaned between builds. The build runs
+without reusing a daemon from an older invocation; source synchronization, npm, Capacitor and Gradle
+run inside the current build's transient systemd scope. This needs a working user systemd manager
+and cgroup task accounting on the host.
+Cleanup sends TERM, then KILL if necessary, to that build's verified scope and checks that it is
+empty; it does not signal older scopes or unrelated processes. Only the unsigned APK returns to andi: it is aligned,
 signed using the local properties, and checked with `apksigner` and `aapt` before publication.
 The signed copy is kept at `artifacts/android/sonder-<versionCode>-<sha>.apk`. The command checks
 andi-ops resources and holds its `lisa-busy` lease while building, including when lisa is named by
 an SSH alias. It refuses to build while an Android emulator is running there. The repository's
 emulator launcher acquires that same lease before preflight and SDK setup on lisa; separately launched
 emulators must coordinate with it too. The whole command is capped at 90 minutes and the remote
-build has time reserved to stop its own Gradle daemon; if cleanup cannot be confirmed, the lease is
-left to expire and the remote staging directory must be inspected before reusing lisa.
+build has time reserved for cleanup. Before transferring source, a build also creates
+`/home/jahn/sonder-ci-tmp/android-release-active` on lisa. Both build and emulator startup refuse
+while that guard exists, including after the lease expires or an SSH connection is lost; they also
+refuse an existing default-cache `cleanup-pending` marker from an earlier version. If cleanup cannot
+be confirmed, acquire the shared lease and inspect the guard owner, the remote staging directory's
+`scope.*` records, their systemd cgroups, and any unfinished transfer before removing the guard and
+any `cleanup-pending` marker by hand. Do not remove either until all of that build's processes have
+actually exited. A stale guard can therefore require manual inspection after a crash.
 `SONDER_ANDROID_HOST` and `SONDER_ANDROID_REMOTE_BASE` choose the build host and the location of its
 isolated reusable checkout. Before contacting the build host, the command refuses tracked signing
 files in the requested commit, including files marked export-ignore; the remote build also refuses

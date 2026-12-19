@@ -16,7 +16,7 @@ function executable(path, content) {
 
 function stubScopes(bin) {
   executable(join(bin, "systemctl"), '#!/bin/sh\ncase "$*" in *LoadState*) echo not-found;; *TasksCurrent*) echo 0;; esac\nexit 0\n');
-  executable(join(bin, "systemd-run"), '#!/bin/sh\nwhile [ "$1" != "--unit" ]; do shift; done\nshift 2\nexec "$@"\n');
+  executable(join(bin, "systemd-run"), '#!/bin/sh\nwhile [ "$1" != "--unit" ]; do shift; done\nshift 2\n[ "$1" != "--description" ] || shift 2\nexec "$@"\n');
 }
 
 function fixture() {
@@ -189,7 +189,8 @@ printf '{"name":"no.pecori.sonder","version":%s,"cert":"${cert}"}' "$SONDER_VERS
   executable(join(f.bin, "python3"), '#!/bin/sh\nif [ "$1" = "-c" ]; then PATH="$TEST_REAL_PATH" exec python3 "$@"; fi\nprintf "%s\\n" "$2" >> "$TEST_LEASE_LOG"\n');
   const env = { ...f.env, SONDER_ANDROID_SIGNING_DIR: f.dir, SONDER_ANDROID_BUILD_TOOLS: f.tools,
     SONDER_ANDROID_HOST: "jahn@lisa", SONDER_ANDROID_REMOTE_BASE: join(f.dir, "remote"),
-    SONDER_ANDROID_OUTPUT_DIR: join(f.dir, "outputs"), TEST_LEASE_LOG: log, TEST_REAL_PATH: process.env.PATH };
+    SONDER_ANDROID_OUTPUT_DIR: join(f.dir, "outputs"), TEST_LEASE_LOG: log, TEST_REAL_PATH: process.env.PATH,
+    TEST_GUARD_ROOT: join(f.dir, "lisa-guard") };
   return { ...f, repo, env, log };
 }
 
@@ -225,7 +226,8 @@ test("the complete update command builds, transfers and replaces only its isolat
 while [[ $# -gt 0 && $1 == -* ]]; do [[ $1 == -o ]] && shift 2 || shift; done
 shift
 if [[ $* == 'hostname -s' ]]; then echo lisa; exit 0; fi
-exec bash -c "$*"
+cmd=$(printf '%s' "$*" | sed "s|/home/jahn/sonder-ci-tmp|$TEST_GUARD_ROOT|g")
+exec bash -c "$cmd"
 `);
   executable(join(f.bin, "ps"), '#!/bin/sh\nexit 0\n');
   executable(join(f.bin, "npm"), '#!/bin/sh\ncase "$1" in --version) echo 10;; ci) mkdir -p node_modules;; run) :;; esac\n');
@@ -236,14 +238,16 @@ exec bash -c "$*"
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(readFileSync(f.current, "utf8")).version, 1);
   assert.deepEqual(readFileSync(f.log, "utf8").trim().split("\n"), ["acquire", "release"]);
+  assert.equal(existsSync(join(f.env.TEST_GUARD_ROOT, "android-release-active")), false);
   assert.match(result.stdout, /APK transfer: \d+ ms/);
 });
 
 test("a user-at-lisa host alias acquires the lease and refuses an active emulator", () => {
   const f = hostFixture();
-  executable(join(f.bin, "ssh"), `#!/bin/sh
+  executable(join(f.bin, "ssh"), `#!/bin/bash
 case "$*" in
   *'hostname -s'*) echo lisa ;;
+  *'android-release-active'*) cmd=$(printf '%s' "$*" | sed "s|/home/jahn/sonder-ci-tmp|$TEST_GUARD_ROOT|g"); exec bash -c "$cmd" ;;
   *'bash -s'*) cat >/dev/null; echo 1 ;;
   *) exit 99 ;;
 esac
@@ -263,11 +267,39 @@ test("an ambiguous host identity fails closed before building", () => {
   assert.equal(existsSync(f.log), false);
 });
 
+test("an expired lease does not let another build bypass the persistent guard", () => {
+  const f = hostFixture();
+  const guard = join(f.env.TEST_GUARD_ROOT, "android-release-active");
+  const calls = join(f.dir, "ssh.log");
+  mkdirSync(guard, { recursive: true });
+  writeFileSync(join(guard, "owner"), "the previous build");
+  executable(join(f.bin, "ssh"), `#!/usr/bin/env bash
+while [[ $# -gt 0 && $1 == -* ]]; do [[ $1 == -o ]] && shift 2 || shift; done
+shift
+echo "$*" >> "$TEST_SSH_LOG"
+if [[ $* == 'hostname -s' ]]; then echo lisa; exit 0; fi
+cmd=$(printf '%s' "$*" | sed "s|/home/jahn/sonder-ci-tmp|$TEST_GUARD_ROOT|g")
+exec bash -c "$cmd"
+`);
+  executable(join(f.bin, "ps"), '#!/bin/sh\nexit 0\n');
+  const result = spawnSync("bash", [join(f.repo, "scripts/build-android-release.sh")], {
+    cwd: f.repo, env: { ...f.env, TEST_SSH_LOG: calls }, encoding: "utf8",
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Cannot acquire the lisa build guard/);
+  assert.equal(readFileSync(join(guard, "owner"), "utf8"), "the previous build");
+  assert.deepEqual(readFileSync(f.log, "utf8").trim().split("\n"), ["acquire", "release"]);
+  assert.doesNotMatch(readFileSync(calls, "utf8"), /mktemp -d|tar -xf/);
+});
+
 test("an unconfirmed remote build keeps the lisa lease instead of releasing it", () => {
   const f = hostFixture();
-  executable(join(f.bin, "ssh"), `#!/bin/sh
+  executable(join(f.bin, "ssh"), `#!/bin/bash
+while [[ $# -gt 0 && $1 == -* ]]; do [[ $1 == -o ]] && shift 2 || shift; done
+shift
 case "$*" in
   *'hostname -s'*) echo lisa ;;
+  *'android-release-active'*) cmd=$(printf '%s' "$*" | sed "s|/home/jahn/sonder-ci-tmp|$TEST_GUARD_ROOT|g"); exec bash -c "$cmd" ;;
   *'tar -xf'*) cat >/dev/null ;;
   *'timeout --signal=TERM'*'bash -s'*) cat >/dev/null; exit 255 ;;
   *'bash -s'*) cat >/dev/null; echo 0 ;;
@@ -280,13 +312,17 @@ esac
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /lease remains held until expiry/);
   assert.deepEqual(readFileSync(f.log, "utf8").trim().split("\n"), ["acquire"]);
+  assert.equal(existsSync(join(f.env.TEST_GUARD_ROOT, "android-release-active", "owner")), true);
 });
 
 test("an unconfirmed source transfer keeps the lease instead of releasing it", () => {
   const f = hostFixture();
-  executable(join(f.bin, "ssh"), `#!/bin/sh
+  executable(join(f.bin, "ssh"), `#!/bin/bash
+while [[ $# -gt 0 && $1 == -* ]]; do [[ $1 == -o ]] && shift 2 || shift; done
+shift
 case "$*" in
   *'hostname -s'*) echo lisa ;;
+  *'android-release-active'*) cmd=$(printf '%s' "$*" | sed "s|/home/jahn/sonder-ci-tmp|$TEST_GUARD_ROOT|g"); exec bash -c "$cmd" ;;
   *'tar -xf'*) cat >/dev/null; exit 255 ;;
   *'bash -s'*) cat >/dev/null; echo 0 ;;
   *'mktemp -d'*) echo "$SONDER_ANDROID_REMOTE_BASE/android-stage.abc123" ;;
@@ -298,47 +334,36 @@ esac
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /lease remains held until expiry/);
   assert.deepEqual(readFileSync(f.log, "utf8").trim().split("\n"), ["acquire"]);
+  assert.equal(existsSync(join(f.env.TEST_GUARD_ROOT, "android-release-active", "owner")), true);
 });
 
-for (const stopFails of [false, true]) {
-  test(`a timed-out build ${stopFails ? "retains an uncertainty marker when daemon cleanup fails" : "stops its isolated daemon before reporting completion"}`, () => {
-    const dir = tempDir("sonder-android-timeout-");
-    const stage = join(dir, "stage");
-    const source = join(stage, "source");
-    const cache = join(dir, "cache");
-    const bin = join(dir, "bin");
-    const home = join(dir, "home");
-    const log = join(dir, "gradle.log");
-    mkdirSync(join(source, "android"), { recursive: true });
-    mkdirSync(bin);
-    mkdirSync(home);
-    stubScopes(bin);
-    writeFileSync(join(source, "package.json"), "{}");
-    writeFileSync(join(source, "package-lock.json"), "lock");
-    executable(join(source, "android/gradlew"), `#!/bin/sh
-if [ "$1" = '--stop' ]; then
-  echo stop >> "$TEST_GRADLE_LOG"
-  [ "$TEST_STOP_FAIL" != 1 ]
-  exit $?
-fi
-echo start >> "$TEST_GRADLE_LOG"
-sleep 60
-`);
-    executable(join(bin, "npm"), '#!/bin/sh\ncase "$1" in --version) echo 10;; ci) mkdir -p node_modules;; run) :;; esac\n');
-    executable(join(bin, "npx"), '#!/bin/sh\nexit 0\n');
-    const result = spawnSync("timeout", ["--signal=TERM", "--kill-after=4s", "2s", "bash",
-      join(root, "scripts/android-release-remote.sh"), stage, cache, "1"], {
-      encoding: "utf8", timeout: 10_000, env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`,
-        TEST_GRADLE_LOG: log, TEST_STOP_FAIL: stopFails ? "1" : "0" },
-    });
-    assert.equal(result.status, 124, result.stderr);
-    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["start", "stop"]);
-    assert.equal(existsSync(join(cache, "cleanup-pending")), stopFails);
-    assert.equal(existsSync(join(stage, "finished")), !stopFails);
+test("a timed-out build verifies its scope before reporting completion", () => {
+  const dir = tempDir("sonder-android-timeout-");
+  const stage = join(dir, "stage");
+  const source = join(stage, "source");
+  const cache = join(dir, "cache");
+  const bin = join(dir, "bin");
+  const home = join(dir, "home");
+  mkdirSync(join(source, "android"), { recursive: true });
+  mkdirSync(bin);
+  mkdirSync(home);
+  stubScopes(bin);
+  writeFileSync(join(source, "package.json"), "{}");
+  writeFileSync(join(source, "package-lock.json"), "lock");
+  executable(join(source, "android/gradlew"), '#!/bin/sh\nsleep 60\n');
+  executable(join(bin, "npm"), '#!/bin/sh\ncase "$1" in --version) echo 10;; ci) mkdir -p node_modules;; run) :;; esac\n');
+  executable(join(bin, "npx"), '#!/bin/sh\nexit 0\n');
+  const result = spawnSync("timeout", ["--signal=TERM", "--kill-after=4s", "2s", "bash",
+    join(root, "scripts/android-release-remote.sh"), stage, cache, "1"], {
+    encoding: "utf8", timeout: 10_000, env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` },
   });
-}
+  assert.equal(result.status, 124, result.stderr);
+  assert.equal(existsSync(join(cache, "cleanup-pending")), false);
+  assert.equal(existsSync(join(stage, "finished")), true);
+});
 
-test("successful Gradle stop cannot clear protection while an owned detached child survives", (t) => {
+for (const [phase, killFails] of [["npm", false], ["npm", true], ["gradle", false], ["gradle", true],
+  ["gradle-success", false], ["gradle-success", true]]) test(`a stubborn ${phase} child is ${killFails ? "left protected if scope signalling fails" : "stopped without signalling an unrelated process"}`, (t) => {
   const dir = tempDir("sonder-android-detached-");
   const stage = join(dir, "stage");
   const source = join(stage, "source");
@@ -350,22 +375,49 @@ test("successful Gradle stop cannot clear protection while an owned detached chi
   for (const path of [bin, home, scopeState]) mkdirSync(path);
   writeFileSync(join(source, "package.json"), "{}");
   writeFileSync(join(source, "package-lock.json"), "lock");
-  executable(join(bin, "npm"), '#!/bin/sh\ncase "$1" in --version) echo 10;; ci) mkdir -p node_modules;; run) :;; esac\n');
+  const detach = `setsid python3 -c 'import os,signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); open(os.environ["TEST_SCOPE_STATES"]+"/"+os.environ["TEST_ACTIVE_SCOPE"],"w").write(str(os.getpid())); time.sleep(30)' </dev/null >/dev/null 2>&1 &
+while [ ! -s "$TEST_SCOPE_STATES/$TEST_ACTIVE_SCOPE" ]; do sleep 0.01; done`;
+  executable(join(bin, "npm"), `#!/bin/sh
+case "$1" in
+  --version) echo 10 ;;
+  ci) mkdir -p node_modules ;;
+  run) if [ "$TEST_DETACH_PHASE" = npm ]; then ${detach}; exit 1; fi ;;
+esac
+`);
   executable(join(bin, "npx"), '#!/bin/sh\nexit 0\n');
-  executable(join(bin, "systemd-run"), '#!/bin/sh\nwhile [ "$1" != "--unit" ]; do shift; done\nshift\nexport TEST_ACTIVE_SCOPE="$1"\nshift\nexec "$@"\n');
-  executable(join(bin, "systemctl"), `#!/bin/sh
-if [ "$2" = 'show-environment' ]; then exit 0; fi
-pidfile="$TEST_SCOPE_STATES/$3"
-if [ -s "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
-  case "$4" in *LoadState*) echo loaded;; *TasksCurrent*) echo 1;; esac
+  executable(join(bin, "systemd-run"), '#!/bin/sh\nwhile [ "$1" != "--unit" ]; do shift; done\nshift\nexport TEST_ACTIVE_SCOPE="$1"\nshift\n[ "$1" != "--description" ] || shift 2\nexec "$@"\n');
+  executable(join(bin, "systemctl"), `#!/usr/bin/env bash
+shift
+if [[ $1 == kill ]]; then
+  scope=\${@: -1}
+  for arg in "$@"; do [[ $arg == --signal=* ]] && signal=\${arg#*=}; done
+  echo "$signal $scope" >> "$TEST_SIGNALS"
+  [[ $TEST_KILL_FAIL != 1 ]] || exit 1
+  kill -s "$signal" "$(cat "$TEST_SCOPE_STATES/$scope")" 2>/dev/null || true
+  exit 0
+fi
+scope=$2
+[[ $scope != app.slice ]] || { echo loaded; exit 0; }
+pidfile="$TEST_SCOPE_STATES/$scope"
+pid=$(cat "$pidfile" 2>/dev/null)
+state=$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ')
+if [[ -n $state && $state != Z* ]]; then
+  case "$3" in
+    *LoadState*) echo loaded ;;
+    *Description*) name=\${scope#sonder-android-build-}; echo "Sonder Android build \${name%.scope}" ;;
+    *TasksCurrent*) echo 1 ;;
+  esac
 else
-  case "$4" in *LoadState*) echo not-found;; *TasksCurrent*) echo 0;; esac
+  case "$3" in *LoadState*) echo not-found;; *TasksCurrent*) echo 0;; esac
 fi
 `);
   executable(join(source, "android/gradlew"), `#!/bin/sh
-if [ "$1" = '--stop' ]; then exit 0; fi
-setsid sleep 30 </dev/null >/dev/null 2>&1 &
-echo $! > "$TEST_SCOPE_STATES/$TEST_ACTIVE_SCOPE"
+${detach}
+if [ "$TEST_DETACH_PHASE" = gradle-success ]; then
+  mkdir -p app/build/outputs/apk/release
+  echo unsigned > app/build/outputs/apk/release/app-release-unsigned.apk
+  exit 0
+fi
 exit 1
 `);
   const unrelated = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
@@ -377,13 +429,18 @@ exit 1
     try { process.kill(unrelated.pid); } catch {}
   });
   const result = spawnSync("bash", [join(root, "scripts/android-release-remote.sh"), stage, cache, "1"], {
-    encoding: "utf8", timeout: 10_000, env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`,
-      TEST_SCOPE_STATES: scopeState },
+    encoding: "utf8", timeout: 15_000, env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`,
+      TEST_SCOPE_STATES: scopeState, TEST_SIGNALS: join(dir, "signals"), TEST_KILL_FAIL: killFails ? "1" : "0",
+      TEST_DETACH_PHASE: phase },
   });
-  assert.notEqual(result.status, 0);
-  assert.equal(existsSync(join(cache, "cleanup-pending")), true);
-  assert.equal(existsSync(join(stage, "finished")), false);
-  assert.equal(readdirSync(scopeState).length, 1, "the detached child is still running");
+  assert.equal(result.status, phase === "gradle-success" && !killFails ? 0 : 1, result.stderr);
+  assert.equal(existsSync(join(cache, "cleanup-pending")), killFails);
+  assert.equal(existsSync(join(stage, "finished")), !killFails);
+  const [scope] = readdirSync(scopeState);
+  assert.deepEqual(readFileSync(join(dir, "signals"), "utf8").trim().split("\n"), [`TERM ${scope}`, `KILL ${scope}`]);
+  const child = Number(readFileSync(join(scopeState, scope), "utf8"));
+  const state = spawnSync("ps", ["-o", "stat=", "-p", String(child)], { encoding: "utf8" }).stdout.trim();
+  assert.equal(Boolean(state && !state.startsWith("Z")), killFails);
   assert.doesNotThrow(() => process.kill(unrelated.pid, 0), "cleanup must not kill an unrelated process");
 });
 
@@ -415,12 +472,44 @@ test("an existing scope is never reused or signalled", (t) => {
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Refusing to reuse an existing Android Gradle scope/);
   assert.equal(existsSync(invoked), false);
-  assert.equal(existsSync(join(cache, "cleanup-pending")), true);
-  assert.equal(existsSync(join(stage, "finished")), false);
+  assert.equal(existsSync(join(cache, "cleanup-pending")), false);
+  assert.equal(existsSync(join(stage, "finished")), true);
   assert.doesNotThrow(() => process.kill(unrelated.pid, 0));
 });
 
-test("the reusable build cache refreshes source, preserves Gradle outputs and reinstalls changed dependencies", (t) => {
+test("cleanup does not signal a scope whose ownership changed", () => {
+  const dir = tempDir("sonder-android-scope-owner-");
+  const stage = join(dir, "stage"), source = join(stage, "source"), cache = join(dir, "cache");
+  const bin = join(dir, "bin"), home = join(dir, "home"), calls = join(dir, "systemctl-calls");
+  mkdirSync(join(source, "android"), { recursive: true });
+  mkdirSync(bin);
+  mkdirSync(home);
+  writeFileSync(join(source, "package.json"), "{}");
+  writeFileSync(join(source, "package-lock.json"), "lock");
+  executable(join(source, "android/gradlew"), '#!/bin/sh\nexit 1\n');
+  executable(join(bin, "npm"), '#!/bin/sh\ncase "$1" in --version) echo 10;; ci) mkdir -p node_modules;; run) :;; esac\n');
+  executable(join(bin, "npx"), '#!/bin/sh\nexit 0\n');
+  executable(join(bin, "systemd-run"), '#!/bin/sh\ntouch "$TEST_SCOPE_STARTED"\nexit 1\n');
+  executable(join(bin, "systemctl"), `#!/bin/sh
+echo "$*" >> "$TEST_SCOPE_CALLS"
+case "$*" in
+  *app.slice*) echo loaded ;;
+  *LoadState*) if [ -e "$TEST_SCOPE_STARTED" ]; then echo loaded; else echo not-found; fi ;;
+  *Description*) echo 'a different owner' ;;
+  *TasksCurrent*) echo 1 ;;
+esac
+`);
+  const result = spawnSync("bash", [join(root, "scripts/android-release-remote.sh"), stage, cache, "1"], {
+    encoding: "utf8", timeout: 10_000, env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`,
+      TEST_SCOPE_STARTED: join(dir, "started"), TEST_SCOPE_CALLS: calls },
+  });
+  assert.notEqual(result.status, 0);
+  assert.equal(existsSync(join(cache, "cleanup-pending")), true);
+  assert.equal(existsSync(join(stage, "finished")), false);
+  assert.doesNotMatch(readFileSync(calls, "utf8"), /\bkill\b/);
+});
+
+test("the reusable build cache refreshes source, preserves Gradle outputs and reinstalls changed dependencies", () => {
   const dir = tempDir("sonder-android-build-cache-");
   const stage = join(dir, "stage");
   const source = join(stage, "source");
@@ -440,10 +529,7 @@ test("the reusable build cache refreshes source, preserves Gradle outputs and re
   executable(join(source, "android/gradlew"), `#!/bin/sh
 echo gradle >> "$SONDER_TEST_LOG"
 printf '%s|%s\\n' "$GRADLE_USER_HOME" "$GRADLE_RO_DEP_CACHE" > "$SONDER_TEST_LOG.home"
-if [ "$TEST_SPAWN_BACKGROUND" = 1 ]; then
-  sleep 30 </dev/null >/dev/null 2>&1 &
-  echo $! > "$SONDER_TEST_LOG.daemon"
-fi
+printf '%s\\n' "$*" > "$SONDER_TEST_LOG.args"
 mkdir -p app/build/outputs/apk/release
 printf '%s' "$SONDER_VERSION_CODE" > app/build/outputs/apk/release/app-release-unsigned.apk
 `);
@@ -457,20 +543,15 @@ esac
 `);
   executable(join(bin, "npx"), '#!/bin/sh\necho capacitor >> "$SONDER_TEST_LOG"\n');
   const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, SONDER_TEST_LOG: log,
-    GRADLE_RO_DEP_CACHE: "/untrusted/live-cache", TEST_SPAWN_BACKGROUND: "1" };
+    GRADLE_RO_DEP_CACHE: "/untrusted/live-cache" };
   const run = () => spawnSync("bash", [join(root, "scripts/android-release-remote.sh"), stage, cache, "99"],
     { env, encoding: "utf8" });
   const first = run();
-  t.after(() => {
-    if (existsSync(`${log}.daemon`)) {
-      try { process.kill(Number(readFileSync(`${log}.daemon`, "utf8"))); } catch {}
-    }
-  });
   assert.equal(first.status, 0, first.stderr);
-  assert.equal(spawnSync("flock", ["-n", join(cache, ".lock"), "true"]).status, 0, "a retained daemon must not hold the build lock");
-  env.TEST_SPAWN_BACKGROUND = "0";
+  assert.equal(spawnSync("flock", ["-n", join(cache, ".lock"), "true"]).status, 0);
+  assert.match(readFileSync(`${log}.args`, "utf8"), /--no-daemon/);
   assert.equal(readFileSync(join(stage, "unsigned.apk"), "utf8"), "99");
-  assert.equal(readFileSync(`${log}.home`, "utf8").trim(), `${cache}/gradle-home-scoped-v1|`);
+  assert.equal(readFileSync(`${log}.home`, "utf8").trim(), `${cache}/gradle-home-scoped-v2|`);
   const marker = join(cache, "checkout/android/app/build/cache.marker");
   writeFileSync(marker, "preserved");
   const rootBuildMarker = join(cache, "checkout/android/build/cache.marker");

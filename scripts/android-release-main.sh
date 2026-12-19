@@ -45,6 +45,9 @@ SHORT=${SHA:0:8}
 HOST=${SONDER_ANDROID_HOST:-lisa}
 REMOTE_BASE=${SONDER_ANDROID_REMOTE_BASE:-/home/jahn/sonder-ci-tmp}
 CACHE="$REMOTE_BASE/android-release-cache"
+# This path is shared by every lisa checkout, even when REMOTE_BASE is overridden.
+LISA_GUARD=/home/jahn/sonder-ci-tmp/android-release-active
+LISA_LEGACY_PENDING=/home/jahn/sonder-ci-tmp/android-release-cache/cleanup-pending
 SIGNING_DIR=${SONDER_ANDROID_SIGNING_DIR:-$HOME/.config/sonder/android-release}
 TARGET=${SONDER_APK_TARGET:-/home/jahn/audiobook_streamer/data/sonder-android.apk}
 OUT_DIR=${SONDER_ANDROID_OUTPUT_DIR:-$ROOT/artifacts/android}
@@ -73,8 +76,9 @@ OUT_DIR=$(cd "$OUT_DIR" && pwd)
 TMP=$(mktemp -d "$OUT_DIR/.android-transfer.XXXXXXXX")
 STAGE=''
 LEASED=0
+GUARD_HELD=0
 REMOTE_PHASE=none
-HOLDER="sonder-android-$$"
+HOLDER="sonder-android-$$-${TMP##*.}"
 cleanup() {
   local safe=1
   if [[ $REMOTE_PHASE != none ]]; then
@@ -92,6 +96,12 @@ cleanup() {
   fi
   if [[ -n $STAGE ]] && (( safe )); then
     timeout 25s "${SSH[@]}" "rm -rf -- '$STAGE'" || echo "Remove $HOST:$STAGE by hand" >&2
+  fi
+  if (( GUARD_HELD && safe )); then
+    if ! timeout 25s "${SSH[@]}" "test \"\$(cat '$LISA_GUARD/owner' 2>/dev/null)\" = '$HOLDER' && rm -- '$LISA_GUARD/owner' && rmdir -- '$LISA_GUARD'"; then
+      safe=0
+      echo "[android-release] Could not release the owned guard at $HOST:$LISA_GUARD" >&2
+    fi
   fi
   rm -rf -- "$TMP"
   if (( LEASED && safe )); then
@@ -115,6 +125,22 @@ if [[ ${HOST_ID,,} == lisa ]]; then
     echo 'An Android emulator is running on lisa; retry after it finishes' >&2
     exit 1
   fi
+  # The lease expires, so leave a persistent guard before any transfer or build.
+  # A lost SSH session or process death leaves it in place for the next caller.
+  if ! timeout 25s "${SSH[@]}" "
+    root='/home/jahn/sonder-ci-tmp'
+    cache=\"\$root/android-release-cache\"
+    mkdir -p -- \"\$root\" || exit 1
+    if test -e \"\$cache\" || test -L \"\$cache\"; then
+      test -d \"\$cache\" && test -x \"\$cache\" || exit 1
+    fi
+    test ! -e '$LISA_LEGACY_PENDING' && test ! -L '$LISA_LEGACY_PENDING' || exit 1
+    mkdir -- '$LISA_GUARD' && printf '%s\\n' '$HOLDER' > '$LISA_GUARD/owner'
+  "; then
+    echo "[android-release] Cannot acquire the lisa build guard; inspect $LISA_GUARD and $LISA_LEGACY_PENDING" >&2
+    exit 1
+  fi
+  GUARD_HELD=1
 fi
 
 echo "[android-release] commit $SHA, versionCode $VERSION_CODE, build host $HOST"

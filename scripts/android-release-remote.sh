@@ -7,8 +7,9 @@ CACHE=$2
 VERSION_CODE=$3
 source ~/.profile >/dev/null 2>&1 || true
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
-# A new private registry cannot connect to daemons started before scope tracking existed.
-export GRADLE_USER_HOME="$CACHE/gradle-home-scoped-v1"
+# Never connect this build to a daemon left by an earlier invocation. Gradle's
+# dependency and build caches remain reusable in this private home.
+export GRADLE_USER_HOME="$CACHE/gradle-home-scoped-v2"
 # A live writable dependency cache is not a safe Gradle read-only cache.
 unset GRADLE_RO_DEP_CACHE
 export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
@@ -20,15 +21,14 @@ exec 9>"$CACHE/.lock"
 flock -x 9
 WORK="$CACHE/checkout"
 mkdir -p "$WORK"
-SCOPES="$CACHE/gradle-scopes-v1"
-mkdir -p "$SCOPES"
+SCOPE=''
+SCOPE_DESCRIPTION=''
 
-# Each invocation gets a transient scope, including a later --stop. Detached descendants
-# remain in their original cgroup even if their parent exits or they start a new session.
+# A scope belongs only to this build. Detached descendants stay in its cgroup.
 run_scoped() {
   local record scope load
-  record=$(mktemp "$SCOPES/scope.XXXXXXXX")
-  scope="sonder-android-gradle-${record##*.}.scope"
+  record=$(mktemp "$STAGE/scope.XXXXXXXX")
+  scope="sonder-android-build-${record##*.}.scope"
   load=$(timeout 5s systemctl --user show "$scope" --property=LoadState --value) || { rm "$record"; return 1; }
   if [[ $load != not-found ]]; then
     rm "$record"
@@ -36,37 +36,55 @@ run_scoped() {
     return 1
   fi
   printf '%s\n' "$scope" > "$record"
-  systemd-run --user --scope --quiet --unit "$scope" "$@" 9>&-
+  SCOPE=$scope
+  SCOPE_DESCRIPTION="Sonder Android build ${record##*.}"
+  systemd-run --user --scope --quiet --unit "$scope" --description "$SCOPE_DESCRIPTION" "$@" 9>&-
 }
 
-owned_scopes_empty() {
-  local record scope load tasks
-  for record in "$SCOPES"/scope.*; do
-    [[ -e $record ]] || continue
-    IFS= read -r scope < "$record" || return 1
-    [[ $scope =~ ^sonder-android-gradle-[A-Za-z0-9]{8}\.scope$ ]] || return 1
-    load=$(timeout 5s systemctl --user show "$scope" --property=LoadState --value) || return 1
-    [[ $load == not-found ]] && continue
-    [[ $load == loaded ]] || return 1
-    tasks=$(timeout 5s systemctl --user show "$scope" --property=TasksCurrent --value) || return 1
-    [[ $tasks =~ ^[0-9]+$ ]] && (( tasks == 0 )) || return 1
-  done
+# Return 0 if empty, 1 if our scope is populated, and 2 if ownership or state is unknown.
+scope_state() {
+  local load description tasks
+  [[ -n $SCOPE ]] || return 0
+  load=$(timeout 2s systemctl --user show "$SCOPE" --property=LoadState --value) || return 2
+  [[ $load == not-found ]] && return 0
+  [[ $load == loaded ]] || return 2
+  description=$(timeout 2s systemctl --user show "$SCOPE" --property=Description --value) || return 2
+  [[ $description == "$SCOPE_DESCRIPTION" ]] || return 2
+  tasks=$(timeout 2s systemctl --user show "$SCOPE" --property=TasksCurrent --value) || return 2
+  [[ $tasks =~ ^[0-9]+$ ]] || return 2
+  (( tasks == 0 )) && return 0
+  return 1
 }
-GRADLE_STARTED=0
+
+stop_owned_scope() {
+  local state signal
+  for signal in TERM KILL; do
+    state=0
+    scope_state || state=$?
+    (( state == 0 )) && return 0
+    (( state == 1 )) || return 1
+    # The description was checked above; never signal an unverified or older scope.
+    timeout 2s systemctl --user kill --kill-whom=all --signal="$signal" "$SCOPE" || true
+    sleep 1
+  done
+  scope_state
+}
+WORKLOAD_STARTED=0
 cleanup() {
   local rc=$?
   local clean=1
   trap - EXIT INT TERM HUP
-  if (( rc != 0 && GRADLE_STARTED )); then
+  if (( WORKLOAD_STARTED )); then
     touch "$CACHE/cleanup-pending"
-    if (cd "$WORK/android" && run_scoped timeout --kill-after=5s 40s bash ./gradlew --stop) && owned_scopes_empty; then
+    if stop_owned_scope; then
       rm "$CACHE/cleanup-pending"
     else
-      echo 'Could not confirm that the isolated Gradle daemon stopped; inspect cleanup-pending' >&2
+      echo 'Could not stop and verify the owned build scope; inspect cleanup-pending' >&2
       clean=0
     fi
   fi
   (( clean )) && touch "$STAGE/finished"
+  (( clean )) || rc=1
   exit "$rc"
 }
 trap cleanup EXIT
@@ -79,6 +97,10 @@ for dir in "$WORK" "$STAGE/source"; do
     -o -iname '*.pk8' -o -iname '*.pem' -o -iname '*.key' -o -iname '*.der' \) -print -quit)
   [[ -z $unexpected ]] || { echo "Unexpected signing file in Android build directory: $unexpected" >&2; exit 1; }
 done
+
+# Keep all build steps inside one scope, including npm and source synchronization,
+# so a lost SSH connection cannot leave an untracked child before Gradle starts.
+build_workload() {
 start=$(date +%s%3N)
 # Do not copy archive timestamps: even unchanged files get the new commit's timestamp.
 rsync -rlp --checksum --delete \
@@ -120,11 +142,15 @@ npx cap sync android 9>&-
 printf '[android-release] Capacitor sync: %s ms\n' "$(( $(date +%s%3N) - start ))"
 start=$(date +%s%3N)
 cd android
-# Refuse to run when the host cannot provide cgroup ownership tracking.
-command -v systemd-run >/dev/null && timeout 5s systemctl --user show app.slice --property=LoadState --value >/dev/null || { echo 'User systemd scopes are required for Android Gradle cleanup' >&2; exit 1; }
-GRADLE_STARTED=1
-run_scoped env SONDER_VERSION_CODE="$VERSION_CODE" nice -n 10 bash ./gradlew --daemon --max-workers=2 assembleRelease
+SONDER_VERSION_CODE="$VERSION_CODE" nice -n 10 bash ./gradlew --no-daemon --max-workers=2 assembleRelease
 printf '[android-release] Gradle: %s ms\n' "$(( $(date +%s%3N) - start ))"
 APK=app/build/outputs/apk/release/app-release-unsigned.apk
 [[ -f $APK ]] || { echo 'Expected an unsigned release APK' >&2; exit 1; }
 cp "$APK" "$STAGE/unsigned.apk"
+}
+
+# Refuse to run when the host cannot provide cgroup ownership tracking.
+command -v systemd-run >/dev/null && timeout 5s systemctl --user show app.slice --property=LoadState --value >/dev/null || { echo 'User systemd scopes are required for Android build cleanup' >&2; exit 1; }
+export STAGE CACHE VERSION_CODE WORK
+WORKLOAD_STARTED=1
+run_scoped bash -euo pipefail -c "$(declare -f build_workload); build_workload"

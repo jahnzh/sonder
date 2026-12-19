@@ -358,7 +358,7 @@ echo "stopped=$container"
 }
 
 cmd_start() {
-  local rc deadline state host_id
+  local rc deadline state host_id guard_state
   # Acquire before preflight or SDK setup: both can consume significant host resources.
   host_id=$(timeout 25s ssh "${SSH_OPTS[@]}" "$SONDER_EMU_HOST" 'hostname -s') || return 5
   [[ $host_id =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || { log 'Could not determine the emulator host identity'; return 5; }
@@ -370,6 +370,25 @@ cmd_start() {
     EMU_LEASED=1
     trap 'EMU_LEASE_SAFE=0; exit 124' INT TERM HUP
     trap 'if (( EMU_LEASED && EMU_LEASE_SAFE )); then python3 "$ROOT/scripts/android-host-lease.py" release "$EMU_LEASE_HOLDER" >&2 || true; elif (( EMU_LEASED )); then log "Emulator cleanup is unconfirmed; lisa lease retained until expiry"; fi' EXIT
+    # A release guard outlives an expired lease and is common to all build caches.
+    guard_state=$(timeout 25s ssh "${SSH_OPTS[@]}" "$SONDER_EMU_HOST" '
+      root=/home/jahn/sonder-ci-tmp
+      cache=$root/android-release-cache
+      test -x /home/jahn || exit 1
+      if test -e "$root" || test -L "$root"; then test -d "$root" && test -x "$root" || exit 1; fi
+      if test -e "$cache" || test -L "$cache"; then test -d "$cache" && test -x "$cache" || exit 1; fi
+      if test -e "$root/android-release-active" || test -L "$root/android-release-active" ||
+         test -e "$cache/cleanup-pending" || test -L "$cache/cleanup-pending"; then
+        echo blocked
+      else
+        echo clear
+      fi
+    ') || { EMU_LEASE_SAFE=0; log 'Could not inspect the lisa Android build guard'; return 5; }
+    case "$guard_state" in
+      blocked) log 'A previous Android build requires cleanup inspection before starting the emulator'; return 8 ;;
+      clear) ;;
+      *) EMU_LEASE_SAFE=0; log 'Could not inspect the lisa Android build guard'; return 5 ;;
+    esac
   fi
   preflight
   rc=$?
