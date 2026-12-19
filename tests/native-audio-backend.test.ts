@@ -172,3 +172,101 @@ test("NativeAudioBackend preserves optimistic seek across canplay/state until se
 
   backend.destroy();
 });
+
+test("an earlier seeked event cannot replace the second rapid skip before the app saves", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  const landings: number[] = [];
+  backend.on("seeked", () => landings.push(backend.currentTime));
+
+  backend.seek(475);
+  backend.seek(505);
+  // Media3 reports the first seek after the second tap has already set its target.
+  emit("seeked", { currentTime: 475, seeking: false });
+  emit("state", { currentTime: 475, seeking: false });
+  // Android can emit two seeked events for one seek, notably for a no-op seek.
+  emit("seeked", { currentTime: 475, seeking: false });
+  assert.equal(backend.currentTime, 505, "a pagehide save still sees the second target");
+  assert.equal(backend.seeking, true);
+  assert.deepEqual(landings, []);
+
+  emit("seeked", { currentTime: 505, seeking: false });
+  assert.equal(backend.currentTime, 505);
+  assert.equal(backend.seeking, false);
+  assert.deepEqual(landings, [505]);
+  backend.destroy();
+  await Promise.resolve();
+});
+
+test("a late response from an earlier seek cannot undo the latest seek", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const completions: ((status: SonderAudioStatus) => void)[] = [];
+  plugin.seek = () => new Promise((resolve) => completions.push(resolve));
+  const backend = new NativeAudioBackend(plugin);
+
+  backend.seek(40);
+  backend.seek(70);
+  emit("seeked", { currentTime: 40, seeking: false });
+  emit("seeked", { currentTime: 70, seeking: false });
+  completions[1]({ currentTime: 70, seeking: false });
+  completions[0]({ currentTime: 40, seeking: false });
+  await Promise.resolve();
+  assert.equal(backend.currentTime, 70);
+  assert.equal(backend.seeking, false);
+  backend.destroy();
+});
+
+test("the final native seek may land short of its requested position", () => {
+  const { plugin, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  backend.seek(40);
+  backend.seek(70);
+  emit("seeked", { currentTime: 40, seeking: false });
+  emit("seeked", { currentTime: 67, seeking: false });
+  assert.equal(backend.currentTime, 67);
+  assert.equal(backend.seeking, false);
+  backend.destroy();
+});
+
+test("a final seek clamped to the previous landing is confirmed from native status", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  plugin.getStatus = async () => ({ currentTime: 40, seeking: false });
+  const backend = new NativeAudioBackend(plugin);
+  backend.seek(40);
+  backend.seek(70);
+  emit("seeked", { currentTime: 40, seeking: false });
+  // This is indistinguishable from Android's duplicate first completion until status is checked.
+  emit("seeked", { currentTime: 40, seeking: false });
+  await new Promise((resolve) => setTimeout(resolve, 650));
+  assert.equal(backend.currentTime, 40);
+  assert.equal(backend.seeking, false);
+  backend.destroy();
+});
+
+test("a failed earlier seek does not discard a newer queued seek", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const requested: number[] = [];
+  let rejectFirst!: (error: Error) => void;
+  plugin.seek = ({ position }) => {
+    requested.push(position);
+    return requested.length === 1
+      ? new Promise((_resolve, reject) => { rejectFirst = reject; })
+      : Promise.resolve({ currentTime: position, seeking: true });
+  };
+  const backend = new NativeAudioBackend(plugin);
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    backend.seek(40);
+    backend.seek(70);
+    rejectFirst(new Error("first seek failed"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(requested, [40, 70]);
+    emit("seeked", { currentTime: 70, seeking: false });
+    assert.equal(backend.currentTime, 70);
+    assert.equal(backend.seeking, false);
+  } finally {
+    console.warn = warn;
+    backend.destroy();
+  }
+});
