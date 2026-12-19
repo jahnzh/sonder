@@ -19,7 +19,24 @@ Keep the beta keystore and its password outside the checkout, restrict access to
 
 The beta build disables Capacitor's native logging even though the private beta is debuggable. The beta flag also removes the stable app variants from its Gradle task graph; an aggregate beta `assemble` produces beta only. Gradle checks a seal over the complete synced web bundle and refuses stale or mixed assets. Capacitor sync uses a shared assets directory, so stable packaging refuses a synced beta bundle; build the ordinary web bundle and run `npx cap sync android` again before building stable.
 
-The incremental build and selected-device updater and private live reload are tracked separately. Until they are ready, install only on an explicitly selected, already-authorized test device, and do not expose ADB or a development server publicly.
+## Incremental builds and updates
+
+The updater builds on leased lisa and updates one explicitly selected, already-authorized beta installation. The ADB server must listen only on loopback, with tracing disabled. Save the intended ADB transport in a mode-600 file on private external storage, then create a separate private selection file:
+
+```sh
+node scripts/android-beta-device.mjs select /private/transport /private/selection
+```
+
+The command checks the existing authorization and saves a private device identity without displaying it. It does not install or authorize anything. To build and update that selected beta, choose an existing private scratch directory and a new APK output path on the approved external volume:
+
+```sh
+SONDER_BETA_SCRATCH=/mnt/usb_4t_1/private/scratch \
+  bash scripts/android-beta-update.sh /private/selection /mnt/usb_4t_1/private/beta-next.apk /mnt/usb_4t_1/private/previous-beta.apk
+```
+
+The third argument is needed the first time to initialize the version counter from an existing APK signed with the persistent beta identity. Later updates can omit it. The command reuses the private build caches, allocates a newer version, verifies the package and signer, rechecks the selected device, and installs with data retained. New source files must be added to Git's index before building; edits to tracked files are included. If any check fails, it stops without uninstalling or clearing an app. Never select a personal device for an update until its owner has explicitly authorized that update.
+
+Private live reload is tracked separately. Do not expose ADB or a development server publicly.
 
 ## Verification
 
