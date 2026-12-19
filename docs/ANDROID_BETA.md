@@ -45,6 +45,17 @@ For first initialization only, append `--initialize /mnt/usb_4t_1/private/previo
 
 The command checks the exact indexed source list for signing material before creating or transferring its archive, reuses the private build caches, and allocates a newer version. An update also verifies the package and signer, rechecks the selected device, and installs with data retained. New source files must be added to Git's index before building; edits to tracked files are included. If any check fails, it stops without uninstalling or clearing an app. Never select a personal device for an update until its owner has explicitly authorized that update.
 
+## Private live editing
+
+With the live-capable beta already installed on an explicitly selected, authorized device, start a private session from the external checkout:
+
+```sh
+SONDER_BETA_SCRATCH=/mnt/usb_4t_1/private/scratch \
+  node scripts/android-beta-live.mjs --device /private/selection
+```
+
+The session verifies the installed beta signer, starts loopback-only development and disposable API services, and uses ADB reverse only for that selection. It prints the fixture server address and disposable account. Use only those fixture credentials and data; sign out of any existing beta account before starting. New or changed source files must be in Git's index for the private source check. Press Ctrl+C to stop the session; the beta returns to its bundled app when the relay disconnects. If the command reports incomplete device or host cleanup, inspect the owned session before starting another.
+
 Private live reload is tracked separately. Do not expose ADB or a development server publicly.
 
 ## Verification

@@ -103,6 +103,12 @@ android {
     }
 }
 
+// The beta activity guards live development before loading it. Stable keeps its
+// existing activity and dependencies unchanged.
+if (buildingBeta) {
+    android.sourceSets.main.java.exclude 'no/pecori/sonder/MainActivity.java'
+}
+
 // In beta mode even an aggregate task such as `assemble` may produce only beta.
 // Without beta mode the beta variant does not exist, so stable builds keep their
 // ordinary task graph and signing configuration.
@@ -223,6 +229,7 @@ dependencies {
     implementation "androidx.media3:media3-common:$media3Version"
     implementation "androidx.media3:media3-datasource:$media3Version"
     implementation project(':capacitor-android')
+    if (buildingBeta) betaImplementation "androidx.webkit:webkit:$androidxWebkitVersion"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

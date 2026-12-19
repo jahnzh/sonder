@@ -4,6 +4,7 @@
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_beta_launcher"
+        android:networkSecurityConfig="@xml/beta_network_security"
         android:roundIcon="@drawable/ic_beta_launcher"
         tools:replace="android:allowBackup,android:icon,android:roundIcon" />
 </manifest>

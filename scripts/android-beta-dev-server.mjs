@@ -1,0 +1,88 @@
+// A private Vite session has no repository Vite proxy, no .env files, and no
+// unauthenticated HTTP or WebSocket access. Run it in a sanitized process.
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { createServer } from 'vite';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
+import { denyPrivateRequest, isAllowedAssetRequest, startGuardedRelay } from './android-beta-relay.mjs';
+
+export async function startPrivateDevelopment({ root, emptyEnvDir, secret }) {
+  if (!path.isAbsolute(root) || !path.isAbsolute(emptyEnvDir) || !fs.statSync(root).isDirectory()) throw Error('Invalid private development paths');
+  const envDir = fs.lstatSync(emptyEnvDir);
+  if (!envDir.isDirectory() || envDir.uid !== process.geteuid() || (envDir.mode & 0o777) !== 0o700 || fs.readdirSync(emptyEnvDir).length) {
+    throw Error('The private development environment directory must be empty and private');
+  }
+  if (process.env.VITE_SONDER_ANDROID_BETA !== '1' || Object.keys(process.env).some(key => key.startsWith('VITE_') && key !== 'VITE_SONDER_ANDROID_BETA')) {
+    throw Error('The private development process must use a sanitized beta environment');
+  }
+  let vite;
+  let relay;
+  let revision = 0;
+  try {
+    vite = await createServer({
+      configFile: false,
+      root,
+      envDir: emptyEnvDir,
+      logLevel: 'error',
+      define: { __SONDER_BUILD_ID__: JSON.stringify('private-beta-live') },
+      plugins: [{
+        name: 'sonder-private-beta-guard',
+        enforce: 'pre',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const address = server.httpServer?.address();
+            const port = address && typeof address !== 'string' ? address.port : 0;
+            if (!isAllowedAssetRequest(req, secret, port)) { req.resume(); denyPrivateRequest(res); return; }
+            next();
+          });
+          server.httpServer?.prependListener('upgrade', (_req, socket) => socket.destroy());
+          server.httpServer?.prependListener('connect', (_req, socket) => socket.destroy());
+        },
+      }, react(), tailwindcss()],
+      server: {
+        host: '127.0.0.1', port: 0, strictPort: true, hmr: false, ws: false, cors: false, proxy: {},
+        fs: { strict: true, allow: [root], deny: ['.env', '.env.*', '*.crt', '*.pem', '*.key', '*.p12', '*.jks', '**/.git/**'] },
+      },
+    });
+    await vite.listen();
+    const address = vite.httpServer?.address();
+    if (!address || typeof address === 'string' || address.address !== '127.0.0.1') throw Error('Private Vite listener is unavailable');
+    vite.watcher.on('all', () => { revision++; });
+    const agent = new http.Agent({ keepAlive: false });
+    relay = await startGuardedRelay(secret, (req, res) => {
+      if (req.url === '/__sonder_beta__/revision') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ revision }));
+        return;
+      }
+      const upstream = http.request({ host: '127.0.0.1', port: address.port, method: req.method, path: req.url,
+        agent, headers: { host: `127.0.0.1:${address.port}`, 'x-sonder-beta-session': secret } }, response => {
+        if (response.statusCode >= 300 && response.statusCode < 400) { response.resume(); res.writeHead(502); res.end(); return; }
+        const headers = { 'Cache-Control': 'no-store' };
+        for (const name of ['content-type', 'content-length', 'content-encoding']) {
+          if (response.headers[name] !== undefined) headers[name] = response.headers[name];
+        }
+        res.writeHead(response.statusCode || 502, headers);
+        response.pipe(res);
+      });
+      upstream.setTimeout(10000, () => upstream.destroy());
+      upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+      upstream.end();
+    });
+    return {
+      relayPort: relay.address().port,
+      vitePort: address.port,
+      close: async () => {
+        await new Promise(resolve => relay.close(resolve));
+        agent.destroy();
+        await vite.close();
+      },
+    };
+  } catch (error) {
+    if (relay) await new Promise(resolve => relay.close(resolve));
+    if (vite) await vite.close();
+    throw error;
+  }
+}
