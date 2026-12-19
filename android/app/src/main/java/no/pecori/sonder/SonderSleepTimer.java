@@ -1,0 +1,218 @@
+package no.pecori.sonder;
+
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.os.Bundle;
+import android.content.Context;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.media3.common.Player;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.C;
+import androidx.media3.common.PlaybackParameters;
+import com.getcapacitor.JSObject;
+import java.util.HashMap;
+import java.util.Map;
+
+/** Runs on the playback service's looper even when the Capacitor web view is suspended. */
+final class SonderSleepTimer implements Player.Listener {
+    static final String TRACK_ID_EXTRA = "no.pecori.sonder.trackId";
+    static final SonderSleepTimer INSTANCE = new SonderSleepTimer();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final SleepTimerModel model = new SleepTimerModel();
+    @Nullable private Player player;
+    @Nullable private Runnable onFinished;
+    private float intendedVolume = 1;
+    private float appliedVolume = 1;
+    private float gain = 1;
+    private boolean settingVolume;
+    private boolean finishing;
+    @Nullable private Chapter chapter;
+    @Nullable private Context appContext;
+    private final Map<String, ProgressContext> progressContexts = new HashMap<>();
+
+    private static final class ProgressContext {
+        final String recordingId, trackId, origin;
+        final int userId;
+        long updatedAt;
+        ProgressContext(String recordingId, String trackId, int userId, String origin, long updatedAt) {
+            this.recordingId = recordingId; this.trackId = trackId; this.userId = userId;
+            this.origin = origin; this.updatedAt = updatedAt;
+        }
+    }
+
+    private static final class Chapter {
+        final String trackId;
+        final double[] boundaries;
+        final double duration, tail, fadeSeconds;
+        final boolean continues, fade;
+        Chapter(String trackId, double[] boundaries, double duration, double tail, boolean continues,
+                boolean fade, double fadeSeconds) {
+            this.trackId = trackId; this.boundaries = boundaries; this.duration = duration; this.tail = tail;
+            this.continues = continues; this.fade = fade; this.fadeSeconds = fadeSeconds;
+        }
+    }
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            Player current = player;
+            if (current == null) return;
+            SleepTimerModel.Step step = model.step(System.currentTimeMillis(), SystemClock.elapsedRealtime(),
+                current.getCurrentPosition() / 1000.0, current.getPlaybackParameters().speed,
+                !current.getPlayWhenReady(), current.getPlaybackState() == Player.STATE_ENDED);
+            if (step.stop) {
+                chapter = null;
+                finishing = true;
+                SonderAudioService.invalidateBridgeSeeksForSleep();
+                current.pause();
+                if (step.seekTo >= 0) current.seekTo((long) (step.seekTo * 1000));
+                saveCheckpoint(current, step.seekTo);
+                gain = 1;
+                applyVolume();
+                finishing = false;
+                if (onFinished != null) onFinished.run();
+            } else {
+                gain = step.gain;
+                applyVolume();
+            }
+            if (model.active()) handler.postDelayed(this, model.delay(System.currentTimeMillis(),
+                current.getCurrentPosition() / 1000.0, current.getPlaybackParameters().speed, !current.getPlayWhenReady()));
+        }
+    };
+
+    void attach(@NonNull Player player, @NonNull Context context) {
+        detach();
+        this.player = player;
+        appContext = context.getApplicationContext();
+        intendedVolume = appliedVolume = player.getVolume();
+        player.addListener(this);
+    }
+
+    void detach() {
+        handler.removeCallbacks(tick);
+        model.reset();
+        chapter = null;
+        if (player != null) {
+            gain = 1;
+            applyVolume();
+            player.removeListener(this);
+        }
+        player = null;
+        appContext = null;
+        progressContexts.clear();
+    }
+
+    void setListener(@Nullable Runnable listener) { onFinished = listener; }
+
+    void setProgressContext(String recordingId, String trackId, int userId, String origin, long updatedAt) {
+        ProgressContext previous = progressContexts.get(trackId);
+        if (previous != null && previous.userId == userId && previous.origin.equals(origin) &&
+            previous.recordingId.equals(recordingId)) updatedAt = Math.max(updatedAt, previous.updatedAt);
+        progressContexts.put(trackId, new ProgressContext(recordingId, trackId, userId, origin, updatedAt));
+    }
+
+    void noteProgress(long updatedAt) {
+        if (player == null || player.getCurrentMediaItem() == null) return;
+        ProgressContext context = progressContexts.get(trackId(player.getCurrentMediaItem()));
+        if (context != null) context.updatedAt = Math.max(context.updatedAt, updatedAt);
+    }
+
+    private void saveCheckpoint(Player player, double sought) {
+        if (appContext == null || player.getCurrentMediaItem() == null) return;
+        ProgressContext context = progressContexts.get(trackId(player.getCurrentMediaItem()));
+        if (context == null) return;
+        long measured = player.getDuration();
+        double duration = measured == C.TIME_UNSET ? 0 : Math.max(0, measured / 1000.0);
+        double position = sought >= 0 ? sought : Math.max(0, player.getCurrentPosition() / 1000.0);
+        context.updatedAt = Math.max(System.currentTimeMillis(), context.updatedAt + 1);
+        JSObject saved = new JSObject();
+        saved.put("recordingId", context.recordingId);
+        saved.put("trackId", context.trackId);
+        saved.put("userId", context.userId);
+        saved.put("serverOrigin", context.origin);
+        saved.put("position", position);
+        saved.put("duration", duration);
+        saved.put("updatedAt", context.updatedAt);
+        NativeSleepCheckpoint.save(appContext, saved);
+    }
+
+    void clearListener(@NonNull Runnable listener) {
+        if (onFinished == listener) onFinished = null;
+    }
+
+    void clock(long deadline, boolean fade, double fadeSeconds) {
+        chapter = null;
+        model.clock(deadline, fade, fadeSeconds);
+        schedule();
+    }
+
+    void chapter(String trackId, double[] boundaries, double duration, double tail, boolean continues,
+                 boolean fade, double fadeSeconds) {
+        if (player == null) return;
+        chapter = new Chapter(trackId, boundaries, duration, tail, continues, fade, fadeSeconds);
+        applyChapter();
+        schedule();
+    }
+
+    void clear() { chapter = null; model.clear(); schedule(); }
+
+    private void applyChapter() {
+        if (player == null || chapter == null) return;
+        MediaItem item = player.getCurrentMediaItem();
+        if (item == null || !chapter.trackId.equals(trackId(item))) {
+            model.waitForTrack();
+            return;
+        }
+        model.chapter(chapter.boundaries, chapter.duration, chapter.tail, chapter.continues,
+            player.getCurrentPosition() / 1000.0, chapter.fade, chapter.fadeSeconds);
+    }
+
+    private static String trackId(MediaItem item) {
+        Bundle extras = item.requestMetadata.extras;
+        String trackId = extras != null ? extras.getString(TRACK_ID_EXTRA) : null;
+        return trackId != null ? trackId : item.mediaId;
+    }
+
+    private void schedule() {
+        handler.removeCallbacks(tick);
+        handler.post(tick);
+    }
+
+    private void applyVolume() {
+        if (player == null) return;
+        float volume = Math.max(0, Math.min(1, intendedVolume * gain));
+        if (Math.abs(player.getVolume() - volume) < 0.00001f) return;
+        appliedVolume = volume;
+        settingVolume = true;
+        player.setVolume(volume);
+        settingVolume = false;
+    }
+
+    @Override public void onVolumeChanged(float volume) {
+        if (settingVolume || Math.abs(volume - appliedVolume) < 0.00001f) return;
+        intendedVolume = volume;
+        appliedVolume = volume;
+        schedule();
+    }
+
+    @Override public void onPositionDiscontinuity(@NonNull Player.PositionInfo oldPosition,
+                                                   @NonNull Player.PositionInfo newPosition, int reason) {
+        if (!finishing && reason == Player.DISCONTINUITY_REASON_SEEK) {
+            model.seek(newPosition.positionMs / 1000.0);
+            schedule();
+        }
+    }
+
+    @Override public void onPlaybackStateChanged(int playbackState) {
+        if (playbackState == Player.STATE_ENDED) schedule();
+    }
+
+    @Override public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) { schedule(); }
+
+    @Override public void onPlaybackParametersChanged(@NonNull PlaybackParameters parameters) { schedule(); }
+
+    @Override public void onMediaItemTransition(@Nullable MediaItem item, int reason) {
+        if (chapter != null) { applyChapter(); schedule(); }
+    }
+}
