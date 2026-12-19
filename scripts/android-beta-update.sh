@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# Build on leased lisa and update only the privately selected beta installation.
+# Build on leased lisa; update an explicitly selected beta only when requested.
 set -euo pipefail
 umask 077
 BETA_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-[[ $# == 2 || $# == 3 ]] || { echo 'Usage: android-beta-update.sh PRIVATE_SELECTION OUTPUT_APK [BASELINE_BETA_APK]' >&2; exit 2; }
-BETA_SELECTION=$1
-BETA_OUTPUT=$2
-BETA_BASELINE=${3:-}
+BETA_MODE=${1:-}
+case "$BETA_MODE" in
+  --build-only) [[ $# -ge 2 ]] || exit 2; BETA_SELECTION=''; BETA_OUTPUT=$2; shift 2 ;;
+  --update) [[ $# -ge 3 ]] || exit 2; BETA_SELECTION=$2; BETA_OUTPUT=$3; shift 3 ;;
+  *) echo 'Choose --build-only OUTPUT_APK or --update PRIVATE_SELECTION OUTPUT_APK [--initialize BASELINE_APK]' >&2; exit 2 ;;
+esac
+BETA_BASELINE=''
+if [[ $# != 0 ]]; then
+  [[ $# == 2 && $1 == --initialize && -n $2 ]] || { echo 'Use --initialize with one baseline APK only for first initialization' >&2; exit 2; }
+  BETA_BASELINE=$2
+fi
 [[ -n ${SONDER_BETA_SCRATCH:-} ]] || { echo 'Set SONDER_BETA_SCRATCH to a private directory on the approved external volume' >&2; exit 2; }
 BETA_SCRATCH=$(realpath -e -- "$SONDER_BETA_SCRATCH")
 BETA_OUTPUT_DIR=$(realpath -e -- "$(dirname -- "$BETA_OUTPUT")")
@@ -18,24 +25,26 @@ if [[ -n $BETA_BASELINE ]]; then
   BETA_BASELINE=$(realpath -e -- "$BETA_BASELINE")
   [[ $(findmnt -n -o TARGET -T "$BETA_BASELINE") == /mnt/usb_4t_1 && -f $BETA_BASELINE && $(stat -c '%u:%a:%h' "$BETA_BASELINE") == "$EUID:600:1" ]] || { echo 'The baseline beta APK must be a private file on the approved external volume' >&2; exit 1; }
 fi
-# This check is read-only; no target is guessed or authorized by the script.
-node "$BETA_REPO/scripts/android-beta-device.mjs" verify "$BETA_SELECTION"
+BETA_CACHE_ID=${SONDER_BETA_CACHE_ID:-a5f4456bcd26}
+[[ $BETA_CACHE_ID =~ ^[a-z0-9]{8,40}$ ]] || { echo 'Invalid private beta cache identifier' >&2; exit 1; }
 BETA_RUN=$(mktemp -d "$BETA_SCRATCH/sonder-beta-run.XXXXXXXX")
 BETA_HOLDER="sonder-beta-updater-${BETA_RUN##*.}"
 BETA_GUARD=/home/jahn/sonder-ci-tmp/android-release-active
 BETA_LEGACY=/home/jahn/sonder-ci-tmp/android-release-cache/cleanup-pending
-BETA_CACHE=/home/jahn/sonder-ci-tmp/sonder-beta-cache-a5f4456bcd26
+BETA_CACHE="/home/jahn/sonder-ci-tmp/sonder-beta-cache-$BETA_CACHE_ID"
 BETA_SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 lisa)
 BETA_STAGE=''
 BETA_PARTIAL=''
 BETA_PHASE=none
+BETA_TRANSFER_MARKER=''
 BETA_LEASED=0
 BETA_GUARD_HELD=0
 cleanup() {
   local rc=$? safe=1
   trap - EXIT INT TERM HUP
   if [[ $BETA_PHASE == transfer ]]; then
-    timeout 25s "${BETA_SSH[@]}" "test -f '$BETA_STAGE/transfer-finished'" || safe=0
+    [[ $BETA_TRANSFER_MARKER =~ ^transfer-(source|baseline|extract|output)-finished$ ]] && \
+      timeout 25s "${BETA_SSH[@]}" "for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do test -f '$BETA_STAGE/$BETA_TRANSFER_MARKER' && exit 0; sleep 0.2; done; exit 1" || safe=0
   elif [[ $BETA_PHASE == build ]]; then
     timeout 25s "${BETA_SSH[@]}" "test -f '$BETA_STAGE/finished' && test ! -e '$BETA_CACHE/cleanup-pending' && flock -n '$BETA_CACHE/.lock' true" || safe=0
   fi
@@ -65,8 +74,17 @@ for process in pathlib.Path('/proc').iterdir():
         directory = os.readlink(process / 'cwd')
         if os.fsencode(stage) in command or directory == str(stage) or directory.startswith(str(stage) + '/'):
             raise SystemExit('Beta staging directory is still in use')
-    except (OSError, ProcessLookupError):
+        for descriptor in (process / 'fd').iterdir():
+            try:
+                target = os.readlink(descriptor)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            if target == str(stage) or target.startswith(str(stage) + '/'):
+                raise SystemExit('Beta staging directory is still in use')
+    except (FileNotFoundError, ProcessLookupError):
         continue
+    except PermissionError:
+        raise SystemExit('Cannot verify beta staging process isolation')
 shutil.rmtree(stage)
 PY
     then safe=0; fi
@@ -88,7 +106,14 @@ trap cleanup EXIT
 trap 'exit 124' INT TERM HUP
 mkdir "$BETA_RUN/tmp"
 export TMPDIR="$BETA_RUN/tmp" TEMP="$BETA_RUN/tmp" TMP="$BETA_RUN/tmp"
-(cd "$BETA_REPO" && git ls-files --cached -z | tar --null -T - -czf "$BETA_RUN/source.tgz")
+# Validate the exact NUL-delimited index list used by tar before creating an
+# archive, accessing a device, acquiring a lease, or contacting the host.
+git -C "$BETA_REPO" ls-files --cached -z > "$BETA_RUN/source.list"
+python3 "$BETA_REPO/scripts/android-beta-source.py" "$BETA_REPO" "$BETA_RUN/source.list"
+if [[ $BETA_MODE == --update ]]; then
+  node "$BETA_REPO/scripts/android-beta-device.mjs" verify "$BETA_SELECTION"
+fi
+(cd "$BETA_REPO" && tar --no-recursion --null -T "$BETA_RUN/source.list" -czf "$BETA_RUN/source.tgz")
 echo 'Acquiring the private Android build-host lease'
 PYTHONDONTWRITEBYTECODE=1 TMPDIR="$BETA_RUN/tmp" python3 "$BETA_REPO/scripts/android-host-lease.py" acquire "$BETA_HOLDER" 'Private Sonder Beta update' > "$BETA_RUN/lease.log" 2>&1
 BETA_LEASED=1
@@ -107,14 +132,19 @@ fi
 BETA_STAGE="/home/jahn/sonder-ci-tmp/sonder-beta-stage.${BETA_RUN##*.}"
 [[ $BETA_STAGE =~ ^/home/jahn/sonder-ci-tmp/sonder-beta-stage\.[A-Za-z0-9]+$ ]] || { BETA_STAGE=''; echo 'Invalid remote staging path' >&2; exit 1; }
 timeout 25s "${BETA_SSH[@]}" "mkdir -m 700 '$BETA_STAGE' && umask 077 && printf '%s\n' '$BETA_HOLDER' > '$BETA_STAGE/.owner'"
+BETA_SOURCE_HASH=$(sha256sum "$BETA_RUN/source.tgz" | cut -d' ' -f1)
+BETA_TRANSFER_MARKER=transfer-source-finished
 BETA_PHASE=transfer
-scp -q -o BatchMode=yes -o ConnectTimeout=10 -- "$BETA_RUN/source.tgz" "lisa:$BETA_STAGE/source.tgz"
+timeout 120s "${BETA_SSH[@]}" "trap 'touch \"$BETA_STAGE/$BETA_TRANSFER_MARKER\"' EXIT; set -e; cat > '$BETA_STAGE/source.tgz'; printf '%s  %s\\n' '$BETA_SOURCE_HASH' '$BETA_STAGE/source.tgz' | sha256sum -c --status" < "$BETA_RUN/source.tgz"
 BETA_REMOTE_BASELINE=''
 if [[ -n $BETA_BASELINE ]]; then
-  scp -q -o BatchMode=yes -o ConnectTimeout=10 -- "$BETA_BASELINE" "lisa:$BETA_STAGE/baseline.apk"
+  BETA_BASELINE_HASH=$(sha256sum "$BETA_BASELINE" | cut -d' ' -f1)
+  BETA_TRANSFER_MARKER=transfer-baseline-finished
+  timeout 120s "${BETA_SSH[@]}" "trap 'touch \"$BETA_STAGE/$BETA_TRANSFER_MARKER\"' EXIT; set -e; cat > '$BETA_STAGE/baseline.apk'; chmod 600 '$BETA_STAGE/baseline.apk'; printf '%s  %s\\n' '$BETA_BASELINE_HASH' '$BETA_STAGE/baseline.apk' | sha256sum -c --status" < "$BETA_BASELINE"
   BETA_REMOTE_BASELINE="$BETA_STAGE/baseline.apk"
 fi
-timeout 60s "${BETA_SSH[@]}" "mkdir '$BETA_STAGE/source' && tar -xzf '$BETA_STAGE/source.tgz' -C '$BETA_STAGE/source' && { test ! -f '$BETA_STAGE/baseline.apk' || chmod 600 '$BETA_STAGE/baseline.apk'; } && touch '$BETA_STAGE/transfer-finished'"
+BETA_TRANSFER_MARKER=transfer-extract-finished
+timeout 60s "${BETA_SSH[@]}" "trap 'touch \"$BETA_STAGE/$BETA_TRANSFER_MARKER\"' EXIT; set -e; mkdir '$BETA_STAGE/source'; tar -xzf '$BETA_STAGE/source.tgz' -C '$BETA_STAGE/source'"
 BETA_PHASE=build
 BETA_STARTED=$(date +%s%3N)
 if ! "${BETA_SSH[@]}" "timeout --signal=TERM --kill-after=60s 50m bash '$BETA_STAGE/source/scripts/android-beta-build-remote.sh' '$BETA_STAGE' '$BETA_CACHE' '$BETA_REMOTE_BASELINE'" > "$BETA_RUN/build.log" 2>&1; then
@@ -122,8 +152,10 @@ if ! "${BETA_SSH[@]}" "timeout --signal=TERM --kill-after=60s 50m bash '$BETA_ST
   tail -n 25 "$BETA_RUN/build.log" >&2
   exit 1
 fi
+BETA_PHASE=transfer
+BETA_TRANSFER_MARKER=transfer-output-finished
+timeout 120s "${BETA_SSH[@]}" "trap 'touch \"$BETA_STAGE/$BETA_TRANSFER_MARKER\"' EXIT; set -e; cat '$BETA_STAGE/signed.apk'" > "$BETA_RUN/candidate.apk"
 BETA_PHASE=inspect
-scp -q -o BatchMode=yes -o ConnectTimeout=10 "lisa:$BETA_STAGE/signed.apk" "$BETA_RUN/candidate.apk"
 chmod 600 "$BETA_RUN/candidate.apk"
 BETA_PARTIAL=$(mktemp "$BETA_OUTPUT_DIR/.sonder-beta-apk.XXXXXXXX")
 cat "$BETA_RUN/candidate.apk" > "$BETA_PARTIAL"
@@ -131,6 +163,8 @@ if ! ln -- "$BETA_PARTIAL" "$BETA_OUTPUT"; then rm -- "$BETA_PARTIAL"; echo 'Cou
 rm -- "$BETA_PARTIAL"
 BETA_PARTIAL=''
 printf 'Beta build and transfer: %s ms\n' "$(( $(date +%s%3N) - BETA_STARTED ))"
-BETA_STARTED=$(date +%s%3N)
-node "$BETA_REPO/scripts/android-beta-device.mjs" update "$BETA_SELECTION" "$BETA_OUTPUT" "$BETA_RUN/installed.apk" "$BETA_STAGE"
-printf 'Selected beta update: %s ms\n' "$(( $(date +%s%3N) - BETA_STARTED ))"
+if [[ $BETA_MODE == --update ]]; then
+  BETA_STARTED=$(date +%s%3N)
+  node "$BETA_REPO/scripts/android-beta-device.mjs" update "$BETA_SELECTION" "$BETA_OUTPUT" "$BETA_RUN/installed.apk" "$BETA_STAGE"
+  printf 'Selected beta update: %s ms\n' "$(( $(date +%s%3N) - BETA_STARTED ))"
+fi

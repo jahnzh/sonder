@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { tempDir } from './temp-dir.ts';
@@ -24,8 +24,8 @@ test('refuses missing scratch or an existing APK before touching the device', ()
   const f = fixture();
   const output = join(f.root, 'existing.apk');
   writeFileSync(output, 'existing', { mode: 0o600 });
-  assert.notEqual(f.run(['selection', output], { SONDER_BETA_SCRATCH: '' }).status, 0);
-  assert.notEqual(f.run(['selection', output]).status, 0);
+  assert.notEqual(f.run(['--update', 'selection', output], { SONDER_BETA_SCRATCH: '' }).status, 0);
+  assert.notEqual(f.run(['--update', 'selection', output]).status, 0);
   assert.equal(readFileSync(output, 'utf8'), 'existing');
   assert.equal(existsSync(f.marker), false);
 });
@@ -35,13 +35,13 @@ test('refuses a nonprivate baseline before touching the device', () => {
   const baseline = join(f.root, 'baseline.apk');
   writeFileSync(baseline, 'fixture', { mode: 0o644 });
   chmodSync(baseline, 0o644);
-  assert.notEqual(f.run(['selection', join(f.root, 'next.apk'), baseline]).status, 0);
+  assert.notEqual(f.run(['--update', 'selection', join(f.root, 'next.apk'), '--initialize', baseline]).status, 0);
   assert.equal(existsSync(f.marker), false);
 });
 
 test('refuses an unapproved filesystem before touching the device', () => {
   const f = fixture();
-  assert.notEqual(f.run(['selection', join(f.root, 'next.apk')], { STUB_BAD_MOUNT: '1' }).status, 0);
+  assert.notEqual(f.run(['--update', 'selection', join(f.root, 'next.apk')], { STUB_BAD_MOUNT: '1' }).status, 0);
   assert.equal(existsSync(f.marker), false);
 });
 
@@ -57,6 +57,14 @@ import os, sys
 command = ' '.join(sys.argv[1:])
 if 'bash -s' in command:
     print('0')
+elif 'test -f' in command and 'transfer-' in command:
+    if 'transfer-finished' in command or os.environ.get('STUB_TRANSFER_PENDING') == '1': sys.exit(1)
+elif 'transfer-output-finished' in command:
+    with open(os.environ['STUB_FAKE_APK'], 'rb') as source: sys.stdout.buffer.write(source.read())
+elif any(('transfer-' + name + '-finished') in command for name in ['source', 'baseline', 'extract']):
+    if ('transfer-' + os.environ.get('STUB_TRANSFER_FAIL', 'none') + '-finished') in command: sys.exit(1)
+elif 'tar -xzf' in command and os.environ.get('STUB_TRANSFER_FAIL') == 'extract':
+    sys.exit(1)
 elif 'android-beta-build-remote.sh' in command:
     with open(os.environ['STUB_OPERATIONS'], 'a') as out: out.write('build\\n')
     if os.environ.get('STUB_BUILD_FAIL') == '1': sys.exit(1)
@@ -64,6 +72,8 @@ elif 'android-beta-build-remote.sh' in command:
   writeFileSync(join(bin, 'scp'), `#!/usr/bin/env python3
 import os, shutil, sys
 source, target = sys.argv[-2:]
+if (source.endswith('source.tgz') and os.environ.get('STUB_TRANSFER_FAIL') == 'source') or (source.endswith('baseline.apk') and os.environ.get('STUB_TRANSFER_FAIL') == 'baseline'):
+    sys.exit(1)
 if source.startswith('lisa:') and source.endswith('/signed.apk'):
     shutil.copyfile(os.environ['STUB_FAKE_APK'], target)
 `, { mode: 0o700 });
@@ -81,18 +91,97 @@ test('one command coordinates a build and updates only after the build succeeds'
   const f = fixture();
   const simulation = simulateRunner(f);
   const output = join(f.root, 'new.apk');
-  const run = f.run(['private-selection', output], simulation.env);
+  const run = f.run(['--update', 'private-selection', output], simulation.env);
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(readFileSync(output, 'utf8'), 'synthetic beta package');
   assert.deepEqual(readFileSync(simulation.operations, 'utf8').trim().split('\n'), ['verify', 'acquire', 'build', 'update', 'release']);
 });
 
+for (const stage of ['source', 'baseline', 'extract']) {
+  for (const pending of [false, true]) {
+    test(`${stage} transfer failure ${pending ? 'retains an uncertain lease' : 'cleans a verified completed run'}`, () => {
+      const f = fixture();
+      const simulation = simulateRunner(f);
+      const baseline = join(f.root, 'baseline.apk');
+      writeFileSync(baseline, 'synthetic baseline', { mode: 0o600 });
+      const output = join(f.root, 'failed.apk');
+      const result = f.run(['--build-only', output, '--initialize', baseline], {
+        ...simulation.env, STUB_TRANSFER_FAIL: stage, STUB_TRANSFER_PENDING: pending ? '1' : '0',
+      });
+      assert.notEqual(result.status, 0);
+      assert.equal(existsSync(output), false);
+      const operations = readFileSync(simulation.operations, 'utf8').trim().split('\n');
+      assert.equal(operations.includes('release'), !pending, result.stderr);
+      assert.equal(operations.includes('build'), false);
+    });
+  }
+}
+
 test('a failed build releases its lease without updating the device', () => {
   const f = fixture();
   const simulation = simulateRunner(f);
   const output = join(f.root, 'new.apk');
-  const run = f.run(['private-selection', output], { ...simulation.env, STUB_BUILD_FAIL: '1' });
+  const run = f.run(['--update', 'private-selection', output], { ...simulation.env, STUB_BUILD_FAIL: '1' });
   assert.notEqual(run.status, 0);
   assert.equal(existsSync(output), false);
   assert.deepEqual(readFileSync(simulation.operations, 'utf8').trim().split('\n'), ['verify', 'acquire', 'build', 'release']);
+});
+
+test('build-only never reads a selection or invokes ADB, while updates require opt-in', () => {
+  const f = fixture();
+  const simulation = simulateRunner(f);
+  const output = join(f.root, 'build-only.apk');
+  const run = f.run(['--build-only', output], simulation.env);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(readFileSync(output, 'utf8'), 'synthetic beta package');
+  assert.deepEqual(readFileSync(simulation.operations, 'utf8').trim().split('\n'), ['acquire', 'build', 'release']);
+  assert.notEqual(f.run(['private-selection', join(f.root, 'implicit.apk')], simulation.env).status, 0);
+});
+
+test('rejects indexed signing material before making an archive or contacting the host', () => {
+  for (const filename of ['signing.properties', 'fixture.PEM', 'nested/private.key', 'release.p12', 'release.jks', 'id_ed25519']) {
+    const f = fixture();
+    const repo = join(f.root, 'repo');
+    mkdirSync(join(repo, 'scripts'), { recursive: true });
+    copyFileSync(script, join(repo, 'scripts/android-beta-update.sh'));
+    const verifier = resolve('scripts/android-beta-source.py');
+    if (existsSync(verifier)) copyFileSync(verifier, join(repo, 'scripts/android-beta-source.py'));
+    const file = join(repo, filename);
+    mkdirSync(resolve(file, '..'), { recursive: true });
+    writeFileSync(file, 'synthetic');
+    for (const name of ['tar', 'ssh', 'scp']) {
+      writeFileSync(join(f.root, 'bin', name), '#!/bin/sh\nprintf accessed > "$STUB_DEVICE_MARKER"\nexit 99\n', { mode: 0o700 });
+    }
+    assert.equal(spawnSync('git', ['init', '-q', repo]).status, 0);
+    assert.equal(spawnSync('git', ['-C', repo, 'add', '.']).status, 0);
+    const result = spawnSync('bash', [join(repo, 'scripts/android-beta-update.sh'), '--build-only', join(f.root, 'out.apk')], {
+      cwd: repo, env: { ...process.env, PATH: `${join(f.root, 'bin')}:${process.env.PATH}`, SONDER_BETA_SCRATCH: f.root, STUB_DEVICE_MARKER: f.marker }, encoding: 'utf8', timeout: 10000,
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /signing material/i, filename);
+    assert.equal(existsSync(f.marker), false);
+  }
+});
+
+test('rejects an indexed path redirected through a symlink before contacting the host', () => {
+  const f = fixture();
+  const repo = join(f.root, 'repo');
+  mkdirSync(join(repo, 'scripts'), { recursive: true });
+  mkdirSync(join(repo, 'tracked'));
+  copyFileSync(script, join(repo, 'scripts/android-beta-update.sh'));
+  copyFileSync(resolve('scripts/android-beta-source.py'), join(repo, 'scripts/android-beta-source.py'));
+  writeFileSync(join(repo, 'tracked/ordinary.txt'), 'safe source');
+  assert.equal(spawnSync('git', ['init', '-q', repo]).status, 0);
+  assert.equal(spawnSync('git', ['-C', repo, 'add', '.']).status, 0);
+  rmSync(join(repo, 'tracked'), { recursive: true });
+  const other = join(f.root, 'other');
+  mkdirSync(other);
+  writeFileSync(join(other, 'ordinary.txt'), 'private synthetic fixture');
+  symlinkSync(other, join(repo, 'tracked'));
+  const result = spawnSync('bash', [join(repo, 'scripts/android-beta-update.sh'), '--build-only', join(f.root, 'out.apk')], {
+    cwd: repo, env: { ...process.env, PATH: `${join(f.root, 'bin')}:${process.env.PATH}`, SONDER_BETA_SCRATCH: f.root, STUB_DEVICE_MARKER: f.marker }, encoding: 'utf8', timeout: 10000,
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /linked or non-directory parent/i);
+  assert.equal(existsSync(f.marker), false);
 });

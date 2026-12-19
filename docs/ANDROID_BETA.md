@@ -21,7 +21,14 @@ The beta build disables Capacitor's native logging even though the private beta 
 
 ## Incremental builds and updates
 
-The updater builds on leased lisa and updates one explicitly selected, already-authorized beta installation. The ADB server must listen only on loopback, with tracing disabled. Save the intended ADB transport in a mode-600 file on private external storage, then create a separate private selection file:
+The command builds on leased lisa. Building alone does not access ADB or a device:
+
+```sh
+SONDER_BETA_SCRATCH=/mnt/usb_4t_1/private/scratch \
+  bash scripts/android-beta-update.sh --build-only /mnt/usb_4t_1/private/beta-next.apk
+```
+
+To opt in to an in-place update, explicitly select an already-authorized device. The ADB server must listen only on loopback, with tracing disabled. Save the intended ADB transport in a mode-600 file on private external storage, then create a separate private selection file:
 
 ```sh
 node scripts/android-beta-device.mjs select /private/transport /private/selection
@@ -31,10 +38,10 @@ The command checks the existing authorization and saves a private device identit
 
 ```sh
 SONDER_BETA_SCRATCH=/mnt/usb_4t_1/private/scratch \
-  bash scripts/android-beta-update.sh /private/selection /mnt/usb_4t_1/private/beta-next.apk /mnt/usb_4t_1/private/previous-beta.apk
+  bash scripts/android-beta-update.sh --update /private/selection /mnt/usb_4t_1/private/beta-next.apk
 ```
 
-The third argument is needed the first time to initialize the version counter from an existing APK signed with the persistent beta identity. Later updates can omit it. The command reuses the private build caches, allocates a newer version, verifies the package and signer, rechecks the selected device, and installs with data retained. New source files must be added to Git's index before building; edits to tracked files are included. If any check fails, it stops without uninstalling or clearing an app. Never select a personal device for an update until its owner has explicitly authorized that update.
+For first initialization only, append `--initialize /mnt/usb_4t_1/private/previous-beta.apk` to either command. The baseline must be signed with the persistent beta identity. A missing or corrupt counter after initialization stops the build; investigate the private signing state rather than reinitializing it. The command checks the exact indexed source list for signing material before creating or transferring its archive, reuses the private build caches, and allocates a newer version. An update also verifies the package and signer, rechecks the selected device, and installs with data retained. New source files must be added to Git's index before building; edits to tracked files are included. If any check fails, it stops without uninstalling or clearing an app. Never select a personal device for an update until its owner has explicitly authorized that update.
 
 Private live reload is tracked separately. Do not expose ADB or a development server publicly.
 

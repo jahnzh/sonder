@@ -56,25 +56,79 @@ def baseline_version(key_dir, tool_dir, baseline):
     return version
 
 
-def allocate_version(key_dir, tool_dir, baseline):
+def allocate_version(key_dir, tool_dir, baseline=None):
     private_directory(key_dir)
-    lock = private_open(os.path.join(key_dir, "version.lock"), os.O_RDWR | os.O_CREAT, 128)
+    state = os.path.join(key_dir, "version-code")
+    lock_path = os.path.join(key_dir, "version.lock")
+    marker_path = os.path.join(key_dir, "version-initialized")
+    initializing = baseline is not None
+    # The lock is also a durable initialization sentinel. Once created it must
+    # never be recreated automatically, even if the counter is later lost.
+    if initializing:
+        if os.path.lexists(state) or os.path.lexists(marker_path):
+            raise ValueError("Beta version state is already initialized")
+        initial = baseline_version(key_dir, tool_dir, baseline)
+        lock = private_open(lock_path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 128)
+        directory = os.open(key_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(lock)
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    else:
+        lock = private_open(lock_path, os.O_RDWR, 128)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state = os.path.join(key_dir, "version-code")
-        try:
-            fd = private_open(state, os.O_RDONLY, 32)
-        except FileNotFoundError:
-            last = baseline_version(key_dir, tool_dir, baseline)
+        if initializing:
+            if os.path.lexists(state) or os.path.lexists(marker_path):
+                raise ValueError("Beta version state is already initialized")
+            last = initial
         else:
+            fd = private_open(state, os.O_RDONLY, 32)
             with os.fdopen(fd, "r", encoding="ascii") as source:
                 value = source.read().strip()
             if not re.fullmatch(r"[1-9][0-9]*", value):
                 raise ValueError("Beta version state is invalid")
             last = int(value)
+        os.lseek(lock, 0, os.SEEK_SET)
+        watermark = os.read(lock, 128)
+        try:
+            marker = private_open(marker_path, os.O_RDONLY, 32)
+        except FileNotFoundError:
+            # Upgrade an existing counter only when its original lock is empty.
+            # The durable watermark is written first, so an interrupted upgrade
+            # cannot silently accept a rolled-back counter.
+            if watermark:
+                raise ValueError("Beta version watermark is missing")
+            os.lseek(lock, 0, os.SEEK_SET)
+            os.write(lock, f"{last}\n".encode("ascii"))
+            os.fsync(lock)
+            marker = private_open(marker_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 32)
+            try:
+                os.write(marker, b"v2\n")
+                os.fsync(marker)
+            finally:
+                os.close(marker)
+            directory = os.open(key_dir, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        else:
+            with os.fdopen(marker, "rb") as source:
+                if source.read() != b"v2\n":
+                    raise ValueError("Beta version marker is invalid")
+            if watermark != f"{last}\n".encode("ascii"):
+                raise ValueError("Beta version counter and watermark disagree")
         if last >= MAX_VERSION:
             raise ValueError("No beta version codes remain")
         version = last + 1
+        # Advance the independent high-water mark before replacing the counter.
+        # Any interrupted or rolled-back write fails closed on the next run.
+        os.lseek(lock, 0, os.SEEK_SET)
+        os.ftruncate(lock, 0)
+        os.write(lock, f"{version}\n".encode("ascii"))
+        os.fsync(lock)
         fd, temporary = tempfile.mkstemp(prefix=".version-", dir=key_dir)
         try:
             with os.fdopen(fd, "w", encoding="ascii") as output:
@@ -97,9 +151,12 @@ def allocate_version(key_dir, tool_dir, baseline):
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 4:
-            raise ValueError("Expected beta state, Android tools and optional baseline")
-        print(allocate_version(sys.argv[1], sys.argv[2], sys.argv[3] or None))
+        if len(sys.argv) == 3:
+            print(allocate_version(sys.argv[1], sys.argv[2]))
+        elif len(sys.argv) == 5 and sys.argv[3] == "--initialize" and sys.argv[4]:
+            print(allocate_version(sys.argv[1], sys.argv[2], sys.argv[4]))
+        else:
+            raise ValueError("Expected beta state, Android tools and explicit initialization")
     except (OSError, ValueError, subprocess.SubprocessError):
         print("Could not allocate a beta version from the private signing state.", file=sys.stderr)
         sys.exit(1)
