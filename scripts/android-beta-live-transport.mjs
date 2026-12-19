@@ -25,7 +25,16 @@ function validPort(port) {
 /** Publish a private session file without ever replacing an existing one. */
 export function betaConfigPublishCommand(temporary) {
   if (!/^\.sonder-beta-live-[a-f0-9]{16}$/.test(temporary ?? '')) throw Error('Invalid private beta temporary file.');
-  return `'umask 077; set -C; cat > files/${temporary} && ln -- files/${temporary} files/sonder-beta-live.json && rm -- files/${temporary}'`;
+  // Android application sandboxes can forbid hard links. A relative symlink is
+  // created atomically and -T refuses every existing destination, including a directory.
+  return `'umask 077; set -C; cat > files/${temporary} && ln -s -T ${temporary} files/sonder-beta-live.json'`;
+}
+
+/** Read only a publication whose relative link names this session's private file. */
+export function betaReadConfigCommand(temporary) {
+  if (temporary !== null && !/^\.sonder-beta-live-[a-f0-9]{16}$/.test(temporary ?? '')) throw Error('Invalid private beta temporary file.');
+  const expected = temporary ?? '';
+  return `'if test -f files/sonder-beta-live.json; then test -L files/sonder-beta-live.json && test "$(readlink files/sonder-beta-live.json)" = "${expected}" && test ! -L files/${expected} && cat files/${expected} || exit 1; elif test ! -e files/sonder-beta-live.json && test ! -L files/sonder-beta-live.json; then :; else exit 1; fi'`;
 }
 
 export function verifyPrivateListeners(relayPort, apiPort) {
@@ -84,8 +93,8 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
     if (state !== 'active' && state !== 'inactive') throw Error('The live process state is unavailable.');
     return state === 'active';
   };
-  const currentConfig = () => call(target(['shell', 'run-as', PACKAGE, 'sh', '-c',
-    "'if test -f files/sonder-beta-live.json; then cat files/sonder-beta-live.json; fi'"]));
+  const currentConfig = expectedTemporary => call(target(['shell', 'run-as', PACKAGE, 'sh', '-c',
+    betaReadConfigCommand(expectedTemporary)]));
   const mappingRows = () => call(target(['reverse', '--list'])).split(/\r?\n/).map(row => row.trim().split(/\s+/));
   const waitForLiveExit = async () => {
     for (let attempt = 0; attempt < 120; attempt++) {
@@ -171,7 +180,7 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
       resolveOwner(orphan);
       if (old.reverseUncertain || old.launchUncertain) throw Error('The private beta session requires cleanup.');
       sameDevice();
-      const current = currentConfig();
+      const current = currentConfig(old.temporary);
       if (current !== '' && (!old.configAttempted || current !== old.config)) throw Error('The private beta session requires cleanup.');
       if (old.profileAttempted) call(target(['shell', 'run-as', PACKAGE, 'sh', '-c', profileCommand(old.profileId, false)]));
       const rows = mappingRows();
@@ -232,7 +241,7 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
       sameDevice();
       if (configAttempted) {
         try {
-          const current = currentConfig();
+          const current = currentConfig(temporary);
           if (current === config) mutate(own, 'remove-config', target(['shell', 'run-as', PACKAGE, 'rm', 'files/sonder-beta-live.json']), {},
             () => { configAttempted = false; });
           else if (current !== '') failed = true;

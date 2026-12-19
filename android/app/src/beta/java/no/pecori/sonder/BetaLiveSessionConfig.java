@@ -1,8 +1,13 @@
 package no.pecori.sonder;
 
 import android.content.Context;
+import android.os.Process;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -31,15 +36,30 @@ public final class BetaLiveSessionConfig {
     }
 
     public static BetaLiveSessionConfig read(Context context) {
-        File file = new File(context.getApplicationInfo().dataDir, "files/sonder-beta-live.json");
-        if (!file.isFile() || file.length() < 2 || file.length() > 2048) return null;
-        try (InputStream input = new FileInputStream(file); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[512]; int count;
-            while ((count = input.read(buffer)) != -1) {
-                if (output.size() + count > 2048) return null;
-                output.write(buffer, 0, count);
+        FileDescriptor descriptor = null;
+        try {
+            File directory = new File(context.getApplicationInfo().dataDir, "files");
+            StructStat parent = Os.lstat(directory.getAbsolutePath());
+            if (!OsConstants.S_ISDIR(parent.st_mode) || parent.st_uid != Process.myUid()) return null;
+            File link = new File(directory, "sonder-beta-live.json");
+            if (!OsConstants.S_ISLNK(Os.lstat(link.getAbsolutePath()).st_mode)) return null;
+            String target = Os.readlink(link.getAbsolutePath());
+            if (!BetaLiveSessionFile.validTarget(target)) return null;
+            descriptor = Os.open(new File(directory, target).getAbsolutePath(),
+                    OsConstants.O_RDONLY | OsConstants.O_CLOEXEC | OsConstants.O_NOFOLLOW, 0);
+            StructStat file = Os.fstat(descriptor);
+            if (!OsConstants.S_ISREG(file.st_mode) || file.st_uid != Process.myUid() ||
+                    (file.st_mode & 0777) != 0600 || file.st_nlink != 1 || file.st_size < 2 || file.st_size > 2048) return null;
+            try (InputStream input = new FileInputStream(descriptor); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                descriptor = null;
+                byte[] buffer = new byte[512]; int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (output.size() + count > 2048) return null;
+                    output.write(buffer, 0, count);
+                }
+                return new BetaLiveSessionConfig(new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8)));
             }
-            return new BetaLiveSessionConfig(new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8)));
-        } catch (Exception error) { return null; }
+        } catch (Exception | LinkageError error) { return null; }
+        finally { if (descriptor != null) try { Os.close(descriptor); } catch (Exception ignored) { } }
     }
 }
