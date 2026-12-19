@@ -22,10 +22,19 @@ public final class BetaLiveApi implements AutoCloseable {
     private static final Set<String> HEADERS = new HashSet<>(Arrays.asList("authorization", "content-type", "x-sonder-device-id", "x-sonder-user-id"));
     private final BetaLiveSessionConfig session;
     private final WebView view;
+    private final BetaLiveRequestRegistry requests;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
-    public BetaLiveApi(BetaLiveSessionConfig session, WebView view) { this.session = session; this.view = view; }
+    public BetaLiveApi(BetaLiveSessionConfig session, WebView view, BetaLiveRequestRegistry requests) {
+        this.session = session; this.view = view; this.requests = requests;
+    }
+
+    public void cancel(JSONObject options, JavaScriptReplyProxy reply, String callback, String plugin, String method) {
+        if (closed.get() || options == null) { respond(reply, callback, plugin, method, null); return; }
+        requests.cancel(options.optString("id", ""));
+        respond(reply, callback, plugin, method, new JSONObject());
+    }
 
     public void request(JSONObject options, JavaScriptReplyProxy reply, String callback, String plugin, String method) {
         if (closed.get() || options == null) { respond(reply, callback, plugin, method, null); return; }

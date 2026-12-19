@@ -4,6 +4,8 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.system.Os;
+import android.system.OsConstants;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
@@ -18,6 +20,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileDescriptor;
 import java.io.FilterInputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -51,6 +54,12 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
             + "const request=new Request(input,init),url=new URL(request.url);"
             + "if(url.origin!==location.origin||!(url.pathname==='/api'||url.pathname.startsWith('/api/')))"
             + "return original(input,init);"
+            + "if(url.pathname.startsWith('/api/media/')&&['GET','HEAD'].includes(request.method)){"
+            + "if(request.signal.aborted)throw new DOMException('Aborted','AbortError');"
+            + "const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');"
+            + "const proxy=new URL('/_capacitor_http_interceptor_',location.origin);proxy.searchParams.set('u',url.href);proxy.searchParams.set('id',id);"
+            + "request.signal.addEventListener('abort',()=>{void window.Capacitor.nativePromise('SonderBetaApi','cancel',{id}).catch(()=>{});},{once:true});"
+            + "return original(new Request(proxy.href,request));}"
             + "const headers={};request.headers.forEach((value,key)=>{headers[key]=value});"
             + "const body=['GET','HEAD'].includes(request.method)?'':await request.clone().text();"
             + "const result=await window.Capacitor.nativePromise('SonderBetaApi','request',"
@@ -65,9 +74,11 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     private final AtomicBoolean started = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final AtomicBoolean rendered = new AtomicBoolean(false);
     private final AtomicLong generation = new AtomicLong(0);
     private ScriptHandler shim;
     private volatile boolean live;
+    private volatile boolean apiConfirmed;
     private volatile long revision = -1;
 
     private BetaLiveClient(Bridge bridge, WebView webView, BetaLiveSessionConfig session,
@@ -109,10 +120,18 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
                             } catch (Exception ignored) { }
                         }
                     });
+            WebViewCompat.addWebMessageListener(view, "sonderBetaReady", Collections.singleton(ORIGIN),
+                    (messageView, message, sourceOrigin, isMainFrame, reply) -> {
+                        if (messageView != view || !isMainFrame || !appOrigin(sourceOrigin)) return;
+                        client.markRendered(context, message.getData());
+                    });
             client.shim = WebViewCompat.addDocumentStartJavaScript(view, FETCH_SHIM, Collections.singleton(ORIGIN));
             bridge.setWebViewClient(client);
             ((TrackedBridgeWebView) view).releaseInitialLoad();
             client.main.postDelayed(() -> { if (!client.started.get()) client.fallback(); }, 30000);
+            // Probe failures and abrupt host death must both leave the live
+            // process, including while the bridge probe is still pending.
+            client.poller.scheduleWithFixedDelay(client::poll, 0, 1, TimeUnit.SECONDS);
             view.post(() -> view.loadUrl(ORIGIN + PROBE));
             return client;
         } catch (Exception | LinkageError error) {
@@ -140,6 +159,36 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
     @Override public void onPageFinished(WebView view, String url) {
         super.onPageFinished(view, url);
         if (!live && (ORIGIN + PROBE).equals(url)) probeGuard();
+        else if (live && url.equals(liveUrl(revision))) {
+            // A completed navigation alone can precede the first React frame.
+            // Confirm the session's actual revision after visible root content.
+            view.evaluateJavascript("(()=>{let n=0;const check=()=>{const r=document.getElementById('root');"
+                    + "const b=r&&r.getBoundingClientRect();if(r&&r.childElementCount&&b&&b.width>0&&b.height>0){"
+                    + "requestAnimationFrame(()=>requestAnimationFrame(()=>window.sonderBetaReady.postMessage('" + revision + "')));"
+                    + "}else if(++n<300)setTimeout(check,100);};check();})()", null);
+        }
+    }
+
+    private static String liveUrl(long value) { return ORIGIN + "/?__sonder_beta_revision=" + value; }
+
+    private void markRendered(Context context, String value) {
+        if (closed.get() || !live || !apiConfirmed || rendered.get() || !BetaBridgeGate.ready(bridge, webView)
+                || !Long.toString(revision).equals(value) || !liveUrl(revision).equals(webView.getUrl())) return;
+        BetaLiveSessionConfig current = BetaLiveSessionConfig.read(context);
+        if (current == null || !current.profileId.equals(session.profileId)
+                || !current.capability.equals(session.capability) || current.relayPort != session.relayPort) return;
+        FileDescriptor fd = null;
+        try {
+            File marker = new File(context.getApplicationInfo().dataDir,
+                    "files/sonder-beta-live-ready-" + session.profileId);
+            fd = Os.open(marker.getAbsolutePath(), OsConstants.O_WRONLY | OsConstants.O_CREAT
+                    | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW, 0600);
+            byte[] data = (session.profileId + ":" + revision + "\n").getBytes(StandardCharsets.US_ASCII);
+            if (Os.write(fd, data, 0, data.length) != data.length) throw new IllegalStateException();
+            Os.fsync(fd);
+            rendered.set(true);
+        } catch (Exception | LinkageError error) { fallback(); }
+        finally { if (fd != null) try { Os.close(fd); } catch (Exception ignored) { } }
     }
 
     private void probeGuard() {
@@ -159,8 +208,6 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
     private void startAfterProbe() {
         if (closed.get() || !(ORIGIN + PROBE).equals(webView.getUrl()) || !BetaBridgeGate.ready(bridge, webView)
                 || !started.compareAndSet(false, true)) return;
-        try { poller.scheduleWithFixedDelay(this::poll, 0, 1, TimeUnit.SECONDS); }
-        catch (RuntimeException error) { fallback(); }
     }
 
     private void poll() {
@@ -172,14 +219,22 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
                 next = json.getLong("revision");
                 if (next < 0) throw new IllegalStateException();
             } finally { connection.disconnect(); }
+            if (!started.get()) return;
+            if (!apiConfirmed) {
+                HttpURLConnection api = connect("/api/auth/status");
+                try (InputStream input = api.getInputStream()) {
+                    JSONObject status = new JSONObject(new String(readLimited(input, 4096), StandardCharsets.UTF_8));
+                    if (!status.optBoolean("required", false)) throw new IllegalStateException();
+                    apiConfirmed = true;
+                } finally { api.disconnect(); }
+            }
             boolean first = false, changed = false;
             synchronized (this) {
                 if (closed.get()) return;
                 if (!live) { revision = next; generation.incrementAndGet(); live = true; first = true; }
                 else if (next != revision) { revision = next; changed = true; }
             }
-            if (first) main.post(() -> { if (!closed.get() && live) webView.loadUrl(ORIGIN + "/"); });
-            else if (changed) main.post(() -> { if (!closed.get() && live) webView.reload(); });
+            if (first || changed) main.post(() -> { if (!closed.get() && live) webView.loadUrl(liveUrl(revision)); });
         } catch (Exception error) { fallback(); }
     }
 
@@ -223,12 +278,16 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
         if (path.startsWith(Bridge.CAPACITOR_FILE_START)) {
             String local = path.substring(Bridge.CAPACITOR_FILE_START.length());
             if (documentRequest(request) || !BetaLivePathPolicy.insideSession(BetaApplication.liveFiles(), local)) return blocked();
-            WebResourceResponse response = super.shouldInterceptRequest(view, request);
-            return response == null ? blocked() : response;
+            try {
+                WebResourceResponse response = super.shouldInterceptRequest(view, request);
+                return response == null ? blocked() : response;
+            } catch (RuntimeException error) { return blocked(); }
         }
         if (path.equals(Bridge.CAPACITOR_HTTP_INTERCEPTOR_START)) {
             String resource = BetaLivePathPolicy.apiResource(uri.getQueryParameter(Bridge.CAPACITOR_HTTP_INTERCEPTOR_URL_PARAM));
-            return resource == null || documentRequest(request) ? blocked() : proxy(request, resource);
+            String id = uri.getQueryParameter("id");
+            return resource == null || documentRequest(request) || (id != null && !id.matches("[a-f0-9]{32}"))
+                    ? blocked() : proxy(request, resource, id);
         }
         if (path.equals("/api") || path.startsWith("/api/") || path.startsWith(Bridge.CAPACITOR_CONTENT_START)
                 || path.startsWith(Bridge.CAPACITOR_HTTP_INTERCEPTOR_START)) return blocked();
@@ -258,6 +317,7 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
         Map<String, String> headers = request.getRequestHeaders();
         if (headers == null) return false;
         for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (entry.getKey() == null) continue;
             String key = entry.getKey().toLowerCase(Locale.ROOT);
             String value = entry.getValue() == null ? "" : entry.getValue().toLowerCase(Locale.ROOT);
             if (key.equals("upgrade-insecure-requests") || key.equals("sec-fetch-mode") && value.equals("navigate")
@@ -266,41 +326,60 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
         return false;
     }
 
-    private WebResourceResponse proxy(WebResourceRequest request, String resource) {
+    private WebResourceResponse proxy(WebResourceRequest request, String resource, String id) {
         HttpURLConnection connection = null;
+        boolean registered = false;
         try {
             URL target = new URL("http://127.0.0.1:" + session.relayPort + resource);
             connection = (HttpURLConnection) target.openConnection(Proxy.NO_PROXY);
+            if (id != null) {
+                if (!guard.register(id, connection)) { connection.disconnect(); return blocked(); }
+                registered = true;
+            }
             connection.setInstanceFollowRedirects(false); connection.setUseCaches(false);
             connection.setConnectTimeout(3000); connection.setReadTimeout(10000);
             connection.setRequestMethod(request.getMethod());
             connection.setRequestProperty("X-Sonder-Beta-Session", session.capability);
             Map<String, String> requested = request.getRequestHeaders();
             if (requested != null) for (Map.Entry<String, String> entry : requested.entrySet()) {
+                if (entry.getKey() == null) continue;
                 String name = entry.getKey().toLowerCase(Locale.ROOT), value = entry.getValue();
                 if (!name.equals("authorization") && !name.equals("x-sonder-device-id") && !name.equals("x-sonder-user-id")
-                        && !name.equals("range") && !name.equals("accept")) continue;
+                        && !name.equals("range") && !name.equals("accept") && !name.equals("x-sonder-download")
+                        && !name.equals("if-range") && !name.equals("if-none-match")) continue;
                 if (value == null || value.length() > 4096 || value.contains("\r") || value.contains("\n")) throw new IllegalArgumentException();
                 connection.setRequestProperty(name, value);
             }
+            if (registered && !guard.active(id, connection)) throw new IllegalStateException();
             int status = connection.getResponseCode();
-            if (status != 200 && status != 206) throw new IllegalStateException();
+            if (status < 200 || status >= 300 && status < 400 || status > 599) throw new IllegalStateException();
             String contentType = connection.getContentType();
             String mime = contentType == null ? "application/octet-stream" : contentType.split(";", 2)[0].trim();
             if (!mime.matches("[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+")) mime = "application/octet-stream";
             Map<String, String> headers = new HashMap<>();
-            for (String name : new String[] { "Content-Length", "Content-Range", "Accept-Ranges" }) {
+            for (String name : new String[] { "Content-Length", "Content-Range", "Accept-Ranges", "ETag",
+                    "Last-Modified", "Retry-After", "X-Sonder-Media-Version" }) {
                 String value = connection.getHeaderField(name); if (value != null) headers.put(name, value);
             }
             headers.put("Cache-Control", "no-store");
             final HttpURLConnection owned = connection;
-            InputStream input = request.getMethod().equals("HEAD") ? new ByteArrayInputStream(new byte[0]) : connection.getInputStream();
+            final boolean tracked = registered;
+            InputStream input = request.getMethod().equals("HEAD") ? null :
+                    status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+            if (input == null) input = new ByteArrayInputStream(new byte[0]);
             InputStream stream = new FilterInputStream(input) {
-                @Override public void close() throws java.io.IOException { try { super.close(); } finally { owned.disconnect(); } }
+                @Override public void close() throws java.io.IOException {
+                    try { super.close(); } finally { if (tracked) guard.finish(id, owned); owned.disconnect(); }
+                }
             };
+            String reason = connection.getResponseMessage();
+            if (reason == null || !reason.matches("[\\x20-\\x7e]{1,80}")) reason = status < 400 ? "OK" : "Error";
             connection = null;
-            return new WebResourceResponse(mime, null, status, status == 206 ? "Partial Content" : "OK", headers, stream);
-        } catch (Exception error) { if (connection != null) connection.disconnect(); return blocked(); }
+            return new WebResourceResponse(mime, null, status, reason, headers, stream);
+        } catch (Exception error) {
+            if (connection != null) { if (registered) guard.finish(id, connection); connection.disconnect(); }
+            return blocked();
+        }
     }
 
     private void fallback() {
@@ -318,6 +397,8 @@ public final class BetaLiveClient extends BridgeWebViewClient implements AutoClo
         main.removeCallbacksAndMessages(null);
         guard.close();
         try { WebViewCompat.removeWebMessageListener(webView, "sonderBetaProbe"); }
+        catch (RuntimeException | LinkageError ignored) { }
+        try { WebViewCompat.removeWebMessageListener(webView, "sonderBetaReady"); }
         catch (RuntimeException | LinkageError ignored) { }
         if (shim != null) try { shim.remove(); } catch (RuntimeException | LinkageError ignored) { }
     }

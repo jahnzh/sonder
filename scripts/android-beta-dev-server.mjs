@@ -66,7 +66,8 @@ export async function startPrivateDevelopment({ root, emptyEnvDir, secret, origi
       const targetPort = api ? apiPort : address.port;
       const forwarded = { host: `127.0.0.1:${targetPort}`, 'x-sonder-beta-session': secret };
       if (api) for (const name of ['origin', 'authorization', 'content-type', 'content-length', 'x-sonder-device-id',
-        'x-sonder-user-id', 'x-sonder-download', 'access-control-request-method', 'access-control-request-headers', 'range', 'accept']) {
+        'x-sonder-user-id', 'x-sonder-download', 'access-control-request-method', 'access-control-request-headers', 'range', 'accept',
+        'if-range', 'if-none-match']) {
         if (req.headers[name] !== undefined) forwarded[name] = req.headers[name];
       }
       const upstream = http.request({ host: '127.0.0.1', port: targetPort, method: req.method, path: req.url,
@@ -74,7 +75,8 @@ export async function startPrivateDevelopment({ root, emptyEnvDir, secret, origi
         if (response.statusCode >= 300 && response.statusCode < 400) { response.resume(); res.writeHead(502); res.end(); return; }
         const headers = { 'Cache-Control': 'no-store' };
         for (const name of ['content-type', 'content-length', 'content-encoding', 'content-range', 'accept-ranges',
-          'access-control-allow-origin', 'access-control-allow-headers', 'access-control-allow-methods', 'vary']) {
+          'access-control-allow-origin', 'access-control-allow-headers', 'access-control-allow-methods', 'vary',
+          'etag', 'last-modified', 'retry-after', 'x-sonder-media-version']) {
           if (response.headers[name] !== undefined) headers[name] = response.headers[name];
         }
         res.writeHead(response.statusCode || 502, headers);
@@ -82,6 +84,7 @@ export async function startPrivateDevelopment({ root, emptyEnvDir, secret, origi
       });
       upstream.setTimeout(10000, () => upstream.destroy());
       upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+      res.on('close', () => { if (!res.writableEnded) upstream.destroy(); });
       if (api) req.pipe(upstream); else upstream.end();
     }, origin, { allowApi: apiPort !== undefined });
     return {

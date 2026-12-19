@@ -106,6 +106,25 @@ test('one mapped relay authenticates assets and routes a separate disposable API
   const media = await request(session.relayPort, '/api/media/fixture-track', { ...user, range: 'bytes=0-3' });
   assert.equal(media.status, 206); assert.equal(media.body, 'RIFF');
   assert.match(media.headers['content-range'] ?? '', /^bytes 0-3\//);
+  const slow = http.request({ host: '127.0.0.1', port: session.relayPort,
+    path: '/api/media/fixture-track?source=server&delay=1', headers: { ...user, range: 'bytes=0-0' } });
+  slow.on('error', () => {}); slow.end();
+  t.after(() => slow.destroy());
+  let metrics;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const reply = await request(session.relayPort, '/api/beta/metrics', user);
+    if (reply.status === 200) metrics = JSON.parse(reply.body);
+    if (metrics?.started === 1) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(metrics?.started, 1);
+  slow.destroy();
+  for (let attempt = 0; attempt < 50; attempt++) {
+    metrics = JSON.parse((await request(session.relayPort, '/api/beta/metrics', user)).body);
+    if (metrics.aborted === 1) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(metrics.aborted, 1);
   const preflight = await request(session.relayPort, '/api/beta/check', { ...auth,
     'access-control-request-method': 'GET', 'access-control-request-headers': 'authorization,x-sonder-user-id' }, { method: 'OPTIONS' });
   assert.equal(preflight.status, 204);

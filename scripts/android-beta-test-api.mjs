@@ -14,6 +14,7 @@ function fixtureAudio() {
   data.writeUInt32LE(16, 16); data.writeUInt16LE(1, 20); data.writeUInt16LE(1, 22);
   data.writeUInt32LE(8000, 24); data.writeUInt32LE(16000, 28); data.writeUInt16LE(2, 32);
   data.writeUInt16LE(16, 34); data.write('data', 36); data.writeUInt32LE(data.length - 44, 40);
+  for (let offset = 44; offset < data.length; offset++) data[offset] = (offset * 37) & 255;
   return data;
 }
 
@@ -27,6 +28,7 @@ export async function startDisposableApi({ secret, origin }) {
   if (typeof secret !== 'string' || !SESSION.test(secret) || origin !== ORIGIN) throw Error('Invalid disposable API session');
   let token = randomBytes(32).toString('hex');
   let activeSession = false;
+  const metrics = { started: 0, aborted: 0 };
   const track = { id: 'fixture-track', recordingId: 'fixture-recording', title: 'Synthetic chapter', index: 0,
     duration: 2, source: 'fixture', sourceType: 'local', serverAvailable: true };
   const book = { id: 'fixture-recording', workId: 'fixture-work', editionId: 'fixture-edition',
@@ -85,8 +87,22 @@ export async function startDisposableApi({ secret, origin }) {
     if (req.method === 'GET' && req.url === '/api/library' && authenticated) { reply(200, [work]); return; }
     if (req.method === 'GET' && req.url === '/api/works/fixture-work' && authenticated) { reply(200, work); return; }
     if (req.method === 'GET' && req.url === '/api/ebooks' && authenticated) { reply(200, []); return; }
-    if (req.method === 'GET' && req.url === '/api/media/fixture-track/location' && authenticated) {
+    if (req.method === 'GET' && /^\/api\/media\/fixture-track\/location(?:\?source=(?:auto|server|original))?$/.test(req.url ?? '') && authenticated) {
       reply(200, { source: 'server' }); return;
+    }
+    if (req.method === 'GET' && req.url === '/api/recordings/fixture-recording/sources' && authenticated) {
+      reply(200, { recordingId: 'fixture-recording', faults: {}, managedCopies: 0, serverFiles: 1, originalFiles: 0,
+        tracks: [{ id: 'fixture-track', server: true, original: false }] }); return;
+    }
+    if (req.method === 'GET' && req.url === '/api/beta/metrics' && authenticated) { reply(200, metrics); return; }
+    if (req.method === 'GET' && req.url === '/api/media/fixture-track?source=server&delay=1' && authenticated) {
+      metrics.started++;
+      const timer = setTimeout(() => {
+        res.writeHead(206, { 'Content-Type': 'audio/wav', 'Content-Range': `bytes 0-0/${audio.length}`, 'Content-Length': '1' });
+        res.end(audio.subarray(0, 1));
+      }, 5000);
+      res.on('close', () => { clearTimeout(timer); if (!res.writableFinished) metrics.aborted++; });
+      return;
     }
     if ((req.method === 'GET' || req.method === 'HEAD') && authenticated &&
         /^\/api\/media\/fixture-track(?:\?source=(?:auto|server|original))?$/.test(req.url ?? '')) {

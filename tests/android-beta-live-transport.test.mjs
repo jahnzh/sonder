@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { startLiveTransport, verifyPrivateListeners } from '../scripts/android-beta-live-transport.mjs';
 
@@ -10,11 +11,13 @@ function fixture() {
   let config = '', next = 41000, changed = false, running = false, unknownProcess = false, cleanedProfiles = 0, failReverseAt = -1, reverseCount = 0;
   const options = { selectionFile: '/fixture/selection', adbPort: 15037, relayPort: 30010, apiPort: 30011, capability,
     profileId: 'c'.repeat(32), configureAuthorities: mapping => { calls.push(mapping); },
-    verifyInstalled: async () => { calls.push('signer'); } };
+    verifyInstalled: async () => { calls.push('signer'); },
+    recovery: { abandoned: () => [], create: () => ({ write() {}, finish() {} }) } };
   const deps = {
     select: () => changed ? { ...selected, identity: 'c'.repeat(64) } : selected,
     verifyListeners: async () => { calls.push('listeners'); },
     pause: async () => {},
+    ready: () => true,
     adb(args, extra) {
       calls.push(args);
       const command = args.slice(2);
@@ -27,7 +30,11 @@ function fixture() {
       }
       if (command[0] === 'reverse' && command[1] === '--remove') { mappings.delete(Number(command[2].slice(4))); return ''; }
       if (command.includes('sh') && command.at(-1).includes('pidof')) return unknownProcess ? 'unknown\n' : running ? 'active\n' : 'inactive\n';
-      if (command.includes('sh') && command.at(-1).includes('sonder-beta-live-profile-')) { cleanedProfiles++; return ''; }
+      if (command.includes('sh') && command.at(-1).includes('sonder-beta-live-profile-')) {
+        if (command.at(-1).includes('rm -rf')) cleanedProfiles++;
+        return '';
+      }
+      if (command.includes('sh') && command.at(-1).includes('files/.sonder-beta-live-')) return '';
       if (command.includes('sh') && command.at(-1).includes('test ! -e') && !extra?.input) return '';
       if (command.includes('sh') && extra?.input) { config = extra.input; return ''; }
       if (command.includes('sh') && command.at(-1).includes('if test -f')) return config;
@@ -59,6 +66,8 @@ test('verified beta sessions use only selected, owned tunnels and remove them on
   assert.equal(session.apiOrigin, 'https://localhost');
   assert.deepEqual(f.calls.find(value => !Array.isArray(value) && value?.relayDevicePort), { relayDevicePort: 41000, apiDevicePort: 41000 });
   assert.equal(f.mappings.size, 1);
+  const launch = f.calls.find(args => Array.isArray(args) && args.includes('am') && args.includes('start'));
+  assert.deepEqual(launch.slice(2, 5), ['shell', 'am', 'start']);
   for (const args of f.calls.filter(Array.isArray)) {
     assert.equal(args[1], f.selected.transport);
     assert.equal(args.join(' ').includes(f.capability), false);
@@ -66,6 +75,13 @@ test('verified beta sessions use only selected, owned tunnels and remove them on
   await session.close();
   assert.equal(f.mappings.size, 0);
   assert.equal(f.cleanedProfiles(), 1);
+});
+
+test('only privileged debugging callers can enter the beta live launcher', () => {
+  const manifest = readFileSync(new URL('../android/app/src/beta/AndroidManifest.xml', import.meta.url), 'utf8');
+  const entry = manifest.match(/<activity\s+[^>]*android:name="\.BetaLiveLauncherActivity"[^>]*\/>/)?.[0] ?? '';
+  assert.match(entry, /android:exported="true"/);
+  assert.match(entry, /android:permission="android\.permission\.DUMP"/);
 });
 
 test('a failed signer or listener check performs no device mutation', async () => {
@@ -151,4 +167,68 @@ test('a failed authority setup removes the single confirmed session mapping', as
   await assert.rejects(startLiveTransport(f.options, f.deps), /fixture authority refusal/);
   assert.equal(f.mappings.size, 0);
   assert.equal(f.calls.filter(args => Array.isArray(args) && args.includes('--remove')).length, 1);
+});
+
+test('readiness waits for the native rendered and authenticated session marker', async () => {
+  const f = fixture();
+  let checks = 0;
+  f.deps.ready = () => ++checks >= 4;
+  const session = await startLiveTransport(f.options, f.deps);
+  assert.equal(checks, 4);
+  await session.close();
+});
+
+test('stopping during the bridge probe waits past its timeout and delayed process exit', async () => {
+  const f = fixture();
+  let stopped = false, waits = 0;
+  f.options.isStopped = () => stopped;
+  f.deps.ready = () => false;
+  f.deps.pause = async () => {
+    waits++;
+    if (waits === 1) { stopped = true; f.setRunning(true); }
+    if (waits === 66) f.setRunning(false);
+  };
+  await assert.rejects(startLiveTransport(f.options, f.deps), /stopped/);
+  assert.equal(waits, 66);
+  assert.equal(f.cleanedProfiles(), 1);
+  assert.equal(f.mappings.size, 0);
+});
+
+test('a session that never proves rendering and API readiness fails closed', async () => {
+  const f = fixture();
+  f.deps.ready = () => false;
+  await assert.rejects(startLiveTransport(f.options, f.deps), /did not become ready/);
+  assert.equal(f.cleanedProfiles(), 1);
+  assert.equal(f.mappings.size, 0);
+});
+
+test('confirmed stale ownership is recovered before a new selected-device session', async () => {
+  const f = fixture();
+  const oldConfig = JSON.stringify({ version: 1, relayPort: 42000, apiPort: 42000, capability: 'd'.repeat(64), profileId: 'e'.repeat(32) }) + '\n';
+  f.setConfig(oldConfig); f.mappings.set(42000, 30012);
+  let locked = false, recovered = false;
+  f.options.recovery.abandoned = () => [{
+    state: { profileId: 'e'.repeat(32), config: oldConfig, configAttempted: true, profileAttempted: true,
+      reverseUncertain: false, launchUncertain: false, temporary: null, mappings: [{ device: 42000, host: 30012 }] },
+    lock() { locked = true; }, unlock() { locked = false; }, finish() { assert.equal(locked, true); recovered = true; locked = false; },
+  }];
+  const session = await startLiveTransport(f.options, f.deps);
+  assert.equal(recovered, true);
+  assert.equal(f.mappings.has(42000), false);
+  assert.equal(f.mappings.size, 1);
+  await session.close();
+});
+
+test('ambiguous or replaced stale sessions are not touched', async () => {
+  for (const ambiguous of [true, false]) {
+    const f = fixture();
+    f.setConfig('another session'); f.mappings.set(42000, 30012);
+    const state = { profileId: 'e'.repeat(32), config: 'owned session', configAttempted: true, profileAttempted: true,
+      reverseUncertain: ambiguous, launchUncertain: false, temporary: null, mappings: [{ device: 42000, host: 30012 }] };
+    f.options.recovery.abandoned = () => [{ state, lock() {}, unlock() {}, finish() { throw Error('must not finish'); } }];
+    await assert.rejects(startLiveTransport(f.options, f.deps));
+    assert.equal(f.mappings.get(42000), 30012);
+    assert.equal(f.calls.some(args => Array.isArray(args) && args.includes('--remove')), false);
+    assert.equal(f.cleanedProfiles(), 0);
+  }
 });

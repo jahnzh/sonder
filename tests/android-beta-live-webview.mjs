@@ -7,7 +7,7 @@ const WebSocket = require('ws');
 const port = Number(process.argv[2]);
 const mode = process.argv[3];
 const badPort = Number(process.argv[4] || 0);
-if (!Number.isInteger(port) || port < 1024 || !['marker', 'set-bundled', 'check-bundled', 'check-live', 'sign-in', 'save-play', 'write-live', 'second-live'].includes(mode)) throw Error('Invalid fixture arguments');
+if (!Number.isInteger(port) || port < 1024 || !['marker', 'set-bundled', 'check-bundled', 'check-live', 'sign-in', 'media-fetch', 'ui-save-play', 'save-play', 'write-live', 'second-live', 'logout-start', 'logout-check'].includes(mode)) throw Error('Invalid fixture arguments');
 
 const expression = `(async () => {
   let stage = 'initialization';
@@ -105,11 +105,75 @@ const expression = `(async () => {
     const headers={authorization:'Bearer '+token,'x-sonder-user-id':'7'};
     const response=await bounded(fetch('/api/beta/check',{headers}));
     const result=await response.json();
+    const books=await bounded(fetch('/api/books',{headers})), library=await bounded(fetch('/api/library',{headers}));
+    const bookList=await books.json(), workList=await library.json();
+    for(let i=0;i<150 && !document.querySelector('.library-shelf')?.innerText.includes('Synthetic Fixture Book');i++) await wait(100);
+    const libraryRendered=!!document.querySelector('.library-shelf')?.innerText.includes('Synthetic Fixture Book');
     let redirectBlocked=false;
     try { await bounded(fetch('/api/beta/redirect?port='+badPort,{headers})); } catch { redirectBlocked=true; }
-    return {rendered:true,authenticated:response.ok && result.userHeader==='7',redirectBlocked};
+    return {rendered:true,authenticated:response.ok && result.userHeader==='7',redirectBlocked,
+      books:books.ok && bookList[0]?.recordingId==='fixture-recording',
+      library:library.ok && workList[0]?.workId==='fixture-work' && libraryRendered};
+  }
+  stage = 'ordinary fixture media fetch';
+  if (mode === 'media-fetch') {
+    const token=(await prefs.get({key:'sonder-auth-token'})).value;
+    if(!token) return {authenticated:false};
+    const headers={authorization:'Bearer '+token};
+    const media='https://localhost/api/media/fixture-track?source=server';
+    const whole=await bounded(fetch(media,{headers}));
+    const bytes=new Uint8Array(await whole.arrayBuffer());
+    const partial=await bounded(fetch(media,{headers:{...headers,range:'bytes=44-63'}}));
+    const fragment=new Uint8Array(await partial.arrayBuffer());
+    const bytesMatch=fragment.length===20 && fragment.every((value,index)=>value===bytes[44+index]);
+    const fallback=await import('/src/device-fallback.ts');
+    const fetcher=(url,init)=>fetch(url,{...init,headers:{...init?.headers,...headers}});
+    const reachable=!(await fallback.isTransportFailure(media,fetcher,3000));
+    const started=performance.now();
+    const timedOut=await fallback.isTransportFailure(media+'&delay=1',fetcher,250);
+    const canceledQuickly=timedOut && performance.now()-started<2500;
+    let metrics={};
+    for(let i=0;i<50;i++){
+      const result=await bounded(fetch('/api/beta/metrics',{headers}));metrics=await result.json();
+      if(metrics.aborted>=1)break;await wait(100);
+    }
+    const books=await (await bounded(fetch('/api/books',{headers}))).json();
+    const sourcesModule=await import('/src/playback-sources.ts');
+    const memory=fallback.failureMemory();memory.remember();
+    const sources=await sourcesModule.getRecordingSources(books[0],()=>memory.clear());
+    const location=await (await bounded(fetch('/api/media/fixture-track/location?source=server',{headers}))).json();
+    return {bytes:whole.ok && bytes.length>100 && bytesMatch, range:partial.status===206 &&
+      /^bytes 44-63\\//.test(partial.headers.get('content-range')||'') && partial.headers.get('content-type')==='audio/wav',
+      reachable, canceled:canceledQuickly && metrics.aborted>=1, sources:sources.tracks[0]?.server===true &&
+      !memory.recent() && location.source==='server'};
   }
   stage = 'fixture save and playback';
+  if (mode === 'ui-save-play') {
+    const tile=document.querySelector('[aria-label="About Synthetic Fixture Book"]');
+    if(!tile) return {opened:false};
+    tile.click();
+    for(let i=0;i<150 && !document.querySelector('[role="switch"][aria-label="Keep on this device"]:not(:disabled)');i++) await wait(100);
+    const toggle=document.querySelector('[role="switch"][aria-label="Keep on this device"]:not(:disabled)');
+    if(!toggle) return {opened:true,saved:false};
+    if(toggle.getAttribute('aria-checked')!=='true') toggle.click();
+    const files=await import('/src/native-offline-backend.ts');
+    const path=files.audioStoragePath('fixture-track');
+    let saved=false;
+    for(let i=0;i<200;i++){
+      try { const info=await cap.Plugins.Filesystem.stat({path,directory:'DATA'});if(info.size>44){saved=true;break;} } catch (_) {}
+      await wait(100);
+    }
+    const listen=[...document.querySelectorAll('.book-page-actions button')].find(button=>button.textContent.trim()==='Listen');
+    if(!listen || listen.disabled) return {opened:true,saved,played:false};
+    listen.click();
+    let played=false;
+    for(let i=0;i<80;i++){
+      await wait(200);
+      try { if((await cap.Plugins.SonderAudio.getStatus()).currentTime>0){played=true;break;} } catch (_) {}
+    }
+    await cap.Plugins.SonderAudio.pause();
+    return {opened:true,saved,played};
+  }
   if (mode === 'save-play') {
     const token=(await prefs.get({key:'sonder-auth-token'})).value;
     if(!token) return {authenticated:false};
@@ -136,6 +200,28 @@ const expression = `(async () => {
     localStorage.setItem('synthetic-live-only','first-session');
     await new Promise((resolve,reject)=>{const request=indexedDB.open('sonder-beta-live-fixture',1);request.onupgradeneeded=()=>request.result.createObjectStore('data');request.onsuccess=()=>{request.result.close();resolve();};request.onerror=reject;});
     return {ok:true};
+  }
+  stage = 'fixture sign-out';
+  if (mode === 'logout-start') {
+    const token=(await prefs.get({key:'sonder-auth-token'})).value;
+    if(!token) return {clicked:false};
+    sessionStorage.setItem('synthetic-old-token',token);
+    location.hash='#settings/account';
+    for(let i=0;i<120 && !document.querySelector('.settings-sign-out');i++) await wait(100);
+    const button=document.querySelector('.settings-sign-out');
+    if(!button) return {clicked:false};
+    setTimeout(()=>button.click(),200);
+    return {clicked:true};
+  }
+  if (mode === 'logout-check') {
+    for(let i=0;i<120 && !document.querySelector('#signin-username');i++) await wait(100);
+    const previous=sessionStorage.getItem('synthetic-old-token');
+    if(!previous) return {signedOut:false};
+    const response=await bounded(fetch('/api/books',{headers:{authorization:'Bearer '+previous}}));
+    const token=(await prefs.get({key:'sonder-auth-token'})).value;
+    const signedOut=!!document.querySelector('#signin-username') && token===null && response.status===401;
+    if(signedOut) sessionStorage.removeItem('synthetic-old-token');
+    return {signedOut};
   }
   } catch (_) { return {failed:true,stage}; }
 })()`;

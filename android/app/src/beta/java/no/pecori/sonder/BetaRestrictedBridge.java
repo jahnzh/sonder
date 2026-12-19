@@ -19,13 +19,18 @@ public final class BetaRestrictedBridge {
 
     public static final class Installation implements AutoCloseable {
         private final BetaLiveApi api;
-        private Installation(BetaLiveApi api) { this.api = api; }
-        @Override public void close() { api.close(); }
+        private final BetaLiveRequestRegistry requests;
+        private Installation(BetaLiveApi api, BetaLiveRequestRegistry requests) { this.api = api; this.requests = requests; }
+        boolean register(String id, java.net.HttpURLConnection connection) { return requests.register(id, connection); }
+        boolean active(String id, java.net.HttpURLConnection connection) { return requests.active(id, connection); }
+        void finish(String id, java.net.HttpURLConnection connection) { requests.finish(id, connection); }
+        @Override public void close() { api.close(); requests.close(); }
     }
 
     public static Installation install(Context context, Bridge bridge, WebView view, BetaLiveSessionConfig session) {
         if (!BetaBridgeGate.ready(bridge, view) || !BetaApplication.isIsolated(session)) return null;
-        BetaLiveApi api = new BetaLiveApi(session, view);
+        BetaLiveRequestRegistry requests = new BetaLiveRequestRegistry();
+        BetaLiveApi api = new BetaLiveApi(session, view, requests);
         try {
             Field handlerField = Bridge.class.getDeclaredField("msgHandler");
             handlerField.setAccessible(true);
@@ -62,6 +67,10 @@ public final class BetaRestrictedBridge {
                             api.request(options, reply, callback, plugin, method);
                             return;
                         }
+                        if (!data.has("type") && plugin.equals("SonderBetaApi") && method.equals("cancel")) {
+                            api.cancel(options, reply, callback, plugin, method);
+                            return;
+                        }
                         String url = options == null ? null : options.optString("url", null);
                         String artwork = options == null ? null : options.optString("artworkUrl", null);
                         if (data.has("type") || !BetaLiveNetworkPolicy.allows(plugin, method, url, artwork,
@@ -75,7 +84,7 @@ public final class BetaRestrictedBridge {
                         // Malformed or unverifiable calls are never forwarded.
                     }
                 });
-            return new Installation(api);
+            return new Installation(api, requests);
         } catch (Exception | LinkageError error) {
             api.close();
             return null;

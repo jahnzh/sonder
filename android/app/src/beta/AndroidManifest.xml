@@ -8,7 +8,9 @@
         android:networkSecurityConfig="@xml/beta_network_security"
         android:roundIcon="@drawable/ic_beta_launcher"
         tools:replace="android:allowBackup,android:icon,android:roundIcon">
-        <activity android:name=".BetaLiveLauncherActivity" android:process=":sonder_live" android:exported="false" />
+        <!-- Only privileged debugging callers can request the already-configured live session. -->
+        <activity android:name=".BetaLiveLauncherActivity" android:process=":sonder_live" android:exported="true"
+            android:permission="android.permission.DUMP" />
         <activity android:name=".BetaLiveActivity" android:process=":sonder_live" android:exported="false" />
         <service android:name=".BetaLiveAudioService" android:process=":sonder_live" android:exported="false"
             android:foregroundServiceType="mediaPlayback">

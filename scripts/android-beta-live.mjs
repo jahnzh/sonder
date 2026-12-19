@@ -2,10 +2,11 @@
 // A private, disposable beta session. The bundled app remains the fallback.
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { startLiveTransport } from './android-beta-live-transport.mjs';
+import { abandonedLiveLedgers, createLiveLedger } from './android-beta-live-ledger.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let envDir, development, api, session;
@@ -38,7 +39,11 @@ try {
   api = await startDisposableApi({ secret: capability, origin: sessionOrigin });
   development = await startPrivateDevelopment({ root, emptyEnvDir: envDir, secret: capability, origin: sessionOrigin, apiPort: api.port });
   if (stopping) throw Error('The private beta session was stopped.');
-  session = await startLiveTransport({ selectionFile: selection, adbPort, relayPort: development.relayPort,
+  session = await startLiveTransport({ selectionFile: selection, adbPort, relayPort: development.relayPort, isStopped: () => stopping,
+    recovery: {
+      abandoned: selected => abandonedLiveLedgers(scratch, envDir, selected, adbPort),
+      create: selected => createLiveLedger(envDir, { selected, adbPort, profileId }),
+    },
     apiPort: api.port, capability, profileId, configureAuthorities: ({ relayDevicePort, apiDevicePort }) => {
       if (apiDevicePort !== relayDevicePort) throw Error('The private relay mapping is inconsistent.');
       development.setDeviceAuthority(relayDevicePort);
@@ -51,6 +56,7 @@ try {
       }
       if (result.error || result.status !== 0) throw Error('The installed beta signer could not be verified.');
     } });
+  if (stopping) throw Error('The private beta session was stopped.');
   console.log(`Private beta live session is ready. Fixture server: ${session.apiOrigin}`);
   console.log('Use the disposable fixture account: fixture / fixture-only. Press Ctrl+C to stop.');
   await stopped;
@@ -64,5 +70,7 @@ try {
   }
   if (development) await development.close().catch(() => { process.exitCode = 1; });
   if (api) await api.close().catch(() => { process.exitCode = 1; });
-  if (envDir) rmSync(envDir, { recursive: true, force: true });
+  // A retained ownership record is the only safe way to recover after an
+  // interrupted or unconfirmed device operation on the next selected run.
+  if (envDir && !existsSync(path.join(envDir, 'session.json'))) rmSync(envDir, { recursive: true, force: true });
 }

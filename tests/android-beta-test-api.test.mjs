@@ -56,6 +56,14 @@ test('disposable API uses only synthetic login and bearer-authenticated fixture 
   assert.equal(books.status, 200); assert.equal(library.status, 200);
   assert.equal(JSON.parse(books.body)[0].title, 'Synthetic Fixture Book');
   assert.equal(JSON.parse(library.body)[0].workId, 'fixture-work');
+  for (const source of ['auto', 'server', 'original']) {
+    const location = await request(api.port, `/api/media/fixture-track/location?source=${source}`, { headers: mappedHeaders });
+    assert.equal(location.status, 200);
+    assert.equal(JSON.parse(location.body).source, 'server');
+  }
+  const sources = await request(api.port, '/api/recordings/fixture-recording/sources', { headers: mappedHeaders });
+  assert.equal(sources.status, 200);
+  assert.deepEqual(JSON.parse(sources.body).tracks, [{ id: 'fixture-track', server: true, original: false }]);
   const media = await request(api.port, '/api/media/fixture-track', { headers: { ...mappedHeaders, range: 'bytes=0-3' } });
   assert.equal(media.status, 206); assert.equal(media.body, 'RIFF');
   assert.match(media.headers['content-range'] ?? '', /^bytes 0-3\//);
