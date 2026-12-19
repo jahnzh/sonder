@@ -2,9 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <application
+        android:name=".BetaApplication"
         android:allowBackup="false"
         android:icon="@drawable/ic_beta_launcher"
         android:networkSecurityConfig="@xml/beta_network_security"
         android:roundIcon="@drawable/ic_beta_launcher"
-        tools:replace="android:allowBackup,android:icon,android:roundIcon" />
+        tools:replace="android:allowBackup,android:icon,android:roundIcon">
+        <activity android:name=".BetaLiveLauncherActivity" android:process=":sonder_live" android:exported="false" />
+        <activity android:name=".BetaLiveActivity" android:process=":sonder_live" android:exported="false" />
+    </application>
 </manifest>

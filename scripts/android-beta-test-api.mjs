@@ -5,6 +5,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 
 const USER = 'fixture';
 const PASSWORD = 'fixture-only';
+const SESSION = /^[a-f0-9]{64}$/;
 const ORIGIN = 'https://localhost';
 
 function matches(left, right) {
@@ -13,21 +14,24 @@ function matches(left, right) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-export async function startDisposableApi() {
+export async function startDisposableApi({ secret, origin }) {
+  if (typeof secret !== 'string' || !SESSION.test(secret) || origin !== ORIGIN) throw Error('Invalid disposable API session');
   const token = randomBytes(32).toString('hex');
+  let deviceAuthority;
   const server = http.createServer({ maxHeaderSize: 8192 }, (req, res) => {
     const address = server.address();
-    const port = address && typeof address !== 'string' ? address.port : 0;
+    const port = deviceAuthority ?? (address && typeof address !== 'string' ? address.port : 0);
     if (req.socket.remoteAddress !== '127.0.0.1' || req.headers.host !== `127.0.0.1:${port}` ||
-        (req.headers.origin !== undefined && req.headers.origin !== ORIGIN)) {
+        (req.headers.origin !== undefined && req.headers.origin !== origin)) {
       req.resume(); res.writeHead(403, { 'Content-Length': '0', 'Connection': 'close' }); res.end(); return;
     }
-    res.setHeader('Access-Control-Allow-Origin', ORIGIN);
+    res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type, x-sonder-device-id');
+    res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type, x-sonder-device-id, x-sonder-user-id, x-sonder-beta-session');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Cache-Control', 'no-store');
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+    if (!matches(req.headers['x-sonder-beta-session'], secret)) { req.resume(); res.writeHead(403); res.end(); return; }
     const reply = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
     const authenticated = matches(req.headers.authorization, `Bearer ${token}`);
     if (req.method === 'GET' && req.url === '/api/auth/status') {
@@ -48,7 +52,9 @@ export async function startDisposableApi() {
       });
       return;
     }
-    if (req.method === 'GET' && req.url === '/api/beta/check' && authenticated) { reply(200, { ok: true }); return; }
+    if (req.method === 'GET' && req.url === '/api/beta/check' && authenticated) {
+      reply(200, { ok: true, userHeader: req.headers['x-sonder-user-id'] ?? null }); return;
+    }
     const redirect = req.method === 'GET' && /^\/api\/beta\/redirect\?port=([0-9]{4,5})$/.exec(req.url ?? '');
     if (redirect && authenticated) {
       const destination = Number(redirect[1]);
@@ -65,5 +71,8 @@ export async function startDisposableApi() {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); });
   });
-  return { port: server.address().port, close: () => new Promise(resolve => server.close(resolve)) };
+  return { port: server.address().port, setDeviceAuthority: port => {
+    if (deviceAuthority !== undefined || !Number.isInteger(port) || port < 1024 || port > 65535) throw Error('Invalid disposable API authority');
+    deviceAuthority = port;
+  }, close: () => new Promise(resolve => server.close(resolve)) };
 }

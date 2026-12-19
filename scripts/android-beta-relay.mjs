@@ -42,10 +42,10 @@ export function denyPrivateRequest(res) {
   res.end();
 }
 
-export function isAllowedAssetRequest(req, secret, port) {
+export function isAllowedAssetRequest(req, secret, port, origin = TRUSTED_ORIGIN) {
   return typeof secret === 'string' && CAPABILITY.test(secret) && Number.isInteger(port) &&
     req.socket.remoteAddress === '127.0.0.1' && req.headers.host === `127.0.0.1:${port}` &&
-    (req.headers.origin === undefined || req.headers.origin === TRUSTED_ORIGIN) &&
+    (req.headers.origin === undefined || req.headers.origin === origin) &&
     authorized(req.headers['x-sonder-beta-session'], secret) &&
     (req.method === 'GET' || req.method === 'HEAD') && assetPath(req.url) &&
     (req.headers['content-length'] === undefined || req.headers['content-length'] === '0') &&
@@ -53,12 +53,13 @@ export function isAllowedAssetRequest(req, secret, port) {
 }
 
 /** Start the session listener on IPv4 loopback only. */
-export async function startGuardedRelay(secret, onRequest) {
-  if (typeof secret !== 'string' || !CAPABILITY.test(secret) || typeof onRequest !== 'function') throw Error('Invalid private relay configuration');
+export async function startGuardedRelay(secret, onRequest, origin = TRUSTED_ORIGIN) {
+  if (typeof secret !== 'string' || !CAPABILITY.test(secret) || typeof onRequest !== 'function' || typeof origin !== 'string') throw Error('Invalid private relay configuration');
+  let deviceAuthority;
   const server = http.createServer({ maxHeaderSize: 8192 }, (req, res) => {
     const address = server.address();
-    const port = address && typeof address !== 'string' ? address.port : 0;
-    if (!isAllowedAssetRequest(req, secret, port)) { req.resume(); denyPrivateRequest(res); return; }
+    const port = deviceAuthority ?? (address && typeof address !== 'string' ? address.port : 0);
+    if (!isAllowedAssetRequest(req, secret, port, origin)) { req.resume(); denyPrivateRequest(res); return; }
     res.setHeader('Cache-Control', 'no-store');
     Promise.resolve().then(() => onRequest(req, res)).catch(() => {
       if (!res.headersSent) res.writeHead(502, { 'Cache-Control': 'no-store' });
@@ -73,5 +74,9 @@ export async function startGuardedRelay(secret, onRequest) {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); });
   });
+  server.setDeviceAuthority = port => {
+    if (deviceAuthority !== undefined || !Number.isInteger(port) || port < 1024 || port > 65535) throw Error('Invalid private relay authority');
+    deviceAuthority = port;
+  };
   return server;
 }

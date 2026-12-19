@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import { startDisposableApi } from '../scripts/android-beta-test-api.mjs';
 
@@ -10,16 +11,24 @@ function request(port, path, { method = 'GET', headers = {}, body } = {}) {
       headers: { ...headers, ...(data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}) } }, res => {
       let text = '';
       res.setEncoding('utf8'); res.on('data', part => { text += part; });
-      res.on('end', () => resolve({ status: res.statusCode, body: text }));
+      res.on('end', () => resolve({ status: res.statusCode, body: text, headers: res.headers }));
     });
     req.on('error', reject); req.end(data);
   });
 }
 
 test('disposable API uses only synthetic login and bearer-authenticated fixture data', async t => {
-  const api = await startDisposableApi();
+  const secret = randomBytes(32).toString('hex');
+  const sessionOrigin = 'https://localhost';
+  const api = await startDisposableApi({ secret, origin: sessionOrigin });
   t.after(() => api.close());
-  const origin = { origin: 'https://localhost' };
+  const origin = { origin: sessionOrigin, 'x-sonder-beta-session': secret };
+  assert.equal((await request(api.port, '/api/auth/login', { method: 'POST', headers: { origin: sessionOrigin },
+    body: { username: 'fixture', password: 'fixture-only', token: true } })).status, 403);
+  const preflight = await request(api.port, '/api/beta/check', { method: 'OPTIONS', headers: { origin: sessionOrigin,
+    'access-control-request-method': 'GET', 'access-control-request-headers': 'authorization,x-sonder-user-id' } });
+  assert.equal(preflight.status, 204);
+  assert.match(preflight.headers['access-control-allow-headers'], /x-sonder-user-id/i);
   assert.equal((await request(api.port, '/api/beta/check', { headers: origin })).status, 401);
   assert.equal((await request(api.port, '/api/auth/login', { method: 'POST', headers: origin,
     body: { username: 'fixture', password: 'wrong', token: true } })).status, 401);
@@ -30,9 +39,15 @@ test('disposable API uses only synthetic login and bearer-authenticated fixture 
   const token = JSON.parse(login.body).token;
   assert.equal(typeof token, 'string');
   const headers = { ...origin, authorization: `Bearer ${token}` };
-  assert.equal((await request(api.port, '/api/beta/check', { headers })).status, 200);
+  const followup = await request(api.port, '/api/beta/check', { headers: { ...headers, 'x-sonder-user-id': '7' } });
+  assert.equal(followup.status, 200);
+  assert.equal(JSON.parse(followup.body).userHeader, '7');
   assert.equal((await request(api.port, '/api/beta/redirect?port=12345', { headers: origin })).status, 401);
   assert.equal((await request(api.port, '/api/beta/redirect?port=12345', { headers })).status, 302);
   assert.equal(JSON.parse((await request(api.port, '/api/auth/status', { headers })).body).authenticated, true);
   assert.equal((await request(api.port, '/api/anything-else', { headers })).status, 404);
+  const mapped = api.port === 45678 ? 45679 : 45678;
+  api.setDeviceAuthority(mapped);
+  assert.equal((await request(api.port, '/api/beta/check', { headers: { ...headers, host: `127.0.0.1:${mapped}` } })).status, 200);
+  assert.equal((await request(api.port, '/api/beta/check', { headers })).status, 403);
 });

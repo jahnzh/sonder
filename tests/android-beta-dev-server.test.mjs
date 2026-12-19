@@ -37,7 +37,7 @@ test('private Vite denies direct clients and serves authenticated edits without 
   const envDir = join(base, 'empty-env');
   mkdirSync(root, { mode: 0o700 });
   mkdirSync(envDir, { mode: 0o700 });
-  writeFileSync(join(root, 'index.html'), '<script type="module" src="/app.js"></script>');
+  writeFileSync(join(root, 'index.html'), '<html><body><script type="module" src="/app.js"></script></body></html>');
   writeFileSync(join(root, '.env'), 'VITE_PRIVATE_CANARY=synthetic-never-expose\n');
   const file = join(root, 'app.js');
   writeFileSync(file, 'export const message = "first-fixture"; export const hidden = import.meta.env.VITE_PRIVATE_CANARY;');
@@ -55,6 +55,7 @@ test('private Vite denies direct clients and serves authenticated edits without 
   assert.equal(first.status, 200);
   assert.match(first.body, /first-fixture/);
   assert.doesNotMatch(first.body, /synthetic-never-expose/);
+  assert.match((await request(session.relayPort, '/', auth)).body, /offline files and native audio are unavailable/i);
   const previous = JSON.parse((await request(session.relayPort, '/__sonder_beta__/revision', auth)).body).revision;
   await new Promise(resolve => setTimeout(resolve, 100));
   writeFileSync(file, 'export const message = "second-fixture";');
@@ -68,4 +69,6 @@ test('private Vite denies direct clients and serves authenticated edits without 
   const second = await request(session.relayPort, '/app.js', auth);
   assert.equal(second.status, 200);
   assert.match(second.body, /second-fixture/);
+  writeFileSync(join(root, 'index.html'), '<html><main>missing body</main></html>');
+  assert.notEqual((await request(session.relayPort, '/', auth)).status, 200);
 });

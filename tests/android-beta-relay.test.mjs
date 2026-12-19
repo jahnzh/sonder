@@ -84,3 +84,17 @@ test('invalid capabilities and handler errors do not expose the secret', async t
   assert.equal(result.status, 502);
   assert.equal(result.body.includes(secret), false);
 });
+
+test('the relay accepts only the explicit device-side authority after reverse mapping', async t => {
+  const secret = randomBytes(32).toString('hex');
+  const relay = await startGuardedRelay(secret, (_req, res) => res.end('fixture'));
+  t.after(() => new Promise(resolve => relay.close(resolve)));
+  const port = relay.address().port;
+  const mapped = port === 45678 ? 45679 : 45678;
+  relay.setDeviceAuthority(mapped);
+  const auth = { 'x-sonder-beta-session': secret };
+  assert.equal((await request(port, { headers: { ...auth, host: `127.0.0.1:${mapped}` } })).status, 200);
+  assert.equal((await request(port, { headers: { ...auth, host: `127.0.0.1:${port}` } })).status, 403);
+  assert.equal((await request(port, { headers: { ...auth, host: '127.0.0.1:1' } })).status, 403);
+  assert.throws(() => relay.setDeviceAuthority(mapped));
+});

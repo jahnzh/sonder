@@ -8,7 +8,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { denyPrivateRequest, isAllowedAssetRequest, startGuardedRelay } from './android-beta-relay.mjs';
 
-export async function startPrivateDevelopment({ root, emptyEnvDir, secret }) {
+export async function startPrivateDevelopment({ root, emptyEnvDir, secret, origin = 'https://localhost' }) {
   if (!path.isAbsolute(root) || !path.isAbsolute(emptyEnvDir) || !fs.statSync(root).isDirectory()) throw Error('Invalid private development paths');
   const envDir = fs.lstatSync(emptyEnvDir);
   if (!envDir.isDirectory() || envDir.uid !== process.geteuid() || (envDir.mode & 0o777) !== 0o700 || fs.readdirSync(emptyEnvDir).length) {
@@ -30,6 +30,10 @@ export async function startPrivateDevelopment({ root, emptyEnvDir, secret }) {
       plugins: [{
         name: 'sonder-private-beta-guard',
         enforce: 'pre',
+        transformIndexHtml(html) {
+          if (!/<\/body\s*>/i.test(html)) throw Error('The private live notice requires a body element');
+          return html.replace(/<\/body\s*>/i, '<aside role="status" id="sonder-beta-live-notice" style="position:fixed;z-index:2147483647;bottom:0;left:0;right:0;background:#1d3528;color:white;padding:6px;text-align:center;font:12px sans-serif">Live editing: offline files and native audio are unavailable.</aside></body>');
+        },
         configureServer(server) {
           server.middlewares.use((req, res, next) => {
             const address = server.httpServer?.address();
@@ -70,10 +74,11 @@ export async function startPrivateDevelopment({ root, emptyEnvDir, secret }) {
       upstream.setTimeout(10000, () => upstream.destroy());
       upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
       upstream.end();
-    });
+    }, origin);
     return {
       relayPort: relay.address().port,
       vitePort: address.port,
+      setDeviceAuthority: port => relay.setDeviceAuthority(port),
       close: async () => {
         await new Promise(resolve => relay.close(resolve));
         agent.destroy();

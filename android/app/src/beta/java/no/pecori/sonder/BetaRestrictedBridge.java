@@ -16,25 +16,30 @@ import org.json.JSONObject;
 public final class BetaRestrictedBridge {
     private BetaRestrictedBridge() {}
 
-    public static boolean install(Context context, Bridge bridge, WebView view, boolean fixtureFailure, Runnable recover) {
-        if (!BetaBridgeGate.ready(bridge, view) || recover == null) return false;
-        boolean removed = false;
+    public static final class Installation implements AutoCloseable {
+        private final BetaLiveApi api;
+        private Installation(BetaLiveApi api) { this.api = api; }
+        @Override public void close() { api.close(); }
+    }
+
+    public static Installation install(Context context, Bridge bridge, WebView view, BetaLiveSessionConfig session) {
+        if (!BetaBridgeGate.ready(bridge, view) || !BetaApplication.isIsolated(session)) return null;
+        BetaLiveApi api = new BetaLiveApi(session, view);
         try {
             Field handlerField = Bridge.class.getDeclaredField("msgHandler");
             handlerField.setAccessible(true);
             Object value = handlerField.get(bridge);
-            if (!(value instanceof MessageHandler)) return false;
+            if (!(value instanceof MessageHandler)) { api.close(); return null; }
             MessageHandler handler = (MessageHandler) value;
             Field replyField = MessageHandler.class.getDeclaredField("javaScriptReplyProxy");
-            if (!JavaScriptReplyProxy.class.equals(replyField.getType())) return false;
+            if (!JavaScriptReplyProxy.class.equals(replyField.getType())) { api.close(); return null; }
             replyField.setAccessible(true);
             // Nothing from the live server is loaded until the replacement is
             // registered and a real bridge call plus a denial probe succeeds.
             WebViewCompat.removeWebMessageListener(view, "androidBridge");
-            removed = true;
             view.removeJavascriptInterface("CapacitorHttpAndroidInterface");
             view.removeJavascriptInterface("CapacitorCookiesAndroidInterface");
-            if (fixtureFailure) {
+            if (session.fixtureBridgeFailure) {
                 try (FileOutputStream output = context.openFileOutput("sonder-beta-live-gate-fixture", Context.MODE_PRIVATE)) {
                     output.write(1);
                 }
@@ -52,6 +57,10 @@ public final class BetaRestrictedBridge {
                         String callback = data.optString("callbackId", "");
                         if (plugin.length() > 100 || method.length() > 100 || callback.length() > 100) return;
                         JSONObject options = data.optJSONObject("options");
+                        if (!data.has("type") && plugin.equals("SonderBetaApi") && method.equals("request")) {
+                            api.request(options, reply, callback, plugin, method);
+                            return;
+                        }
                         String url = options == null ? null : options.optString("url", null);
                         String artwork = options == null ? null : options.optString("artworkUrl", null);
                         if (data.has("type") || !BetaLiveNetworkPolicy.allows(plugin, method, url, artwork,
@@ -65,10 +74,10 @@ public final class BetaRestrictedBridge {
                         // Malformed or unverifiable calls are never forwarded.
                     }
                 });
-            return true;
+            return new Installation(api);
         } catch (Exception | LinkageError error) {
-            if (removed) recover.run();
-            return false;
+            api.close();
+            return null;
         }
     }
 

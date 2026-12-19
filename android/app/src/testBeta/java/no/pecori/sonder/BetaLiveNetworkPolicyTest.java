@@ -26,12 +26,12 @@ public class BetaLiveNetworkPolicyTest {
     }
 
     @Test
-    public void preservesRequiredBridgeAndPrivateFilePlayback() {
+    public void preservesRequiredBridgeWithoutExposingBundledFilesOrAudio() {
         assertTrue(allowed("App", "getInfo", null, null));
         assertTrue(allowed("Preferences", "get", null, null));
-        assertTrue(allowed("Filesystem", "readFile", null, null));
-        assertTrue(allowed("SonderAudio", "load", "file:///fixture/files/audio.wav", null));
-        assertTrue(allowed("SonderAudio", "setMetadata", null, "file:///fixture/cache/art.png"));
+        assertFalse(allowed("Filesystem", "readFile", null, null));
+        assertFalse(allowed("SonderAudio", "load", "file:///fixture/files/audio.wav", null));
+        assertFalse(allowed("SonderAudio", "setMetadata", null, "file:///fixture/cache/art.png"));
         assertFalse(allowed("SonderAudio", "load", "file:///fixture/files/../../outside.wav", null));
         assertFalse(allowed("SonderAudio", "load", "content://untrusted/audio", null));
         assertFalse(allowed("App", "openUrl", "https://example.invalid/", null));

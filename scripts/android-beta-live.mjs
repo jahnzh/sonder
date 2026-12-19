@@ -31,13 +31,17 @@ try {
   process.env.VITE_SONDER_ANDROID_BETA = '1';
   envDir = mkdtempSync(path.join(scratch, 'sonder-beta-live-env.'));
   const capability = randomBytes(32).toString('hex');
+  const profileId = randomBytes(16).toString('hex');
+  const sessionOrigin = 'https://localhost';
   const { startPrivateDevelopment } = await import('./android-beta-dev-server.mjs');
   const { startDisposableApi } = await import('./android-beta-test-api.mjs');
-  development = await startPrivateDevelopment({ root, emptyEnvDir: envDir, secret: capability });
-  api = await startDisposableApi();
+  development = await startPrivateDevelopment({ root, emptyEnvDir: envDir, secret: capability, origin: sessionOrigin });
+  api = await startDisposableApi({ secret: capability, origin: sessionOrigin });
   if (stopping) throw Error('The private beta session was stopped.');
   session = await startLiveTransport({ selectionFile: selection, adbPort, relayPort: development.relayPort,
-    apiPort: api.port, capability, verifyInstalled: async () => {
+    apiPort: api.port, capability, profileId, configureAuthorities: ({ relayDevicePort, apiDevicePort }) => {
+      development.setDeviceAuthority(relayDevicePort); api.setDeviceAuthority(apiDevicePort);
+    }, verifyInstalled: async () => {
       const result = spawnSync('bash', [path.join(root, 'scripts/android-beta-live-verify.sh'), selection], {
         cwd: root, env: process.env, encoding: 'utf8', timeout: 600000, maxBuffer: 1024 * 1024,
       });

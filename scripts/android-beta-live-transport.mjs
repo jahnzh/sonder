@@ -38,9 +38,10 @@ export function verifyPrivateListeners(relayPort, apiPort) {
 }
 
 /** Caller must verify the installed beta package and signer before this session. */
-export async function startLiveTransport({ selectionFile, adbPort, relayPort, apiPort, capability, verifyInstalled }, dependencies = {}) {
+export async function startLiveTransport({ selectionFile, adbPort, relayPort, apiPort, capability, profileId, configureAuthorities, verifyInstalled }, dependencies = {}) {
   if (!selectionFile || !validPort(adbPort) || !validPort(relayPort) || !validPort(apiPort) || relayPort === apiPort ||
-      typeof capability !== 'string' || !CAPABILITY.test(capability) || typeof verifyInstalled !== 'function') {
+      typeof capability !== 'string' || !CAPABILITY.test(capability) || !/^[a-f0-9]{32}$/.test(profileId ?? '') ||
+      typeof configureAuthorities !== 'function' || typeof verifyInstalled !== 'function') {
     throw Error('Invalid private beta session.');
   }
   const select = dependencies.select ?? (() => readSelectedDevice(selectionFile, adbPort));
@@ -62,10 +63,19 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
   let configAttempted = false;
   let temporary = null;
   let reverseUncertain = false;
+  let launchUncertain = false;
+  let profileAttempted = false;
   let closed = false;
+  const pause = dependencies.pause ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  const liveProcessRunning = () => {
+    const state = call(target(['shell', 'run-as', PACKAGE, 'sh', '-c',
+      "'pidof no.pecori.sonder.beta:sonder_live >/dev/null 2>&1; case $? in 0) echo active;; 1) echo inactive;; *) exit 1;; esac'"])).trim();
+    if (state !== 'active' && state !== 'inactive') throw Error('The live process state is unavailable.');
+    return state === 'active';
+  };
   async function close() {
     if (closed) return;
-    let failed = reverseUncertain;
+    let failed = reverseUncertain || launchUncertain;
     try {
       sameDevice();
       if (configAttempted) {
@@ -81,10 +91,32 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
         try {
           sameDevice();
           const rows = call(target(['reverse', '--list'])).split(/\r?\n/).map(row => row.trim().split(/\s+/));
-          if (rows.some(row => row.length === 3 && row[0] === selected.transport && row[1] === `tcp:${mapping.device}` && row[2] === `tcp:${mapping.host}`)) {
+          if (rows.some(row => row.length === 3 && (row[0] === selected.transport || row[0] === 'host-serial') && row[1] === `tcp:${mapping.device}` && row[2] === `tcp:${mapping.host}`)) {
             call(target(['reverse', '--remove', `tcp:${mapping.device}`]));
             mappings.splice(mappings.indexOf(mapping), 1);
           } else failed = true;
+        } catch { failed = true; }
+      }
+      if (profileAttempted && !launchUncertain) {
+        try {
+          let running = true;
+          for (let attempt = 0; attempt < 60; attempt++) {
+            sameDevice();
+            running = liveProcessRunning();
+            if (!running) break;
+            await pause(500);
+          }
+          if (running) failed = true;
+          else {
+            // Only the directory named by this session and its matching ownership
+            // marker may be removed, and only after its process has exited.
+            const marker = `files/sonder-beta-live-profile-${profileId}`;
+            const directory = `app_webview_sonder_live_${profileId}`;
+            const cleanup = `'if test -e ${marker}; then test ! -L ${marker} && test "$(cat ${marker})" = ${profileId} && test ! -L ${directory} || exit 1; if test -e ${directory}; then test -d ${directory} && rm -rf -- ${directory} || exit 1; fi; rm -- ${marker}; else test ! -e ${directory} && test ! -L ${directory}; fi'`;
+            sameDevice();
+            call(target(['shell', 'run-as', PACKAGE, 'sh', '-c', cleanup]));
+            profileAttempted = false;
+          }
         } catch { failed = true; }
       }
     } catch { failed = true; }
@@ -94,6 +126,8 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
   try {
     sameDevice();
     call(target(['shell', 'run-as', PACKAGE, 'sh', '-c', "'test ! -e files/sonder-beta-live.json'"]));
+    sameDevice();
+    if (liveProcessRunning()) throw Error('A private beta live process is already active.');
     for (const host of [relayPort, apiPort]) {
       sameDevice();
       reverseUncertain = true;
@@ -105,18 +139,20 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
       mappings.push({ host, device });
       reverseUncertain = false;
     }
-    config = JSON.stringify({ version: 1, relayPort: mappings[0].device, apiPort: mappings[1].device, capability }) + '\n';
+    await configureAuthorities({ relayDevicePort: mappings[0].device, apiDevicePort: mappings[1].device });
+    config = JSON.stringify({ version: 1, relayPort: mappings[0].device, apiPort: mappings[1].device, capability, profileId }) + '\n';
     temporary = `.sonder-beta-live-${randomBytes(8).toString('hex')}`;
     const write = `'umask 077; test ! -e files/sonder-beta-live.json || exit 1; cat > files/${temporary} && mv files/${temporary} files/sonder-beta-live.json'`;
     sameDevice();
     configAttempted = true;
     call(target(['shell', '-T', 'run-as', PACKAGE, 'sh', '-c', write]), { input: config });
     sameDevice();
-    call(target(['shell', 'am', 'force-stop', PACKAGE]));
-    sameDevice();
-    const started = call(target(['shell', 'am', 'start', '-n', `${PACKAGE}/no.pecori.sonder.MainActivity`]));
+    profileAttempted = true;
+    launchUncertain = true;
+    const started = call(target(['shell', 'run-as', PACKAGE, 'am', 'start', '-W', '-n', `${PACKAGE}/no.pecori.sonder.BetaLiveLauncherActivity`]));
+    launchUncertain = false;
     if (/(?:^|\n)Error:/i.test(started)) throw Error('The private beta activity could not start.');
-    return { apiOrigin: `http://127.0.0.1:${mappings[1].device}`, close };
+    return { apiOrigin: 'https://localhost', close };
   } catch (error) {
     try { await close(); } catch { throw Error('The private beta session failed and requires cleanup.'); }
     throw error;
