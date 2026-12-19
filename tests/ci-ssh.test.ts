@@ -50,6 +50,15 @@ if [[ $1 == run && $2 == check ]]; then
     printf '%s\\n' "$SONDER_CI_UNIT_TMPDIR" >"$STUB_TMP_REPORT"
     printf '%s\\n' "\${TMPDIR:-}" >"$STUB_TMP_REPORT.base"
     mkdir "$SONDER_CI_UNIT_TMPDIR/sonder-live-fixture"
+    if [[ \${STUB_OWNED_CHILD:-} == 1 ]]; then
+      (cd "$SONDER_CI_UNIT_TMPDIR/sonder-live-fixture" && exec setsid bash -c '
+        echo $$ > "$1"
+        while :; do
+          if [[ -e ping ]]; then rm ping; printf pong > pong; fi
+          sleep 0.05
+        done
+      ' sonder-beta-test-child "$STUB_TMP_REPORT.child" "$STUB_CHILD_TAG") </dev/null >/dev/null 2>&1 &
+    fi
   fi
   case "\${STUB_NPM_MODE:-pass}" in
     real-check) exec node "$STUB_CHECK_LOCAL" "\${@:4}" ;;
@@ -60,7 +69,18 @@ if [[ $1 == run && $2 == check ]]; then
       echo started >"$out/stage-started"; exit "\${STUB_NPM_EXIT:-7}" ;;
     die) kill -KILL "$PPID"; sleep 5 ;;
     vanish) rm -rf "$(dirname "$PWD")"; sleep 5 ;;
-    hang) sleep 60 ;;
+    vanish-on-request)
+      until [[ -e "$STUB_TMP_REPORT.vanish" ]]; do sleep 0.05; done
+      rm -rf "$(dirname "$PWD")"; sleep 60 ;;
+    hang)
+      if [[ \${STUB_OWNED_CHILD:-} == 1 ]]; then
+        while :; do
+          if [[ -e "$STUB_TMP_REPORT.check-ping" ]]; then
+            rm "$STUB_TMP_REPORT.check-ping"; printf pong > "$STUB_TMP_REPORT.check-pong"
+          fi
+          sleep 0.05
+        done
+      else sleep 60; fi ;;
     leave-server)
       # A check that is killed with a web server of its own still running: the server is in a session of its own,
       # its working directory the check's checkout folder, whose name the check wrote into its report folder.
@@ -247,7 +267,7 @@ function ciStopHangEnv(f: ReturnType<typeof fixture>) {
 
 describe("scripts/ci-ssh.sh", { concurrency: false }, () => {
 
-test("a killed check cleans only its own temp directory while a concurrent check stays intact", async (t) => {
+for (const failure of ["killed", "vanished"] as const) test(`a ${failure} check cleans its detached child without affecting a concurrent check`, async (t) => {
   const f = fixture(t);
   const tempRoot = path.join(f.base, "remote-tmp");
   fs.mkdirSync(tempRoot);
@@ -256,16 +276,40 @@ test("a killed check cleans only its own temp directory while a concurrent check
   fs.writeFileSync(path.join(unrelated, "keep"), "other run");
   const reports = [path.join(f.base, "tmp-a"), path.join(f.base, "tmp-b")];
   const env = { ...ciStopHangEnv(f), STUB_SSH_PROBE: "", SONDER_CI_TMPDIR: tempRoot };
-  const children = reports.map((report) => spawn("bash", [path.join(f.repo, "scripts", "ci-ssh.sh"), f.second], {
-    cwd: f.repo, env: { ...env, STUB_TMP_REPORT: report }, stdio: "ignore",
+  const tags = reports.map((report) => `${report}.owned-child`);
+  const children = reports.map((report, index) => spawn("bash", [path.join(f.repo, "scripts", "ci-ssh.sh"), f.second], {
+    cwd: f.repo, env: { ...env, STUB_TMP_REPORT: report, STUB_OWNED_CHILD: "1", STUB_CHILD_TAG: tags[index]!,
+      STUB_NPM_MODE: index === 0 && failure === "vanished" ? "vanish-on-request" : "hang" }, stdio: "ignore",
   }));
   const tempPaths: string[] = [];
+  const ownedChildren: number[] = [];
+  const alive = (pid: number, tag: string) => {
+    try {
+      const state = fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]?.[0];
+      return state !== "Z" && fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(tag);
+    } catch { return false; }
+  };
   t.after(() => {
-    for (const tmp of tempPaths) {
+    const cleanupPaths = reports.map((report, index) => {
+      try { return tempPaths[index] || fs.readFileSync(report, "utf8").trim(); } catch { return ""; }
+    });
+    const cleanupChildren = reports.map((report, index) => {
+      try { return ownedChildren[index] || Number(fs.readFileSync(`${report}.child`, "utf8")); } catch { return 0; }
+    });
+    for (const [index, pid] of cleanupChildren.entries()) {
+      try {
+        const cwd = fs.readlinkSync(`/proc/${pid}/cwd`).replace(/ \(deleted\)$/, "");
+        const group = Number(execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim());
+        if (alive(pid, tags[index]!) && cwd === path.join(cleanupPaths[index]!, "sonder-live-fixture") && group === pid) process.kill(-pid, "SIGKILL");
+      } catch { /* the owned child has already exited */ }
+    }
+    for (const tmp of cleanupPaths) {
       try {
         const pid = Number(fs.readFileSync(path.join(tmp, "check.pid"), "utf8"));
         const group = Number(execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim());
-        if (pid > 1 && group === pid) process.kill(-pid, "SIGKILL");
+        const owner = fs.readFileSync(path.join(tmp, ".owner"), "utf8").trim();
+        const command = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+        if (pid > 1 && group === pid && command.includes(owner)) process.kill(-pid, "SIGKILL");
       } catch { /* the owned check has already exited */ }
     }
     for (const child of children) if (child.exitCode === null) child.kill("SIGKILL");
@@ -274,8 +318,10 @@ test("a killed check cleans only its own temp directory while a concurrent check
   while (Date.now() < deadline) {
     if (reports.every((report) => fs.existsSync(report))) {
       const paths = reports.map((report) => fs.readFileSync(report, "utf8").trim());
-      if (paths.every((tmp) => fs.existsSync(path.join(tmp, "check.pid")) && fs.existsSync(path.join(tmp, "sonder-live-fixture")))) {
+      if (paths.every((tmp) => fs.existsSync(path.join(tmp, "check.pid")) && fs.existsSync(path.join(tmp, "sonder-live-fixture"))) &&
+          reports.every((report) => fs.existsSync(`${report}.child`))) {
         tempPaths.push(...paths);
+        ownedChildren.push(...reports.map((report) => Number(fs.readFileSync(`${report}.child`, "utf8"))));
         break;
       }
     }
@@ -289,19 +335,54 @@ test("a killed check cleans only its own temp directory while a concurrent check
     assert.equal(fs.statSync(tmp).mode & 0o777, 0o700);
     assert.ok(fs.existsSync(path.join(tmp, "sonder-live-fixture")));
   }
+  for (const [index, pid] of ownedChildren.entries()) assert.ok(alive(pid, tags[index]!), "the detached child is running");
+  const assertResponsive = async (index: number) => {
+    const fixture = path.join(tempPaths[index]!, "sonder-live-fixture");
+    const pong = path.join(fixture, "pong");
+    fs.rmSync(pong, { force: true });
+    fs.writeFileSync(path.join(fixture, "ping"), "ping");
+    const until = Date.now() + 5_000;
+    while (!fs.existsSync(pong) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(fs.readFileSync(pong, "utf8"), "pong", "the surviving detached child remains functional");
+  };
+  const assertCheckResponsive = async (index: number) => {
+    const pong = `${reports[index]}.check-pong`;
+    fs.rmSync(pong, { force: true });
+    fs.writeFileSync(`${reports[index]}.check-ping`, "ping");
+    const until = Date.now() + 5_000;
+    while (!fs.existsSync(pong) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(fs.readFileSync(pong, "utf8"), "pong", "the surviving check remains functional");
+    assert.equal(children[index]!.exitCode, null, "the surviving runner remains alive");
+    assert.equal(children[index]!.signalCode, null, "the surviving runner was not signaled");
+  };
+  await assertResponsive(0);
+  await assertResponsive(1);
+  await assertCheckResponsive(1);
   const killedPid = Number(fs.readFileSync(path.join(tempPaths[0]!, "check.pid"), "utf8"));
   const group = Number(execFileSync("ps", ["-o", "pgid=", "-p", String(killedPid)], { encoding: "utf8" }).trim());
-  assert.ok(killedPid > 1 && group === killedPid, "only the owned check group is signaled");
-  process.kill(-killedPid, "SIGKILL");
+  const owner = fs.readFileSync(path.join(tempPaths[0]!, ".owner"), "utf8").trim();
+  const command = fs.readFileSync(`/proc/${killedPid}/cmdline`, "utf8");
+  assert.ok(killedPid > 1 && group === killedPid && command.includes(owner), "only the owned check group is signaled");
+  if (failure === "killed") process.kill(-killedPid, "SIGKILL");
+  else fs.writeFileSync(`${reports[0]}.vanish`, "vanish");
   const cleanupDeadline = Date.now() + 30_000;
   while (fs.existsSync(tempPaths[0]!) && Date.now() < cleanupDeadline) await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(fs.existsSync(tempPaths[0]!), false, "the killed check's temp directory was removed");
+  const childExitDeadline = Date.now() + 5_000;
+  while (alive(ownedChildren[0]!, tags[0]!) && Date.now() < childExitDeadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(alive(ownedChildren[0]!, tags[0]!), false, "the stopped run's detached child exited");
   assert.ok(fs.existsSync(path.join(tempPaths[1]!, "sonder-live-fixture")), "the other check is untouched");
+  assert.ok(alive(ownedChildren[1]!, tags[1]!), "the other detached child remains alive");
+  await assertResponsive(1);
+  await assertCheckResponsive(1);
   assert.equal(fs.readFileSync(path.join(unrelated, "keep"), "utf8"), "other run");
   children[1]!.kill("SIGTERM");
   const finishDeadline = Date.now() + 30_000;
   while (fs.existsSync(tempPaths[1]!) && Date.now() < finishDeadline) await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(fs.existsSync(tempPaths[1]!), false, "the second check cleans its own temp directory");
+  const secondChildExitDeadline = Date.now() + 5_000;
+  while (alive(ownedChildren[1]!, tags[1]!) && Date.now() < secondChildExitDeadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(alive(ownedChildren[1]!, tags[1]!), false, "the second run's detached child exited");
   assert.ok(fs.existsSync(unrelated), "unrelated storage was preserved");
   const exitDeadline = Date.now() + 15_000;
   while (children.some((child) => child.exitCode === null && child.signalCode === null) && Date.now() < exitDeadline) {
