@@ -237,7 +237,7 @@ test('confirmed stale ownership is recovered before a new selected-device sessio
   f.options.recovery.abandoned = () => [{
     state: { profileId: 'e'.repeat(32), config: oldConfig, configAttempted: true, profileAttempted: true,
       reverseUncertain: false, launchUncertain: false, temporary: null, mappings: [{ device: 42000, host: 30012 }] },
-    finish() { recovered = true; },
+    write() {}, finish() { recovered = true; },
   }];
   const session = await startLiveTransport(f.options, f.deps);
   assert.equal(recovered, true);

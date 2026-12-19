@@ -26,6 +26,7 @@ function validate(record) {
   for (const key of ['configAttempted', 'profileAttempted', 'reverseUncertain', 'launchUncertain']) {
     if (typeof record[key] !== 'boolean') fail();
   }
+  if (record.operationProtocol !== undefined && record.operationProtocol !== 1) fail();
   try { parseSelection(JSON.stringify({ ...record.selected, version: 1 })); } catch { fail(); }
   if (record.config !== null) {
     if (typeof record.config !== 'string' || record.config.length > 2048) fail();
@@ -72,6 +73,7 @@ export function createLiveLedger(directory, { selected, adbPort, profileId, pid 
   privateDirectory(directory);
   const fixed = { version: 1, pid, selected, adbPort, profileId };
   return {
+    directory,
     write: state => writePrivate(directory, validate({ ...state, ...fixed })),
     finish: () => { try { unlinkSync(path.join(directory, NAME)); } catch (error) { if (error.code !== 'ENOENT') throw error; } },
   };
@@ -97,9 +99,17 @@ export function abandonedLiveLedgers(scratch, currentDir, selected, adbPort, loc
     if (record.adbPort !== adbPort || record.selected.transport !== selected.transport ||
         record.selected.identity !== selected.identity || record.selected.model !== selected.model) continue;
     if (alive(record.pid)) throw Error('Another private beta session is active.');
-    const expected = JSON.stringify(record);
+    let expected = JSON.stringify(record);
     result.push({
+      directory,
       state: record,
+      write() {
+        assertBetaDeviceLock(lock, selected.identity);
+        if (JSON.stringify(readPrivate(path.join(directory, NAME))) !== expected) throw Error('The private beta recovery record changed.');
+        validate(record);
+        writePrivate(directory, record);
+        expected = JSON.stringify(record);
+      },
       finish() {
         assertBetaDeviceLock(lock, selected.identity);
         if (JSON.stringify(readPrivate(path.join(directory, NAME))) !== expected) throw Error('The private beta recovery record changed.');

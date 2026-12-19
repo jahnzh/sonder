@@ -3,6 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readSelectedDevice } from './android-beta-device.mjs';
+import { executeLiveOperation, finishLiveOperation, inspectLiveOperation, prepareLiveOperation } from './android-beta-live-operation.mjs';
 
 const PACKAGE = 'no.pecori.sonder.beta';
 const CAPABILITY = /^[a-f0-9]{64}$/;
@@ -103,10 +104,55 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
     const cleanup = `if test -e ${marker}; then if test -e ${directory}; then test -d ${directory} && rm -rf -- ${directory} || exit 1; fi; if test -e ${files}; then test -d ${files} && rm -rf -- ${files} || exit 1; fi; rm -- ${marker} || exit 1; fi; if test -e ${readyMarker}; then rm -- ${readyMarker} || exit 1; fi`;
     return `'${verify}${remove ? `; ${cleanup}` : ''}'`;
   };
-  const removeTemporary = name => {
+  const writeOwner = (owner, state) => {
+    if (owner.restore) owner.restore(state);
+    owner.write();
+  };
+  const resolveOwner = owner => {
+    if (dependencies.adb) return;
+    const state = owner.snapshot ? owner.snapshot() : owner.state;
+    const pending = inspectLiveOperation(owner.directory);
+    if (!pending) {
+      if (state.operationProtocol === 1 && (state.reverseUncertain || state.launchUncertain)) {
+        state.reverseUncertain = false; state.launchUncertain = false; writeOwner(owner, state);
+      }
+      return;
+    }
+    const { operation, started, receipt } = pending;
+    if (started && (!receipt || receipt.status !== 0)) throw Error('The private beta session requires cleanup.');
+    if (receipt && receipt.status !== 0) throw Error('The private beta session requires cleanup.');
+    if (operation.kind === 'reverse-create') {
+      if (receipt) {
+        const value = Buffer.from(receipt.stdout, 'base64').toString('utf8').trim();
+        const device = Number(value);
+        if (!/^\d+$/.test(value) || !validPort(device) || !validPort(operation.host)) throw Error('The private beta session requires cleanup.');
+        if (!state.mappings.some(mapping => mapping.device === device && mapping.host === operation.host)) {
+          if (state.mappings.length) throw Error('The private beta session requires cleanup.');
+          state.mappings.push({ device, host: operation.host });
+        }
+      }
+      state.reverseUncertain = false;
+    }
+    if (operation.kind === 'launch') state.launchUncertain = false;
+    writeOwner(owner, state);
+    finishLiveOperation(owner.directory, operation);
+  };
+  const mutate = (owner, kind, args, { input = false, host = null } = {}, confirmed = () => {}) => {
+    if (dependencies.adb) {
+      const output = call(args, input ? { input: config } : undefined);
+      confirmed(output); owner.write(); return output;
+    }
+    const operation = prepareLiveOperation(owner.directory, { kind, port: adbPort, args, input: input ? 'config' : null, host });
+    const output = executeLiveOperation(deviceLock, selected.identity, owner.directory, operation);
+    confirmed(output);
+    owner.write();
+    finishLiveOperation(owner.directory, operation);
+    return output;
+  };
+  const removeTemporary = (owner, name, confirmed = () => {}) => {
     if (!name) return;
-    call(target(['shell', 'run-as', PACKAGE, 'sh', '-c',
-      `'if test -e files/${name}; then test ! -L files/${name} && rm -- files/${name} || exit 1; else test ! -L files/${name}; fi'`]));
+    mutate(owner, 'remove-temp', target(['shell', 'run-as', PACKAGE, 'sh', '-c',
+      `'if test -e files/${name}; then test ! -L files/${name} && rm -- files/${name} || exit 1; else test ! -L files/${name}; fi'`]), {}, confirmed);
   };
 
   // Recover only records whose previous host process is gone, whose selected
@@ -115,6 +161,7 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
   try {
     for (const orphan of await recovery.abandoned(selected, deviceLock)) {
       const old = orphan.state;
+      resolveOwner(orphan);
       if (old.reverseUncertain || old.launchUncertain) throw Error('The private beta session requires cleanup.');
       sameDevice();
       const current = currentConfig();
@@ -131,22 +178,25 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
       // session that is stopping. Wait, without modifying it or its mapping.
       if (current === '' && liveProcessRunning()) await waitForLiveExit();
       if (current === old.config && old.configAttempted) {
-        sameDevice(); call(target(['shell', 'run-as', PACKAGE, 'rm', 'files/sonder-beta-live.json']));
+        sameDevice(); mutate(orphan, 'remove-config', target(['shell', 'run-as', PACKAGE, 'rm', 'files/sonder-beta-live.json']), {},
+          () => { old.configAttempted = false; });
       }
-      if (old.temporary) { sameDevice(); removeTemporary(old.temporary); }
-      for (const mapping of old.mappings) {
+      if (old.temporary) { sameDevice(); removeTemporary(orphan, old.temporary, () => { old.temporary = null; }); }
+      for (const mapping of [...old.mappings]) {
         sameDevice();
         const latest = mappingRows();
         if (latest.some(row => row.length === 3 && (row[0] === selected.transport || row[0] === 'host-serial') &&
             row[1] === `tcp:${mapping.device}` && row[2] === `tcp:${mapping.host}`)) {
-          call(target(['reverse', '--remove', `tcp:${mapping.device}`]));
+          mutate(orphan, 'remove-reverse', target(['reverse', '--remove', `tcp:${mapping.device}`]), {},
+            () => { old.mappings.splice(old.mappings.indexOf(mapping), 1); });
         } else if (latest.some(row => row.length === 3 && row[1] === `tcp:${mapping.device}`)) {
           throw Error('The private beta session requires cleanup.');
         }
       }
       if (old.profileAttempted) {
         await waitForLiveExit();
-        sameDevice(); call(target(['shell', 'run-as', PACKAGE, 'sh', '-c', profileCommand(old.profileId, true)]));
+        sameDevice(); mutate(orphan, 'profile-cleanup', target(['shell', 'run-as', PACKAGE, 'sh', '-c', profileCommand(old.profileId, true)]), {},
+          () => { old.profileAttempted = false; });
       }
       orphan.finish();
     }
@@ -157,20 +207,28 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
   let ledger;
   try { ledger = recovery.create(selected, deviceLock); }
   catch (error) { deviceLock.release(); throw error; }
-  const saveOwnership = () => ledger.write({ config, configAttempted, temporary, reverseUncertain,
-    launchUncertain, profileAttempted, mappings: mappings.map(mapping => ({ ...mapping })) });
+  const snapshot = () => ({ config, configAttempted, temporary, reverseUncertain, launchUncertain, profileAttempted,
+    operationProtocol: 1, mappings: mappings.map(mapping => ({ ...mapping })) });
+  const saveOwnership = () => ledger.write(snapshot());
+  const own = { directory: ledger.directory, snapshot, write: saveOwnership, restore(state) {
+    config = state.config; configAttempted = state.configAttempted; temporary = state.temporary;
+    reverseUncertain = state.reverseUncertain; launchUncertain = state.launchUncertain; profileAttempted = state.profileAttempted;
+    mappings.splice(0, mappings.length, ...state.mappings);
+  } };
   async function close() {
     if (closed) return;
+    resolveOwner(own);
     let failed = reverseUncertain || launchUncertain;
     try {
       sameDevice();
       if (configAttempted) {
         try {
           const current = currentConfig();
-          if (current === config) call(target(['shell', 'run-as', PACKAGE, 'rm', 'files/sonder-beta-live.json']));
+          if (current === config) mutate(own, 'remove-config', target(['shell', 'run-as', PACKAGE, 'rm', 'files/sonder-beta-live.json']), {},
+            () => { configAttempted = false; });
           else if (current !== '') failed = true;
           if (current === config || current === '') configAttempted = false;
-          if (temporary) { removeTemporary(temporary); temporary = null; }
+          if (temporary) removeTemporary(own, temporary, () => { temporary = null; });
         } catch { failed = true; }
       }
       for (const mapping of [...mappings].reverse()) {
@@ -178,8 +236,8 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
           sameDevice();
           const rows = mappingRows();
           if (rows.some(row => row.length === 3 && (row[0] === selected.transport || row[0] === 'host-serial') && row[1] === `tcp:${mapping.device}` && row[2] === `tcp:${mapping.host}`)) {
-            call(target(['reverse', '--remove', `tcp:${mapping.device}`]));
-            mappings.splice(mappings.indexOf(mapping), 1);
+            mutate(own, 'remove-reverse', target(['reverse', '--remove', `tcp:${mapping.device}`]), {},
+              () => { mappings.splice(mappings.indexOf(mapping), 1); });
           } else failed = true;
         } catch { failed = true; }
       }
@@ -187,8 +245,8 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
         try {
           await waitForLiveExit();
           sameDevice();
-          call(target(['shell', 'run-as', PACKAGE, 'sh', '-c', profileCommand(profileId, true)]));
-          profileAttempted = false;
+          mutate(own, 'profile-cleanup', target(['shell', 'run-as', PACKAGE, 'sh', '-c', profileCommand(profileId, true)]), {},
+            () => { profileAttempted = false; });
         } catch { failed = true; }
       }
     } catch { failed = true; }
@@ -208,14 +266,13 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
       sameDevice();
       reverseUncertain = true;
       saveOwnership();
-      const value = call(target(['reverse', '--no-rebind', 'tcp:0', `tcp:${host}`])).trim();
-      const device = Number(value);
-      if (!/^\d+$/.test(value) || !validPort(device) || mappings.some(mapping => mapping.device === device)) {
-        throw Error('The private beta tunnel could not be created.');
-      }
-      mappings.push({ host, device });
-      reverseUncertain = false;
-      saveOwnership();
+      mutate(own, 'reverse-create', target(['reverse', '--no-rebind', 'tcp:0', `tcp:${host}`]), { host }, output => {
+        const value = output.trim(), device = Number(value);
+        if (!/^\d+$/.test(value) || !validPort(device) || mappings.some(mapping => mapping.device === device)) {
+          throw Error('The private beta tunnel could not be created.');
+        }
+        mappings.push({ host, device }); reverseUncertain = false;
+      });
     }
     await configureAuthorities({ relayDevicePort: mappings[0].device, apiDevicePort: mappings[0].device });
     config = JSON.stringify({ version: 1, relayPort: mappings[0].device, apiPort: mappings[0].device, capability, profileId }) + '\n';
@@ -224,14 +281,13 @@ export async function startLiveTransport({ selectionFile, adbPort, relayPort, ap
     sameDevice();
     configAttempted = true;
     saveOwnership();
-    call(target(['shell', '-T', 'run-as', PACKAGE, 'sh', '-c', write]), { input: config });
+    mutate(own, 'config-publish', target(['shell', '-T', 'run-as', PACKAGE, 'sh', '-c', write]), { input: true });
     sameDevice();
     profileAttempted = true;
     launchUncertain = true;
     saveOwnership();
-    const started = call(target(['shell', 'am', 'start', '-W', '-n', `${PACKAGE}/no.pecori.sonder.BetaLiveLauncherActivity`]));
-    launchUncertain = false;
-    saveOwnership();
+    const started = mutate(own, 'launch', target(['shell', 'am', 'start', '-W', '-n', `${PACKAGE}/no.pecori.sonder.BetaLiveLauncherActivity`]), {},
+      () => { launchUncertain = false; });
     if (/(?:^|\n)Error:/i.test(started)) throw Error('The private beta activity could not start.');
     const ready = dependencies.ready ?? (() => {
       const value = call(target(['shell', 'run-as', PACKAGE, 'sh', '-c',

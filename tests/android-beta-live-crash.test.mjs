@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { tempDir } from './temp-dir.ts';
+
+const transportUrl = new URL('../scripts/android-beta-live-transport.mjs', import.meta.url).href;
+const ledgerUrl = new URL('../scripts/android-beta-live-ledger.mjs', import.meta.url).href;
+const lockUrl = new URL('../scripts/android-beta-device-lock.mjs', import.meta.url).href;
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function until(test, timeout = 10000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) { if (test()) return; await wait(20); }
+  throw Error('Synthetic device operation timed out');
+}
+
+function fakeAdb(directory) {
+  const file = path.join(directory, 'adb');
+  writeFileSync(file, `#!/usr/bin/env node
+const fs=require('fs'),path=require('path');
+const state=process.env.SONDER_FAKE_ADB_STATE, c=process.argv.slice(2).slice(6), last=c.at(-1)||'';
+const file=n=>path.join(state,n), has=n=>fs.existsSync(file(n)), read=n=>has(n)?fs.readFileSync(file(n),'utf8'):'';
+const save=(n,v)=>fs.writeFileSync(file(n),v), remove=n=>{try{fs.unlinkSync(file(n));}catch(e){if(e.code!=='ENOENT')throw e;}};
+function delay(kind){if(read('delay')!==kind)return;save('started',kind);Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1500);}
+if(c[0]==='reverse'&&c[1]==='--no-rebind'){save('mapping','41000 '+c[3].slice(4));console.log('41000');}
+else if(c[0]==='reverse'&&c[1]==='--list'){const x=read('mapping').trim().split(' ');if(x.length===2)console.log('emulator-5554 tcp:'+x[0]+' tcp:'+x[1]);}
+else if(c[0]==='reverse'&&c[1]==='--remove'){delay('reverse');remove('mapping');save('finished','reverse');}
+else if(c.includes('sh')&&last.includes('pidof'))console.log('inactive');
+else if(c.includes('sh')&&last.includes('if test -f files/sonder-beta-live.json'))process.stdout.write(read('config'));
+else if(c.includes('sh')&&last.includes('test ! -e files/sonder-beta-live.json')){if(has('config'))process.exit(1);}
+else if(c.includes('sh')&&last.includes('cat > files/.sonder-beta-live-')){if(has('config'))process.exit(1);save('config',fs.readFileSync(0,'utf8'));}
+else if(c.includes('rm')&&last==='files/sonder-beta-live.json'){delay('config');remove('config');save('finished','config');}
+`, { mode: 0o700 });
+}
+
+const program = `
+  import { mkdtempSync } from 'node:fs';
+  import path from 'node:path';
+  import { once } from 'node:events';
+  import { startLiveTransport } from ${JSON.stringify(transportUrl)};
+  import { createLiveLedger, abandonedLiveLedgers } from ${JSON.stringify(ledgerUrl)};
+  import { acquireBetaDeviceLock, assertBetaDeviceLock } from ${JSON.stringify(lockUrl)};
+  const [scratch,lockRoot,tag]=process.argv.slice(1);
+  const dir=mkdtempSync(path.join(scratch,'sonder-beta-live-env.'));
+  const selected={transport:'emulator-5554',identity:'a'.repeat(64),model:'Synthetic emulator'};
+  const profileId=(tag==='first'?'c':'d').repeat(32);
+  const recovery={
+    acquire:s=>acquireBetaDeviceLock(lockRoot,s.identity),
+    assert:(lock,s)=>assertBetaDeviceLock(lock,s.identity),
+    abandoned:(s,lock)=>abandonedLiveLedgers(scratch,dir,s,15037,lock),
+    create:(s,lock)=>{assertBetaDeviceLock(lock,s.identity);return createLiveLedger(dir,{selected:s,adbPort:15037,profileId});}
+  };
+  try {
+    const session=await startLiveTransport({selectionFile:'/synthetic',adbPort:15037,relayPort:30010,apiPort:30011,
+      capability:'a'.repeat(64),profileId,recovery,configureAuthorities(){},verifyInstalled:async()=>{}},
+      {select:()=>selected,verifyListeners:async()=>{},ready:()=>true,pause:async()=>{}});
+    process.stdout.write('ready\\n');process.stdin.resume();await once(process.stdin,'data');await session.close();
+    process.stdout.write('closed\\n');
+  } catch { process.stdout.write('blocked\\n'); }
+`;
+
+async function line(child) {
+  let data = '';
+  child.stdout.on('data', chunk => { data += chunk.toString(); });
+  await until(() => data.includes('\n') || child.exitCode !== null);
+  return data.split('\n')[0];
+}
+
+for (const delayed of ['config', 'reverse']) test(`parent death during delayed ${delayed} cleanup cannot affect a replacement session`, async t => {
+  const base = tempDir('sonder-live-crash-');
+  const scratch = path.join(base, 'scratch'), locks = path.join(base, 'locks'), state = path.join(base, 'device'), bin = path.join(base, 'bin');
+  for (const dir of [scratch, locks, state, bin]) mkdirSync(dir, { mode: 0o700 });
+  fakeAdb(bin); writeFileSync(path.join(state, 'delay'), delayed);
+  const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH, SONDER_FAKE_ADB_STATE: state };
+  const children = [];
+  const start = tag => { const child = spawn(process.execPath, ['--input-type=module', '-e', program, scratch, locks, tag], { env, stdio: ['pipe', 'pipe', 'ignore'] }); children.push(child); return child; };
+  t.after(() => { for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const first = start('first');
+  assert.equal(await line(first), 'ready');
+  first.stdin.write('stop');
+  await until(() => existsSync(path.join(state, 'started')));
+  first.kill('SIGKILL'); await once(first, 'exit');
+  const competing = start('competing');
+  assert.equal(await line(competing), 'blocked');
+  await until(() => existsSync(path.join(state, 'finished')));
+  writeFileSync(path.join(state, 'delay'), '');
+  let replacement;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    replacement = start('replacement');
+    if (await line(replacement) === 'ready') break;
+    await wait(50);
+  }
+  assert.ok(replacement && replacement.exitCode === null);
+  const contents = readFileSync(path.join(state, 'config'), 'utf8');
+  assert.equal(JSON.parse(contents).profileId, 'd'.repeat(32));
+  await wait(1700);
+  assert.equal(readFileSync(path.join(state, 'config'), 'utf8'), contents);
+  assert.ok(existsSync(path.join(state, 'mapping')));
+  replacement.stdin.end('stop');
+  assert.equal((await once(replacement, 'exit'))[0], 0);
+});

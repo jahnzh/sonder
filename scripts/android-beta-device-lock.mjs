@@ -52,3 +52,9 @@ export function assertBetaDeviceLock(token, identity) {
     if (current.isSymbolicLink() || current.dev !== open.dev || current.ino !== open.ino || open.nlink !== 1) throw Error();
   } catch { throw Error('The private beta device lock is not held.'); }
 }
+
+/** Child operations inherit this same open description until their work ends. */
+export function betaDeviceLockFd(token, identity) {
+  assertBetaDeviceLock(token, identity);
+  return held.get(token).fd;
+}
