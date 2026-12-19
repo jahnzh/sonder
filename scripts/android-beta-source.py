@@ -9,9 +9,10 @@ EXTENSION = re.compile(rb"\.(?:pem|key|p12|pfx|pkcs12|jks|keystore|pk8|der|crt|c
 NAME = re.compile(rb"^(?:(?:signing|keystore|key)\.properties|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|(?:passwords?|passphrases?|passwd|passcode|pwd|credentials?|keypass|storepass|keypassword|storepassword)(?:\..*)?|\.npmrc|\.env(?:\.(?!example$|sample$).*)?)$", re.I)
 PRIVATE_DIR = re.compile(rb"^\.(?:ssh|gnupg|android)$", re.I)
 SIGNING_NAME = re.compile(rb"(?:^|[-_.])(?:keystore|private[-_.]?key|signing[-_.]?(?:secrets?|credentials?|config|keys?)|secrets?[-_.]?signing)(?:[-_.]|$)", re.I)
-SIGNING_CONTEXT = re.compile(rb"(?:^|[-_.])(?:android|release|sign|signing|keystore|keys?|key[-_.]?store|private[-_.]?key)(?:[-_.]|$)", re.I)
+SIGNING_CONTEXT = re.compile(rb"(?:^|[-_.])(?:sign|signing|keystore|keys?|key[-_.]?store|private[-_.]?key)(?:[-_.]|$)", re.I)
 CREDENTIAL_NAME = re.compile(rb"(?:^|[-_.])(?:passwords?|passphrases?|passwd|passcode|pwd|credentials?|secrets?|tokens?|pin|keypass|storepass|keypassword|storepassword)(?:[-_.]|$)", re.I)
 COMPOUND_CREDENTIAL = re.compile(rb"(?:^|[-_.])(?:signing|keystore|key)(?:password|passphrase|passwd|passcode|pwd|credential|secret|token)", re.I)
+KEY_CREDENTIAL = re.compile(rb"(?:^|[-_.])(?:keypass|storepass|keypassword|storepassword)(?:[-_.]|$)", re.I)
 
 
 def validate(root, source_list):
@@ -24,7 +25,7 @@ def validate(root, source_list):
         if any(part in (b"", b".", b"..") or PRIVATE_DIR.fullmatch(part) for part in parts):
             raise ValueError("Indexed source includes private signing material")
         credential = any(SIGNING_CONTEXT.search(part) for part in parts) and any(CREDENTIAL_NAME.search(part) for part in parts)
-        if NAME.fullmatch(parts[-1]) or EXTENSION.search(parts[-1]) or any(SIGNING_NAME.search(part) or COMPOUND_CREDENTIAL.search(part) for part in parts) or credential:
+        if NAME.fullmatch(parts[-1]) or EXTENSION.search(parts[-1]) or any(SIGNING_NAME.search(part) or COMPOUND_CREDENTIAL.search(part) or KEY_CREDENTIAL.search(part) for part in parts) or credential:
             raise ValueError("Indexed source includes private signing material")
         for index in range(1, len(parts)):
             parent = os.lstat(os.path.join(root, *parts[:index]))

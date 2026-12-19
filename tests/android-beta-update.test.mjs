@@ -283,10 +283,16 @@ test('permits ordinary design and Android signing documentation in the source li
   const repo = join(f.root, 'repo');
   mkdirSync(join(repo, 'scripts'), { recursive: true });
   mkdirSync(join(repo, 'docs'));
+  mkdirSync(join(repo, 'tests'));
   copyFileSync(script, join(repo, 'scripts/android-beta-update.sh'));
   copyFileSync(resolve('scripts/android-beta-source.py'), join(repo, 'scripts/android-beta-source.py'));
   writeFileSync(join(repo, 'scripts/android-signing-helper.ts'), 'export const helper = true;');
-  for (const name of ['designing-a-layout.md', 'android-signing-guide.md']) writeFileSync(join(repo, 'docs', name), 'ordinary documentation');
+  for (const name of ['designing-a-layout.md', 'android-signing-guide.md', 'android-auth-token.md', 'release-password-reset.md']) {
+    writeFileSync(join(repo, 'docs', name), 'ordinary documentation');
+  }
+  for (const name of ['android-password-reset.test.ts', 'release-auth-token.test.ts']) {
+    writeFileSync(join(repo, 'tests', name), 'ordinary test');
+  }
   assert.equal(spawnSync('git', ['init', '-q', repo]).status, 0);
   assert.equal(spawnSync('git', ['-C', repo, 'add', '.']).status, 0);
   writeFileSync(join(f.root, 'bin', 'tar'), '#!/bin/sh\nprintf archived > "$STUB_DEVICE_MARKER"\nexit 99\n', { mode: 0o700 });
