@@ -8,6 +8,8 @@ import type {
   AudioBackendMetadata,
   AudioBackendPositionState,
   AudioBackendSource,
+  NativeSleepTimer,
+  NativePlaybackCheckpoint,
 } from "./audio-backend";
 
 export type SonderAudioStatus = {
@@ -30,11 +32,14 @@ export type SonderAudioStatus = {
   seekRejected?: boolean;
   seekDeferred?: boolean;
   seekInvalidated?: boolean;
+  sleepId?: string;
 };
 
 export interface SonderAudioPluginInterface {
   load(options: {
     url: string;
+    trackId?: string;
+    checkpoint?: AudioBackendSource["checkpoint"];
     loadId?: string;
     headers?: Record<string, string>;
     mimeType?: string;
@@ -48,6 +53,10 @@ export interface SonderAudioPluginInterface {
   pause(options?: { invalidateSeek?: boolean; loadId?: string }): Promise<SonderAudioStatus>;
   seek(options: { position: number; seekId?: string; seekGeneration?: number; loadId?: string }): Promise<SonderAudioStatus>;
   setPlaybackRate(options: { rate: number }): Promise<SonderAudioStatus>;
+  setSleep(options: Exclude<NativeSleepTimer, null> | { kind: "off" }): Promise<void>;
+  getCheckpoint(): Promise<{ checkpoint?: NativePlaybackCheckpoint }>;
+  clearCheckpoint(options: NativePlaybackCheckpoint): Promise<void>;
+  noteProgress(options: { updatedAt: number }): Promise<void>;
   setMetadata(options: {
     title?: string;
     artist?: string;
@@ -63,6 +72,7 @@ export interface SonderAudioPluginInterface {
 
 const DEFAULT_PLUGIN = registerPlugin<SonderAudioPluginInterface>("SonderAudio");
 let nextSeekId = 0;
+let nextSleepId = 0;
 const MASKED_SEEK_TIMEOUT_MS = 20_000;
 const loadSession = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 let nextLoadId = 0;
@@ -80,6 +90,7 @@ const PLUGIN_EVENTS: AudioBackendEvent[] = [
   "seeked",
   "progress",
   "canplay",
+  "sleepended",
 ];
 
 export class NativeAudioBackend implements AudioBackend {
@@ -115,6 +126,7 @@ export class NativeAudioBackend implements AudioBackend {
   private seekGeneration: number | null = null;
   private lastExternalGeneration: number | null = null;
   private lastMetadata: AudioBackendMetadata | null = null;
+  private sleepId: string | null = null;
 
   constructor(plugin: SonderAudioPluginInterface = DEFAULT_PLUGIN) {
     this.plugin = plugin;
@@ -131,6 +143,7 @@ export class NativeAudioBackend implements AudioBackend {
       this.pluginHandles.push(
         this.plugin.addListener(event, (status) => {
           if (!this.isCurrentStatus(status)) return;
+          if (event === "sleepended" && status.sleepId !== undefined && status.sleepId !== this.sleepId) return;
           if (event === "seeked") {
             this.finishSeek(status);
             return;
@@ -494,6 +507,9 @@ export class NativeAudioBackend implements AudioBackend {
     this.loadResponse = this.plugin
       .load({
         url: source.url,
+        ...(source.trackId ? { trackId: source.trackId } : {}),
+        ...(source.position !== undefined ? { position: source.position } : {}),
+        ...(source.checkpoint ? { checkpoint: source.checkpoint } : {}),
         loadId,
         ...(source.headers ? { headers: source.headers } : {}),
         ...(source.mimeType ? { mimeType: source.mimeType } : {}),
@@ -558,6 +574,32 @@ export class NativeAudioBackend implements AudioBackend {
       .catch((error) => {
         console.warn("NativeAudioBackend.setPlaybackRate failed", error);
       });
+  }
+
+  setNativeSleep(timer: NativeSleepTimer): void {
+    this.sleepId = timer ? String(++nextSleepId) : null;
+    void this.plugin.setSleep(timer ? { ...timer, sleepId: this.sleepId! } : { kind: "off" }).catch((error) => {
+      console.warn("NativeAudioBackend.setSleep failed", error);
+    });
+  }
+
+  async getNativeCheckpoint(): Promise<NativePlaybackCheckpoint | null> {
+    return (await this.plugin.getCheckpoint()).checkpoint ?? null;
+  }
+
+  async clearNativeCheckpoint(checkpoint: NativePlaybackCheckpoint): Promise<void> {
+    await this.plugin.clearCheckpoint(checkpoint);
+  }
+
+  noteNativeProgress(updatedAt: number): void {
+    void this.plugin.noteProgress({ updatedAt }).catch((error) => console.warn("NativeAudioBackend.noteProgress failed", error));
+  }
+
+  async refreshNativeStatus(): Promise<void> {
+    const wasPaused = this._paused;
+    const status = await this.plugin.getStatus();
+    this.applyStatus(status);
+    if (!wasPaused && this._paused) this.emit("pause");
   }
 
   setPreload(_preload: "none" | "metadata" | "auto"): void {

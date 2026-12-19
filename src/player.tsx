@@ -11,9 +11,10 @@ import {
   type ReactNode,
 } from "react";
 import { liveQuery } from "dexie";
-import { chapterStop, type SleepChoice, type SleepRemaining } from "./sleep-timer";
+import { chapterSleepPlan, chapterStop, type SleepChoice, type SleepRemaining } from "./sleep-timer";
+import { fadeTarget, fadeWindow, SleepFade } from "./sleep-fade";
 import { createProgressClock } from "./progress-clock";
-import { api, deviceCopyPlayUrl, forgetPositionHistory, keepServerProgress, localDB, peekPositionHistory, releaseDeviceCopyUrl, positionHistorySettled, prunePositionHistory, saveProgress, serverProgressOf, syncProgress, updatePositionHistory } from "./lib";
+import { accountDatabase, api, deviceCopyPlayUrl, forgetPositionHistory, keepServerProgress, localDB, peekPositionHistory, releaseDeviceCopyUrl, positionHistorySettled, prunePositionHistory, saveProgress, serverProgressOf, syncProgress, updatePositionHistory, userId, userStorageKey } from "./lib";
 import { catchUpDecision, CATCH_UP_TIMEOUT_MS } from "./paused-catch-up";
 import { HISTORY_LIFETIME, planUndo, recentPositions, restored, type JumpKind, type PositionEntry } from "./position-history";
 import {
@@ -53,8 +54,9 @@ import {
   stallWatchdog,
 } from "./device-fallback";
 import { bookCover, coverBooks } from "./cover-choice";
-import { apiUrl, getAuthToken } from "./api-config";
+import { apiUrl, getAuthToken, getServerOrigin } from "./api-config";
 import { createAudioBackend, WebAudioBackend, type AudioBackend } from "./audio-backend";
+import { recoverNativeCheckpoint } from "./native-checkpoint";
 import { storedWorkCover } from "./library-works-store";
 import { keyEventContext, playbackKeyAction } from "./keyboard";
 import { useAppearance } from "./components/Appearance";
@@ -87,6 +89,7 @@ type PlayerState = {
   speedRevision: number;
   /** Seconds remaining for a timed choice. */
   sleep: SleepRemaining;
+  sleepFade: boolean;
   error: string | null;
   /**
    * `kind: null` moves without recording the position left. `onRecord` sees each
@@ -115,6 +118,7 @@ type PlayerState = {
   /** Removes a recording's own speed so it plays at the default again. */
   resetSpeed: (recordingId: string) => Promise<void>;
   setSleep: (minutes: SleepChoice) => void;
+  setSleepFade: (enabled: boolean) => void;
   next: () => void;
   previous: () => void;
 };
@@ -156,6 +160,12 @@ export function PlayerProvider({
   const [length, setLength] = useState(0);
   const [speed, setSpeedState] = useState(1);
   const [sleep, setSleepState] = useState<SleepRemaining>(null);
+  const [sleepFade, setSleepFadeState] = useState(() => {
+    try { return localStorage.getItem(userStorageKey("sonder-sleep-fade")) === "on"; } catch { return false; }
+  });
+  const sleepFadeRef = useRef(sleepFade);
+  sleepFadeRef.current = sleepFade;
+  const [webFade] = useState(() => backend instanceof WebAudioBackend ? new SleepFade(backend.element) : null);
   const [error, setError] = useState<string | null>(null);
   const [source, setSource] = useState<PlayerState["source"]>(null);
   const sourceRef = useRef(source);
@@ -180,6 +190,7 @@ export function PlayerProvider({
   onProgressRef.current = onProgress;
   const lastSave = useRef(0);
   const [progressClock] = useState(createProgressClock);
+  const checkpointReady = useRef<Promise<void>>(Promise.resolve());
   const pendingSeek = useRef<number | null>(null);
   // The seek a load made from `loadedmetadata`, held as the place until it is seen to land (src/seek-landing.ts).
   const landing = useRef<Landing | null>(null);
@@ -201,11 +212,56 @@ export function PlayerProvider({
   const knownDurations = useRef(new Map<string, number>());
   // The device copy playing: a Blob URL, or the service worker's `?source=device` address (#783); null for a stream.
   const objectUrl = useRef<string | null>(null);
+  const restoreNativeCheckpoint = useCallback(async (live: () => boolean) => {
+    const el = audio.current;
+    if (!el.getNativeCheckpoint) return;
+    const { owner, db } = accountDatabase();
+    const origin = getServerOrigin();
+    const checkpoint = await el.getNativeCheckpoint();
+    const candidate = recoverNativeCheckpoint(checkpoint, undefined, owner, origin);
+    if (!candidate || !checkpoint) return;
+    const server = await serverProgressOf(candidate.recordingId, 1500);
+    if (!live() || owner !== userId() || origin !== getServerOrigin()) return;
+    const restored = await db.transaction("rw", db.progress, async () => {
+      const local = await db.progress.get(candidate.recordingId);
+      const newest = server && (!local || server.updatedAt > local.updatedAt) ? server : local;
+      const progress = recoverNativeCheckpoint(checkpoint, newest, owner, origin);
+      if (progress) await db.progress.put({ ...progress, pending: true });
+      return progress;
+    });
+    if (restored && live() && owner === userId()) {
+      onProgressRef.current(restored);
+      void syncProgress().catch(() => {});
+    }
+    if (live() && owner === userId()) await el.clearNativeCheckpoint?.(checkpoint);
+  }, []);
+  useEffect(() => {
+    let live = true;
+    checkpointReady.current = restoreNativeCheckpoint(() => live)
+      .catch((error) => console.warn("Could not restore native playback progress", error));
+    return () => { live = false; };
+  }, [restoreNativeCheckpoint]);
   // Wall-clock deadline in milliseconds, or follow the chapter being played.
   const timer = useRef<SleepTimer>(null);
+  const sleepFadeWindow = useRef(30);
+  const syncNativeSleep = useCallback((position?: number) => {
+    const current = timer.current;
+    if (!current) return;
+    const fade = sleepFadeRef.current;
+    const fadeSeconds = sleepFadeWindow.current;
+    if (current.kind === "clock") return audio.current.setNativeSleep?.({ ...current, fade, fadeSeconds });
+    const { book, track } = state.current;
+    const plan = book && track ? chapterSleepPlan(book.tracks, track.id, position ?? pendingSeek.current ?? elementPlace()) : null;
+    if (plan) {
+      const { remaining: _remaining, targetTrackId, targetPosition, ...chapter } = plan;
+      audio.current.setNativeSleep?.({ kind: "chapter", ...chapter,
+        ...(audio.current.supportsNativeQueue ? { trackId: targetTrackId, position: targetPosition } : {}), fade, fadeSeconds });
+    }
+  }, [elementPlace]);
   const clearSleep = useCallback(() => {
     timer.current = null;
     setSleepState(null);
+    audio.current.setNativeSleep?.(null);
   }, []);
   // Recalculate on a seek, a chapter edit or a new file, never on a clock tick or a rate change.
   const armChapter = useCallback((position: number) => {
@@ -213,7 +269,8 @@ export function PlayerProvider({
     const { book, track } = state.current;
     const current = book?.tracks.find((item) => item.id === track?.id);
     timer.current.stopAt = current ? chapterStop(current, position) : null;
-  }, []);
+    syncNativeSleep(position);
+  }, [syncNativeSleep]);
   useEffect(() => {
     armChapter(pendingSeek.current ?? elementPlace());
   }, [book, track, armChapter, elementPlace]);
@@ -283,6 +340,7 @@ export function PlayerProvider({
     };
     lastSave.current = Date.now();
     onProgressRef.current(p);
+    el.noteNativeProgress?.(p.updatedAt);
     void saveProgress(p);
   }, [progressClock, elementPlace]);
   const rememberPosition = useCallback((recordingId: string, entry: PositionEntry, onRecord?: RecordedPosition) => {
@@ -391,7 +449,10 @@ export function PlayerProvider({
         noticedFor.current = load.book.recordingId;
         notifyRef.current?.(fallbackNotice(load.step.request));
       }
-      el.load({ url: local });
+      el.load({ url: local, trackId: load.track.id, position, checkpoint: {
+        recordingId: load.book.recordingId, trackId: load.track.id, userId: userId(),
+        serverOrigin: getServerOrigin(), updatedAt: load.book.progress?.updatedAt ?? 0,
+      } });
       if (resume)
         try {
           await el.play();
@@ -432,6 +493,8 @@ export function PlayerProvider({
       const onlyPaused = () => pauses.current !== pausedBefore && playRequests.current - request === pauses.current - pausedBefore;
       const superseded = () => request !== playRequests.current && !onlyPaused();
       const el = audio.current;
+      await checkpointReady.current;
+      if (superseded()) return;
       if (!b.tracks.length) {
         setError("No audio is available for this book yet.");
         return;
@@ -598,13 +661,18 @@ export function PlayerProvider({
       };
       applyRate(rate);
       const token = getAuthToken();
+      const checkpoint = { recordingId: b.recordingId, trackId: selected.id, userId: userId(),
+        serverOrigin: getServerOrigin(), updatedAt: progress?.updatedAt ?? 0 };
       el.load(
         step.source === "stream"
           ? {
               url: apiUrl(`/api/media/${encodeURIComponent(selected.id)}${step.request === "auto" ? "" : `?source=${step.request}`}`),
+              trackId: selected.id,
+              position: targetPosition,
+              checkpoint,
               ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
             }
-          : { url: local! },
+          : { url: local!, trackId: selected.id, position: targetPosition, checkpoint },
       );
       // The one cover choice (#763); a book with none shows no artwork rather than another book's.
       const artwork = bookCover(b, coverBooks(), storedWorkCover(b.workId));
@@ -994,8 +1062,8 @@ export function PlayerProvider({
       const boundary = timer.current?.kind === "chapter" ? timer.current.stopAt : null;
       if (boundary !== null && !el.ended &&
           !el.seeking && pendingSeek.current === null && el.currentTime >= boundary) {
-        clearSleep();
         el.pause();
+        clearSleep();
         el.seek(boundary);
       }
       const { book, track } = state.current;
@@ -1137,6 +1205,7 @@ export function PlayerProvider({
     const seeked = () => {
       watchdog.cancel();
       checkLanding();
+      if (!rawEl) armChapter(el.currentTime);
       setPosition(elementPlace());
     };
     // An external controller's seek is newer than a load's held target and any optimistic UI seek.
@@ -1157,7 +1226,11 @@ export function PlayerProvider({
     };
     // Back in view while paused: the place another device saved since shows before play is pressed (#773).
     const visible = () => {
-      if (document.visibilityState === "visible") void catchUp(false);
+      if (document.visibilityState === "visible") {
+        void (el.refreshNativeStatus?.() ?? Promise.resolve()).catch(() => {})
+          .then(() => restoreNativeCheckpoint(() => document.visibilityState === "visible"))
+          .catch(() => {}).then(() => catchUp(false));
+      }
     };
     const online = () => {
       failures.clear();
@@ -1211,6 +1284,10 @@ export function PlayerProvider({
       // More of a device copy read: a load's seek that landed short of it can now land.
       el.on("progress", checkLanding),
       el.on("canplay", ready),
+      el.on("sleepended", () => {
+        // Let the ended handler prepare the following file without starting it.
+        if (timer.current?.kind !== "chapter" || !el.ended) clearSleep();
+      }),
     ];
     window.addEventListener("pagehide", pagehide);
     document.addEventListener("visibilitychange", visible);
@@ -1240,7 +1317,7 @@ export function PlayerProvider({
       window.removeEventListener("keydown", keydown);
       navigator.serviceWorker?.removeEventListener("message", mediaSource);
     };
-  }, [armChapter, clearSleep, persist, next, previous, skip, seek, toggle, recoverOnDevice, failures, rememberPosition, catchUp, resumeFromPause, speeds]);
+  }, [armChapter, clearSleep, persist, next, previous, skip, seek, toggle, recoverOnDevice, failures, rememberPosition, catchUp, resumeFromPause, restoreNativeCheckpoint, speeds]);
   const speedTarget = book?.recordingId ?? fallback?.recordingId;
   useEffect(() => {
     // Shows the fallback book's speed before playback and follows a changed
@@ -1254,18 +1331,45 @@ export function PlayerProvider({
     };
   }, [speedTarget, preferredSpeed, speedFor, applyRate]);
   useEffect(() => {
-    if (timer.current?.kind !== "clock") return;
-    const tick = setInterval(() => {
-      if (timer.current?.kind !== "clock") return;
-      const left = Math.max(0, Math.ceil((timer.current.deadline - Date.now()) / 1000));
-      if (left) setSleepState(left);
-      else {
-        audio.current.pause();
-        clearSleep();
+    let idleSince = Date.now();
+    let lastShown = -1;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => {
+      const now = Date.now();
+      const current = timer.current;
+      let remaining: number | null = null;
+      if (current?.kind === "clock") {
+        remaining = (current.deadline - now) / 1000;
+        if (remaining <= 0) {
+          audio.current.pause();
+          clearSleep();
+          remaining = null;
+        } else {
+          const shown = Math.ceil(remaining);
+          if (shown !== lastShown) { lastShown = shown; setSleepState(shown); }
+        }
+      } else if (current?.kind === "chapter" && webFade && sleepFadeRef.current) {
+        const { book, track } = state.current;
+        const plan = book && track ? chapterSleepPlan(book.tracks, track.id, pendingSeek.current ?? elementPlace()) : null;
+        if (plan) remaining = plan.remaining / Math.max(0.01, audio.current.playbackRate);
       }
-    }, 1000);
-    return () => clearInterval(tick);
-  }, [clearSleep, typeof sleep === "number"]);
+      if (current) idleSince = now;
+      const transitioning = webFade?.update(current && sleepFadeRef.current && remaining !== null
+        ? fadeTarget(remaining, sleepFadeWindow.current) : 1, now) ?? false;
+      if (!timer.current && now - idleSince >= 600) return;
+      const fading = webFade && current && sleepFadeRef.current && remaining !== null &&
+        remaining <= sleepFadeWindow.current + 1;
+      const interval = !current || fading || transitioning ? 100 : 1000;
+      timeout = setTimeout(tick, current?.kind === "clock" && remaining !== null
+        ? Math.min(interval, Math.max(1, remaining * 1000)) : interval);
+    };
+    tick();
+    return () => clearTimeout(timeout);
+  }, [clearSleep, elementPlace, sleep === null, webFade]);
+  useEffect(() => () => {
+    if (timer.current) audio.current.setNativeSleep?.(null);
+    webFade?.restore();
+  }, [webFade]);
   const setSpeed = (value: number, recordingId?: string) => {
     const n = clampSpeed(value);
     if (n === null) return;
@@ -1289,12 +1393,23 @@ export function PlayerProvider({
     if (minutes === null) return clearSleep();
     if (minutes === "chapter") {
       timer.current = { kind: "chapter", stopAt: null };
+      const { book, track } = state.current;
+      const plan = book && track ? chapterSleepPlan(book.tracks, track.id, pendingSeek.current ?? elementPlace()) : null;
+      sleepFadeWindow.current = fadeWindow(plan ? plan.remaining / Math.max(0.01, audio.current.playbackRate) : 30);
       armChapter(pendingSeek.current ?? elementPlace());
       setSleepState("chapter");
       return;
     }
     timer.current = { kind: "clock", deadline: Date.now() + minutes * 60000 };
+    sleepFadeWindow.current = fadeWindow(minutes * 60);
+    syncNativeSleep();
     setSleepState(minutes * 60);
+  };
+  const setSleepFade = (enabled: boolean) => {
+    sleepFadeRef.current = enabled;
+    setSleepFadeState(enabled);
+    try { localStorage.setItem(userStorageKey("sonder-sleep-fade"), enabled ? "on" : "off"); } catch { /* In-memory choice still applies. */ }
+    syncNativeSleep();
   };
   const playFromPage: PlayerState["play"] = (book, track, start, options) => play(book, track, start, true, false, options?.kind === undefined ? "play" : options.kind, options?.previous, options?.saveAfterLoad ?? false, options?.onRecord);
   const commands = useRef({ play: playFromPage, toggle });
@@ -1324,6 +1439,7 @@ export function PlayerProvider({
         speedRecordingId: speedTarget,
         speedRevision,
         sleep,
+        sleepFade,
         error,
         source,
         play: playFromPage,
@@ -1342,6 +1458,7 @@ export function PlayerProvider({
         setSpeed,
         resetSpeed,
         setSleep,
+        setSleepFade,
         next,
         previous,
       }}

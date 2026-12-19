@@ -19,6 +19,7 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.session.MediaController;
 import androidx.media3.session.SessionToken;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -33,6 +34,20 @@ import java.util.Map;
 public class SonderAudioPlugin extends Plugin {
 
     private static final long TICK_INTERVAL_MS = 250L;
+    @Nullable private String sleepId;
+    private final Runnable sleepFinished = () -> {
+        JSObject event = new JSObject();
+        if (sleepId != null) event.put("sleepId", sleepId);
+        notifyListeners("sleepended", event);
+    };
+
+    private static boolean finite(double value) { return !Double.isNaN(value) && !Double.isInfinite(value); }
+
+    // Capacitor's getDouble accepts Integer but not Long, which is how JSON epoch milliseconds arrive.
+    @Nullable private static Double number(PluginCall call, String name) {
+        Object value = call.getData().opt(name);
+        return value instanceof Number ? ((Number) value).doubleValue() : null;
+    }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable ticker = new Runnable() {
@@ -330,6 +345,8 @@ public class SonderAudioPlugin extends Plugin {
             return;
         }
         String mimeType = call.getString("mimeType");
+        String trackId = call.getString("trackId");
+        JSObject checkpoint = call.getObject("checkpoint");
         String loadId = call.getString("loadId");
         JSObject headersObj = call.getObject("headers");
         Map<String, String> headers = new HashMap<>();
@@ -349,6 +366,14 @@ public class SonderAudioPlugin extends Plugin {
 
         withController(call, ctrl -> {
             SonderAudioService.setRequestHeaders(headers.isEmpty() ? null : headers);
+            if (checkpoint != null && trackId != null && trackId.equals(checkpoint.getString("trackId"))) {
+                String recordingId = checkpoint.getString("recordingId");
+                String origin = checkpoint.getString("serverOrigin");
+                int userId = checkpoint.optInt("userId", 0);
+                double updatedAt = checkpoint.optDouble("updatedAt", 0);
+                if (recordingId != null && !recordingId.isEmpty() && origin != null && userId > 0 && finite(updatedAt))
+                    SonderSleepTimer.INSTANCE.setProgressContext(recordingId, trackId, userId, origin, (long) updatedAt);
+            }
             loadingItem = true;
             stopTicker();
             clearMaskedSeek();
@@ -361,6 +386,12 @@ public class SonderAudioPlugin extends Plugin {
 
             MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
             if (loadId != null && !loadId.isEmpty()) itemBuilder.setMediaId(loadId);
+            else if (trackId != null && !trackId.isEmpty()) itemBuilder.setMediaId(trackId);
+            if (trackId != null && !trackId.isEmpty()) {
+                Bundle extras = new Bundle();
+                extras.putString(SonderSleepTimer.TRACK_ID_EXTRA, trackId);
+                itemBuilder.setRequestMetadata(new MediaItem.RequestMetadata.Builder().setExtras(extras).build());
+            }
             if (mimeType != null && !mimeType.isEmpty()) {
                 itemBuilder.setMimeType(mimeType);
             }
@@ -485,6 +516,75 @@ public class SonderAudioPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setSleep(PluginCall call) {
+        String kind = call.getString("kind", "off");
+        String sleepId = call.getString("sleepId");
+        Double deadline = number(call, "deadline");
+        Double duration = call.getDouble("duration");
+        String trackId = call.getString("trackId");
+        Double fadeSeconds = call.getDouble("fadeSeconds", 30.0);
+        Double tail = call.getDouble("tailSeconds", 0.0);
+        boolean fade = Boolean.TRUE.equals(call.getBoolean("fade", false));
+        boolean continues = Boolean.TRUE.equals(call.getBoolean("continues", false));
+        if ((!kind.equals("off") && !kind.equals("clock") && !kind.equals("chapter")) ||
+            (kind.equals("clock") && (deadline == null || !finite(deadline))) ||
+            (kind.equals("chapter") && (trackId == null || trackId.isEmpty() || duration == null || !finite(duration) || duration <= 0)) ||
+            fadeSeconds == null || !finite(fadeSeconds) || fadeSeconds <= 0 ||
+            tail == null || !finite(tail) || tail < 0) {
+            call.reject("Invalid sleep timer");
+            return;
+        }
+        JSArray array = call.getArray("boundaries", new JSArray());
+        double[] boundaries = new double[array.length()];
+        for (int i = 0; i < boundaries.length; i++) {
+            boundaries[i] = array.optDouble(i, Double.NaN);
+            if (!finite(boundaries[i]) || boundaries[i] < 0) {
+                call.reject("Invalid chapter boundary");
+                return;
+            }
+        }
+        withController(call, ctrl -> {
+            SonderSleepTimer timer = SonderSleepTimer.INSTANCE;
+            this.sleepId = sleepId;
+            timer.setListener(sleepFinished);
+            if (kind.equals("clock")) timer.clock(deadline.longValue(), fade, fadeSeconds);
+            else if (kind.equals("chapter")) timer.chapter(trackId, boundaries, duration, tail, continues, fade, fadeSeconds);
+            else timer.clear();
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void getCheckpoint(PluginCall call) {
+        JSObject result = new JSObject();
+        JSObject checkpoint = NativeSleepCheckpoint.read(getContext());
+        if (checkpoint != null) result.put("checkpoint", checkpoint);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void clearCheckpoint(PluginCall call) {
+        String recordingId = call.getString("recordingId");
+        String trackId = call.getString("trackId");
+        String origin = call.getString("serverOrigin");
+        Integer userId = call.getInt("userId");
+        Double updatedAt = number(call, "updatedAt");
+        if (recordingId != null && trackId != null && origin != null && userId != null && updatedAt != null && finite(updatedAt))
+            NativeSleepCheckpoint.clear(getContext(), recordingId, trackId, userId, origin, updatedAt);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void noteProgress(PluginCall call) {
+        Double updatedAt = number(call, "updatedAt");
+        if (updatedAt == null || !finite(updatedAt)) { call.reject("Invalid progress time"); return; }
+        withController(call, ctrl -> {
+            SonderSleepTimer.INSTANCE.noteProgress(updatedAt.longValue());
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
     public void setMetadata(PluginCall call) {
         String title = call.getString("title");
         String artist = call.getString("artist");
@@ -523,6 +623,7 @@ public class SonderAudioPlugin extends Plugin {
     protected void handleOnDestroy() {
         SonderAudioService.clearExternalSeekListener(externalSeekListener);
         stopTicker();
+        SonderSleepTimer.INSTANCE.clearListener(sleepFinished);
         if (controller != null) {
             controller.removeListener(playerListener);
             controller = null;

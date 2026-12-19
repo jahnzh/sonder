@@ -254,6 +254,9 @@ function SleepSetting({ onChoose }: { onChoose: () => void }) {
       <Chip className="reader-sleep-chapter" selected={shown === "chapter"} onClick={() => choose("chapter")}>
         {formatSleep("chapter")}
       </Chip>
+      <Chip className="reader-sleep-fade" selected={p.sleepFade} onClick={() => p.setSleepFade(!p.sleepFade)}>
+        Fade out
+      </Chip>
     </div>
   );
 }
