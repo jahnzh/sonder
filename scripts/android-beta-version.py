@@ -84,6 +84,30 @@ def private_text(path, limit=128):
         return source.read()
 
 
+def validate_adoption(state, lock_path, marker_path, baseline):
+    lock = private_open(lock_path, os.O_RDWR, 128)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        value = private_text(state, 32).strip()
+        if not re.fullmatch(r"[1-9][0-9]*", value):
+            raise ValueError("Beta version state is invalid")
+        last = int(value)
+        os.lseek(lock, 0, os.SEEK_SET)
+        watermark = os.read(lock, 128)
+        try:
+            marker = private_text(marker_path, 32)
+        except FileNotFoundError:
+            if watermark:
+                raise ValueError("Beta version watermark is missing")
+        else:
+            if marker != "v2\n" or watermark != f"{last}\n".encode("ascii"):
+                raise ValueError("Beta version watermark is invalid")
+        if baseline < last:
+            raise ValueError("Verified beta history is older than the current counter")
+    finally:
+        os.close(lock)
+
+
 def allocate_version(key_dir, tool_dir, ledger_dir, action="allocate", baseline=None):
     private_directory(key_dir)
     if os.path.commonpath((os.path.realpath(key_dir), os.path.realpath(ledger_dir))) == os.path.realpath(key_dir):
@@ -107,6 +131,9 @@ def allocate_version(key_dir, tool_dir, ledger_dir, action="allocate", baseline=
             raise ValueError("Beta version state is already initialized")
         if adopting and (not os.path.isfile(state) or not os.path.isfile(lock_path)):
             raise ValueError("Existing beta version state is unavailable")
+        if adopting:
+            # Reject stale baselines before creating either durable sentinel.
+            validate_adoption(state, lock_path, marker_path, verified_baseline)
         # Mark the signing state first; if creation is interrupted, no later
         # invocation can silently recreate the independent history.
         fd = private_open(ledger_marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 32)

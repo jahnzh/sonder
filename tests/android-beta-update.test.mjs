@@ -51,7 +51,7 @@ function simulateRunner(f) {
   const apk = join(f.root, 'synthetic.apk');
   const lease = join(f.root, 'lease.py');
   writeFileSync(apk, 'synthetic beta package', { mode: 0o600 });
-  writeFileSync(join(bin, 'node'), '#!/bin/sh\nprintf "%s\\n" "$2" >> "$STUB_OPERATIONS"\nexit 0\n', { mode: 0o700 });
+  writeFileSync(join(bin, 'node'), '#!/bin/sh\nprintf "%s\\n" "$2" >> "$STUB_OPERATIONS"\nif [ "$2" = update ] && [ -n "${STUB_UPDATE_FAILURE:-}" ]; then if [ -n "${7:-}" ]; then if [ "$STUB_UPDATE_FAILURE" = pending ]; then printf "pending transfer-candidate-finished\\n" > "$7"; else printf "local\\n" > "$7"; fi; fi; exit 1; fi\nexit 0\n', { mode: 0o700 });
   writeFileSync(join(bin, 'ssh'), `#!/usr/bin/env python3
 import os, pathlib, re, shutil, subprocess, sys
 command = ' '.join(sys.argv[1:])
@@ -71,7 +71,7 @@ elif os.environ.get('STUB_REAL_ENOSPC') == '1' and 'python3 -' in command:
     shutil.rmtree(os.environ['STUB_REMOTE_STAGE'])
     with open(os.environ['STUB_OPERATIONS'], 'a') as out: out.write('stage-removed\\n')
 elif 'test -f' in command and 'transfer-' in command:
-    if 'transfer-finished' in command or os.environ.get('STUB_TRANSFER_PENDING') == '1' or os.environ.get('STUB_INODE_EXHAUSTED') == '1' or ('flock -n' in command and os.environ.get('STUB_TRANSFER_LOCKED') == '1'): sys.exit(1)
+    if 'transfer-finished' in command or ('transfer-device-finished' in command and os.environ.get('STUB_UPDATE_FAILURE')) or ('transfer-candidate-finished' in command and os.environ.get('STUB_UPDATE_FAILURE') == 'pending') or os.environ.get('STUB_TRANSFER_PENDING') == '1' or os.environ.get('STUB_INODE_EXHAUSTED') == '1' or ('flock -n' in command and os.environ.get('STUB_TRANSFER_LOCKED') == '1'): sys.exit(1)
 elif 'flock -n' in command and os.environ.get('STUB_TRANSFER_LOCKED') == '1':
     sys.exit(1)
 elif 'transfer-output-finished' in command:
@@ -181,6 +181,25 @@ test('a failed build releases its lease without updating the device', () => {
   assert.deepEqual(readFileSync(simulation.operations, 'utf8').trim().split('\n'), ['verify', 'acquire', 'build', 'release']);
 });
 
+for (const failure of ['disconnect', 'inspection-rejected']) {
+  test(`a ${failure} after the build releases the verified owned reservation`, () => {
+    const f = fixture();
+    const simulation = simulateRunner(f);
+    const output = join(f.root, 'candidate.apk');
+    const result = f.run(['--update', 'private-selection', output], { ...simulation.env, STUB_UPDATE_FAILURE: failure });
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(readFileSync(simulation.operations, 'utf8').trim().split('\n'), ['verify', 'acquire', 'build', 'update', 'release']);
+  });
+}
+
+test('an uncertain installed-package transfer still retains its reservation', () => {
+  const f = fixture();
+  const simulation = simulateRunner(f);
+  const result = f.run(['--update', 'private-selection', join(f.root, 'candidate.apk')], { ...simulation.env, STUB_UPDATE_FAILURE: 'pending' });
+  assert.notEqual(result.status, 0);
+  assert.equal(readFileSync(simulation.operations, 'utf8').trim().split('\n').includes('release'), false);
+});
+
 test('build-only never reads a selection or invokes ADB, while updates require opt-in', () => {
   const f = fixture();
   const simulation = simulateRunner(f);
@@ -193,7 +212,7 @@ test('build-only never reads a selection or invokes ADB, while updates require o
 });
 
 test('rejects indexed signing material before making an archive or contacting the host', () => {
-  for (const filename of ['signing.properties', 'release-signing-config.json', 'private_key.txt', 'fixture.PEM', 'nested/private.key', 'release.p12', 'release.jks', 'certificate.crt', 'id_ed25519']) {
+  for (const filename of ['signing.properties', 'release-signing-config.json', 'private_key.txt', 'docs/private-key.md', 'docs/signing-secrets.md', 'fixture.PEM', 'nested/private.key', 'release.p12', 'release.jks', 'certificate.crt', 'id_ed25519']) {
     const f = fixture();
     const repo = join(f.root, 'repo');
     mkdirSync(join(repo, 'scripts'), { recursive: true });
@@ -247,6 +266,7 @@ test('permits ordinary design and Android signing documentation in the source li
   mkdirSync(join(repo, 'docs'));
   copyFileSync(script, join(repo, 'scripts/android-beta-update.sh'));
   copyFileSync(resolve('scripts/android-beta-source.py'), join(repo, 'scripts/android-beta-source.py'));
+  writeFileSync(join(repo, 'scripts/android-signing-helper.ts'), 'export const helper = true;');
   for (const name of ['designing-a-layout.md', 'android-signing-guide.md']) writeFileSync(join(repo, 'docs', name), 'ordinary documentation');
   assert.equal(spawnSync('git', ['init', '-q', repo]).status, 0);
   assert.equal(spawnSync('git', ['-C', repo, 'add', '.']).status, 0);

@@ -45,11 +45,20 @@ BETA_GUARD_HELD=0
 cleanup() {
   local rc=$? safe=1
   trap - EXIT INT TERM HUP
-  if [[ $BETA_PHASE == transfer || $BETA_PHASE == device ]]; then
+  if [[ $BETA_PHASE == device ]]; then
+    BETA_DEVICE_PHASE=$(cat "$BETA_RUN/device-phase" 2>/dev/null) || BETA_DEVICE_PHASE=unknown
+    case "$BETA_DEVICE_PHASE" in
+      local) BETA_TRANSFER_CONFIRMED=1 ;;
+      'pending transfer-candidate-finished'|'pending transfer-installed-finished'|'pending transfer-inspection-finished')
+        BETA_TRANSFER_MARKER=${BETA_DEVICE_PHASE#pending }; BETA_TRANSFER_CONFIRMED=0 ;;
+      *) safe=0 ;;
+    esac
+  fi
+  if (( safe )) && [[ $BETA_PHASE == transfer || $BETA_PHASE == device ]]; then
     if (( BETA_TRANSFER_CONFIRMED )); then
       timeout 25s "${BETA_SSH[@]}" "flock -n '$BETA_STAGE/transfer.lock' true" || safe=0
     else
-      [[ $BETA_TRANSFER_MARKER =~ ^transfer-(source|baseline|extract|output|device)-finished$ ]] && \
+      [[ $BETA_TRANSFER_MARKER =~ ^transfer-(source|baseline|extract|output|candidate|installed|inspection)-finished$ ]] && \
         timeout 25s "${BETA_SSH[@]}" "for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do test -f '$BETA_STAGE/$BETA_TRANSFER_MARKER' && flock -n '$BETA_STAGE/transfer.lock' true && exit 0; sleep 0.2; done; exit 1" || safe=0
     fi
   elif [[ $BETA_PHASE == build ]]; then
@@ -175,9 +184,9 @@ BETA_PARTIAL=''
 printf 'Beta build and transfer: %s ms\n' "$(( $(date +%s%3N) - BETA_STARTED ))"
 if [[ $BETA_MODE == --update ]]; then
   BETA_STARTED=$(date +%s%3N)
+  printf 'local\n' > "$BETA_RUN/device-phase"
   BETA_PHASE=device
-  BETA_TRANSFER_MARKER=transfer-device-finished
   BETA_TRANSFER_CONFIRMED=0
-  node "$BETA_REPO/scripts/android-beta-device.mjs" update "$BETA_SELECTION" "$BETA_OUTPUT" "$BETA_RUN/installed.apk" "$BETA_STAGE"
+  node "$BETA_REPO/scripts/android-beta-device.mjs" update "$BETA_SELECTION" "$BETA_OUTPUT" "$BETA_RUN/installed.apk" "$BETA_STAGE" "$BETA_RUN/device-phase"
   printf 'Selected beta update: %s ms\n' "$(( $(date +%s%3N) - BETA_STARTED ))"
 fi

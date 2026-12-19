@@ -101,6 +101,17 @@ test('adopts verified original history once and rejects a damaged watermark or m
   assert.notEqual(allocate(f).status, 0);
 });
 
+test('rejecting an older signed baseline leaves history adoption retryable', () => {
+  const f = fixture({ version: 6 });
+  writeFileSync(join(f.keys, 'version.lock'), '', { mode: 0o600 });
+  writeFileSync(f.state, '7\n', { mode: 0o600 });
+  assert.notEqual(allocate(f, 'adopt').status, 0);
+  assert.equal(existsSync(join(f.keys, 'external-version-history')), false);
+  assert.equal(existsSync(f.ledger), false);
+  writeFileSync(join(f.tools, 'aapt'), '#!/bin/sh\nprintf "%s\\n" "package: name=\'no.pecori.sonder.beta\' versionCode=\'7\'"\n', { mode: 0o700 });
+  assert.equal(allocate(f, 'adopt').stdout.trim(), '8');
+});
+
 for (const options of [
   { packageName: 'no.pecori.sonder' },
   { signer: 'b'.repeat(64) },

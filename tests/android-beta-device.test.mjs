@@ -113,11 +113,11 @@ test('refuses an APK or target changed during inspection', () => {
 test('leased inspection holds the owned transfer lock and records completed inspection', () => {
   const f = fixture();
   writeFileSync(f.installed, 'synthetic installed apk', { mode: 0o600 });
-  const calls = [];
+  const calls = [], phases = [];
   const report = { candidate: apk(4), installed: apk(3), expectedCertificate: cert };
-  const result = inspectOnLeasedHost(f.candidate, f.installed, '/home/jahn/sonder-ci-tmp/sonder-beta-stage.fixture01', (command, args, options) => {
+  const result = inspectOnLeasedHost(f.candidate, f.installed, '/home/jahn/sonder-ci-tmp/sonder-beta-stage.fixture01', phase => phases.push(phase), (command, args, options) => {
     calls.push({ command, args, options });
-    return calls.length === 3 ? JSON.stringify(report) : '';
+    return { status: 0, stdout: calls.length === 3 ? JSON.stringify(report) : '' };
   });
   assert.deepEqual(result, report);
   assert.equal(calls.length, 3);
@@ -127,5 +127,18 @@ test('leased inspection holds the owned transfer lock and records completed insp
   }
   assert.equal(calls[0].options.input.toString(), 'synthetic beta apk');
   assert.equal(calls[1].options.input.toString(), 'synthetic installed apk');
-  assert.match(calls[2].args.at(-1), /transfer-device-finished/);
+  assert.match(calls[2].args.at(-1), /transfer-inspection-finished/);
+  assert.deepEqual(phases, ['pending transfer-candidate-finished\n', 'local\n', 'pending transfer-installed-finished\n', 'local\n', 'pending transfer-inspection-finished\n', 'local\n']);
+});
+
+test('a rejected inspection completes locally while a disconnected transfer remains uncertain', () => {
+  for (const scenario of [{ failAt: 3, status: 1, final: 'local\n' }, { failAt: 1, status: 255, final: 'pending transfer-candidate-finished\n' }]) {
+    const f = fixture();
+    writeFileSync(f.installed, 'synthetic installed apk', { mode: 0o600 });
+    const phases = [];
+    let count = 0;
+    assert.throws(() => inspectOnLeasedHost(f.candidate, f.installed, '/home/jahn/sonder-ci-tmp/sonder-beta-stage.fixture01',
+      phase => phases.push(phase), () => ({ status: ++count === scenario.failAt ? scenario.status : 0, stdout: '' })), BetaDeviceError);
+    assert.equal(phases.at(-1), scenario.final);
+  }
 });

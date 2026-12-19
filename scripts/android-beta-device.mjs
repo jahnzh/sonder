@@ -1,7 +1,7 @@
 // Device and APK checks shared by the private beta updater. Never print ADB output:
 // wireless transports and hardware identifiers belong only in the selected file.
-import { createHash } from 'node:crypto';
-import { constants, closeSync, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { constants, closeSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -91,8 +91,12 @@ function safeEnvironment() {
   return env;
 }
 
+function execute(command, args, options = {}) {
+  return spawnSync(command, args, { env: safeEnvironment(), encoding: 'utf8', timeout: 30000, ...options });
+}
+
 function run(command, args, options = {}) {
-  const result = spawnSync(command, args, { env: safeEnvironment(), encoding: 'utf8', timeout: 30000, ...options });
+  const result = execute(command, args, options);
   if (result.error || result.status !== 0) fail('A private device or verification operation failed.');
   return result.stdout ?? '';
 }
@@ -196,25 +200,62 @@ export function installBeta({ selectionFile, candidateFile, installedFile, port,
   if (!/^Success\s*$/m.test(output)) fail('The beta update did not complete.');
 }
 
-export function inspectOnLeasedHost(candidate, installed, stage, execute = run) {
+function writeDevicePhase(file, value) {
+  if (path.basename(file) !== 'device-phase' || !/^sonder-beta-run\.[A-Za-z0-9]+$/.test(path.basename(path.dirname(file))) ||
+      !/^(?:local|pending transfer-(?:candidate|installed|inspection)-finished)\n$/.test(value)) {
+    fail('The private device phase is invalid.');
+  }
+  let fd, temporary;
+  try {
+    const parent = lstatSync(path.dirname(file));
+    if (!parent.isDirectory() || parent.uid !== process.geteuid() || (parent.mode & 0o777) !== 0o700) throw Error();
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== process.geteuid() || (stat.mode & 0o777) !== 0o600 || stat.nlink !== 1) throw Error();
+    closeSync(fd); fd = undefined;
+    temporary = `${file}.${randomBytes(8).toString('hex')}`;
+    fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    if (writeSync(fd, value) !== Buffer.byteLength(value)) throw Error();
+    fsyncSync(fd);
+    closeSync(fd); fd = undefined;
+    renameSync(temporary, file); temporary = undefined;
+    fd = openSync(path.dirname(file), constants.O_RDONLY | constants.O_DIRECTORY);
+    fsyncSync(fd);
+  } catch { fail('Could not record private device progress.'); }
+  finally {
+    if (fd !== undefined) closeSync(fd);
+    if (temporary) { try { unlinkSync(temporary); } catch { /* keep cleanup conservative */ } }
+  }
+}
+
+export function inspectOnLeasedHost(candidate, installed, stage, phase, executor = execute) {
   if (!/^\/home\/jahn\/sonder-ci-tmp\/sonder-beta-stage\.[A-Za-z0-9]+$/.test(stage)) fail('The private build stage is invalid.');
+  if (typeof phase !== 'function') fail('The private device phase is invalid.');
   const remoteCandidate = `${stage}/candidate-update.apk`;
   const remoteInstalled = `${stage}/installed-update.apk`;
   const ssh = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'lisa'];
-  for (const [local, remote] of [[candidate, remoteCandidate], [installed, remoteInstalled]]) {
+  const remoteRun = (marker, command, options) => {
+    phase(`pending ${marker}\n`);
+    const result = executor('ssh', [...ssh, command], options);
+    if (!result.error && Number.isInteger(result.status) && result.status >= 0 && result.status < 124) phase('local\n');
+    if (result.error || result.status !== 0) fail('A private device or verification operation failed.');
+    return result.stdout ?? '';
+  };
+  for (const [local, remote, marker] of [[candidate, remoteCandidate, 'transfer-candidate-finished'], [installed, remoteInstalled, 'transfer-installed-finished']]) {
     const bytes = privateFile(local, 256 * 1024 * 1024);
     const checksum = createHash('sha256').update(bytes).digest('hex');
-    const script = `umask 077; cat > ${remote}; echo "${checksum}  ${remote}" | sha256sum -c --status`;
-    execute('ssh', [...ssh, `umask 077; flock -x '${stage}/transfer.lock' bash -ec '${script}'`], { input: bytes, timeout: 120000 });
+    const script = `trap "touch ${stage}/${marker}" EXIT; umask 077; cat > ${remote}; echo "${checksum}  ${remote}" | sha256sum -c --status`;
+    remoteRun(marker, `umask 077; flock -x '${stage}/transfer.lock' bash -ec '${script}'`, { input: bytes, timeout: 120000 });
   }
-  const script = `source ~/.profile >/dev/null 2>&1 || true; export ANDROID_HOME=\${ANDROID_HOME:-$HOME/Android/Sdk}; node ${stage}/source/scripts/android-beta-inspect.mjs ${remoteCandidate} ${remoteInstalled} && touch ${stage}/transfer-device-finished`;
-  const output = execute('ssh', [...ssh, `umask 077; flock -x '${stage}/transfer.lock' bash -lc '${script}'`], { timeout: 120000 });
+  const marker = 'transfer-inspection-finished';
+  const script = `trap "touch ${stage}/${marker}" EXIT; source ~/.profile >/dev/null 2>&1 || true; export ANDROID_HOME=\${ANDROID_HOME:-$HOME/Android/Sdk}; node ${stage}/source/scripts/android-beta-inspect.mjs ${remoteCandidate} ${remoteInstalled}`;
+  const output = remoteRun(marker, `umask 077; flock -x '${stage}/transfer.lock' bash -lc '${script}'`, { timeout: 120000 });
   try { return JSON.parse(output); } catch { fail('Could not verify the beta APKs on the leased host.'); }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const [action, first, second, third, fourth] = process.argv.slice(2);
+    const [action, first, second, third, fourth, fifth] = process.argv.slice(2);
     const port = Number(process.env.SONDER_BETA_ADB_PORT || 5037);
     if (action === 'select' && first && second && !third) {
       selectDevice(first, second, port);
@@ -222,9 +263,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     } else if (action === 'verify' && first && !second) {
       readSelectedDevice(first, port);
       console.log('The selected device is available and authorized.');
-    } else if (action === 'update' && first && second && third && fourth && process.argv.length === 7) {
+    } else if (action === 'update' && first && second && third && fourth && fifth && process.argv.length === 8) {
       installBeta({ selectionFile: first, candidateFile: second, installedFile: third, port,
-        inspect: (candidate, installed) => inspectOnLeasedHost(candidate, installed, fourth) });
+        inspect: (candidate, installed) => inspectOnLeasedHost(candidate, installed, fourth, value => writeDevicePhase(fifth, value)) });
       console.log('The selected beta installation was updated in place.');
     } else {
       fail('Select a private device or invoke the beta update through the build command.');
