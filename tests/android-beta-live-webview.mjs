@@ -70,7 +70,15 @@ const expression = `(async () => {
     const http = await denied('CapacitorHttp','get',{url});
     const filesystem = await denied('Filesystem','downloadFile',{url,path:'fixture.bin',directory:'DATA'});
     const audio = await denied('SonderAudio','load',{url,mimeType:'audio/wav'});
+    await bounded(cap.Plugins.SonderAudio.setMetadata({artworkUrl:url}));
     const read = await denied('Filesystem','readFile',{path:'/data/user/0/no.pecori.sonder.beta/files/beta-saved-file.txt',directory:'DATA'});
+    const playlist='#EXTM3U\\n#EXT-X-VERSION:3\\n#EXT-X-TARGETDURATION:2\\n#EXTINF:2,\\n'+url+'\\n#EXT-X-ENDLIST\\n';
+    await bounded(cap.Plugins.Filesystem.writeFile({path:'blocked-playlist.m3u8',directory:'DATA',data:playlist,encoding:'utf8'}));
+    const playlistUri=await bounded(cap.Plugins.Filesystem.getUri({path:'blocked-playlist.m3u8',directory:'DATA'}));
+    try {
+      await bounded(cap.Plugins.SonderAudio.load({url:playlistUri.uri,mimeType:'application/x-mpegURL'}));
+      await bounded(cap.Plugins.SonderAudio.play());await wait(2000);await bounded(cap.Plugins.SonderAudio.pause());
+    } catch (_) { /* refusal is also safe */ }
     await bounded(cap.Plugins.Filesystem.writeFile({path:'live-test.txt',directory:'DATA',data:btoa('session fixture')}));
     const saved = await bounded(cap.Plugins.Filesystem.readFile({path:'live-test.txt',directory:'DATA'}));
     const fileUri = await bounded(cap.Plugins.Filesystem.getUri({path:'live-test.txt',directory:'DATA'}));
@@ -143,10 +151,16 @@ const expression = `(async () => {
     const memory=fallback.failureMemory();memory.remember();
     const sources=await sourcesModule.getRecordingSources(books[0],()=>memory.clear());
     const location=await (await bounded(fetch('/api/media/fixture-track/location?source=server',{headers}))).json();
+    let streamCleanup=true;
+    const repeat=async(url,init)=>{const response=await fetcher(url,init);if(response.status!==206)streamCleanup=false;return response;};
+    for(let i=0;i<66 && streamCleanup;i++){
+      if(await fallback.isTransportFailure(media,repeat,3000)) streamCleanup=false;
+      await wait(30);
+    }
     return {bytes:whole.ok && bytes.length>100 && bytesMatch, range:partial.status===206 &&
       /^bytes 44-63\\//.test(partial.headers.get('content-range')||'') && partial.headers.get('content-type')==='audio/wav',
       reachable, canceled:canceledQuickly && metrics.aborted>=1, sources:sources.tracks[0]?.server===true &&
-      !memory.recent() && location.source==='server'};
+      !memory.recent() && location.source==='server',streamCleanup};
   }
   stage = 'fixture save and playback';
   if (mode === 'ui-save-play') {

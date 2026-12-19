@@ -97,7 +97,7 @@ public class BetaLiveAudioPlugin extends Plugin {
     private long maskedSeekGeneration;
     private boolean maskedSeekConfirmed;
 
-    private final SonderAudioService.ExternalSeekListener externalSeekListener = player -> {
+    private final BetaLiveAudioService.ExternalSeekListener externalSeekListener = player -> {
         if (!correlatedSeeks) return;
         JSObject status = buildStatus(player);
         if (currentLoadId == null || currentLoadId.equals(status.optString("loadId"))) {
@@ -112,7 +112,7 @@ public class BetaLiveAudioPlugin extends Plugin {
     @Override
     public void load() {
         super.load();
-        SonderAudioService.setExternalSeekListener(externalSeekListener);
+        BetaLiveAudioService.setExternalSeekListener(externalSeekListener);
     }
 
     private interface ControllerTask {
@@ -131,7 +131,7 @@ public class BetaLiveAudioPlugin extends Plugin {
                     new ComponentName(getContext(), BetaLiveAudioService.class)
                 );
                 Bundle hints = new Bundle();
-                hints.putBoolean(SonderAudioService.BRIDGE_CONTROLLER, true);
+                hints.putBoolean(BetaLiveAudioService.BRIDGE_CONTROLLER, true);
                 controllerFuture = new MediaController.Builder(getContext(), token)
                     .setConnectionHints(hints).buildAsync();
             }
@@ -148,7 +148,7 @@ public class BetaLiveAudioPlugin extends Plugin {
                     } catch (Exception e) {
                         controllerFuture = null;
                         if (call != null) {
-                            call.reject("Failed to connect to SonderAudioService", e);
+                            call.reject("Failed to connect to BetaLiveAudioService", e);
                         }
                     }
                 },
@@ -177,7 +177,7 @@ public class BetaLiveAudioPlugin extends Plugin {
     // item. A later status may settle that seek only from the new item's actual service position.
     private void reconcileMaskedSeek(@NonNull Player servicePlayer, @Nullable MediaItem item) {
         if (!seekInFlight || maskedSeekLoadId == null || maskedSeekTargetMs == null || item == null ||
-            !maskedSeekLoadId.equals(item.mediaId) || maskedSeekGeneration != SonderAudioService.getSeekGeneration()) return;
+            !maskedSeekLoadId.equals(item.mediaId) || maskedSeekGeneration != BetaLiveAudioService.getSeekGeneration()) return;
         long duration = servicePlayer.getDuration();
         long target = duration != C.TIME_UNSET && duration > 0 ? Math.min(maskedSeekTargetMs, duration) : maskedSeekTargetMs;
         long elapsed = Math.max(0L, SystemClock.elapsedRealtime() - maskedSeekStartedAtMs);
@@ -197,8 +197,8 @@ public class BetaLiveAudioPlugin extends Plugin {
     }
 
     private JSObject buildStatus(@NonNull Player controllerPlayer, boolean preferService) {
-        Player servicePlayer = (correlatedSeeks || preferService || SonderAudioService.isSleepStopGeneration())
-            ? SonderAudioService.getActivePlayer() : null;
+        Player servicePlayer = (correlatedSeeks || preferService || BetaLiveAudioService.isSleepStopGeneration())
+            ? BetaLiveAudioService.getActivePlayer() : null;
         Player ctrl = servicePlayer != null ? servicePlayer : controllerPlayer;
         MediaItem item = ctrl.getCurrentMediaItem();
         if (servicePlayer != null) reconcileMaskedSeek(servicePlayer, item);
@@ -233,7 +233,7 @@ public class BetaLiveAudioPlugin extends Plugin {
         status.put("loadId", item != null ? item.mediaId : "");
         status.put("positionSource", servicePlayer != null ? "service" : "controller");
         status.put("seekConfirmed", maskedSeekConfirmed);
-        status.put("seekGeneration", SonderAudioService.getSeekGeneration());
+        status.put("seekGeneration", BetaLiveAudioService.getSeekGeneration());
         return status;
     }
 
@@ -398,14 +398,14 @@ public class BetaLiveAudioPlugin extends Plugin {
         Double position = call.getDouble("position");
 
         withController(call, ctrl -> {
-            SonderAudioService.setRequestHeaders(headers.isEmpty() ? null : headers);
+            BetaLiveAudioService.setRequestHeaders(headers.isEmpty() ? null : headers);
             if (checkpoint != null && trackId != null && trackId.equals(checkpoint.getString("trackId"))) {
                 String recordingId = checkpoint.getString("recordingId");
                 String origin = checkpoint.getString("serverOrigin");
                 int userId = checkpoint.optInt("userId", 0);
                 double updatedAt = checkpoint.optDouble("updatedAt", 0);
                 if (recordingId != null && !recordingId.isEmpty() && origin != null && userId > 0 && finite(updatedAt))
-                    SonderSleepTimer.INSTANCE.setProgressContext(recordingId, trackId, userId, origin, (long) updatedAt);
+                    BetaLiveSleepTimer.INSTANCE.setProgressContext(recordingId, trackId, userId, origin, (long) updatedAt);
             }
             loadingItem = true;
             stopTicker();
@@ -422,7 +422,7 @@ public class BetaLiveAudioPlugin extends Plugin {
             else if (trackId != null && !trackId.isEmpty()) itemBuilder.setMediaId(trackId);
             if (trackId != null && !trackId.isEmpty()) {
                 Bundle extras = new Bundle();
-                extras.putString(SonderSleepTimer.TRACK_ID_EXTRA, trackId);
+                extras.putString(BetaLiveSleepTimer.TRACK_ID_EXTRA, trackId);
                 itemBuilder.setRequestMetadata(new MediaItem.RequestMetadata.Builder().setExtras(extras).build());
             }
             if (mimeType != null && !mimeType.isEmpty()) {
@@ -463,9 +463,9 @@ public class BetaLiveAudioPlugin extends Plugin {
                 return;
             }
             if (invalidateSeek) {
-                SonderAudioService.invalidateBridgeSeeks();
+                BetaLiveAudioService.invalidateBridgeSeeks();
                 clearMaskedSeek();
-                Player service = SonderAudioService.getActivePlayer();
+                Player service = BetaLiveAudioService.getActivePlayer();
                 if (service != null) service.pause();
             }
             ctrl.pause();
@@ -490,11 +490,11 @@ public class BetaLiveAudioPlugin extends Plugin {
             if (seekId != null && generation != null) {
                 correlatedSeeks = true;
                 clearMaskedSeek();
-                if (SonderAudioService.getActivePlayer() == null) {
+                if (BetaLiveAudioService.getActivePlayer() == null) {
                     call.reject("Audio service is unavailable");
                     return;
                 }
-                Player service = SonderAudioService.getActivePlayer();
+                Player service = BetaLiveAudioService.getActivePlayer();
                 MediaItem item = service != null ? service.getCurrentMediaItem() : null;
                 if (seekLoadId != null && (!seekLoadId.equals(currentLoadId) || item == null ||
                     !seekLoadId.equals(item.mediaId))) {
@@ -504,7 +504,7 @@ public class BetaLiveAudioPlugin extends Plugin {
                     call.resolve(status);
                     return;
                 }
-                boolean accepted = SonderAudioService.seekFromBridge(generation.longValue(), targetMs, seekLoadId);
+                boolean accepted = BetaLiveAudioService.seekFromBridge(generation.longValue(), targetMs, seekLoadId);
                 JSObject status = buildStatus(ctrl);
                 status.put("seekId", seekId);
                 if (accepted) notifyListeners("seeked", status);
@@ -514,7 +514,7 @@ public class BetaLiveAudioPlugin extends Plugin {
             }
             boolean alreadyAtTarget = Math.abs(ctrl.getCurrentPosition() - targetMs) < 50L;
             if (correlatedSeeks && currentLoadId != null) {
-                Player service = SonderAudioService.getActivePlayer();
+                Player service = BetaLiveAudioService.getActivePlayer();
                 MediaItem item = service != null ? service.getCurrentMediaItem() : null;
                 alreadyAtTarget = item != null && currentLoadId.equals(item.mediaId) &&
                     Math.abs(service.getCurrentPosition() - targetMs) < 50L;
@@ -523,7 +523,7 @@ public class BetaLiveAudioPlugin extends Plugin {
             maskedSeekConfirmed = alreadyAtTarget && correlatedSeeks && currentLoadId != null;
             maskedSeekLoadId = seekInFlight && correlatedSeeks ? currentLoadId : null;
             maskedSeekTargetMs = maskedSeekLoadId != null ? targetMs : null;
-            maskedSeekGeneration = SonderAudioService.getSeekGeneration();
+            maskedSeekGeneration = BetaLiveAudioService.getSeekGeneration();
             maskedSeekStartedAtMs = SystemClock.elapsedRealtime();
             ctrl.seekTo(targetMs);
             JSObject status = buildStatus(ctrl);
@@ -577,7 +577,7 @@ public class BetaLiveAudioPlugin extends Plugin {
             }
         }
         withController(call, ctrl -> {
-            SonderSleepTimer timer = SonderSleepTimer.INSTANCE;
+            BetaLiveSleepTimer timer = BetaLiveSleepTimer.INSTANCE;
             this.sleepId = sleepId;
             timer.setListener(sleepFinished);
             if (kind.equals("clock")) timer.clock(deadline.longValue(), fade, fadeSeconds);
@@ -612,7 +612,7 @@ public class BetaLiveAudioPlugin extends Plugin {
         Double updatedAt = number(call, "updatedAt");
         if (updatedAt == null || !finite(updatedAt)) { call.reject("Invalid progress time"); return; }
         withController(call, ctrl -> {
-            SonderSleepTimer.INSTANCE.noteProgress(updatedAt.longValue());
+            BetaLiveSleepTimer.INSTANCE.noteProgress(updatedAt.longValue());
             call.resolve();
         });
     }
@@ -654,9 +654,9 @@ public class BetaLiveAudioPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        SonderAudioService.clearExternalSeekListener(externalSeekListener);
+        BetaLiveAudioService.clearExternalSeekListener(externalSeekListener);
         stopTicker();
-        SonderSleepTimer.INSTANCE.clearListener(sleepFinished);
+        BetaLiveSleepTimer.INSTANCE.clearListener(sleepFinished);
         if (controller != null) {
             controller.removeListener(playerListener);
             controller = null;
