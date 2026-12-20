@@ -696,6 +696,11 @@ within 0.25 s.
   ranges, each decoded by its own ffmpeg (`-ss`/`-t`, which seek by timestamp)
   and cut or padded to its exact sample count. All ranges of all tracks share
   `ALIGNMENT_BOOK_DECODE_WORKERS` processes (default CPUs − 1, at most 8).
+  On WSL each range worker and its ffmpeg child share one allowed logical CPU
+  to reduce scheduling overhead. The pool fills distinct physical cores first.
+  If topology or affinity is unavailable, or the pool exceeds the allowed CPU
+  count, decoding uses normal scheduling. The job and encoder keep their own
+  affinity. Other hosts use normal scheduling throughout.
   The ranges of a track are joined in place: appended to the first one and
   deleted one at a time, so a join never holds a second copy of the track.
 * **Bounded writes.** Every ffmpeg gets a byte cap (`-fs`): its range's

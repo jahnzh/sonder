@@ -24,6 +24,7 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -59,6 +60,40 @@ def decode_workers(env=None):
     except (TypeError, ValueError):
         return default
     return value if 1 <= value <= 64 else default
+
+
+def _decode_initializer(workers):
+    """On WSL, keep each ffmpeg's cooperating threads on one allowed CPU."""
+    try:
+        if sys.platform != "linux" or "microsoft" not in os.uname().release.lower():
+            return None
+        allowed = sorted(os.sched_getaffinity(0))
+        if len(allowed) <= 1 or workers > len(allowed):
+            return None
+        # Use distinct physical cores before sharing their SMT siblings.
+        cores = {}
+        for cpu in allowed:
+            topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
+            cores.setdefault((topology / "thread_siblings_list").read_text().strip(), cpu)
+    except (AttributeError, OSError):
+        return None  # Keep normal scheduling if topology or affinity is unavailable.
+
+    first = list(cores.values())
+    cpus = iter(first + [cpu for cpu in allowed if cpu not in first])
+
+    def initialize():
+        # Linux children inherit their launching thread's affinity. Only these
+        # disposable range threads change it, leaving the job and encoder alone.
+        try:
+            os.sched_setaffinity(0, {next(cpus)})
+        except (AttributeError, OSError, StopIteration):
+            pass  # A restricted runtime may deny affinity changes.
+
+    return initialize
+
+
+def _decode_pool(workers):
+    return concurrent.futures.ThreadPoolExecutor(max_workers=workers, initializer=_decode_initializer(workers))
 
 
 def run_process(command, should_stop=None, poll=0.25):
@@ -236,7 +271,7 @@ def decode_ranges(plans, folder, workers=None, should_stop=None, on_range=None, 
 
     ok = False
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        with _decode_pool(workers) as pool:
             futures = [pool.submit(run_part, item) for item in parts]
             try:
                 for future in concurrent.futures.as_completed(futures):
@@ -323,7 +358,7 @@ def decode_tracks(tracks, folder, workers=None, should_stop=None, on_track=None,
             on_track(meta)
 
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        with _decode_pool(workers) as pool:
             futures = [pool.submit(decode_part, item) for item in parts]
             try:
                 for future in concurrent.futures.as_completed(futures):
