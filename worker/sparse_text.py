@@ -24,8 +24,8 @@ def normalize(value):
 
 
 # Text, not an EPUB's often unreliable dc:language, decides among the supported
-# languages when there is enough evidence. Never turn a known unsupported language
-# into English because it contains a few English words.
+# languages when there is enough evidence. Never override an explicitly unsupported
+# language with a supported one, even when their scripts overlap.
 _LANGUAGE_WORDS = {
     "en": set("the and of to was in that he she it had as with his her said for you on but not at from they were alice".split()),
     "de": set("der die das und ein eine einer einen ist nicht sich sie er es war mit auf von zu den dem des als hatte ich im wie für aber auch man aus".split()),
@@ -46,14 +46,14 @@ def _check(should_stop):
 
 
 def detect_language(sentences, hint=""):
+    tag = str(hint or "").lower().replace("_", "-").split("-")[0]
+    if tag and tag not in _TAGS and tag not in ("und", "unknown", "mul", "mis", "zxx"):
+        return None
     sample = " ".join(s["text"] if isinstance(s, dict) else s for s in sentences)[:500_000].casefold()
     letters = [c for c in sample if c.isalpha()]
     han = sum("\u3400" <= c <= "\u9fff" for c in letters)
     if han >= 30 and han / max(1, len(letters)) > .15:
         return "zh"
-    tag = str(hint or "").lower().replace("_", "-").split("-")[0]
-    if tag and tag not in _TAGS and tag not in ("und", "unknown", "mul", "mis", "zxx"):
-        return None
     words = re.findall(r"[^\W\d_]+", sample, re.UNICODE)
     counts = Counter(words)
     scores = {lang: sum(counts[w] for w in dictionary) for lang, dictionary in _LANGUAGE_WORDS.items()}

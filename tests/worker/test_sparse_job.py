@@ -115,6 +115,24 @@ class SparseRoutingTests(unittest.TestCase):
             self.assertFalse(stages.called)
             jobs.shutdown()
 
+    def test_japanese_job_stops_before_sparse_recognition(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stages = DenseStages(True)
+            jobs = BookJobs(Path(folder) / "jobs", stages, SessionRegistry(DiskBudget(1024 * 1024)))
+            japanese = "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。" * 8
+            with mock.patch("sparse_job.run") as sparse:
+                jobs.start({"jobId": "japanese", "recordingId": "r", "language": "ja", "sparseSync": True,
+                            "sentences": [{"id": "p", "text": japanese}],
+                            "tracks": [{"id": "t", "audio": "/unused", "duration": 10}]})
+                limit = time.monotonic() + 5
+                while time.monotonic() < limit and jobs.status("japanese")["state"] not in ("done", "failed"):
+                    time.sleep(.01)
+                self.assertEqual(jobs.status("japanese")["state"], "done")
+                self.assertEqual(jobs.result("japanese")["outcome"], "language_not_supported")
+                sparse.assert_not_called()
+            self.assertFalse(stages.called)
+            jobs.shutdown()
+
 
 @unittest.skipUnless(np is not None and FFMPEG, "numpy, rapidfuzz and ffmpeg are required")
 class SparseJobTests(unittest.TestCase):

@@ -20,6 +20,12 @@ class SparseTextTests(unittest.TestCase):
         self.assertIsNone(sparse_text.detect_language([spanish], "es"))
         self.assertIsNone(sparse_text.detect_language([english], "fr"))
 
+    def test_explicit_japanese_tag_is_not_overridden_by_han_characters(self):
+        japanese = "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。" * 8
+        for tag in ("ja", "ja-JP", "jpn"):
+            with self.subTest(tag=tag):
+                self.assertIsNone(sparse_text.detect_language([japanese], tag))
+
     def test_exact_timed_speech_locates_each_language(self):
         samples = {
             "en": "Alice followed the curious white rabbit down the long passage into the garden",
