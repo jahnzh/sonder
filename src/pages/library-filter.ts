@@ -6,13 +6,13 @@
 import { coverMarks } from "../cover-marks";
 import { downloadLine, WANT_TO_READ } from "../status-lines";
 import type { LibraryWork } from "../types";
-import { workProgress } from "../work-progress";
+import { readingPercent, workProgress } from "../work-progress";
 import { readable } from "../ebook-choice";
 import { chosenRecording, placeLine } from "./book-model";
 import { SERIES_CHIP } from "./library-series-model";
 
 /** The chips in the boards' order, by the value the device remembers; "All books" is shown as "All". */
-export const LIBRARY_CHIPS = ["All books", SERIES_CHIP, "In progress", "Ready to listen", "Ready to read", "Not started", "Finished", "On device", "Favorites"] as const;
+export const LIBRARY_CHIPS = ["All books", "In progress", "On device", "Finished", SERIES_CHIP, "Ready to listen", "Ready to read", "Not started", "Favorites"] as const;
 export type LibraryChip = (typeof LIBRARY_CHIPS)[number];
 export const ALL_CHIP: LibraryChip = "All books";
 
@@ -254,4 +254,51 @@ export function emptyShelf(
   if (input.shelf !== "all") inUse.push(SHELF_NAMES[input.shelf]);
   if (input.query.trim()) inUse.push(`“${input.query.trim()}”`);
   return { title: "No books", inUse, action: "clear" };
+}
+
+/** Only the current library, including its newer device places. Never infer order from a title. */
+export function libraryShortcuts(works: readonly LibraryWork[]) {
+  const members = works.filter((work) => work.inLibrary);
+  const recent = members.filter((work) => workProgress(work) === "in-progress")
+    .sort((a, b) => latestPlace(b) - latestPlace(a)).slice(0, 4);
+  type Entry = { work: LibraryWork; id: string; name: string; position: number; label: string };
+  const groups = new Map<string, Entry[]>();
+  for (const work of members) {
+    for (const { id, name, position, positionLabel } of work.series) {
+      if (!id || !name.trim() || position == null || !Number.isFinite(position)) continue;
+      const entries = groups.get(id) ?? [];
+      entries.push({ work, id, name, position, label: positionLabel || String(position) });
+      groups.set(id, entries);
+    }
+  }
+  const seen = new Set(recent.map((work) => work.workId));
+  const series: Entry[] = [];
+  const candidates = [...groups.values()].flatMap((entries) => {
+    entries.sort((a, b) => a.position - b.position);
+    const started = entries.filter(({ work }) => workProgress(work) !== "not-started");
+    if (!started.length) return [];
+    const active = started.filter(({ work }) => workProgress(work) === "in-progress")
+      .sort((a, b) => latestPlace(b.work) - latestPlace(a.work))[0];
+    const last = started[started.length - 1];
+    const entry = active ?? entries.find(({ position }) => position > last.position);
+    if (!entry || (!chosenRecording(entry.work)?.tracks.length && !entry.work.ebooks.some(readable))) return [];
+    return [{ entry, updated: latestPlace((active ?? last).work) }];
+  });
+  for (const { entry } of candidates.sort((a, b) => b.updated - a.updated)) {
+    if (seen.has(entry.work.workId)) continue;
+    seen.add(entry.work.workId);
+    series.push(entry);
+    if (series.length === 6) break;
+  }
+  return { recent, series };
+}
+
+/** Keep download and completion wording, including for reading-only progress on a mixed work. */
+export function shortPlace(work: LibraryWork): string {
+  const line = listLine(work);
+  if (workProgress(work) !== "in-progress" || coverMarks(work).kind === "downloading") return line;
+  const percent = readingPercent(work);
+  if (percent != null) return `${percent}% of the ebook`;
+  if (line === "Not started") return `${Math.round(progressFraction(work) * 100)}% complete`;
+  return line.replace(/^Chapter [0-9]+ · /, "");
 }

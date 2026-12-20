@@ -2,7 +2,7 @@
 // title and one status line, 64 high. With a number in front (its place in a series) it is 56 high: the series row.
 // Small marks before the status line say which files the book has; a thin accent bar under the line shows that
 // something moves. It is an item of a Group; a row that opens the book is one button with a chevron.
-// The status line is a plain string: the functions that make it are in src/status-lines.ts.
+// For plain status lines, the functions that make it are in src/status-lines.ts.
 import { useId, type ReactNode } from "react";
 import { Chevron, FileIcon, fileKindName, type FileKind } from "./icons";
 import { ProgressBar } from "./ProgressBar";
@@ -12,7 +12,7 @@ import "./book-row.css";
 export type BookRowProps = {
   title: string;
   /** One status line. */
-  status: string;
+  status: ReactNode;
   linkedStatus?: ReactNode;
   /** A word in front of the status line, in the accent colour ("New · Not in your library" on the Series page). */
   lead?: string | null;

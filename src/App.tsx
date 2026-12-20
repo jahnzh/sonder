@@ -932,6 +932,7 @@ function LibraryApp({
                 beside={seriesBeside && seriesRouteId !== null ? { id: seriesRouteId, page: seriesPage(seriesRouteId, true) } : null}
                 favorites={favorites}
                 onDevice={keptComplete}
+                online={online}
                 openWork={openWork}
                 navigate={navigate}
               />

@@ -122,8 +122,9 @@
   min-width: 0;
 }
 .now-playing-cover {
-  width: 120px;
-  height: 120px;
+  width: min(72vw, clamp(144px, 35dvh, 350px));
+  height: auto;
+  aspect-ratio: 1;
   flex: none;
   border-radius: var(--corner-control);
   object-fit: cover;
@@ -213,13 +214,96 @@
   cursor: default;
 }
 
+.now-playing-place {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-12);
+  margin-top: var(--space-8);
+}
+.now-playing-chapter {
+  color: var(--text);
+  font-weight: 600;
+}
+.now-playing-left {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.now-playing-names {
+  overflow-wrap: anywhere;
+}
+.now-playing-listen[data-layout="phone"] .now-playing-intro {
+  flex-direction: column;
+  gap: var(--space-12);
+}
+.now-playing-listen[data-layout="phone"] .now-playing-names {
+  width: 100%;
+}
+.now-playing-listen[data-layout="phone"] .now-playing-body {
+  gap: var(--space-12);
+}
+.now-playing-listen .timeline-scope {
+  margin: 0;
+  gap: var(--space-8);
+}
+.now-playing-listen .timeline-scope > span:last-child {
+  min-height: 0;
+}
+.now-playing-listen .full-timestamps {
+  color: var(--muted);
+}
+.now-playing-jump {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--corner-round);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.now-playing-jump:disabled {
+  opacity: .4;
+  cursor: default;
+}
+.now-playing-transport:has(.now-playing-jump) {
+  gap: clamp(2px, calc((100vw - 320px) / 4), 24px);
+}
+.now-playing-listen .part-row:has(.now-playing-speed) {
+  height: auto;
+  min-height: var(--height-row);
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.now-playing-listen .part-row:has(.now-playing-speed) .part-row-name {
+  min-width: 82px;
+}
+.now-playing-listen .part-row-control:has(.now-playing-speed) {
+  max-width: 100%;
+  margin-left: auto;
+}
+.now-playing-speed {
+  flex-wrap: wrap-reverse;
+  justify-content: flex-end;
+}
+@media (max-width: 360px) {
+  .now-playing-transport .now-playing-skip {
+    width: 48px;
+    height: 48px;
+  }
+}
+
 /* Listen on a desktop (#595, spec #586 "Desktop"; board DesktopNowPlaying.dc.html): from 760 the same head of 60 and
    footer as Read (reader.css), so switching faces moves neither; Chapters beside on the left with the current one
-   marked; in the middle the cover (200), the book and the rows of the phone without Chapters; the footer holds the
+   marked; in the middle the cover, the book and the rows of the phone without Chapters; the footer holds the
    transport and the timeline only (Speed and the sleep timer are rows). Only the middle scrolls. */
 @media (min-width: 760px) {
   .now-playing-listen[data-layout="desktop"] {
-    padding: 0;
+    padding: var(--sonder-safe-top, env(safe-area-inset-top, 0px)) env(safe-area-inset-right, 0px)
+      var(--sonder-safe-bottom, env(safe-area-inset-bottom, 0px)) env(safe-area-inset-left, 0px);
     gap: 0;
     overflow: hidden;
     display: grid;
@@ -290,6 +374,10 @@
     color: var(--text);
     font-weight: 600;
   }
+  .now-playing-chapters button small {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+  }
   .now-playing-chapters button svg {
     flex: none;
     color: var(--accent);
@@ -317,8 +405,7 @@
     gap: var(--space-24);
   }
   .now-playing-listen[data-layout="desktop"] .now-playing-cover {
-    width: 200px;
-    height: 200px;
+    width: clamp(210px, min(25vw, 38dvh), 300px);
   }
   /* The footer, as Read's: 12 above, 16 below, a row of 44 and a line on top. */
   .now-playing-footer {
