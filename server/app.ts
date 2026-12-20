@@ -48,6 +48,9 @@ import { dropWorkSearches } from "./work-search.ts";
 import { registerEbookSetRoutes } from "./ebook-set-routes.ts";
 import { CSP_REPORT_PATH, cspMode, registerCsp } from "./csp.ts";
 import { registerAppearance } from "./appearance.ts";
+import { registerFeedbackRoutes } from "./feedback-routes.ts";
+import { startFeedbackIntake } from "./feedback-intake.ts";
+import { feedbackLoop } from "./feedback-queue.ts";
 import { registerAccountRequests } from "./account-requests.ts";
 import { registerInvites } from "./invites.ts";
 import { registerReader } from "./reader.ts";
@@ -568,6 +571,15 @@ export async function createApp(options?: {
   registerPreparedAhead(app);
   // The background loops start in this order and stop in reverse when the app closes (ADR 0010).
   const background = backgroundRunner(app, options?.background);
+  // Keep feedback's async response hook out of synchronous reader conflict replies.
+  app.register(async (feedback) => registerFeedbackRoutes(feedback));
+  try {
+    await startFeedbackIntake(app);
+  } catch (error) {
+    // A missing optional host intake must never stop playback or the main server.
+    app.log.warn({ reason: error instanceof Error ? error.name : "unknown" }, "Feedback intake is unavailable");
+  }
+  background.add(feedbackLoop((message) => app.log.warn(message)));
   registerAlignment(app); // adds the alignment loop
   const activityDeps = {
     sqlite,
@@ -1715,7 +1727,7 @@ export async function createApp(options?: {
   if (existsSync(resolve("dist/index.html"))) {
     await app.register(staticFiles, { root: resolve("dist"), wildcard: false });
     app.setNotFoundHandler(async (req, reply) =>
-      req.url.startsWith("/api/")
+      req.url.startsWith("/api/") || /^\/internal\/feedback(?:[/?]|$)/.test(req.url)
         ? reply.code(404).send({ error: "Not found" })
         : reply.sendFile("index.html"),
     );

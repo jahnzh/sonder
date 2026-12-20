@@ -33,6 +33,7 @@ export const PAGE_TITLES: Record<SettingsPage, string> = {
   account: "Account",
   appearance: "Appearance",
   playback: "Playback",
+  feedback: "Feedback",
   connections: "Connections",
   users: "Users",
   library: "Library and storage",
@@ -103,6 +104,7 @@ export function settingsList(input: SettingsListInput): SettingsGroup[] {
     { page: "account", label: PAGE_TITLES.account, value: `${input.user.username} · ${admin ? "Admin" : "User"}` },
     { page: "appearance", label: PAGE_TITLES.appearance, value: themeName(input.appearance) },
     { page: "playback", label: PAGE_TITLES.playback, value: `${formatSpeed(input.speed)}×` },
+    { page: "feedback", label: PAGE_TITLES.feedback, value: "" },
   ];
   const connections: SettingsRow = { page: "connections", label: PAGE_TITLES.connections, value: connectionsValue(input.settings) };
   const device: SettingsGroup = {

@@ -67,6 +67,7 @@ import {
   resolveSpeed,
   speedMemory,
 } from "./playback-speed";
+import { mayRestoreFeedbackPlayback, type FeedbackPlaybackState } from "./feedback/playback";
 type RecordedPosition = (recordingId: string, entry: PositionEntry) => void;
 type PlayerState = {
   source: "device" | "server" | "torbox" | "remote" | null;
@@ -104,6 +105,10 @@ type PlayerState = {
   pause: () => void;
   /** Pause and durably save playback before the Android installer may restart the app. */
   checkpointForUpdate: () => Promise<void>;
+  /** Temporarily pause for feedback; release resumes only if the same unchanged playback is still paused. */
+  suspendForFeedback: () => Promise<(() => void) | null>;
+  /** The listener has not restarted or changed a feedback-held player while microphone permission was pending. */
+  canRecordFeedback: () => boolean;
   setPlaybackSource: (choice: PlaybackSourceChoice) => Promise<void>;
   seek: (n: number) => void;
   /** Seeks in the book in the player; answers where it goes, or null when it does not move. */
@@ -206,6 +211,8 @@ export function PlayerProvider({
     failedLoad.current = pendingSeek.current !== null && book && track
       ? { recordingId: book.recordingId, trackId: track.id, generation: generation.current } : null;
   }, []);
+  const feedbackLease = useRef<{ id: symbol; invalid: boolean; pending: boolean } | null>(null);
+  const invalidateFeedbackLease = useCallback(() => { if (feedbackLease.current) feedbackLease.current.invalid = true; }, []);
   /** The element's place, or a load's seek target while that seek has not been seen to land. */
   const elementPlace = useCallback(
     () => heldPosition(landing.current, generation.current, audio.current.currentTime),
@@ -756,6 +763,7 @@ export function PlayerProvider({
   const playRef = useRef(play);
   playRef.current = play;
   const next = useCallback(({ automatic = false, autoplay = true } = {}) => {
+    invalidateFeedbackLease();
     const { book, track } = state.current;
     if (!book || !track) return;
     const all = listeningChapters(book),
@@ -765,8 +773,9 @@ export function PlayerProvider({
     );
     const target = all[idx + 1];
     if (target) void playRef.current(book, target.track, target.start, autoplay, false, automatic ? null : "chapter");
-  }, [elementPlace]);
+  }, [elementPlace, invalidateFeedbackLease]);
   const previous = useCallback(() => {
+    invalidateFeedbackLease();
     const { book, track } = state.current;
     if (!book || !track) return;
     const all = listeningChapters(book),
@@ -784,9 +793,10 @@ export function PlayerProvider({
     );
     const target = all[Math.max(0, idx - 1)];
     if (target) void playRef.current(book, target.track, target.start, true, false, "chapter");
-  }, [persist, rememberCurrent, elementPlace, aim]);
+  }, [persist, rememberCurrent, elementPlace, aim, invalidateFeedbackLease]);
   const seekTo = useCallback(
     (n: number, kind: JumpKind | null, save = true) => {
+      invalidateFeedbackLease();
       const el = audio.current;
       if (!el.src) return false;
       const max = Number.isFinite(el.duration)
@@ -803,7 +813,7 @@ export function PlayerProvider({
       if (save) persist();
       return true;
     },
-    [persist, rememberCurrent, elementPlace, aim],
+    [persist, rememberCurrent, elementPlace, aim, invalidateFeedbackLease],
   );
   const seek = useCallback((n: number) => seekTo(n, "seek"), [seekTo]);
   const performSkip = useCallback(
@@ -835,6 +845,7 @@ export function PlayerProvider({
     [seekTo, elementPlace],
   );
   const skip = useCallback((n: number) => {
+    invalidateFeedbackLease();
     const recordingId = state.current.book?.recordingId;
     if (!recordingId) return;
     const running = pendingSkips.current;
@@ -843,7 +854,7 @@ export function PlayerProvider({
     const queued = work.catch(() => notifyRef.current?.("Could not skip playback."));
     pendingSkips.current = queued;
     void queued.finally(() => { if (pendingSkips.current === queued) pendingSkips.current = null; });
-  }, [performSkip]);
+  }, [performSkip, invalidateFeedbackLease]);
   const seekTrack = useCallback(
     (trackId: string, position: number): SeekTarget | null => {
       const { book, track } = state.current;
@@ -955,6 +966,7 @@ export function PlayerProvider({
   }, [currentPosition, seekTo, progressClock]);
   /** A resume from a pause (play button, keyboard, Media Session play): first the check above, at most ~1.5 s. */
   const resumeFromPause = useCallback(() => {
+    invalidateFeedbackLease();
     const el = audio.current;
     if (!el.src || !el.paused) return;
     setError(null);
@@ -969,8 +981,9 @@ export function PlayerProvider({
       const { book, track } = state.current;
       if (book && track) void playRef.current(book, track, pendingSeek.current ?? elementPlace());
     });
-  }, [catchUp, elementPlace]);
+  }, [catchUp, elementPlace, invalidateFeedbackLease]);
   const toggle = useCallback(() => {
+    invalidateFeedbackLease();
     const el = audio.current;
     if (!el.src) return;
     if (el.paused) resumeFromPause();
@@ -979,14 +992,16 @@ export function PlayerProvider({
       ++playRequests.current;
       el.pause();
     }
-  }, [resumeFromPause]);
+  }, [resumeFromPause, invalidateFeedbackLease]);
   const pause = useCallback(() => {
+    invalidateFeedbackLease();
     ++pauses.current;
     ++playRequests.current;
     audio.current.pause();
     setLoading(false);
-  }, []);
+  }, [invalidateFeedbackLease]);
   const checkpointForUpdate = useCallback(async () => {
+    invalidateFeedbackLease();
     ++pauses.current;
     ++playRequests.current;
     const el = audio.current;
@@ -1005,7 +1020,63 @@ export function PlayerProvider({
       });
     setPlaying(false);
     setLoading(false);
-  }, [persist]);
+  }, [persist, invalidateFeedbackLease]);
+  const suspendForFeedback = useCallback(async (): Promise<(() => void) | null> => {
+    const el = audio.current;
+    if (feedbackLease.current?.pending) throw new Error("The audiobook is still pausing. Try voice feedback again in a moment.");
+    if (loading) throw new Error("The audiobook is still starting. Try voice feedback again in a moment.");
+    if (!el.src) return null;
+    const alreadyPaused = el.paused;
+    const existing = feedbackLease.current;
+    if (alreadyPaused && existing && !existing.invalid) {
+      existing.pending = true;
+      try {
+        const confirmed = el.pauseForFeedback ? await el.pauseForFeedback() : el.paused;
+        if (!confirmed || existing.invalid || feedbackLease.current !== existing || !el.paused)
+          throw new Error("The audiobook changed while it was pausing. Try voice feedback again.");
+        return null;
+      } finally { existing.pending = false; }
+    }
+    const { book: currentBook, track: currentTrack } = state.current;
+    if (!currentBook || !currentTrack) throw new Error("The audiobook is still starting. Try voice feedback again in a moment.");
+    invalidateFeedbackLease();
+    const lease = { id: Symbol("feedback-pause"), invalid: false, pending: true };
+    feedbackLease.current = lease;
+    ++pauses.current;
+    const request = ++playRequests.current;
+    const loadGeneration = generation.current;
+    setLoading(false);
+    let confirmed = false;
+    try {
+      confirmed = el.pauseForFeedback ? await el.pauseForFeedback() : (el.pause(), el.paused);
+    } catch (error) {
+      if (feedbackLease.current === lease) feedbackLease.current = null;
+      throw Object.assign(new Error("The audiobook could not pause. Try voice feedback again."), { cause: error });
+    }
+    if (!confirmed || lease.invalid || feedbackLease.current !== lease || playRequests.current !== request || generation.current !== loadGeneration || !el.paused) {
+      if (feedbackLease.current === lease) feedbackLease.current = null;
+      throw new Error("The audiobook changed while it was pausing. Try voice feedback again.");
+    }
+    lease.pending = false;
+    if (alreadyPaused) return () => { if (feedbackLease.current === lease) feedbackLease.current = null; };
+    const before: FeedbackPlaybackState = {
+      request, generation: loadGeneration, recordingId: currentBook.recordingId, trackId: currentTrack.id,
+      position: elementPlace(), paused: true, visible: true, sleepExpired: false,
+    };
+    return () => {
+      if (feedbackLease.current !== lease) return;
+      feedbackLease.current = null;
+      const current: FeedbackPlaybackState = {
+        request: playRequests.current, generation: generation.current, recordingId: state.current.book?.recordingId ?? "",
+        trackId: state.current.track?.id ?? "", position: elementPlace(), paused: el.paused,
+        visible: document.visibilityState === "visible", sleepExpired: timer.current?.kind === "clock" && timer.current.deadline <= Date.now(),
+      };
+      if (!lease.invalid && mayRestoreFeedbackPlayback(before, current)) {
+        const resume = el.resumeAfterFeedback ? el.resumeAfterFeedback() : el.play();
+        void resume.catch(() => notifyRef.current?.("Press play to resume your audiobook."));
+      }
+    };
+  }, [elementPlace, invalidateFeedbackLease, loading]);
   const setPlaybackSource = useCallback(
     async (choice: PlaybackSourceChoice) => {
       const { book, track } = state.current;
@@ -1162,6 +1233,7 @@ export function PlayerProvider({
       persistAfterLoad.current = false;
     };
     const started = () => {
+      invalidateFeedbackLease();
       watchdog.cancel();
       if (streamLoad.current) failures.clear();
       setPlaying(true);
@@ -1259,6 +1331,7 @@ export function PlayerProvider({
     // Clear both before `seeked` can retry the old landing, and save the actual place even when paused.
     const externalSeek = () => {
       failedLoad.current = null;
+      invalidateFeedbackLease();
       pendingSeek.current = null;
       landing.current = null;
       if (landingCheck !== undefined) clearTimeout(landingCheck);
@@ -1268,12 +1341,14 @@ export function PlayerProvider({
     };
     const ready = () => setLoading(false);
     const pagehide = () => {
+      invalidateFeedbackLease();
       persist();
       // A speed write still in flight when the page goes is started again (#848).
       void speeds.rewritePending();
     };
     // Back in view while paused: the place another device saved since shows before play is pressed (#773).
     const visible = () => {
+      if (document.visibilityState !== "visible") invalidateFeedbackLease();
       if (document.visibilityState === "visible") {
         void (el.refreshNativeStatus?.() ?? Promise.resolve()).catch(() => {})
           .then(() => restoreNativeCheckpoint(() => document.visibilityState === "visible"))
@@ -1328,11 +1403,13 @@ export function PlayerProvider({
       el.on("waiting", waiting),
       el.on("stalled", stalling),
       ...(el.onExternalSeek ? [el.onExternalSeek(externalSeek)] : []),
+      ...(el.onExternalPlaybackIntent ? [el.onExternalPlaybackIntent(invalidateFeedbackLease)] : []),
       el.on("seeked", seeked),
       // More of a device copy read: a load's seek that landed short of it can now land.
       el.on("progress", checkLanding),
       el.on("canplay", ready),
       el.on("sleepended", () => {
+        invalidateFeedbackLease();
         // Let the ended handler prepare the following file without starting it.
         if (timer.current?.kind !== "chapter" || !el.ended) clearSleep();
       }),
@@ -1345,7 +1422,7 @@ export function PlayerProvider({
     el.setActionHandlers({
       // Lock screen and headphones: the same check before resuming as the play button (#773).
       play: () => resumeFromPause(),
-      pause: () => el.pause(),
+      pause: () => { invalidateFeedbackLease(); el.pause(); },
       seekbackward: () => skip(-30),
       seekforward: () => skip(30),
       previoustrack: () => skip(-30),
@@ -1365,7 +1442,7 @@ export function PlayerProvider({
       window.removeEventListener("keydown", keydown);
       navigator.serviceWorker?.removeEventListener("message", mediaSource);
     };
-  }, [armChapter, clearSleep, persist, next, previous, skip, seek, toggle, recoverOnDevice, failures, rememberPosition, catchUp, resumeFromPause, restoreNativeCheckpoint, speeds]);
+  }, [armChapter, clearSleep, persist, next, previous, skip, seek, toggle, recoverOnDevice, failures, rememberPosition, catchUp, resumeFromPause, restoreNativeCheckpoint, speeds, invalidateFeedbackLease]);
   const speedTarget = book?.recordingId ?? fallback?.recordingId;
   useEffect(() => {
     // Shows the fallback book's speed before playback and follows a changed
@@ -1389,6 +1466,7 @@ export function PlayerProvider({
       if (current?.kind === "clock") {
         remaining = (current.deadline - now) / 1000;
         if (remaining <= 0) {
+          invalidateFeedbackLease();
           audio.current.pause();
           clearSleep();
           remaining = null;
@@ -1413,12 +1491,13 @@ export function PlayerProvider({
     };
     tick();
     return () => clearTimeout(timeout);
-  }, [clearSleep, elementPlace, sleep === null, webFade]);
+  }, [clearSleep, elementPlace, sleep === null, webFade, invalidateFeedbackLease]);
   useEffect(() => () => {
     if (timer.current) audio.current.setNativeSleep?.(null);
     webFade?.restore();
   }, [webFade]);
   const setSpeed = (value: number, recordingId?: string) => {
+    invalidateFeedbackLease();
     const n = clampSpeed(value);
     if (n === null) return;
     const target = (state.current.book ?? fallbackRef.current)?.recordingId;
@@ -1429,6 +1508,7 @@ export function PlayerProvider({
     setSpeedRevision((revision) => revision + 1);
   };
   const resetSpeed = async (recordingId: string) => {
+    invalidateFeedbackLease();
     // The value in memory changes at once; the delete is awaited so the reset
     // counts as done only when the device's database has it (#848).
     const forgotten = speeds.forget(recordingId);
@@ -1438,6 +1518,7 @@ export function PlayerProvider({
     await forgotten;
   };
   const setSleep = (minutes: SleepChoice) => {
+    invalidateFeedbackLease();
     if (minutes === null) return clearSleep();
     if (minutes === "chapter") {
       timer.current = { kind: "chapter", stopAt: null };
@@ -1454,6 +1535,7 @@ export function PlayerProvider({
     setSleepState(minutes * 60);
   };
   const setSleepFade = (enabled: boolean) => {
+    invalidateFeedbackLease();
     sleepFadeRef.current = enabled;
     setSleepFadeState(enabled);
     try { localStorage.setItem(userStorageKey("sonder-sleep-fade"), enabled ? "on" : "off"); } catch { /* In-memory choice still applies. */ }
@@ -1495,6 +1577,8 @@ export function PlayerProvider({
         toggle,
         pause,
         checkpointForUpdate,
+        suspendForFeedback,
+        canRecordFeedback: () => audio.current.paused && !feedbackLease.current?.invalid && !feedbackLease.current?.pending,
         setPlaybackSource,
         seek,
         seekTrack,

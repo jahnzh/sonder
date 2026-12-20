@@ -1,0 +1,11 @@
+# Optional, separately reviewed deployment override. The host consumer and router remain inactive.
+services:
+  sonder:
+    environment:
+      SONDER_FEEDBACK_INTAKE_ENABLED: "true"
+      SONDER_FEEDBACK_INTAKE_TOKEN_FILE: /run/secrets/sonder-feedback-intake.token
+    volumes:
+      - type: bind
+        source: ${SONDER_FEEDBACK_INTAKE_TOKEN_SOURCE:?Set the absolute path to the distinct private intake token file}
+        target: /run/secrets/sonder-feedback-intake.token
+        read_only: true

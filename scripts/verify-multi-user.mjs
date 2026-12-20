@@ -87,7 +87,7 @@ try {
  if(!media.ok())throw Error('User cannot resolve media: '+media.status());
  check('User can resolve shared media',{book:playable.title,...(playableRecent?{recent:playableRecent}:{})});
  // Settings is a list whose rows open pages (#579, src/settings-list.ts): someone who is not the administrator
- // sees Personal (Account, Appearance, Playback) and This device (App); Connections (the administrator's since
+ // sees Personal (Account, Appearance, Playback, Feedback) and This device (App); Connections (the administrator's since
  // Hardcover went, #721 part d), Users and Library and storage are in the Server group only the administrator has.
  // A row is a button named by its label and its value ("Account qa-… · User").
  await page.goto('/#settings');
@@ -95,7 +95,7 @@ try {
  await expect(list.getByRole('heading',{name:'Personal',exact:true})).toBeVisible();
  await expect(list.getByRole('heading',{name:'This device',exact:true})).toBeVisible();
  await expect(list.getByRole('heading',{name:'Server',exact:true})).toHaveCount(0);
- const rows=['Account','Appearance','Playback','App'];
+ const rows=['Account','Appearance','Playback','Feedback','App'];
  for(const label of rows)await expect(list.getByRole('button',{name:new RegExp(`^${label}(\\s|$)`)})).toBeVisible();
  await expect(list.getByRole('button')).toHaveCount(rows.length);
  for(const hidden of ['Connections','Users','Library and storage','TorBox','Prowlarr'])await expect(list.getByRole('button',{name:new RegExp(`^${hidden}`)})).toHaveCount(0);
@@ -104,7 +104,7 @@ try {
  await expect(page.getByRole('heading',{name:'Account',level:1})).toBeVisible();
  // The administrator's pages are refused at their address: it opens the Settings list.
  for(const admin of ['connections','users','library']){await page.goto(`/#settings/${admin}`);await expect(page.getByRole('heading',{name:'Settings',level:1})).toBeVisible();await expect(page.getByRole('heading',{name:/^(Connections|Users|Library and storage)$/,level:1})).toHaveCount(0);}
- check('Settings lists Account, Appearance, Playback and App, and refuses the administrator\'s pages',{rows});
+ check('Settings lists Account, Appearance, Playback, Feedback and App, and refuses the administrator\'s pages',{rows});
  // Write as the QA user only, then confirm the admin did not change.
  const track=playable.tracks[0];
  const wrote=await qa.request.post('/api/progress',{data:{recordingId:playable.recordingId,trackId:track.id,position:5,duration:track.duration||60,updatedAt:Date.now()},headers:{'x-sonder-user-id':String(qaId)}});
