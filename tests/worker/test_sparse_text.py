@@ -169,6 +169,23 @@ class SparseTextTests(unittest.TestCase):
         self.assertTrue({"10", "20", "30"}.issubset({row["paragraphId"] for row in paused}))
 
     @needs("numpy")
+    def test_short_pauses_preserve_the_original_clock_exactly(self):
+        import numpy as np
+        rate = 16000
+        pcm = np.tile(np.array([16000, -16000], dtype=np.int16), 60 * rate // 2)
+        for start, end, level in ((6., 6.5, 0), (12., 13.2, 0), (20., 22.8, 0), (30., 31.6, 800), (42., 47., 0)):
+            lo, hi = round(start * rate), round(end * rate)
+            pcm[lo:hi] = np.where(pcm[lo:hi] > 0, level, -level)
+
+        samples = pcm.astype(np.float32) / 32768
+        rms = np.sqrt(np.mean(samples.reshape(-1, rate // 50) ** 2, axis=1))
+        gate = max(.0002, float(np.quantile(rms, .85)) * .08)
+        original = np.convolve((rms > gate).astype(np.float32), np.ones(7), mode="same") > 0
+        original_clock = np.r_[0., np.cumsum(np.where(original, 1., .045)) / 50]
+        _, clock = sparse_text.speech_clock([pcm])
+        np.testing.assert_array_equal(clock, original_clock)
+
+    @needs("numpy")
     def test_sustained_quiet_audio_is_not_treated_as_a_pause(self):
         import numpy as np
         import sparse_job

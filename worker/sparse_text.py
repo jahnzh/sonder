@@ -209,14 +209,22 @@ def speech_clock(pcms, sample_rate=16000, should_stop=None):
     level = float(np.quantile(rms, .85))
     gate = max(.0002, level * .08)
     active = np.convolve((rms > gate).astype(np.float32), np.ones(7), mode="same") > 0
-    # A quieter narrator can be well below the main gate for an entire passage.
-    # Treat sustained, non-negligible energy as speech rather than compressing
-    # it into a pause; brief noise and the low background floor remain pauses.
+    # Only revisit gaps the original gate marked inactive for at least three
+    # seconds. Short pauses keep the original mask, and each quiet-energy
+    # window must fit entirely inside the long inactive gap.
     quiet_gate = max(.0002, level * .02)
-    if len(rms) >= 51 and quiet_gate < gate:
+    if len(rms) >= 150 and quiet_gate < gate:
         _check(should_stop)
-        quiet = np.convolve((rms > quiet_gate).astype(np.float32), np.ones(51, dtype=np.float32), mode="same")
-        active |= quiet >= 20
+        edges = np.diff(np.r_[True, active, True].astype(np.int8))
+        starts, ends = np.flatnonzero(edges == -1), np.flatnonzero(edges == 1)
+        window = np.ones(51, dtype=np.float32)
+        for i, (start, end) in enumerate(zip(starts, ends)):
+            if i % 1024 == 0:
+                _check(should_stop)
+            if end - start < 150:
+                continue
+            quiet = np.convolve((rms[start:end] > quiet_gate).astype(np.float32), window, mode="valid")
+            active[start + 25:end - 25] |= quiet >= 20
     seconds = np.arange(len(active) + 1) / 50
     weighted = np.r_[0., np.cumsum(np.where(active, 1., .045)) / 50]
     return seconds, weighted
