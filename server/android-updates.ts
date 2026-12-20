@@ -81,7 +81,7 @@ export function registerAndroidUpdates(app: FastifyInstance) {
       } catch (error) {
         if (file) await file.close().catch(() => {});
         if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) {
-          return reply.code(404).send({ error: "Update package is unavailable." });
+          return reply.code(503).send({ error: "Update package is unavailable." });
         }
         throw error;
       }

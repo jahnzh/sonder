@@ -14,6 +14,30 @@ export function createUpdateCheckpointRegistry() {
 
 export const readingUpdateCheckpoints = createUpdateCheckpointRegistry();
 
+type PlaybackIdentity = { recordingId: string; trackId: string; generation: number };
+
+/** An abandoned pre-metadata load has no confirmed position; keep the previous save instead. */
+export function checkpointFailedPlayback(
+  failed: PlaybackIdentity | null,
+  current: PlaybackIdentity | null,
+  pendingSeek: number | null,
+  preserve: () => Promise<void>,
+): Promise<void> | undefined {
+  if (!failed || !current || pendingSeek === null || failed.generation !== current.generation ||
+      failed.recordingId !== current.recordingId || failed.trackId !== current.trackId) return;
+  return preserve();
+}
+
+/** Keep the most recent already-saved place without making the failed load a new playback event. */
+export async function preserveSavedPlaybackPosition<P extends { updatedAt: number }>(
+  known: P | undefined,
+  read: () => Promise<{ updatedAt: number } | undefined>,
+  write: (value: P) => Promise<unknown>,
+): Promise<void> {
+  const stored = await read();
+  if (known && (!stored || known.updatedAt > stored.updatedAt)) await write(known);
+}
+
 /** Pause the confirmed player first, then wait for its actual place to reach local storage. */
 export async function checkpointPlaybackForUpdate(
   backend: { src: string; pause(): void; pauseForCheckpoint?(): Promise<void> },
@@ -21,6 +45,7 @@ export async function checkpointPlaybackForUpdate(
   hasPlayback: () => boolean,
   restoreReady: Promise<void> = Promise.resolve(),
   stillCurrent: () => boolean = () => true,
+  preserveFailed?: () => Promise<void> | undefined,
 ): Promise<void> {
   // A native checkpoint can still be moving into local progress when the app opens.
   await restoreReady;
@@ -34,7 +59,11 @@ export async function checkpointPlaybackForUpdate(
   if (!stillCurrent()) throw new Error("Your account changed. Check for updates again.");
   const saved = persist();
   if (saved) await saved;
-  else if (hasPlayback()) throw new Error("Wait for the playback position to finish updating, then retry.");
+  else if (hasPlayback()) {
+    const preserved = preserveFailed?.();
+    if (preserved) await preserved;
+    else throw new Error("Wait for the playback position to finish updating, then retry.");
+  }
 }
 
 /** Serialize reader place writes and retain failed or still-debounced choices for an explicit checkpoint. */

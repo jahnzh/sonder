@@ -73,9 +73,36 @@ test("a channel cannot fetch another channel, a replaced release or a missing/co
   writeFileSync(join(current.dir, `${current.metadata.sha256}.apk`), "bad");
   assert.equal((await get(`/api/app/android/updates/stable/${current.metadata.sha256}.apk`)).statusCode, 503);
   rmSync(join(current.dir, `${current.metadata.sha256}.apk`));
-  assert.equal((await get(`/api/app/android/updates/stable/${current.metadata.sha256}.apk`)).statusCode, 404);
+  assert.equal((await get(`/api/app/android/updates/stable/${current.metadata.sha256}.apk`)).statusCode, 503);
   writeFileSync(join(current.dir, "latest.json"), JSON.stringify({ ...current.metadata, channel: "beta" }));
   assert.deepEqual((await get("/api/app/android/updates/stable")).json(), { available: false });
+});
+
+test("a missing current APK is retryable and the same digest works after restoration", async () => {
+  for (const channel of ["stable", "beta"] as const) {
+    const current = make(channel, `${channel} temporarily missing`, 43);
+    const file = join(current.dir, `${current.metadata.sha256}.apk`);
+    const url = `/api/app/android/updates/${channel}/${current.metadata.sha256}.apk`;
+    rmSync(file);
+    for (const method of ["GET", "HEAD"] as const) {
+      const unavailable = await app.inject({ method, url, cookies });
+      assert.equal(unavailable.statusCode, 503, `${channel} ${method} must remain retryable`);
+      assert.equal(unavailable.headers["cache-control"], "no-store");
+    }
+    assert.deepEqual((await app.inject({ method: "GET", url: `/api/app/android/updates/${channel}`, cookies })).json(), current.metadata);
+    writeFileSync(file, current.bytes);
+    const restored = await app.inject({ method: "GET", url, cookies });
+    assert.equal(restored.statusCode, 200);
+    assert.deepEqual(restored.rawPayload, current.bytes);
+    const head = await app.inject({ method: "HEAD", url, cookies });
+    assert.equal(head.statusCode, 200);
+    assert.equal(head.headers["content-length"], String(current.bytes.length));
+    make(channel, `${channel} replacement`, 44);
+    for (const method of ["GET", "HEAD"] as const) {
+      const superseded = await app.inject({ method, url, cookies });
+      assert.equal(superseded.statusCode, 404, `${channel} ${method} must still reject a replaced digest`);
+    }
+  }
 });
 
 

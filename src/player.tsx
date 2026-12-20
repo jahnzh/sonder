@@ -1,5 +1,5 @@
 import { continuesAtBoundary, type SleepTimer } from "./playback-warming";
-import { checkpointPlaybackForUpdate } from "./update-checkpoint";
+import { checkpointFailedPlayback, checkpointPlaybackForUpdate, preserveSavedPlaybackPosition } from "./update-checkpoint";
 import {
   createContext,
   useContext,
@@ -195,11 +195,17 @@ export function PlayerProvider({
   const [progressClock] = useState(createProgressClock);
   const checkpointReady = useRef<Promise<void>>(Promise.resolve());
   const pendingSeek = useRef<number | null>(null);
+  const failedLoad = useRef<{ recordingId: string; trackId: string; generation: number } | null>(null);
   // Native seeks expose their target immediately, but it is not yet a durable playback position.
   const saveWhenSeekLands = useRef(false);
   // The seek a load made from `loadedmetadata`, held as the place until it is seen to land (src/seek-landing.ts).
   const landing = useRef<Landing | null>(null);
   const generation = useRef(0);
+  const rememberFailedLoad = useCallback(() => {
+    const { book, track } = state.current;
+    failedLoad.current = pendingSeek.current !== null && book && track
+      ? { recordingId: book.recordingId, trackId: track.id, generation: generation.current } : null;
+  }, []);
   /** The element's place, or a load's seek target while that seek has not been seen to land. */
   const elementPlace = useCallback(
     () => heldPosition(landing.current, generation.current, audio.current.currentTime),
@@ -451,6 +457,7 @@ export function PlayerProvider({
       streamLoad.current = null;
       stall.current?.cancel();
       pendingSeek.current = position;
+      failedLoad.current = null;
       setSource(shownFor(target));
       setError(null);
       setLoading(true);
@@ -471,13 +478,14 @@ export function PlayerProvider({
             generation.current === load.generation &&
             !(e instanceof DOMException && e.name === "AbortError")
           ) {
+            rememberFailedLoad();
             setLoading(false);
             setError("This chapter couldn’t start. Please try again.");
           }
         }
       return true;
     });
-  }, [failures]);
+  }, [failures, rememberFailedLoad]);
   // Jumps that load another track record the position left a moment after they
   // start; an undo waits for them so it sees that entry.
   const pendingJumps = useRef(new Set<Promise<void>>());
@@ -606,6 +614,8 @@ export function PlayerProvider({
       const local = looksForDevice(plan) ? await deviceCopyPlayUrl(selected) : null;
       const step = startingStep(plan, !!local);
       if (!step) {
+        if (request !== playRequests.current || currentGeneration !== generation.current) return;
+        rememberFailedLoad();
         setLoading(false);
         setError(
           "This device copy is incomplete. Remove it and download it again, or choose another source.",
@@ -658,6 +668,7 @@ export function PlayerProvider({
           })
           .catch(() => {});
       pendingSeek.current = targetPosition;
+      failedLoad.current = null;
       persistAfterLoad.current = saveAfterLoad;
       setBook(b);
       setTrack(selected);
@@ -704,6 +715,7 @@ export function PlayerProvider({
           if (action === "ignore") return;
           if (action === "recover" && (await recoverOnDevice())) return;
           if (currentGeneration !== generation.current) return;
+          rememberFailedLoad();
           setLoading(false);
           setError(
             navigator.onLine
@@ -713,7 +725,7 @@ export function PlayerProvider({
         }
       }
     },
-    [persist, speedFor, applyRate, recoverOnDevice, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, aim],
+    [persist, speedFor, applyRate, recoverOnDevice, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, aim, rememberFailedLoad],
   );
   const play = useCallback(
     async (
@@ -980,7 +992,17 @@ export function PlayerProvider({
     const el = audio.current;
     const owner = userId(), token = getAuthToken(), origin = getServerOrigin();
     await checkpointPlaybackForUpdate(el, persist, () => !!(state.current.book && state.current.track), checkpointReady.current,
-      () => userId() === owner && getAuthToken() === token && getServerOrigin() === origin);
+      () => userId() === owner && getAuthToken() === token && getServerOrigin() === origin, () => {
+        const { book, track } = state.current;
+        if (!book || !track) return;
+        return checkpointFailedPlayback(failedLoad.current,
+          { recordingId: book.recordingId, trackId: track.id, generation: generation.current }, pendingSeek.current, () => {
+          const { db } = accountDatabase();
+          const known = book.progress?.recordingId === book.recordingId ? book.progress : undefined;
+          return db.transaction("rw", db.progress, () => preserveSavedPlaybackPosition(known,
+            () => db.progress.get(book.recordingId), (value) => db.progress.put({ ...value, pending: false })));
+        });
+      });
     setPlaying(false);
     setLoading(false);
   }, [persist]);
@@ -1106,6 +1128,7 @@ export function PlayerProvider({
       positionState();
     };
     const loaded = () => {
+      failedLoad.current = null;
       if (
         state.current.track &&
         Number.isFinite(el.duration) &&
@@ -1191,6 +1214,7 @@ export function PlayerProvider({
     // stuck where the seek or buffer underrun left it.
     const failLoad = () => {
       // The load is abandoned: its source switch must not apply to a later one.
+      rememberFailedLoad();
       sourceSwitch.current = null;
       landing.current = null;
       setLoading(false);
@@ -1234,6 +1258,7 @@ export function PlayerProvider({
     // An external controller's seek is newer than a load's held target and any optimistic UI seek.
     // Clear both before `seeked` can retry the old landing, and save the actual place even when paused.
     const externalSeek = () => {
+      failedLoad.current = null;
       pendingSeek.current = null;
       landing.current = null;
       if (landingCheck !== undefined) clearTimeout(landingCheck);

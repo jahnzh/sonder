@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createReaderFollowing, MANUAL_SAVE_DELAY_MS } from "../src/reader-following";
-import { checkpointPlaybackForUpdate, createReaderPlaceCheckpoint, createUpdateCheckpointRegistry } from "../src/update-checkpoint";
+import { checkpointFailedPlayback, checkpointPlaybackForUpdate, createReaderPlaceCheckpoint, createUpdateCheckpointRegistry, preserveSavedPlaybackPosition } from "../src/update-checkpoint";
 
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -22,6 +22,50 @@ test("an unresolved playback position blocks the installer", async () => {
   const backend = { src: "track", pause() {} };
   await assert.rejects(checkpointPlaybackForUpdate(backend, () => undefined, () => true), /position/i);
   await checkpointPlaybackForUpdate({ src: "", pause() {} }, () => undefined, () => false);
+});
+
+test("a failed load before metadata preserves the saved place and allows update retry", async () => {
+  const identity = { recordingId: "book", trackId: "chapter", generation: 1 };
+  const known = { ...identity, position: 128, updatedAt: 20 };
+  let saved = { ...known, position: 132, updatedAt: 21 };
+  let finishRead!: () => void;
+  let writes = 0, ready = false;
+  const backend = { src: "failed track", currentTime: 0, pause() {}, pauseForCheckpoint: async () => {} };
+  const checkpoint = checkpointPlaybackForUpdate(backend, () => undefined, () => true, Promise.resolve(), () => true,
+    () => checkpointFailedPlayback(identity, identity, 128, () => preserveSavedPlaybackPosition(known,
+      async () => { await new Promise<void>((resolve) => { finishRead = resolve; }); return saved; },
+      async (value) => { writes++; saved = value; }))).then(() => { ready = true; });
+  await turn();
+  assert.equal(ready, false, "the durable saved-place read must finish first");
+  finishRead(); await checkpoint;
+  assert.equal(ready, true);
+  assert.equal(saved.position, 132, "the failed source's zero and stale known place must not overwrite the newer save");
+  assert.equal(writes, 0);
+});
+
+test("only the failed pending load may preserve a saved place, and storage failures remain retryable", async () => {
+  const identity = { recordingId: "book", trackId: "chapter", generation: 1 };
+  const backend = { src: "track", pause() {} };
+  const keep = () => Promise.resolve();
+  for (const [failed, current, pending] of [
+    [null, identity, 100],
+    [identity, { ...identity, trackId: "new chapter" }, 100],
+    [identity, { ...identity, generation: 2 }, 100],
+    [identity, identity, null],
+  ] as const) {
+    await assert.rejects(checkpointPlaybackForUpdate(backend, () => undefined, () => true, Promise.resolve(), () => true,
+      () => checkpointFailedPlayback(failed, current, pending, keep)), /position/i);
+  }
+  const known = { ...identity, position: 100, updatedAt: 10 };
+  let local: typeof known | undefined;
+  let fail = true;
+  const preserve = () => checkpointFailedPlayback(identity, identity, 100, () => preserveSavedPlaybackPosition(known,
+    async () => { if (fail) throw new Error("storage unavailable"); return local; },
+    async (value) => { local = value; }));
+  await assert.rejects(checkpointPlaybackForUpdate(backend, () => undefined, () => true, Promise.resolve(), () => true, preserve), /storage unavailable/);
+  fail = false;
+  await checkpointPlaybackForUpdate(backend, () => undefined, () => true, Promise.resolve(), () => true, preserve);
+  assert.deepEqual(local, known, "a known server save is retained with its original timestamp");
 });
 
 test("playback checkpoint waits for an in-flight native progress restoration", async () => {

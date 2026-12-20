@@ -72,6 +72,29 @@ test("a failed update preparation never emits pagehide or interrupts a Keep save
   assert.equal(f.store.snapshot().installing, false);
 });
 
+test("a temporary download failure keeps the same release installable after it is restored", async () => {
+  const f = fixture();
+  const current = release(41);
+  f.setResponse(async () => reply(current));
+  await f.store.check();
+  let attempts = 0;
+  f.setInstall(async (options) => {
+    attempts++;
+    assert.equal(options.sha256, current.sha256);
+    if (attempts === 1) throw new Error("The server could not provide the update. Try again.");
+    return { status: "cancelled" };
+  });
+  await f.store.install(f.pause);
+  assert.deepEqual(f.store.snapshot().available, current);
+  assert.equal(nativeUpdateAction(f.store.snapshot()).kind, "install");
+  assert.match(f.store.snapshot().message ?? "", /try again/i);
+  await f.store.check(true);
+  assert.deepEqual(f.store.snapshot().available, current);
+  await f.store.install(f.pause);
+  assert.equal(attempts, 2);
+  assert.match(f.store.snapshot().message ?? "", /cancelled/i);
+});
+
 test("background discovery clears an obsolete manual no-update message", async () => {
   const f = fixture();
   await f.store.check(true);
