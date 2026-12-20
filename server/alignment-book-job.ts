@@ -35,6 +35,7 @@ import { retireStagingName } from "./alignment-pool-sweep.ts";
 import * as transition from "./alignment-transitions.ts";
 import { publishAlignmentWithTrackOrder } from "./alignment-track-order.ts";
 import { sqlite } from "./db.ts";
+import { iso3 } from "./language.ts";
 import type * as schema from "./schema.ts";
 
 type Track = typeof schema.tracks.$inferSelect;
@@ -97,6 +98,8 @@ async function tryModalFallback(
   current: AlignmentJob, book: BookText, tracks: Track[], run: BookRun, workerJobId: string, resume: boolean,
 ): Promise<{ handled: true } | { handled: false; job: AlignmentJob }> {
   const id = current.id, generation = current.generation;
+  // The current Modal image has only the dense English model; sparse requests stay on provisioned pool hosts.
+  if (current.sparseSync) return { handled: false, job: current };
   if (!run.localAudio) return { handled: false, job: current };
   let written = "";
   const outcome = await runModalBookJob({
@@ -209,6 +212,7 @@ export async function runBookJob(started: AlignmentJob, book: BookText, tracks: 
     const lease = run.current()!;
     const resume = job.bookJob?.id === workerJobId && job.bookJob.hostId === lease.hostId && !TERMINAL.has(job.bookJob.state);
     const end = await driveOnHost({ id, generation, recordingId: job.recordingId, audioFingerprint: job.audioFingerprint,
+      sparseSync: job.sparseSync,
       workerJobId, lease, resume, run, book, tracks });
     if (end.kind === "stopped" || end.kind === "done") return;
     job = transition.alignmentJob(id);
@@ -313,7 +317,7 @@ async function cancelWorkerJob(target: CancelTarget, workerJobId: string) {
 }
 
 /** The start request: the ebook's sentences in reading order and the staged tracks in play order. */
-function startRequest(job: Pick<AlignmentJob, "recordingId" | "audioFingerprint">, book: BookText, tracks: Track[], lease: WorkerLease, workerJobId: string): BookStartRequest {
+function startRequest(job: Pick<AlignmentJob, "recordingId" | "audioFingerprint" | "sparseSync">, book: BookText, tracks: Track[], lease: WorkerLease, workerJobId: string): BookStartRequest {
   // Durations are read fresh: a streamed file's length is only known once its server copy finishes.
   const durations = new Map(
     (sqlite.prepare("SELECT id, duration FROM tracks WHERE recording_id=?").all(job.recordingId) as { id: string; duration: number }[])
@@ -323,7 +327,8 @@ function startRequest(job: Pick<AlignmentJob, "recordingId" | "audioFingerprint"
     jobId: workerJobId,
     recordingId: job.recordingId,
     audioFingerprint: job.audioFingerprint,
-    language: "eng",
+    language: job.sparseSync ? iso3(book.language) : "eng",
+    ...(job.sparseSync ? { sparseSync: true } : {}),
     sentences: book.sections.flatMap((section) =>
       section.paragraphs.map((paragraph) => ({ id: paragraph.id, section: section.index, text: paragraph.text }))),
     tracks: tracks.map((track) => {
@@ -351,6 +356,7 @@ type HostRun = {
   generation: string | undefined;
   recordingId: string;
   audioFingerprint: AlignmentJob["audioFingerprint"];
+  sparseSync?: true;
   workerJobId: string;
   lease: WorkerLease;
   /** The worker's job was started (or a start was sent) by an earlier run of this generation: poll it first. */

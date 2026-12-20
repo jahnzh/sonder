@@ -4,7 +4,7 @@ Only speech supported by unique text is used as an anchor. Between nearby, incre
 anchors we interpolate on a speech-weighted clock; there is no edge extrapolation.
 """
 from array import array
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from statistics import median
 import re
@@ -166,10 +166,15 @@ def speech_clock(pcms, sample_rate=16000):
     import numpy as np
     width = sample_rate // 50
     chunks = []
+    carry = np.empty(0, dtype=np.float32)
     for pcm in pcms:
         for start in range(0, len(pcm), width * 3000):
             block = np.asarray(pcm[start:start + width * 3000], dtype=np.float32)
-            block = block[:len(block) // width * width] / 32768
+            if len(carry):
+                block = np.concatenate((carry, block))
+            complete = len(block) // width * width
+            carry = block[complete:].copy()
+            block = block[:complete] / 32768
             if len(block):
                 chunks.append(np.sqrt(np.mean(block.reshape(-1, width) ** 2, axis=1)))
     if not chunks:
@@ -180,6 +185,32 @@ def speech_clock(pcms, sample_rate=16000):
     seconds = np.arange(len(active) + 1) / 50
     weighted = np.r_[0., np.cumsum(np.where(active, 1., .045)) / 50]
     return seconds, weighted
+
+
+def increasing_anchors(clips):
+    """The longest increasing chain of disjoint clip matches, in audio order.
+
+    A spoken title or an ASR hallucination may match a later part of the ebook.
+    It must not make every subsequent, correctly located clip disappear.
+    """
+    tails, last, previous = [], [], []
+    for i, points in enumerate(clips):
+        first, end = points[0][0], points[-1][0]
+        position = bisect_left(tails, first)
+        previous.append(last[position - 1] if position else None)
+        if position == len(tails):
+            tails.append(end)
+            last.append(i)
+        elif end < tails[position]:
+            tails[position] = end
+            last[position] = i
+    if not last:
+        return []
+    chain, current = [], last[-1]
+    while current is not None:
+        chain.append(clips[current])
+        current = previous[current]
+    return list(reversed(chain))
 
 
 def intervals(sentences, index, anchors, clock, tracks):

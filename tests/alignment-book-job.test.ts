@@ -3,6 +3,7 @@
 // fake SSH staging, no fetch swapped.
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { eq } from "drizzle-orm";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,6 +96,7 @@ const polls = (hostId: string) => fake.hosts[hostId].book.filter((call) => /^GET
 
 beforeEach(async () => {
   process.env.ALIGNMENT_BOOK_JOBS = "1";
+  delete process.env.ALIGNMENT_SPARSE_SYNC;
   setBookWorkerTimeoutsForTests?.(null);
   resetAlignmentRunnerForTests();
   await install();
@@ -190,6 +192,45 @@ test("a first map: one start with the sentences and staged tracks, progress poll
   assert.equal(row.projected_from, null);
   assert.equal(row.published_map, null);
   assert.equal(slotsHeld(), 0);
+});
+
+test("sparse rollout is fixed per generation, causes no rebuild, and keeps a better previous map", async () => {
+  const original = await anchoredJob();
+  const previous = await settled(original.id);
+  only(original.id);
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  assert.equal((await queueEngineRebuilds({ warn: () => {} })).queued, 0);
+  fake.hosts.wsl.mapShare = 0.5;
+  const replacement = await createAlignment("book-ebook", original.recordingId, undefined, "anchored");
+  assert.equal(replacement.sparseSync, true);
+  delete process.env.ALIGNMENT_SPARSE_SYNC;
+  const finished = await settled(replacement.id);
+  assert.equal(fake.hosts.wsl.starts.at(-1).sparseSync, true);
+  assert.equal(finished.outcome, "rejected");
+  assert.deepEqual(transition.servedAlignmentJob(original.id).intervals, previous.intervals);
+});
+
+test("sparse jobs forward German and Mandarin metadata and allow German tagged English", async () => {
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  for (const language of ["de", "zh"] as const) {
+    const { recordingId } = recording();
+    const recordingRow = db.select().from(schema.recordings).where(eq(schema.recordings.id, recordingId)).get()!;
+    db.update(schema.editions).set({ language }).where(eq(schema.editions.id, recordingRow.editionId)).run();
+    const ebookId = `book-ebook-${language}`;
+    const path = join(process.env.MEDIA_ROOT!, `${ebookId}.epub`);
+    writeFileSync(path, await readerFixture({ language }));
+    db.insert(schema.ebookEditions).values({ id: ebookId, workId: "book-work", format: "epub", source: path }).run();
+    const created = await createAlignment(ebookId, recordingId, undefined, "anchored");
+    await settled(created.id);
+    assert.equal(fake.hosts.wsl.starts.at(-1).language, language === "de" ? "deu" : "zho");
+    assert.equal(fake.hosts.wsl.starts.at(-1).sparseSync, true);
+  }
+  const { recordingId } = recording();
+  const recordingRow = db.select().from(schema.recordings).where(eq(schema.recordings.id, recordingId)).get()!;
+  db.update(schema.editions).set({ language: "de" }).where(eq(schema.editions.id, recordingRow.editionId)).run();
+  assert.equal((await alignment.alignmentOptions("book-ebook", recordingId)).languageMatch, true);
+  delete process.env.ALIGNMENT_SPARSE_SYNC;
+  assert.equal((await alignment.alignmentOptions("book-ebook", recordingId)).languageMatch, false);
 });
 
 /** Keeps only this job's row, so a rebuild scan sees no other test's maps. */

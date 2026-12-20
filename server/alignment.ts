@@ -187,6 +187,13 @@ export function audioFingerprint(recordingId: string, stable = true) {
     .digest("hex");
   return stable ? `audio-v2:${hash}` : hash;
 }
+/** A German text is sometimes tagged English; the sparse worker verifies it against narration. */
+function compatibleAlignmentLanguages(edition: string | null | undefined, ebook: string | null | undefined) {
+  if (!languagesConflict(edition, ebook)) return true;
+  const tags = new Set([iso3(edition ?? ""), iso3(ebook ?? "")]);
+  return bookJobsEnabled() && process.env.ALIGNMENT_SPARSE_SYNC === "1" && tags.has("eng") && tags.has("deu");
+}
+
 export async function alignmentOptions(ebookId: string, recordingId: string) {
   const book = await extractBook(ebookId),
     { edition, tracks } = recordingContext(recordingId);
@@ -231,7 +238,7 @@ export async function alignmentOptions(ebookId: string, recordingId: string) {
     clips,
     pairings,
     sameWork: book.workId === edition.workId,
-    languageMatch: !languagesConflict(edition.language, book.language),
+    languageMatch: compatibleAlignmentLanguages(edition.language, book.language),
     // The runner a Prepare starts (#405): a whole-book job finds the text itself, so the card offers no chapter matching.
     bookJobs: bookJobsEnabled(),
   };
@@ -304,7 +311,7 @@ async function alignablePair(ebookId: string, recordingId: string) {
     throw new Error(
       "Link this ebook to the selected audiobook before preparing reading sync.",
     );
-  if (languagesConflict(edition.language, book.language))
+  if (!compatibleAlignmentLanguages(edition.language, book.language))
     throw new Error(
       "The ebook and audiobook languages differ. Choose a matching release.",
     );
@@ -360,6 +367,7 @@ async function plannedJob(input: {
     progress: 0,
     // New chapter and anchored jobs use CTC.
     engine: currentAlignmentEngine(),
+    ...(bookJobsEnabled() && process.env.ALIGNMENT_SPARSE_SYNC === "1" ? { sparseSync: true as const } : {}),
     ctcValidationVersion: 1 as const,
     error: null,
     warning: null,
@@ -420,7 +428,7 @@ export async function backfillEligibility(
   if (edition.language) {
     try {
       const book = await extractBook(ebookId);
-      if (languagesConflict(edition.language, book.language))
+      if (!compatibleAlignmentLanguages(edition.language, book.language))
         return { eligible: false, reason: "language" };
     } catch {
       return { eligible: false, reason: "language" };
@@ -1478,7 +1486,7 @@ async function runAlignmentJobSteps(pending: AlignmentJob, run: RunLease) {
     }
     job.runConfig = { ...job.runConfig, ...alignmentSchedulerConfig() };
     transition.start(job);
-    if (iso3(book.language) !== "eng") {
+    if (iso3(book.language) !== "eng" && !job.sparseSync) {
       stopForWorkerOutcome(job, { outcome: "language_not_supported" });
       return;
     }

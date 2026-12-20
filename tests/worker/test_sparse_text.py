@@ -58,6 +58,11 @@ class SparseTextTests(unittest.TestCase):
         index = sparse_text.TextIndex([{"text": text}], "en")
         self.assertEqual(index.locate([(text, 1., 7.)], after=len(index.text)), [])
 
+    def test_early_false_match_does_not_discard_the_rest_of_the_book(self):
+        clips = [[(900, 0.), (910, 1.)], [(10, 15.), (20, 16.)],
+                 [(30, 30.), (40, 31.)], [(50, 45.), (60, 46.)]]
+        self.assertEqual(sparse_text.increasing_anchors(clips), clips[1:])
+
 
 if __name__ == "__main__":
     unittest.main()

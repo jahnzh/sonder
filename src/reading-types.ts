@@ -207,6 +207,8 @@ export type AlignmentJob = {
   status: AlignmentStatus;
   progress: number;
   engine: string;
+  /** Chosen when this generation was planned; changing the rollout never changes a retained request. */
+  sparseSync?: true;
   /** Identifies jobs prepared with CTC passage validation. */
   ctcValidationVersion?: 1;
   /** Runtime details for CTC diagnostics; neither changes the map generation. */

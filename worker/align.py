@@ -328,6 +328,8 @@ class BookJobRequest(BaseModel):
     recordingId: str = Field(min_length=1, max_length=512)
     audioFingerprint: str | None = Field(default=None, max_length=512)
     language: str = "eng"
+    # Omitted by older servers. Keep omission out of the stored request digest.
+    sparseSync: bool | None = None
     sentences: list[BookSentence] = Field(min_length=1, max_length=200000)
     tracks: list[BookTrack] = Field(min_length=1, max_length=2000)
     # Optional (#403): the sections' titles, for the result's unsynced passages and flags.
@@ -385,6 +387,8 @@ async def start_book_job(request: Request):
 def _start_book_job(request: BookJobRequest):
     _media_ready()
     body = request.model_dump()
+    if body["sparseSync"] is None:
+        del body["sparseSync"]
     for track in body["tracks"]:
         track["audio"] = str(checked_path(track["audio"], True))
     try:

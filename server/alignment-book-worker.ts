@@ -10,6 +10,7 @@ export type BookStartRequest = {
   recordingId: string;
   audioFingerprint?: string;
   language: string;
+  sparseSync?: true;
   sentences: { id: string; section: number; text: string }[];
   tracks: { id: string; audio: string; duration: number }[];
 };
