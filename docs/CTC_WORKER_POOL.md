@@ -485,6 +485,10 @@ folders on a disabled host, on purpose: cleaning a host taken out of use is want
 
 ## Whole-book jobs (#402)
 
+For the optional sparse English, German and Mandarin path, its local model
+requirements, independent rollout flag, coverage limits, rollback and isolated
+benchmark, see [Sparse whole-book reading sync](SPARSE_READING_SYNC.md).
+
 ADR 0016's whole-book request. The server calls it only with
 `ALIGNMENT_BOOK_JOBS=1` (#404, off by default; see "The server's whole-book
 runner" below). The window endpoints (`/align`, `/anchor`, `/anchor-batch`) and their

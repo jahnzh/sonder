@@ -146,7 +146,10 @@ class Stopped(Exception):
 
 def request_digest(request):
     keys = ("recordingId", "audioFingerprint", "language", "sentences", "tracks", "sections")
-    canonical = json.dumps({k: request.get(k) for k in keys}, sort_keys=True, separators=(",", ":"),
+    value = {k: request.get(k) for k in keys}
+    if request.get("sparseSync") is not None:
+        value["sparseSync"] = request["sparseSync"]
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"),
                            ensure_ascii=True)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -626,7 +629,35 @@ class BookJobs:
             return job.stop.is_set() or session.ended is not None
 
         try:
-            if job.request.get("language", "eng") != "eng":
+            language = job.request.get("language", "eng")
+            if job.request.get("sparseSync"):
+                import sparse_text
+                language = sparse_text.detect_language(job.request["sentences"], language)
+                enabled = getattr(self.stages, "env", {}).get("ALIGNMENT_SPARSE_SYNC") == "1"
+                if language and enabled:
+                    import sparse_job
+                    from sparse_recognizer import SparseUnavailable
+                    try:
+                        sparse_job.run(self.stages, job, session, language, should_stop)
+                    except SparseUnavailable as error:
+                        if language != "en":
+                            raise
+                        # Keep the existing dense English path when an optional model is absent.
+                        job.progress(sparseFallback=str(error))
+                    else:
+                        if should_stop():
+                            raise Stopped()
+                        self._finish(job, read_json(job.folder / "result.json"))
+                        return
+                elif language and language != "en":
+                    # Another provisioned host may be able to run this job.
+                    from sparse_recognizer import SparseUnavailable
+                    raise SparseUnavailable("Sparse sync is disabled on this worker.")
+                elif language == "en":
+                    job.progress(sparseFallback="Sparse sync is disabled on this worker.")
+                if language != "en":
+                    language = None
+            if language not in ("eng", "en"):
                 write_reserved(job, session, job.folder / "result.json",
                                {"jobId": job.key, "engine": self.engine, "outcome": "language_not_supported",
                                 "intervals": [], "tracks": []}, should_stop, self.state_bytes)
