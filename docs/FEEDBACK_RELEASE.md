@@ -1,0 +1,25 @@
+# Feedback release preparation
+
+The server and bundled web app accept categorized text from signed-in users. The supplied `compose.yaml` also enables voice for the existing `admin` and `user` roles and explicitly keeps the separate host intake disabled. In Settings › Feedback, choose a category, enter 3–4000 characters and send. To send voice, grant microphone access, tap or hold the floating microphone, stop, review the audio and optional redacted screenshot, and choose Send. Administrators review both kinds in Settings › Feedback. Voice remains private and is never sent before that choice.
+
+This document prepares configuration only; it does not install credentials, activate automation, build an image or deploy anything. The independent host router and recovery work are not prerequisites for using the feedback inbox and must remain inactive.
+
+## Server prerequisites
+
+- Use the matching committed server and web build. The existing Dockerfile builds `dist` and copies it to `/app/dist`, copies the server to `/app/server`, uses Node 24, and runs as `node`; Compose uses the host network, binds the API to `127.0.0.1:3001`, and keeps the root filesystem read-only. The trusted deployer must verify the resulting image and that the `node` user maps to UID 1000 in its actual runtime.
+- Configure authentication and HTTPS as described in the main README. Open mode has no authenticated account and cannot send feedback. The Android beta must point to this same reachable HTTPS server and be delivered through the trusted signed beta process.
+- Provision the existing writable `/app/data` bind for UID 1000, including SQLite, and a writable `MEDIA_ROOT` on the verified mounted HDD. Preserve the `.media-volume` marker and matching `MEDIA_VOLUME_ID`; `REQUIRE_MEDIA_MOUNT=true` refuses an unverified or root-disk media location. Voice audio and any screenshot are saved privately below `MEDIA_ROOT/feedback-media`; do not put them on the root disk.
+- The candidate adds feedback tables and indexes with `CREATE TABLE/INDEX IF NOT EXISTS`. Take and verify the normal database backup before a future deploy and confirm that any pre-existing feedback tables have the expected schema; creating an already-existing table does not migrate an incompatible earlier version.
+- Keep `SONDER_FEEDBACK_INTAKE_ENABLED=false`. The current candidate does not emit a relay signal on the first retryable transcription failure and does not defer a fresh relay claim during manual retranscription. The administrator inbox remains available; do not activate the separate host relay until those staged issues are resolved and independently reviewed.
+
+## Private transcription credential
+
+The optional `compose.feedback-transcription.example.yaml` binds the existing host file `/home/jahn/homelab/secrets/whisper-ao.token` read-only to `/run/secrets/sonder-whisper.token`, the path passed in `SONDER_TRANSCRIBE_TOKEN_FILE`. It refuses to create a missing source path. A different absolute source can be selected with `SONDER_WHISPER_TOKEN_SOURCE`, without placing the token value in Compose, environment variables, a command line or logs.
+
+Before a future rollout, the host administrator must verify without printing the credential that the source is a single-link regular file, is private to its owner, is readable by the container's mapped UID 1000, and that each parent directory is traversable. The existing private host tunnel must expose `127.0.0.1:8790` to the host-network container with the agreed Whisper model and Bearer credential. The server sends one queued job at a time to that endpoint; no public Whisper endpoint or fallback is configured. If the credential or tunnel is unavailable, text remains usable and saved voice remains in the private inbox while transcription retries or requires an administrator retry.
+
+The current deploy scripts call `docker compose` without explicit `-f` flags. For a future reviewed deployment using this override, the deployer's environment must consistently set `COMPOSE_FILE=compose.yaml:compose.feedback-transcription.example.yaml` for the deploy and any later recreate or rollback; merely committing the override does not activate the mount. Avoid printing expanded Compose configuration because it can contain unrelated application credentials. Follow `docs/LOCAL_CHECKS.md` and `docs/agents/coordinator-checks.md` for backup, the release check, alignment activity and the deployer's normal rollback and health workflow.
+
+## Verification limits
+
+The release preparation uses synthetic users, synthetic feedback and disposable storage only. Browser tests emulate a microphone and silent audiobook playback. No real feedback, private credential, production volume, Android beta test, physical-device permission check or live deployment is involved. A production image build and actual token readability, tunnel reachability, mounted-volume identity, HTTPS access, and Android microphone/playback behavior still need verification by the trusted delivery operator.
