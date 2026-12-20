@@ -523,19 +523,27 @@
   display: none;
 }
 @media (min-width: 900px) {
-  .library-list .part-book-row-title {
-    max-width: calc(100% - max(190px, 35%) - 122px);
-  }
-  .library-row-details {
+  /* Title and author share the first column. The other cells span both lines. */
+  .library-list .part-book-row-text {
+    display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(190px, 35%) 90px;
-    gap: var(--space-16);
+    column-gap: var(--space-16);
+    align-items: center;
   }
-  .library-row-place,
-  .library-row-source {
-    transform: translateY(-50%);
+  .library-list .part-book-row-line,
+  .library-list .part-book-row-status,
+  .library-row-details {
+    display: contents;
+  }
+  .library-row-author {
+    grid-area: 2 / 1;
+  }
+  .library-row-place {
+    grid-area: 1 / 2 / 3;
   }
   .library-row-source {
     display: block;
+    grid-area: 1 / 3 / 3;
   }
   .library-list .part-book-row-edge-marks {
     min-width: 52px;
