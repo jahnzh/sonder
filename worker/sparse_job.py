@@ -1,10 +1,47 @@
 """Run sparse alignment inside the existing whole-book job and resource budget."""
+from bisect import bisect_left, bisect_right
 from contextlib import nullcontext
 import time
 
 
 class SparseInferenceFailed(RuntimeError):
     """Recognition failed after a model loaded; no partial map may be published."""
+
+
+def refinement_clips(anchors, timeline, language, clock, limit, check, sampled=None):
+    """Choose a bounded, distributed set of six-second clips inside unsafe bridges."""
+    from sparse_text import bridge_plausible
+
+    offsets = [track["offset"] for track in timeline]
+    candidates = []
+    for i, (left, right) in enumerate(zip(anchors, anchors[1:])):
+        check()
+        start, end = left[-1][1], right[0][1]
+        # A single midpoint can only split a bridge into two <=60 s bridges.
+        if end - start <= 6.04 or end - start > 126 or bridge_plausible(left, right, language, clock):
+            continue
+        midpoint = (start + end) / 2
+        track_index = bisect_right(offsets, midpoint) - 1
+        options = []
+        for t in range(max(0, track_index - 1), min(len(timeline), track_index + 2)):
+            track = timeline[t]
+            lo = max(start + .02, track["offset"])
+            hi = min(end - .02, track["offset"] + track["duration"]) - 6.
+            if lo <= hi:
+                for shift in (0., -3., 3.):
+                    at = min(hi, max(lo, midpoint - 3. + shift))
+                    local = at - track["offset"]
+                    seen = sampled[t] if sampled is not None else []
+                    position = bisect_left(seen, local)
+                    if (position == 0 or local - seen[position - 1] >= 1.) and \
+                            (position == len(seen) or seen[position] - local >= 1.):
+                        options.append((abs(at + 3. - midpoint), t, local))
+        if options:
+            _, t, at = min(options)
+            candidates.append((i, t, at))
+    if len(candidates) <= limit:
+        return candidates
+    return [candidates[(2 * i + 1) * len(candidates) // (2 * limit)] for i in range(limit)]
 
 
 def run(stages, job, session, language, should_stop):
@@ -101,6 +138,7 @@ def run(stages, job, session, language, should_stop):
             # its anchors, counters or recognition results enter the retry.
             anchors, attempted, located, retries, recognized = [], 0, 0, 0, 0.
             recent = []
+            sampled = [[] for _ in timeline]
 
             def recognize(pcm, starts, length):
                 nonlocal recognized
@@ -133,6 +171,7 @@ def run(stages, job, session, language, should_stop):
                     while len(starts) < 4 and cursor + 6 <= duration:
                         starts.append(cursor)
                         cursor += step
+                    sampled[t].extend(starts)
                     rows = recognize(pcm, starts, 6.)
                     for a, words in zip(starts, rows):
                         absolute = [(word, track["offset"] + a + start, track["offset"] + a + end)
@@ -142,6 +181,7 @@ def run(stages, job, session, language, should_stop):
                         attempted += 1
                         if not points and a + 9 <= duration:
                             retries += 1
+                            sampled[t].append(a + 3)
                             again = recognize(pcm, [a + 3], 6.)[0]
                             absolute = [(word, track["offset"] + a + 3 + start, track["offset"] + a + 3 + end)
                                         for word, start, end in again]
@@ -156,9 +196,51 @@ def run(stages, job, session, language, should_stop):
                     job.progress(audioSecondsEncoded=min(int(total), int(track["offset"] + min(cursor, duration))),
                                  sparseClips=attempted, sparseLocated=located, sparseRetries=retries)
                 job.progress(tracksEncoded=t + 1)
-            return anchors, attempted, located, retries, recognized
+            # Only rejected bridges get a midpoint probe. At most one eighth
+            # as many clips as the initial pass (and at most 64) are added.
+            candidates = located
+            with stages.cpu.claim(1):
+                anchors = sparse_text.increasing_anchors(anchors)
+                for starts in sampled:
+                    starts.sort()
+                probes = refinement_clips(anchors, timeline, language, clock,
+                                          min(64, max(1, (attempted + 7) // 8)), stopped, sampled)
+            inserted = {}
+            cursor = 0
+            while cursor < len(probes):
+                stopped()
+                track_index = probes[cursor][1]
+                end = cursor + 1
+                while end < len(probes) and end - cursor < 4 and probes[end][1] == track_index:
+                    end += 1
+                batch = probes[cursor:end]
+                track = timeline[track_index]
+                rows = recognize(pcms[track_index], [item[2] for item in batch], 6.)
+                attempted += len(batch)
+                retries += len(batch)
+                for (gap, _, at), words in zip(batch, rows):
+                    stopped()
+                    absolute = [(word, track["offset"] + at + start, track["offset"] + at + finish)
+                                for word, start, finish in words]
+                    with stages.cpu.claim(1):
+                        points = index.locate(absolute)
+                    left, right = anchors[gap][-1], anchors[gap + 1][0]
+                    clip_start = track["offset"] + at
+                    if (points and left[0] < points[0][0] <= points[-1][0] < right[0]
+                            and left[1] < points[0][1] <= points[-1][1] < right[1]
+                            and clip_start <= points[0][1] <= points[-1][1] <= clip_start + 6.):
+                        inserted[gap] = points
+                        located += 1
+                        candidates += 1
+                job.progress(sparseClips=attempted, sparseLocated=located, sparseRetries=retries)
+                cursor = end
+            if inserted:
+                anchors = [clip for i, anchor in enumerate(anchors)
+                           for clip in ([anchor, inserted[i]] if i in inserted else [anchor])]
+            return anchors, attempted, located, retries, recognized, candidates
 
         started = time.monotonic()
+        gpu_failure = None
         try:
             collected = collect(model)
         except SparseInferenceFailed as error:
@@ -166,8 +248,13 @@ def run(stages, job, session, language, should_stop):
             stopped()
             if not model_device(model).startswith("cuda"):
                 raise sparse_recognizer.SparseUnavailable(f"Sparse inference failed: {error}") from error
+            gpu_failure = str(error)
+
+        if gpu_failure is not None:
             # A GPU failure can leave a partial chain. Start a new complete pass
             # with local CPU Whisper, never reusing the failed pass's anchors.
+            # The except block has ended, so its traceback cannot retain the
+            # failed GPU inference frames throughout the CPU retry.
             try:
                 fallback = load_model("cpu")
                 if not model_device(fallback).startswith("cpu"):
@@ -177,9 +264,9 @@ def run(stages, job, session, language, should_stop):
             except Exception as fallback_error:
                 stopped()
                 raise sparse_recognizer.SparseUnavailable(
-                    f"Sparse GPU inference failed ({error}); CPU fallback unavailable: {fallback_error}") from fallback_error
+                    f"Sparse GPU inference failed ({gpu_failure}); CPU fallback unavailable: {fallback_error}") from fallback_error
             model = fallback
-            job.progress(sparseFallback=str(error), tracksEncoded=0, audioSecondsEncoded=0,
+            job.progress(sparseFallback=gpu_failure, tracksEncoded=0, audioSecondsEncoded=0,
                          sparseClips=0, sparseLocated=0, sparseRetries=0)
             started = time.monotonic()
             try:
@@ -187,10 +274,9 @@ def run(stages, job, session, language, should_stop):
             except SparseInferenceFailed as fallback_error:
                 stopped()
                 raise sparse_recognizer.SparseUnavailable(
-                    f"Sparse GPU inference failed ({error}); CPU fallback failed: {fallback_error}") from fallback_error
+                    f"Sparse GPU inference failed ({gpu_failure}); CPU fallback failed: {fallback_error}") from fallback_error
         job.timing("sparseRecognize", time.monotonic() - started)
-        anchors, attempted, located, retries, recognized = collected
-        candidates = located
+        anchors, attempted, located, retries, recognized, candidates = collected
         with stages.cpu.claim(1):
             anchors = sparse_text.increasing_anchors(anchors)
         located = len(anchors)

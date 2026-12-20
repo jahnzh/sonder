@@ -1,11 +1,30 @@
 """The sparse matcher must locate real text and leave unsafe gaps alone."""
+import importlib
+import os
 import sys
 import unittest
+from functools import wraps
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "worker"))
 import sparse_text
+
+
+def needs(*modules):
+    def decorate(test):
+        @wraps(test)
+        def run(self):
+            for name in modules:
+                try:
+                    importlib.import_module(name)
+                except ImportError:
+                    if os.environ.get("SONDER_WORKER_PYTHON"):
+                        raise
+                    self.skipTest(f"sparse test dependency is not installed: {name}")
+            return test(self)
+        return run
+    return decorate
 
 
 class SparseTextTests(unittest.TestCase):
@@ -26,6 +45,7 @@ class SparseTextTests(unittest.TestCase):
             with self.subTest(tag=tag):
                 self.assertIsNone(sparse_text.detect_language([japanese], tag))
 
+    @needs("rapidfuzz")
     def test_exact_timed_speech_locates_each_language(self):
         samples = {
             "en": "Alice followed the curious white rabbit down the long passage into the garden",
@@ -41,6 +61,7 @@ class SparseTextTests(unittest.TestCase):
                 self.assertLess(points[0][1], points[-1][1])
                 self.assertEqual(index.locate([("unrelated narration has no matching words here", 1., 7.)]), [])
 
+    @needs("rapidfuzz", "pypinyin", "opencc")
     def test_mandarin_pinyin_can_match_homophones(self):
         text = "今天早晨我走过古老的街道听见远处有人轻轻说话"
         heard = "金天枣辰我走过谷老的街稻听见园处友仁青青说华"
@@ -48,6 +69,7 @@ class SparseTextTests(unittest.TestCase):
         self.assertEqual(index._locate([(heard, 1., 8.)], -1, False), [])
         self.assertGreater(len(index.locate([(heard, 1., 8.)])), 8)
 
+    @needs("numpy")
     def test_map_uses_anchors_and_leaves_large_gaps_and_edges_unsynced(self):
         import numpy as np
         sentences = [{"id": str(i), "text": "abcdefghij"} for i in range(12)]
@@ -61,16 +83,19 @@ class SparseTextTests(unittest.TestCase):
         self.assertTrue(all(row["end"] > row["start"] for row in result))
         self.assertFalse(ids & {"0", "5", "6", "7", "11"})
 
+    @needs("rapidfuzz")
     def test_reordered_matches_do_not_go_backwards(self):
         text = "Once the old clock struck midnight the mysterious visitor walked across the courtyard"
         index = sparse_text.TextIndex([{"text": text}], "en")
         self.assertEqual(index.locate([(text, 1., 7.)], after=len(index.text)), [])
 
+    @needs("rapidfuzz")
     def test_repeated_text_does_not_become_a_unique_anchor(self):
         phrase = "the strange white rabbit ran across the old garden"
         index = sparse_text.TextIndex([{"text": "x " + phrase + " y " + phrase}], "en")
         self.assertEqual(index.locate([(phrase, 1., 7.)]), [])
 
+    @needs("numpy")
     def test_an_edition_jump_with_implausible_local_pacing_is_not_filled(self):
         import numpy as np
         sentences = [{"id": str(i), "text": "abcdefghij"} for i in range(50)]
@@ -81,6 +106,7 @@ class SparseTextTests(unittest.TestCase):
                                      [{"id": "track", "offset": 0., "duration": 15.}])
         self.assertFalse(any(10 <= int(row["paragraphId"]) <= 30 for row in rows))
 
+    @needs("numpy")
     def test_omitted_passage_is_not_filled_at_two_and_a_half_times_local_pace(self):
         import numpy as np
         sentences = [{"id": str(i), "text": "abcdefghij"} for i in range(80)]
@@ -96,6 +122,7 @@ class SparseTextTests(unittest.TestCase):
         self.assertFalse(ids & set(range(7, 68)))
         self.assertTrue({69, 70}.issubset(ids))
 
+    @needs("numpy")
     def test_bridge_keeps_passages_with_supported_local_pace(self):
         import numpy as np
         sentences = [{"id": str(i), "text": "abcdefghij"} for i in range(40)]
@@ -106,6 +133,7 @@ class SparseTextTests(unittest.TestCase):
                                      [{"id": "track", "offset": 0., "duration": 40.}])
         self.assertTrue({"10", "20", "30"}.issubset({row["paragraphId"] for row in rows}))
 
+    @needs("numpy")
     def test_long_gap_cannot_hide_hundreds_of_extra_characters_at_a_plausible_ratio(self):
         import numpy as np
         sentences = [{"id": str(i), "text": "abcdefghij"} for i in range(200)]
@@ -121,11 +149,31 @@ class SparseTextTests(unittest.TestCase):
         self.assertFalse(ids & set(range(30, 160)))
         self.assertTrue({162, 163}.issubset(ids))
 
+    @needs("numpy")
+    def test_extra_narration_is_not_mistaken_for_a_pause(self):
+        import numpy as np
+        sentences = [{"id": str(i), "text": "abcdefghij"} for i in range(40)]
+        index = sparse_text.TextIndex(sentences, "en")
+        # Both adjacent clips speak 10 characters per active second. Bridging
+        # 275 characters over 55 seconds of speech would invent 27.5 seconds.
+        anchors = [[(0, 0.), (60, 6.)], [(335, 61.), (395, 67.)]]
+        axis = np.arange(0, 70, .02)
+        tracks = [{"id": "track", "offset": 0., "duration": 70.}]
+        active = sparse_text.intervals(sentences, index, anchors, (axis, axis), tracks)
+        self.assertFalse({"10", "20", "30"} & {row["paragraphId"] for row in active})
+
+        # The same wall-clock gap is supportable when half of it is silence.
+        weights = np.where((axis >= 6.) & (axis < 33.5), .045, 1.)
+        weighted = np.cumsum(weights) * .02
+        paused = sparse_text.intervals(sentences, index, anchors, (axis, weighted), tracks)
+        self.assertTrue({"10", "20", "30"}.issubset({row["paragraphId"] for row in paused}))
+
     def test_early_false_match_does_not_discard_the_rest_of_the_book(self):
         clips = [[(900, 0.), (910, 1.)], [(10, 15.), (20, 16.)],
                  [(30, 30.), (40, 31.)], [(50, 45.), (60, 46.)]]
         self.assertEqual(sparse_text.increasing_anchors(clips), clips[1:])
 
+    @needs("rapidfuzz")
     def test_silent_mandarin_clip_does_not_build_the_pinyin_index(self):
         index = sparse_text.TextIndex([{"text": "今天我们一起走过古老的街道"}], "zh")
         with mock.patch.object(index, "_pinyin_index", side_effect=AssertionError("not needed")):

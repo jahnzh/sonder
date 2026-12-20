@@ -359,6 +359,20 @@ test("uses Modal GPU when local GPU is offline before local CPU, validates resul
   assert.equal(listOpenModalRuns().length, 0);
 });
 
+test("dense rollback keeps Modal eligibility for short English-tagged text", async () => {
+  delete process.env.ALIGNMENT_SPARSE_SYNC;
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  const id = `modal-short-${++n}`;
+  const path = join(process.env.MEDIA_ROOT!, `${id}.epub`);
+  writeFileSync(path, await readerFixture({ language: "en", bodies: ["<p>A short story.</p>", "<p>The end.</p>"] }));
+  db.insert(schema.ebookEditions).values({ id, workId: "modal-work", format: "epub", source: path }).run();
+  const job = await createAlignment(id, makeRecording().recordingId, undefined, "anchored");
+  assert.equal((await settled(job.id)).bookJob?.hostId, "modal");
+  assert.equal(modalCtrl.billingCalls, 1);
+  assert.equal(modalCtrl.createCalls, 1);
+});
+
 test("verified sparse English keeps the guarded Modal fallback and billed spend still forces local CPU", async () => {
   process.env.ALIGNMENT_SPARSE_SYNC = "1";
   setModalEnv(true);

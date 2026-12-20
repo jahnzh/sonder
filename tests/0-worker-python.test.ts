@@ -31,8 +31,8 @@ const interpreter = required || "python3";
 const withTorch = required !== "" && process.env.SONDER_WORKER_TORCH === "1";
 const NEEDED = ["numpy", "fastapi", "uvicorn", "httpx", "rapidfuzz", "pypinyin", "opencc", ...(withTorch ? ["torch"] : [])];
 const NEEDLESS_SKIP = withTorch
-  ? /numpy is not installed|numpy is optional outside the worker environment|fastapi and uvicorn are needed|fastapi is not installed|numpy, rapidfuzz and ffmpeg are required|torch and ffmpeg are needed|torch and numpy are optional|TestClient are needed|ffmpeg is not installed/
-  : /numpy is not installed|numpy is optional outside the worker environment|fastapi and uvicorn are needed|fastapi is not installed|numpy, rapidfuzz and ffmpeg are required/;
+  ? /numpy is not installed|numpy is optional outside the worker environment|fastapi and uvicorn are needed|fastapi is not installed|numpy, rapidfuzz and ffmpeg are required|sparse test dependency is not installed|torch and ffmpeg are needed|torch and numpy are optional|TestClient are needed|ffmpeg is not installed/
+  : /numpy is not installed|numpy is optional outside the worker environment|fastapi and uvicorn are needed|fastapi is not installed|numpy, rapidfuzz and ffmpeg are required|sparse test dependency is not installed/;
 const available = spawnSync(interpreter, ["--version"]).status === 0;
 const root = fileURLToPath(new URL("..", import.meta.url));
 const workerTests = fileURLToPath(new URL("./worker/", import.meta.url));

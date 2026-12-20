@@ -101,9 +101,10 @@ async function tryModalFallback(
   current: AlignmentJob, book: BookText, tracks: Track[], run: BookRun, workerJobId: string, resume: boolean,
 ): Promise<{ handled: true } | { handled: false; job: AlignmentJob }> {
   const id = current.id, generation = current.generation;
-  // The image can only align English. A prior cloud job must still be resumed so
-  // it can finish and release its sandbox; a new one needs evidence from text.
-  if (!resume && (language(run.audioLanguage ?? "") !== "en" || !verifiedEnglishForModal(book)))
+  // New sparse jobs may have misleading language tags; verify them before
+  // using the English-only image. Dense jobs keep their previous eligibility,
+  // and a cloud job already in flight must still be resumed and released.
+  if (current.sparseSync && !resume && (language(run.audioLanguage ?? "") !== "en" || !verifiedEnglishForModal(book)))
     return { handled: false, job: current };
   if (!run.localAudio) return { handled: false, job: current };
   let written = "";

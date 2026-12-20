@@ -53,10 +53,11 @@ host's CUDA installation before turning the flag on. On WSL, the worker's
 `LD_LIBRARY_PATH` must include the NVIDIA library directories installed in
 its Python environment and `/usr/lib/wsl/lib`; PyTorch CUDA working alone does
 not establish that CTranslate2 can load its CUDA libraries. The current Modal
-image has only the dense English model. It can serve a book whose text verifies
-as English and whose recording is tagged English, under the existing budget
-and zero-net-spend guards; uncertain or non-English text or recording metadata
-stays on the local pool, including its CPU fallback.
+image has only the dense English model. A sparse job can use it when the text
+verifies as English and the recording is tagged English, under the existing
+budget and zero-net-spend guards; uncertain or non-English sparse jobs stay on
+the local pool, including its CPU fallback. Dense jobs retain their existing
+cloud eligibility and the same spending guards.
 
 On CUDA the worker tries the language's specialist model, then local Whisper;
 if CUDA Whisper cannot load, it tries CPU Whisper. CPU uses Whisper. If no
@@ -69,6 +70,12 @@ If CPU Whisper also fails or is unavailable, English may use dense alignment;
 other languages fail the host and can try the next one. Cancellation wins over
 fallback. Decoding errors follow the usual job failure and host failover path.
 The old window endpoints are unchanged.
+
+Between clips, the worker compares the text distance with nearby speaking rates
+on a pause-aware speech clock. A bridge that lacks support is left unsynced;
+the worker may try one additional six-second midpoint clip for it. Midpoint
+retries are limited to one per eight initial clips, rounded up, and no more
+than 64 per job; their matched text and times must fall between both anchors.
 
 ## Coverage and operation
 

@@ -239,6 +239,37 @@ def increasing_anchors(clips):
     return list(reversed(chain))
 
 
+def bridge_plausible(previous, current, language, clock):
+    """Require nearby recognized speech to support both sides of an edition gap."""
+    import numpy as np
+    seconds, weighted = clock
+    a, b = previous[-1], current[0]
+    elapsed, dp = b[1] - a[1], b[0] - a[0]
+    if not (0 < elapsed <= 60 and dp > 0):
+        return False
+
+    def speech_span(start, end):
+        return float(np.interp(end, seconds, weighted) - np.interp(start, seconds, weighted))
+
+    rates = []
+    for clip in (previous, current):
+        duration = clip[-1][1] - clip[0][1]
+        speech = speech_span(clip[0][1], clip[-1][1])
+        if duration >= .5 and speech >= .3:
+            rates.append((clip[-1][0] - clip[0][0]) / speech)
+    if not rates:
+        return False
+    typical = median(rates)
+    dt = speech_span(a[1], b[1])
+    if dt <= 0:
+        return False
+    rate = dp / dt
+    low, high = (.3, 16) if language == "zh" else (1.5, 65)
+    allowance = max(MAX_BRIDGE_EXTRA_CHARS[language], typical * MAX_BRIDGE_EXTRA_SECONDS)
+    return (low <= rate <= high and .5 * typical <= rate <= MAX_BRIDGE_RATE_RATIO * typical
+            and abs(dp - typical * dt) <= allowance)
+
+
 def intervals(sentences, index, anchors, clock, tracks, should_stop=None):
     """Map only complete sentences bracketed by locally plausible, nearby anchors.
 
@@ -248,27 +279,12 @@ def intervals(sentences, index, anchors, clock, tracks, should_stop=None):
     import numpy as np
     seconds, weighted = clock
     groups = []
-    low, high = (.3, 16) if index.language == "zh" else (1.5, 65)
     previous = None
     for current in anchors:
         if len(current) < 2:
             continue
         if groups:
-            a, b = groups[-1][-1], current[0]
-            dt, dp = b[1] - a[1], b[0] - a[0]
-            rates = [(clip[-1][0] - clip[0][0]) / (clip[-1][1] - clip[0][1])
-                     for clip in (previous, current)
-                     if clip and clip[-1][1] - clip[0][1] >= .5]
-            typical = median(rates) if rates else None
-            rate = dp / dt if dt > 0 else 0
-            # A long omitted passage can still average a superficially plausible
-            # rate. Require nearby speech as evidence and cap the extra text the
-            # bridge would have to explain at that observed pace.
-            extra = dp - typical * dt if typical is not None else float("inf")
-            allowance = max(MAX_BRIDGE_EXTRA_CHARS[index.language], (typical or 0) * MAX_BRIDGE_EXTRA_SECONDS)
-            plausible = (typical is not None and .5 * typical <= rate <= MAX_BRIDGE_RATE_RATIO * typical
-                         and extra <= allowance)
-            if dt > 0 and dt <= 60 and dp > 0 and low <= rate <= high and plausible:
+            if bridge_plausible(previous, current, index.language, clock):
                 groups[-1].extend(current)
                 previous = current
                 continue

@@ -1,13 +1,16 @@
 """Whole-book sparse jobs with real decoding and a deterministic recognizer."""
 import os
 import json
+import random
 import shutil
+import string
 import sys
 import tempfile
 import threading
 import time
 import unittest
 import wave
+import weakref
 from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
@@ -22,6 +25,8 @@ try:
     except ImportError:
         FFMPEG = shutil.which("ffmpeg")
 except ImportError:
+    if os.environ.get("SONDER_WORKER_PYTHON"):
+        raise
     np = None
     FFMPEG = None
 
@@ -135,7 +140,8 @@ class SparseRoutingTests(unittest.TestCase):
             jobs.shutdown()
 
 
-@unittest.skipUnless(np is not None and FFMPEG, "numpy, rapidfuzz and ffmpeg are required")
+@unittest.skipUnless((np is not None and FFMPEG) or os.environ.get("SONDER_WORKER_PYTHON"),
+                     "numpy, rapidfuzz and ffmpeg are required")
 class SparseJobTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -169,6 +175,17 @@ class SparseJobTests(unittest.TestCase):
             out.setsampwidth(2)
             out.setframerate(16000)
             out.writeframes(b"\0" * (12 * 16000 * 2))
+        return path
+
+    def speech_audio(self):
+        """A loud, steadily active signal that still identifies each clip's second."""
+        path = self.root / "speech.wav"
+        samples = np.repeat(10000 + np.arange(120, dtype=np.int16) * 50, 16000).astype("<i2")
+        with wave.open(str(path), "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(16000)
+            out.writeframes(samples.tobytes())
         return path
 
     def run_book(self, language, sentences, wrong=False, device="cpu", loader=None, cpu=None):
@@ -216,6 +233,180 @@ class SparseJobTests(unittest.TestCase):
         result = self.run_book("eng", sentences, wrong=True)
         self.assertEqual(result["outcome"], "text_mismatch")
         self.assertEqual(result["intervals"], [])
+
+    def test_uncertain_bridge_is_retried_once_and_only_matching_midpoint_recovers_it(self):
+        self.audio = self.speech_audio()
+        letters = random.Random(42).choices(string.ascii_lowercase, k=400)
+        text = "".join(letters)
+        sentences = [{"id": f"p{i}", "text": text[i * 20:(i + 1) * 20]} for i in range(20)]
+
+        class Midpoint:
+            name, device = "midpoint", "cpu"
+
+            def __init__(self, answer, timing):
+                self.answer = answer
+                self.timing = timing
+                self.starts = []
+
+            def recognize(self, clips, _language):
+                rows = []
+                for clip in clips:
+                    second = round((float(clip[0]) * 32768 - 10000) / 50)
+                    self.starts.append(second)
+                    start, end = 0., 6.
+                    if second == 0:
+                        heard = text[20:80]
+                    elif second == 15:
+                        heard = text[233:293]
+                    elif 6 < second < 15:
+                        heard = self.answer
+                        start, end = self.timing
+                    else:
+                        heard = ""
+                    rows.append([(heard, start, end)] if heard else [])
+                return rows
+
+        def attempt(answer, timing=(0., 6.)):
+            model = Midpoint(answer, timing)
+            result = self.run_book("eng", sentences, loader=lambda *_: model)
+            self.assertEqual(len([t for t in model.starts if 6 < t < 15]), 1)
+            return result
+
+        missing = attempt("")
+        crossed = attempt(text[320:380])  # real text outside the two endpoints is unsafe
+        out_of_clip = attempt(text[104:210], timing=(-1., 6.))
+        supported = attempt(text[104:210])
+        self.assertEqual(crossed["intervals"], missing["intervals"])
+        self.assertEqual(out_of_clip["intervals"], missing["intervals"])
+        baseline = {row["paragraphId"] for row in missing["intervals"]}
+        recovered = {row["paragraphId"] for row in supported["intervals"]}
+        self.assertFalse({"p5", "p6", "p7", "p8", "p9", "p10"} & baseline)
+        self.assertTrue({"p5", "p6", "p7", "p8", "p9", "p10"}.issubset(recovered), (baseline, recovered))
+        self.assertNotIn("p0", recovered)  # no extrapolation before the first anchor
+        self.assertNotIn("p19", recovered)  # nor beyond the last one
+        self.assertEqual(supported["stats"]["recognizedSeconds"], missing["stats"]["recognizedSeconds"])
+        self.assertLess(supported["stats"]["recognizedSeconds"], supported["stats"]["audioSeconds"])
+
+    def test_midpoint_after_an_edition_omission_does_not_fill_the_omission(self):
+        self.audio = self.speech_audio()
+        text = "".join(random.Random(17).choices(string.ascii_lowercase, k=800))
+        sentences = [{"id": f"p{i}", "text": text[i * 10:(i + 1) * 10]} for i in range(80)]
+
+        class Omitted:
+            name, device = "omitted", "cpu"
+
+            def recognize(self, clips, _language):
+                rows = []
+                for clip in clips:
+                    second = round((float(clip[0]) * 32768 - 10000) / 50)
+                    heard = text[:60] if second == 0 else text[685:745] if second == 30 else \
+                        text[620:680] if 6 < second < 15 else ""
+                    rows.append([(heard, 0., 6.)] if heard else [])
+                return rows
+
+        result = self.run_book("eng", sentences, loader=lambda *_: Omitted())
+        ids = {row["paragraphId"] for row in result["intervals"]}
+        self.assertTrue({"p1", "p2", "p69", "p70"}.issubset(ids))
+        self.assertFalse(ids & {f"p{i}" for i in range(10, 55)})
+
+    def test_midpoint_selection_is_bounded_and_skips_supported_bridges(self):
+        import sparse_job
+        axis = np.arange(0, 700, .02)
+        timeline = [{"offset": 0., "duration": 700.}]
+        anchors = [[(i * 300, i * 30.), (i * 300 + 20, i * 30. + 4.)] for i in range(20)]
+        probes = sparse_job.refinement_clips(anchors, timeline, "en", (axis, axis), 3, lambda: None)
+        self.assertEqual(len(probes), 3)
+        self.assertGreater(probes[-1][0] - probes[0][0], 8)
+        supported = [[(0, 0.), (40, 4.)], [(300, 30.), (340, 34.)]]
+        self.assertEqual(sparse_job.refinement_clips(supported, timeline, "en", (axis, axis), 3, lambda: None), [])
+        tracks = [{"offset": 0., "duration": 30.}, {"offset": 30., "duration": 30.}]
+        cross_track = [[(0, 0.), (60, 6.)], [(900, 55.), (960, 59.)]]
+        [(gap, track, at)] = sparse_job.refinement_clips(cross_track, tracks, "en", (axis, axis), 1, lambda: None)
+        self.assertEqual(gap, 0)
+        self.assertGreaterEqual(at, 0.)
+        self.assertLessEqual(at + 6., tracks[track]["duration"])
+
+    def test_cuda_failure_in_midpoint_discards_the_whole_pass(self):
+        self.audio = self.speech_audio()
+        text = "".join(random.Random(42).choices(string.ascii_lowercase, k=400))
+        sentences = [{"id": f"p{i}", "text": text[i * 20:(i + 1) * 20]} for i in range(20)]
+
+        class Recognizer:
+            def __init__(self, device):
+                self.device, self.name, self.failed = device, device, False
+
+            def recognize(self, clips, _language):
+                rows = []
+                for clip in clips:
+                    second = round((float(clip[0]) * 32768 - 10000) / 50)
+                    if 6 < second < 15 and self.device == "cuda":
+                        self.failed = True
+                        raise RuntimeError("CUDA midpoint failed")
+                    heard = text[20:80] if second == 0 else text[233:293] if second == 15 else \
+                        text[104:210] if 6 < second < 15 else ""
+                    rows.append([(heard, 0., 6.)] if heard else [])
+                return rows
+
+        baseline = self.run_book("eng", sentences, loader=lambda *_: Recognizer("cpu"))
+        gpu, cpu, loads = Recognizer("cuda"), Recognizer("cpu"), []
+
+        def load(_language, device, _folder, _env):
+            loads.append(device)
+            return gpu if device == "cuda" else cpu
+
+        result = self.run_book("eng", sentences, device="cuda", loader=load)
+        self.assertTrue(gpu.failed)
+        self.assertEqual(loads, ["cuda", "cpu"])
+        self.assertEqual(result["intervals"], baseline["intervals"])
+        for key in ("clips", "located", "candidateClips", "retries", "recognizedSeconds"):
+            self.assertEqual(result["stats"][key], baseline["stats"][key], key)
+
+    def test_cancel_during_midpoint_does_not_start_cpu_fallback(self):
+        self.audio = self.speech_audio()
+        text = "".join(random.Random(42).choices(string.ascii_lowercase, k=400))
+        sentences = [{"id": f"p{i}", "text": text[i * 20:(i + 1) * 20]} for i in range(20)]
+        entered, release, loads = threading.Event(), threading.Event(), []
+
+        class Blocking:
+            name, device = "cuda", "cuda"
+
+            def recognize(self, clips, _language):
+                rows = []
+                for clip in clips:
+                    second = round((float(clip[0]) * 32768 - 10000) / 50)
+                    if 6 < second < 15:
+                        entered.set()
+                        release.wait(5)
+                        raise RuntimeError("cancelled during midpoint")
+                    heard = text[20:80] if second == 0 else text[233:293] if second == 15 else ""
+                    rows.append([(heard, 0., 6.)] if heard else [])
+                return rows
+
+        stages = WorkerStages(self.root / "media", lambda: None, device="cuda", env={"ALIGNMENT_SPARSE_SYNC": "1"})
+        jobs = BookJobs(self.root / "midpoint-cancel", stages, SessionRegistry(DiskBudget(128 * 1024 * 1024)))
+        request = {"jobId": "midpoint-cancel", "recordingId": "r", "language": "eng", "sparseSync": True,
+                   "sentences": sentences, "tracks": [{"id": "t", "audio": str(self.audio), "duration": 120.}]}
+
+        def load(_language, device, _folder, _env):
+            loads.append(device)
+            return Blocking()
+
+        with mock.patch.object(sparse_recognizer, "recognizer", side_effect=load):
+            jobs.start(request)
+            self.assertTrue(entered.wait(10))
+            answer = []
+            thread = threading.Thread(target=lambda: answer.append(jobs.cancel("midpoint-cancel")))
+            thread.start()
+            limit = time.monotonic() + 5
+            while time.monotonic() < limit and not jobs._jobs["midpoint-cancel"].stop.is_set():
+                time.sleep(.01)
+            release.set()
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(answer[0]["state"], "cancelled")
+            self.assertEqual(loads, ["cuda"])
+            self.assertEqual(jobs.registry.budget.reserved(), 0)
+        jobs.shutdown()
 
     def test_text_matching_releases_the_device_queue_between_batches(self):
         import sparse_text
@@ -291,6 +482,35 @@ class SparseJobTests(unittest.TestCase):
                 self.assertEqual(result["intervals"], baseline["intervals"])
                 for key in ("clips", "located", "candidateClips", "retries", "recognizedSeconds"):
                     self.assertEqual(result["stats"][key], baseline["stats"][key], key)
+
+    def test_failed_gpu_inference_frame_is_released_before_cpu_load(self):
+        class TemporaryTensor:
+            pass
+
+        references = []
+
+        class FailingGpu:
+            name, device = "gpu", "cuda"
+
+            def recognize(self, _clips, _language):
+                tensor = TemporaryTensor()
+                references.append(weakref.ref(tensor))
+                raise RuntimeError("CUDA inference failed")
+
+        sentences = [{"id": f"p{i}", "text": f"The traveller remembers an extraordinary journey number {i:05d}."}
+                     for i in range(40)]
+        cpu = FakeRecognizer(sentences)
+        cpu.device = "cpu"
+
+        def load(_language, device, _folder, _env):
+            if device == "cuda":
+                return FailingGpu()
+            self.assertEqual(len(references), 1)
+            self.assertIsNone(references[0](), "failed inference frame still holds the GPU tensor")
+            return cpu
+
+        result = self.run_book("eng", sentences, device="cuda", loader=load)
+        self.assertEqual(result["outcome"], "mapped")
 
     def test_unavailable_or_failed_cpu_fallback_runs_dense_only_for_english(self):
         class Failing:
