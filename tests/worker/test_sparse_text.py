@@ -1,0 +1,63 @@
+"""The sparse matcher must locate real text and leave unsafe gaps alone."""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "worker"))
+import sparse_text
+
+
+class SparseTextTests(unittest.TestCase):
+    def test_detects_language_from_text_and_refuses_unsupported(self):
+        english = "The rabbit was in the garden and she said that he had the key to the door. " * 5
+        german = "Der Mann war in der Stadt und die Frau hatte das Buch, das sie nicht lesen konnte. " * 5
+        chinese = "他在那里的时候看见一个人走过来对他说今天我们一起回家吧。" * 5
+        spanish = "Los hombres y las mujeres estaban en la casa para que sus amigos no se fueran con ella. " * 5
+        self.assertEqual(sparse_text.detect_language([english], "eng"), "en")
+        self.assertEqual(sparse_text.detect_language([german], "eng"), "de")
+        self.assertEqual(sparse_text.detect_language([chinese], "eng"), "zh")
+        self.assertIsNone(sparse_text.detect_language([spanish], "es"))
+        self.assertIsNone(sparse_text.detect_language([english], "fr"))
+
+    def test_exact_timed_speech_locates_each_language(self):
+        samples = {
+            "en": "Alice followed the curious white rabbit down the long passage into the garden",
+            "de": "Gregor erwachte eines Morgens aus unruhigen Träumen und fand sich verwandelt",
+            "zh": "今天早晨我走过古老的街道听见远处有人轻轻说话",
+        }
+        for language, text in samples.items():
+            with self.subTest(language=language):
+                index = sparse_text.TextIndex([{"text": text}], language)
+                points = index.locate([(text, 1., 7.)])
+                self.assertGreater(len(points), 8)
+                self.assertLess(points[0][0], points[-1][0])
+                self.assertLess(points[0][1], points[-1][1])
+                self.assertEqual(index.locate([("unrelated narration has no matching words here", 1., 7.)]), [])
+
+    def test_mandarin_pinyin_can_match_homophones(self):
+        text = "今天早晨我走过古老的街道听见远处有人轻轻说话"
+        heard = "金天早晨我走过古老的街道听见远处有人轻轻说话"
+        index = sparse_text.TextIndex([{"text": text}], "zh")
+        self.assertGreater(len(index._locate([(heard, 1., 8.)], -1, True)), 8)
+
+    def test_map_uses_anchors_and_leaves_large_gaps_and_edges_unsynced(self):
+        import numpy as np
+        sentences = [{"id": str(i), "text": "abcdefghij"} for i in range(12)]
+        index = sparse_text.TextIndex(sentences, "en")
+        anchors = [[(5, 1.), (15, 2.)], [(35, 5.), (45, 6.)], [(85, 200.), (105, 202.)]]
+        axis = np.arange(0, 205, .02)
+        result = sparse_text.intervals(sentences, index, anchors, (axis, axis),
+                                       [{"id": "track", "offset": 0., "duration": 205.}])
+        ids = {row["paragraphId"] for row in result}
+        self.assertEqual(ids, {"1", "2", "3", "9"})
+        self.assertTrue(all(row["end"] > row["start"] for row in result))
+        self.assertFalse(ids & {"0", "5", "6", "7", "11"})
+
+    def test_reordered_matches_do_not_go_backwards(self):
+        text = "Once the old clock struck midnight the mysterious visitor walked across the courtyard"
+        index = sparse_text.TextIndex([{"text": text}], "en")
+        self.assertEqual(index.locate([(text, 1., 7.)], after=len(index.text)), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
