@@ -14,9 +14,22 @@ function fixture() {
   writeFileSync(join(bin, 'node'), '#!/bin/sh\nprintf accessed > "$STUB_DEVICE_MARKER"\nexit 99\n', { mode: 0o700 });
   writeFileSync(join(bin, 'findmnt'), '#!/bin/sh\nif [ "${STUB_BAD_MOUNT:-}" = 1 ]; then echo /; else echo /mnt/usb_4t_1; fi\n', { mode: 0o700 });
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, SONDER_BETA_SCRATCH: root, STUB_DEVICE_MARKER: marker };
-  const run = (args, overrides = {}) => spawnSync('bash', [script, ...args], {
-    cwd: resolve('.'), env: { ...env, ...overrides }, encoding: 'utf8', timeout: 10000,
-  });
+  // CI runs from a source archive. Give the wrapper a real, isolated index.
+  const checkout = join(root, 'checkout');
+  const run = (args, overrides = {}) => {
+    if (!existsSync(checkout)) {
+      mkdirSync(join(checkout, 'scripts'), { recursive: true });
+      for (const file of ['android-beta-update.sh', 'android-beta-source.py', 'android-host-lease.py',
+        'android-emulator-processes.sh', 'android-beta-device.mjs', 'android-beta-build-remote.sh']) {
+        copyFileSync(resolve('scripts', file), join(checkout, 'scripts', file));
+      }
+      assert.equal(spawnSync('git', ['init', '-q', checkout]).status, 0);
+      assert.equal(spawnSync('git', ['-C', checkout, 'add', 'scripts']).status, 0);
+    }
+    return spawnSync('bash', [join(checkout, 'scripts/android-beta-update.sh'), ...args], {
+      cwd: checkout, env: { ...env, ...overrides }, encoding: 'utf8', timeout: 10000,
+    });
+  };
   return { root, marker, run };
 }
 
