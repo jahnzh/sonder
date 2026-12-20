@@ -1,8 +1,41 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { RefreshCw, X } from "lucide-react";
 import { usePlayer } from "../player";
+import { isNativeApp } from "../api-config";
+import { dismissNativeUpdate, installNativeUpdate, isAndroidUpdateApp, useNativeUpdate, useNativeUpdateNotice } from "../native-app-update";
 import { dismissUpdate, reloadForUpdate, useUpdateNotice, useUpdateNoticeClaimed } from "../app-update";
 export function AppUpdate() {
+  if (isAndroidUpdateApp()) return <NativeAppUpdate />;
+  return isNativeApp() ? null : <WebAppUpdate />;
+}
+
+function NativeAppUpdate() {
+  const available = useNativeUpdateNotice();
+  const { installing, message } = useNativeUpdate();
+  const player = usePlayer();
+  const notice = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const element = notice.current;
+    const shell = element?.closest<HTMLElement>(".app-shell");
+    if (!element || !shell) return;
+    const keep = () => shell.style.setProperty("--shell-update", `calc(${element.offsetHeight}px + var(--space-16) + var(--space-8))`);
+    const observer = new ResizeObserver(keep);
+    observer.observe(element);
+    return () => { observer.disconnect(); shell.style.removeProperty("--shell-update"); };
+  }, [available]);
+  if (!available) return null;
+  return (
+    <aside ref={notice} className="app-update" role="status">
+      <span><strong>An app update is ready</strong><small>{message ?? `Version ${available.versionName} is available. Your downloads and settings are kept.`}</small></span>
+      <button className="button subtle" disabled={installing} onClick={() => void installNativeUpdate(() => { if (player.playing) player.toggle(); })}>
+        <RefreshCw size={14} />{installing ? "Preparing…" : "Update app"}
+      </button>
+      <button className="icon-button" aria-label="Dismiss update notice" onClick={() => dismissNativeUpdate(available)}><X size={15} /></button>
+    </aside>
+  );
+}
+
+function WebAppUpdate() {
   // Dismissing hides the notice for this build only; Settings › App still says an update is ready.
   const available = useUpdateNotice();
   // A reader on screen shows the update in its foot instead (#591): nothing is drawn over the book's text. Settings ›

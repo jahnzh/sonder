@@ -174,4 +174,10 @@ if (( INSTALL )); then ARGS+=("$TARGET"); fi
 start=$(date +%s%3N)
 node "$ROOT/scripts/android-sign-release.mjs" "${ARGS[@]}"
 echo "[android-release] local signing and verification: $(( $(date +%s%3N) - start )) ms"
-if (( INSTALL )); then echo '[android-release] Phone: open the authenticated /api/app/android.apk link and confirm the Android update.'; fi
+if (( INSTALL )); then
+  # The legacy endpoint and in-app publication use this same signed APK. The signer above has
+  # already checked it against the previous legacy package before replacing that file.
+  UPDATES_DIR=${SONDER_ANDROID_UPDATES_DIR:-$(dirname "$TARGET")/android-updates}
+  node "$ROOT/scripts/publish-android-update.mjs" stable "$OUT_DIR/sonder-$VERSION_CODE-$SHORT.apk" "$TARGET" "$UPDATES_DIR" "$BUILD_TOOLS"
+  echo '[android-release] The signed APK is available through the authenticated stable update channel.'
+fi

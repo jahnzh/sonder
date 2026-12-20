@@ -34,7 +34,7 @@ console.log('Signer #1 certificate SHA-256 digest: ' + apk.cert);
 `);
   executable(join(tools, "aapt"), `#!/usr/bin/env node
 const apk = JSON.parse(require('fs').readFileSync(process.argv[4], 'utf8'));
-console.log("package: name='" + apk.name + "' versionCode='" + apk.version + "'");
+console.log("package: name='" + apk.name + "' versionCode='" + apk.version + "' versionName='1.0." + apk.version + "'");
 `);
   const env = { ...process.env, JAVA_HOME: "", PATH: `${bin}:${process.env.PATH}` };
   const unsigned = join(dir, "unsigned.apk");
@@ -167,7 +167,7 @@ function hostFixture() {
   const repo = join(f.dir, "repo");
   mkdirSync(join(repo, "scripts"), { recursive: true });
   for (const name of ["build-android-release.sh", "android-release-main.sh", "android-emulator-processes.sh",
-    "android-release-remote.sh", "android-sign-release.mjs", "AndroidReleaseSign.java"]) {
+    "android-release-remote.sh", "android-sign-release.mjs", "publish-android-update.mjs", "AndroidReleaseSign.java"]) {
     copyFileSync(join(root, "scripts", name), join(repo, "scripts", name));
   }
   const git = (...args) => execFileSync("git", args, { cwd: repo, stdio: "pipe" });
@@ -252,6 +252,9 @@ test("the complete update command builds, transfers and replaces only its isolat
   });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(readFileSync(f.current, "utf8")).version, 1);
+  const manifest = JSON.parse(readFileSync(join(f.dir, "android-updates", "stable", "latest.json"), "utf8"));
+  assert.equal(manifest.versionCode, 1);
+  assert.deepEqual(readFileSync(join(f.dir, "android-updates", "stable", `${manifest.sha256}.apk`)), readFileSync(f.current));
   assert.deepEqual(readFileSync(f.log, "utf8").trim().split("\n"), ["acquire", "release"]);
   assert.equal(existsSync(join(f.env.TEST_GUARD_ROOT, "android-release-active")), false);
   assert.match(result.stdout, /APK transfer: \d+ ms/);

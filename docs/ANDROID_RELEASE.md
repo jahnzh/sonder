@@ -110,3 +110,64 @@ The `Build Android APK` workflow (`.github/workflows/mobile-android.yml`, run by
 The first APKs were debug-signed. Android refuses to install a release-signed APK over a
 debug-signed one ("App not installed" / signatures conflict), so the phone must uninstall the debug
 app once before installing the first release APK. Every later release APK updates in place.
+
+## In-app updates
+
+An installed version containing the updater checks its signed-in server when the app opens, returns to the foreground,
+or comes back online, and periodically while it is visible. Stable (`no.pecori.sonder`) and beta
+(`no.pecori.sonder.beta`) discover only their own channel. An update notice and Settings › App offer the newest strictly
+higher version. Tapping Update downloads the single published APK for that channel over HTTPS using the signed-in
+account. The app verifies its length and SHA-256, package name, version and signing certificate against the installed
+app, then opens Android's installer. Android verifies the APK and asks the user to confirm. No ADB connection is used for
+this update. Settings, local progress and downloads remain in place when Android installs a compatible update.
+
+Android 8 and later may first ask the user to allow Sonder to install unknown apps. Enable that permission, return to
+Sonder and tap Update again. Cancelling the system prompt leaves the old app installed and Settings › App offers another
+try. An offline server, expired login, interrupted download, corrupt APK, wrong package or signer, equal or older
+version, or a server that is not HTTPS leaves the existing installation in place; sign in or resolve the problem and
+retry. Updates require a single unchanged signing certificate; signing-key rotation is not supported by this updater.
+
+**Bootstrap:** Existing installed APKs cannot run code they do not contain. After incorporating this updater into a
+stable release, an existing stable user must once sign in through a browser, download the release from Settings › App or
+`/api/app/android.apk`, open it and confirm Android's installer. It must have the same package and signing certificate
+and a higher version code. Existing beta users likewise need one manually installed, same-signer newer beta containing
+the updater. In particular, the beta 36 reference (`cd691925`) predates the updater; its beta activity uses the shared
+`SonderAudio` bridge, so integrate the shared updater, its manifest permission and web changes into the beta source
+before building that bootstrap. Publishing this stable branch alone does not change that separate beta checkout.
+An incompatible signing identity cannot update in place: do not uninstall an existing app as an automatic recovery.
+
+## Publishing channels
+
+The server reads `DATA_DIR/android-updates/{stable,beta}/latest.json` and the content-addressed APK named by that
+manifest. Set `SONDER_ANDROID_UPDATES_DIR` on the server and publisher to change that directory; both paths must refer to the same mounted storage. Every signed-in
+account sees the same publication per channel. Metadata and APK endpoints require a real signed-in session (they are unavailable in open server mode) and
+are never cached; publishing another release leaves older APK files on disk but the API no longer serves them.
+
+For stable, `scripts/build-android-release.sh --install` still builds only a fetched main commit, signs one APK, checks
+it against the prior legacy package, and publishes those same bytes to the stable channel and legacy download. If the
+final channel-publication step fails after the legacy file was replaced, inspect the error and retry just publication
+with the already signed APK and trusted current legacy APK; do not rebuild or generate a new key:
+
+```sh
+node scripts/publish-android-update.mjs stable /private/signed-stable.apk /private/trusted-stable.apk \
+  /path/to/data/android-updates /path/to/android-sdk/build-tools/35.0.0
+```
+
+Build beta with the separate beta-only key and monotonically increasing beta version, using the beta source and its
+own documented build workflow. After inspecting and transferring the **signed** beta APK to the publication host,
+run this there with an already trusted beta APK as the baseline:
+
+```sh
+node scripts/publish-android-update.mjs beta /private/signed-beta.apk /private/trusted-beta.apk \
+  /path/to/data/android-updates /path/to/android-sdk/build-tools/35.0.0
+```
+
+The first publication requires an explicitly trusted same-package, same-signer baseline; the candidate must be newer
+or byte-for-byte identical to it. Later publications also compare the current published APK, reject a changed signer,
+reject downgrades and same-version replacement, and refuse a stable and beta signed by the same certificate. A retry
+of the exact same APK is safe. The publisher verifies the Android signature with `apksigner` and reads the package and
+version with `aapt`; it never reads signing keys or accesses a device. Protect the baseline and update directory as
+release inputs. A `.publish.lock` left after an interrupted process intentionally blocks publication: check that the
+publisher has stopped and inspect the channel files before removing that lock. The server and the APK's signing key
+remain trusted; the digest detects a damaged or mixed transfer and does not independently authenticate a compromised
+server or a compromised signing key.

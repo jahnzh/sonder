@@ -1,14 +1,13 @@
 // Settings › App (board SettingsApp.dc.html): Version, Updates (the update notice's own check), Installed or
 // Install, optional Android APK download (web only), and Reset this device. In the Android app (ADR 0028) the page
-// shows the app's own version and the web build it carries, and nothing of the browser's: the app is installed, its
-// files come with it (no update check against the server, no service worker or caches to reset) and it does not
-// offer its own APK.
+// shows the app's own version and the web build it carries. Native updates use the installed package's channel.
 import { useEffect, useState } from "react";
 import { DeviceResetRow } from "../../components/DeviceReset";
 import { isNativeApp } from "../../api-config";
 import { claimUpdateNotice, reloadForUpdate, runningBuild, useAvailableUpdate } from "../../app-update";
 import { api } from "../../lib";
 import { useNativeVersion } from "../../native-app-info";
+import { checkNativeUpdate, installNativeUpdate, isAndroidUpdateApp, useNativeUpdate } from "../../native-app-update";
 import { usePlayer } from "../../player";
 import { bytes } from "../../size-format";
 import { Button } from "../../parts/Button";
@@ -45,10 +44,22 @@ export function AppPage(props: { installable: boolean; onInstall: () => void; no
 /** The Android app's page: its version (versionName and versionCode) and the web build inside it. */
 function NativeAppPage() {
   const version = useNativeVersion();
+  const update = useNativeUpdate();
+  const player = usePlayer();
   return (
-    <Group caption="This app">
+    <Group caption="This app" note={update.message ?? undefined}>
       <Row label="Version" value={version ?? ""} />
       <Row label="Build" value={runningBuild()} />
+      {isAndroidUpdateApp() && <Row label="Updates" value={update.available ? `Version ${update.available.versionName} is ready` : "Check for an update"}
+        control={update.available ? (
+          <Button kind="primary" disabled={update.installing} onClick={() => void installNativeUpdate(() => { if (player.playing) player.toggle(); })}>
+            {update.installing ? "Preparing…" : "Update"}
+          </Button>
+        ) : (
+          <Button kind="secondary" disabled={update.checking} onClick={() => void checkNativeUpdate(true)}>
+            {update.checking ? "Checking…" : "Check"}
+          </Button>
+        )} />}
     </Group>
   );
 }

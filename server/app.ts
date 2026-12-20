@@ -135,6 +135,7 @@ import type { Book } from "../src/types.ts";
 import { ownCover } from "../src/types.ts";
 import { getWorkMediaStates } from "./work-media-state.ts";
 import { shareEdition, shareStoredWorksOnce, shareWork } from "./one-library.ts";
+import { registerAndroidUpdates } from "./android-updates.ts";
 const uploadDir = importedDir;
 const ANDROID_APK_FILENAME = "sonder-android.apk";
 function androidApkPath(): string {
@@ -425,6 +426,7 @@ export async function createApp(options?: {
       requireGetMedia(req);
   });
   registerCsp(app, { mode: cspMode() });
+  registerAndroidUpdates(app);
   app.get("/api/health", async () => ({ ok: true }));
   app.get("/api/app/android", async () => {
     const info = await statAndroidApk(androidApkPath());
