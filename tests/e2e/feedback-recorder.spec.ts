@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { playFromLibrary } from "./library-play";
 import { nowPlaying, openListen } from "./now-playing";
+import { readerFixture } from "../reader-fixture";
 
 test.use({ serviceWorkers: "block" });
 
@@ -142,4 +143,39 @@ test("recording remains usable through Now playing and a nested Radix dialog", a
   expect(await page.evaluate(() => (window as any).__feedbackRecorders[0].state)).toBe("recording");
   await finish(page, 0, 4);
   await expect(nowPlaying(page).getByText(/Review voice note/)).toBeVisible();
+});
+
+test("a recording stays active as a full-screen sheet closes", async ({ page }) => {
+  await recorder(page);
+  await page.goto("/#discover/get/synthetic");
+  const sheet = page.getByRole("dialog", { name: "Get audiobook", exact: true });
+  await expect(sheet.getByRole("button", { name: /Record voice feedback/ })).toBeVisible();
+  await start(page, 1);
+  await sheet.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Stop and review voice feedback" })).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__feedbackRecorders[0].state)).toBe("recording");
+  await finish(page, 0, 6);
+});
+
+test("the recorder remains inside the Read dialog in browser fullscreen", async ({ page }) => {
+  await recorder(page);
+  const uploaded = await page.request.post("/api/ebooks/import", { multipart: { file: {
+    name: "Synthetic.epub", mimeType: "application/epub+zip", buffer: await readerFixture({ title: "Synthetic feedback reader" }),
+  } } });
+  expect(uploaded.ok()).toBe(true);
+  const id = (await uploaded.json()).id;
+  const entries = await (await page.request.get("/api/ebooks")).json();
+  const workId = entries.find((entry: { id: string }) => entry.id === id).workId;
+  try {
+    await page.goto(`/#read/${encodeURIComponent(workId)}`);
+    await expect(nowPlaying(page).locator(".reader-room")).toBeVisible();
+    await expect(nowPlaying(page).getByRole("button", { name: /Record voice feedback/ })).toBeVisible();
+    await page.evaluate(async () => { await document.querySelector<HTMLElement>(".now-playing-screen")!.requestFullscreen(); });
+    await start(page, 1);
+    await finish(page, 0, 8);
+    await expect(nowPlaying(page).getByText(/Review voice note/)).toBeVisible();
+  } finally {
+    await page.evaluate(async () => { if (document.fullscreenElement) await document.exitFullscreen(); });
+    await page.request.delete(`/api/works/${encodeURIComponent(workId)}/library`);
+  }
 });
