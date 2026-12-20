@@ -12,6 +12,13 @@ export function language(value: string) {
       english: "en",
       french: "fr",
       german: "de",
+      deu: "de",
+      ger: "de",
+      chinese: "zh",
+      mandarin: "zh",
+      zho: "zh",
+      chi: "zh",
+      cmn: "zh",
       spanish: "es",
       italian: "it",
       portuguese: "pt",
@@ -40,6 +47,7 @@ export function iso3(value: string) {
       da: "dan",
       sv: "swe",
       nl: "nld",
+      zh: "zho",
     }[language(value) as "en"] ||
     language(value) ||
     "eng"

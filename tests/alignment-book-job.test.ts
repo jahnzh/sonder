@@ -3,6 +3,7 @@
 // fake SSH staging, no fetch swapped.
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { eq } from "drizzle-orm";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,6 +96,7 @@ const polls = (hostId: string) => fake.hosts[hostId].book.filter((call) => /^GET
 
 beforeEach(async () => {
   process.env.ALIGNMENT_BOOK_JOBS = "1";
+  delete process.env.ALIGNMENT_SPARSE_SYNC;
   setBookWorkerTimeoutsForTests?.(null);
   resetAlignmentRunnerForTests();
   await install();
@@ -190,6 +192,74 @@ test("a first map: one start with the sentences and staged tracks, progress poll
   assert.equal(row.projected_from, null);
   assert.equal(row.published_map, null);
   assert.equal(slotsHeld(), 0);
+});
+
+test("sparse rollout is fixed per generation, causes no rebuild, and keeps a better previous map", async () => {
+  const original = await anchoredJob();
+  const previous = await settled(original.id);
+  only(original.id);
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  assert.equal((await queueEngineRebuilds({ warn: () => {} })).queued, 0);
+  fake.hosts.wsl.mapShare = 0.5;
+  const replacement = await createAlignment("book-ebook", original.recordingId, undefined, "anchored");
+  assert.equal(replacement.sparseSync, true);
+  delete process.env.ALIGNMENT_SPARSE_SYNC;
+  const finished = await settled(replacement.id);
+  assert.equal(fake.hosts.wsl.starts.at(-1).sparseSync, true);
+  assert.equal(finished.outcome, "rejected");
+  assert.deepEqual(transition.servedAlignmentJob(original.id).intervals, previous.intervals);
+});
+
+test("sparse jobs forward German and Mandarin metadata and allow German tagged English", async () => {
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  for (const language of ["de", "zh"] as const) {
+    const { recordingId } = recording();
+    const recordingRow = db.select().from(schema.recordings).where(eq(schema.recordings.id, recordingId)).get()!;
+    db.update(schema.editions).set({ language }).where(eq(schema.editions.id, recordingRow.editionId)).run();
+    const ebookId = `book-ebook-${language}`;
+    const path = join(process.env.MEDIA_ROOT!, `${ebookId}.epub`);
+    writeFileSync(path, await readerFixture({ language }));
+    db.insert(schema.ebookEditions).values({ id: ebookId, workId: "book-work", format: "epub", source: path }).run();
+    const created = await createAlignment(ebookId, recordingId, undefined, "anchored");
+    await settled(created.id);
+    assert.equal(fake.hosts.wsl.starts.at(-1).language, language === "de" ? "deu" : "zho");
+    assert.equal(fake.hosts.wsl.starts.at(-1).sparseSync, true);
+  }
+  for (const language of ["de", "zh", "ja"] as const) {
+    const { recordingId } = recording();
+    const recordingRow = db.select().from(schema.recordings).where(eq(schema.recordings.id, recordingId)).get()!;
+    db.update(schema.editions).set({ language }).where(eq(schema.editions.id, recordingRow.editionId)).run();
+    assert.equal((await alignment.alignmentOptions("book-ebook", recordingId)).languageMatch, language !== "ja");
+    if (language !== "ja") {
+      const created = await createAlignment("book-ebook", recordingId, undefined, "anchored");
+      await settled(created.id);
+      assert.equal(fake.hosts.wsl.starts.at(-1).language, "eng", "the worker detects the ebook text");
+    } else await assert.rejects(createAlignment("book-ebook", recordingId, undefined, "anchored"), /languages differ/);
+    delete process.env.ALIGNMENT_SPARSE_SYNC;
+    assert.equal((await alignment.alignmentOptions("book-ebook", recordingId)).languageMatch, false);
+    process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  }
+});
+
+test("English-tagged Mandarin text and Mandarin audio reach the sparse detector only when enabled", async () => {
+  const id = "book-ebook-mislabelled-mandarin";
+  const path = join(process.env.MEDIA_ROOT!, `${id}.epub`);
+  const text = "他在那里的时候看见一个人走过来对他说今天我们一起回家吧。".repeat(5);
+  writeFileSync(path, await readerFixture({ language: "en", bodies: [`<p>${text}</p>`, `<p>${text}</p>`] }));
+  db.insert(schema.ebookEditions).values({ id, workId: "book-work", format: "epub", source: path }).run();
+  const { recordingId } = recording();
+  const rec = db.select().from(schema.recordings).where(eq(schema.recordings.id, recordingId)).get()!;
+  db.update(schema.editions).set({ language: "zh" }).where(eq(schema.editions.id, rec.editionId)).run();
+  assert.equal((await alignment.alignmentOptions(id, recordingId)).languageMatch, false);
+  await assert.rejects(createAlignment(id, recordingId, undefined, "anchored"), /languages differ/);
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  assert.equal((await alignment.alignmentOptions(id, recordingId)).languageMatch, true);
+  const job = await createAlignment(id, recordingId, undefined, "anchored");
+  await settled(job.id);
+  const request = fake.hosts.wsl.starts.at(-1);
+  assert.equal(request.language, "eng");
+  assert.equal(request.sparseSync, true);
+  assert.ok(request.sentences.some((sentence: { text: string }) => sentence.text.includes("他在那里")));
 });
 
 /** Keeps only this job's row, so a rebuild scan sees no other test's maps. */
@@ -662,6 +732,14 @@ test("the worker's result becomes the stored map in one function: checked interv
   assert.match(job.warning ?? "", /estimated/);
   assert.equal(job.anchoring?.stage, "done");
   assert.deepEqual(job.anchoring?.samples, []);
+
+  const sparse = base();
+  const sparseDetail = { sparse: true as const, language: "de" as const, model: "whisper-local-cpu", clips: 8,
+    located: 6, candidateClips: 7, retries: 1, recognizedSeconds: 54, audioSeconds: 180 };
+  applyBookResult(sparse, book, trackIds, { ...result("mapped", [interval(first.id, 1)]), stats: sparseDetail });
+  assert.deepEqual(sparse.sparseResult, sparseDetail);
+  applyBookResult(sparse, book, trackIds, result("mapped", [interval(first.id, 1)]));
+  assert.equal(sparse.sparseResult, undefined, "a dense fallback must not retain old sparse diagnostics");
 
   const mismatch = base();
   assert.deepEqual(applyBookResult(mismatch, book, trackIds, result("text_mismatch", [])), { status: "partial" });
