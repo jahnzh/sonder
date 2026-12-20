@@ -62,6 +62,7 @@ for (const [size, viewport] of [["phone", { width: 390, height: 844 }], ["deskto
         /^Account\s*admin · Admin/,
         /^Appearance\s*\S/,
         /^Playback\s*[\d.]+×/,
+        /^Feedback/,
         /^Connections\s*\S/,
         /^Users\s*\d+ accounts?/,
         /^Library and storage/,
@@ -254,6 +255,7 @@ test.describe("with signing in", () => {
         new RegExp(`^Account\\s*${reader} · User`),
         /^Appearance/,
         /^Playback/,
+        /^Feedback/,
         /^App/,
       ]);
       await expectLaidOut(page);

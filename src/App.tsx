@@ -55,6 +55,7 @@ import { PlayerDock } from "./components/Player";
 import { publishCoverBooks } from "./cover-choice";
 import { NowPlaying } from "./pages/now-playing";
 import { AppUpdate } from "./components/AppUpdate";
+import { VoiceFeedback } from "./feedback/VoiceFeedback";
 import { type Page, Mark } from "./pages/shared";
 import { LibraryPage } from "./pages/library-page";
 import { askDiscoverSearch, DiscoverPage } from "./pages/discover-page";
@@ -1089,6 +1090,7 @@ function LibraryApp({
         />
         {/* An old reader link (#613 part 2) opens the Read face above, once the server names the work. */}
         <EditionLinkFollower notify={notify} />
+        <VoiceFeedback key={user.id} route={address.route.name} userId={user.id} />
         {notice && <Toast text={notice.text} error={notice.error} onDismiss={() => setNotice(null)} />}
       </div>
     </PlayerProvider>

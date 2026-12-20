@@ -1,0 +1,12 @@
+# Optional, reviewed deployment override. This file does not install credentials or enable a service.
+services:
+  sonder:
+    environment:
+      SONDER_TRANSCRIBE_TOKEN_FILE: /run/secrets/sonder-whisper.token
+    volumes:
+      - type: bind
+        source: ${SONDER_WHISPER_TOKEN_SOURCE:-/home/jahn/homelab/secrets/whisper-ao.token}
+        target: /run/secrets/sonder-whisper.token
+        read_only: true
+        bind:
+          create_host_path: false

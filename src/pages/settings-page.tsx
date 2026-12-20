@@ -21,6 +21,7 @@ import { AppPage, runsInstalled } from "./settings/app";
 import { AppearancePage } from "./settings/appearance";
 import { KeyboardPage } from "./settings/keyboard";
 import { PlaybackPage, useDefaultSpeed } from "./settings/playback";
+import { FeedbackPage } from "../feedback/FeedbackPage";
 import { ConnectionsPage, LibraryStoragePage, UsersPage } from "./settings/server";
 import "./settings/settings.css";
 
@@ -146,6 +147,8 @@ function PageBody({ page, onUsersChanged, ...props }: Props & { page: PageName; 
       return <AppearancePage notify={props.notify} />;
     case "playback":
       return <PlaybackPage notify={props.notify} />;
+    case "feedback":
+      return <FeedbackPage admin={props.user.role === "admin"} available={props.needsPassword} />;
     case "connections":
       return <ConnectionsPage user={props.user} settings={props.settings} onSaved={props.onSaved} notify={props.notify} />;
     case "users":

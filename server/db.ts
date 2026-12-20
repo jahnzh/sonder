@@ -92,6 +92,28 @@ CREATE TABLE IF NOT EXISTS alignment_pool_orphans(host_id TEXT NOT NULL,folder T
 CREATE TABLE IF NOT EXISTS alignment_modal_runs(id TEXT PRIMARY KEY,job_id TEXT NOT NULL,worker_job_id TEXT NOT NULL,sandbox_id TEXT,billing_month TEXT NOT NULL,workspace TEXT NOT NULL,gpu TEXT NOT NULL,status TEXT NOT NULL,reserved_usd REAL NOT NULL,estimated_usd REAL NOT NULL DEFAULT 0,started_at INTEGER NOT NULL,finished_at INTEGER,error TEXT,hold_until INTEGER);
 CREATE INDEX IF NOT EXISTS alignment_modal_runs_month ON alignment_modal_runs(billing_month,status);
 CREATE INDEX IF NOT EXISTS alignment_modal_runs_job ON alignment_modal_runs(job_id,status);
+-- Feedback metadata stays in the private single-writer database; attachments stay on the media volume.
+CREATE TABLE IF NOT EXISTS feedback_reports(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  username TEXT NOT NULL, source TEXT NOT NULL, category TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', request_key TEXT,
+  message TEXT NOT NULL DEFAULT '', user_note TEXT NOT NULL DEFAULT '', page TEXT NOT NULL DEFAULT '', snapshot TEXT NOT NULL DEFAULT '{}',
+  media_key TEXT, audio_mime TEXT, screenshot_mime TEXT, audio_duration_ms INTEGER NOT NULL DEFAULT 0, has_screenshot INTEGER NOT NULL DEFAULT 0,
+  transcript TEXT NOT NULL DEFAULT '', transcript_segments TEXT NOT NULL DEFAULT '[]', transcript_status TEXT NOT NULL DEFAULT '',
+  transcript_error TEXT NOT NULL DEFAULT '', transcript_attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL DEFAULT 0, transcript_claim TEXT, transcript_claimed_at INTEGER,
+  audio_purged_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  ready_at INTEGER, triage_status TEXT NOT NULL DEFAULT 'pending', triage_claim TEXT, triage_claimed_at INTEGER, triage_dispatch TEXT
+);
+CREATE INDEX IF NOT EXISTS feedback_transcription_queue ON feedback_reports(source,transcript_status,next_attempt_at,id);
+CREATE INDEX IF NOT EXISTS feedback_triage_queue ON feedback_reports(status,triage_status,ready_at,id);
+CREATE INDEX IF NOT EXISTS feedback_user_hour ON feedback_reports(user_id,source,created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS feedback_user_request_key ON feedback_reports(user_id,request_key) WHERE request_key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS feedback_claim_receipts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, report_id INTEGER NOT NULL REFERENCES feedback_reports(id) ON DELETE CASCADE,
+  report_created_at INTEGER NOT NULL, action TEXT NOT NULL, dispatch TEXT, evidence_digest TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS feedback_claim_receipt_identity ON feedback_claim_receipts(report_id,report_created_at,evidence_digest);
 `);
 if (!sqlite.prepare("SELECT 1 FROM pragma_table_info('alignment_modal_runs') WHERE name='hold_until'").get()) {
   sqlite.exec("ALTER TABLE alignment_modal_runs ADD COLUMN hold_until INTEGER");

@@ -276,7 +276,7 @@ test("what an address shows: built pages as they are, everything else the first 
 
 test("#settings/<page>: each page, an unknown word, and the administrator's pages for someone else", () => {
   const shows = (address: string, admin: boolean) => writeAddress(resolve(readAddress(address), { admin, mayGet: true }));
-  assert.deepEqual([...SETTINGS_PAGES], ["account", "appearance", "playback", "connections", "users", "library", "app", "keyboard"]);
+  assert.deepEqual([...SETTINGS_PAGES], ["account", "appearance", "playback", "feedback", "connections", "users", "library", "app", "keyboard"]);
   for (const page of SETTINGS_PAGES) {
     const address = `#settings/${page}`;
     assert.deepEqual(readAddress(address), { name: "settings-page", page }, address);
@@ -290,7 +290,7 @@ test("#settings/<page>: each page, an unknown word, and the administrator's page
   }
   // Someone else has every page but Connections (since Hardcover went, #721 part d), Users and Library and storage,
   // which show Settings.
-  for (const page of ["account", "appearance", "playback", "app", "keyboard"])
+  for (const page of ["account", "appearance", "playback", "feedback", "app", "keyboard"])
     assert.equal(shows(`#settings/${page}`, false), `#settings/${page}`, page);
   for (const page of ["connections", "users", "library"]) assert.equal(shows(`#settings/${page}`, false), "#settings", page);
   // A word that names no page shows Settings, for everyone.

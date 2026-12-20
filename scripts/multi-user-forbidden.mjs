@@ -102,6 +102,14 @@ export const FORBIDDEN = Object.freeze([
  * @type {ReadonlyArray<readonly [string, string, Record<string, unknown>?]>}
  */
 export const FORBIDDEN_UNIT_ONLY = Object.freeze([
+  // Feedback belongs to the administrator; dummy IDs ensure the checks never touch a real report.
+  ["GET", "/api/feedback/admin"],
+  ["GET", "/api/feedback/admin/health"],
+  ["GET", "/api/feedback/admin/999999999"],
+  ["GET", "/api/feedback/admin/999999999/media/audio"],
+  ["POST", "/api/feedback/admin/999999999/transcribe", {}],
+  ["PATCH", "/api/feedback/admin/999999999", { status: "resolved" }],
+  ["DELETE", "/api/feedback/admin/999999999"],
   ["POST", "/api/catalogue/match", {}],
   ["POST", "/api/alignments/pool/staging/remove", {}],
   ["POST", "/api/alignments/backfill", {}],

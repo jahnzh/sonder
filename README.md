@@ -384,6 +384,8 @@ The Capacitor app in `android/` is sideloaded from Settings › App, which serve
 
 ## Storage and security
 
+Authenticated feedback, private voice-note storage, transcription configuration and the inactive host intake contract are described in [docs/FEEDBACK.md](docs/FEEDBACK.md).
+
 - `data/sonder.db`: canonical library, recordings, tracks, download jobs, encrypted integration settings, and independent ebook editions.
 - `data/.encryption-key`: generated AES-256-GCM key. Back it up with the database; losing it makes saved integration credentials unreadable.
 - `MEDIA_ROOT/complete` and `incomplete`: local torrents, both mounted into Transmission as `/downloads`.

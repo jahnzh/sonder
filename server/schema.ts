@@ -1,6 +1,56 @@
 import { sql } from "drizzle-orm";
 import { sqliteTable, text, integer, real, primaryKey, index, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { ACQUISITION_STATUSES, type AcquisitionStatus } from "./acquisition-vocabulary.ts";
+/** Private report metadata. Audio and screenshots live on the verified media volume. */
+export const feedbackReports = sqliteTable("feedback_reports", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  username: text("username").notNull(),
+  source: text("source").notNull(),
+  category: text("category").notNull(),
+  status: text("status").notNull().default("open"),
+  requestKey: text("request_key"),
+  message: text("message").notNull().default(""),
+  userNote: text("user_note").notNull().default(""),
+  page: text("page").notNull().default(""),
+  snapshot: text("snapshot").notNull().default("{}"),
+  mediaKey: text("media_key"),
+  audioMime: text("audio_mime"),
+  screenshotMime: text("screenshot_mime"),
+  audioDurationMs: integer("audio_duration_ms").notNull().default(0),
+  hasScreenshot: integer("has_screenshot").notNull().default(0),
+  transcript: text("transcript").notNull().default(""),
+  transcriptSegments: text("transcript_segments").notNull().default("[]"),
+  transcriptStatus: text("transcript_status").notNull().default(""),
+  transcriptError: text("transcript_error").notNull().default(""),
+  transcriptAttempts: integer("transcript_attempts").notNull().default(0),
+  nextAttemptAt: integer("next_attempt_at").notNull().default(0),
+  transcriptClaim: text("transcript_claim"),
+  transcriptClaimedAt: integer("transcript_claimed_at"),
+  audioPurgedAt: integer("audio_purged_at"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+  readyAt: integer("ready_at"),
+  triageStatus: text("triage_status").notNull().default("pending"),
+  triageClaim: text("triage_claim"),
+  triageClaimedAt: integer("triage_claimed_at"),
+  triageDispatch: text("triage_dispatch"),
+}, (t) => [
+  index("feedback_transcription_queue").on(t.source, t.transcriptStatus, t.nextAttemptAt, t.id),
+  index("feedback_triage_queue").on(t.status, t.triageStatus, t.readyAt, t.id),
+  index("feedback_user_hour").on(t.userId, t.source, t.createdAt),
+  uniqueIndex("feedback_user_request_key").on(t.userId, t.requestKey).where(sql`${t.requestKey} IS NOT NULL`),
+]);
+/** Trusted host reconciliation receipts contain identifiers and evidence digests, never feedback text. */
+export const feedbackClaimReceipts = sqliteTable("feedback_claim_receipts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  reportId: integer("report_id").notNull().references(() => feedbackReports.id, { onDelete: "cascade" }),
+  reportCreatedAt: integer("report_created_at").notNull(),
+  action: text("action").notNull(),
+  dispatch: text("dispatch"),
+  evidenceDigest: text("evidence_digest").notNull(),
+  createdAt: integer("created_at").notNull(),
+}, (t) => [uniqueIndex("feedback_claim_receipt_identity").on(t.reportId, t.reportCreatedAt, t.evidenceDigest)]);
 export const works = sqliteTable("works", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),

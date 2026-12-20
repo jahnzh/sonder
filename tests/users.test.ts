@@ -90,6 +90,7 @@ test("verify-multi-user forbidden routes return 403 for a regular user", async (
 // the removed Hardcover routes (410). A route added later joins this list or the administrator's, or the test fails.
 const EVERY_ACCOUNT = [
  "POST /api/auth/login", "POST /api/auth/logout", "POST /api/auth/password", "POST /api/account-requests", "POST /api/invites/claim", "POST /api/csp-report",
+ "POST /api/feedback", "POST /api/feedback/voice", // Voice is additionally gated by the configured role.
  "POST /api/library", "PATCH /api/library/:id", "DELETE /api/library/:id", "PUT /api/works/:id/library", "DELETE /api/works/:id/library",
  "PUT /api/works/:id/want-to-read", "DELETE /api/works/:id/want-to-read", "PATCH /api/works/:id/completion", "PUT /api/works/:id/recording",
  "PUT /api/works/:id/keep", "DELETE /api/works/:id/keep", "POST /api/progress", "PUT /api/appearance",
