@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 import wave
+from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
@@ -160,13 +161,26 @@ class SparseJobTests(unittest.TestCase):
         self.path.stop()
         self.tmp.cleanup()
 
-    def run_book(self, language, sentences, wrong=False):
-        stages = WorkerStages(self.root / "media", lambda: None, device="cpu", env={"ALIGNMENT_SPARSE_SYNC": "1"})
+    def short_audio(self):
+        """A cancellation only needs one clip, so do not decode the 120 s fixture first."""
+        path = self.root / "short.wav"
+        with wave.open(str(path), "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(16000)
+            out.writeframes(b"\0" * (12 * 16000 * 2))
+        return path
+
+    def run_book(self, language, sentences, wrong=False, device="cpu", loader=None, cpu=None):
+        stages = WorkerStages(self.root / "media", lambda: None, device=device, cpu=cpu,
+                              env={"ALIGNMENT_SPARSE_SYNC": "1"})
         jobs = BookJobs(self.root / ("jobs-" + language), stages, SessionRegistry(DiskBudget(128 * 1024 * 1024)))
         request = {"jobId": "job-1", "recordingId": "r1", "audioFingerprint": "one", "language": language,
                    "sparseSync": True, "sentences": sentences,
                    "tracks": [{"id": "t1", "audio": str(self.audio), "duration": 120.}]}
-        with mock.patch.object(sparse_recognizer, "recognizer", return_value=FakeRecognizer(sentences, wrong)):
+        recognizer = mock.patch.object(sparse_recognizer, "recognizer", side_effect=loader) if loader else \
+            mock.patch.object(sparse_recognizer, "recognizer", return_value=FakeRecognizer(sentences, wrong))
+        with recognizer:
             jobs.start(request)
             limit = time.monotonic() + 20
             while time.monotonic() < limit:
@@ -217,6 +231,223 @@ class SparseJobTests(unittest.TestCase):
         with mock.patch.object(sparse_text.TextIndex, "locate", locate):
             self.assertEqual(self.run_book("eng", sentences)["outcome"], "mapped")
 
+    def test_index_and_matching_claim_cpu_cores(self):
+        import sparse_text
+        from cpu_share import CpuShare
+        cpu = CpuShare(cores=4)
+        observed = set()
+
+        def checked(name, original):
+            def call(*args, **kwargs):
+                self.assertGreater(cpu.claimed(), 0, name)
+                observed.add(name)
+                return original(*args, **kwargs)
+            return call
+
+        sentences = [{"id": f"p{i}", "text": f"The traveller remembers an extraordinary journey number {i:05d}."}
+                     for i in range(40)]
+        with ExitStack() as patches:
+            for owner, name in [(sparse_text.TextIndex, "__init__"), (sparse_text.TextIndex, "locate"),
+                                (sparse_text, "speech_clock"), (sparse_text, "increasing_anchors"),
+                                (sparse_text, "intervals")]:
+                patches.enter_context(mock.patch.object(owner, name, checked(name, getattr(owner, name))))
+            self.assertEqual(self.run_book("eng", sentences, cpu=cpu)["outcome"], "mapped")
+        self.assertEqual(observed, {"__init__", "locate", "speech_clock", "increasing_anchors", "intervals"})
+        self.assertEqual(cpu.claimed(), 0)
+
+    def test_cuda_inference_failure_restarts_the_whole_map_on_cpu(self):
+        class GpuFails(FakeRecognizer):
+            name = "gpu"
+            device = "cuda"
+
+            def __init__(self, sentences):
+                super().__init__(sentences[3:])  # a distinct, wrong partial chain
+                self.calls = 0
+
+            def recognize(self, clips, language):
+                self.calls += 1
+                if self.calls == 2:
+                    raise RuntimeError("CUDA inference failure")
+                return super().recognize(clips, language)
+
+        prefixes = {"eng": "The traveller remembers the extraordinary journey number",
+                    "deu": "Der Wanderer erinnert sich an die außergewöhnliche Reise Nummer",
+                    "zho": "今天早晨我们一起走过古老的街道看见故事编号"}
+        for language, prefix in prefixes.items():
+            with self.subTest(language=language):
+                sentences = [{"id": f"p{i}", "section": 0, "text": f"{prefix} {i:05d}."} for i in range(40)]
+                baseline = self.run_book(language, sentences)
+                gpu, cpu = GpuFails(sentences), FakeRecognizer(sentences)
+                cpu.device, cpu.name = "cpu", "cpu-whisper"
+                loads = []
+
+                def load(_language, device, _folder, _env):
+                    loads.append(device)
+                    return gpu if device == "cuda" else cpu
+
+                result = self.run_book(language, sentences, device="cuda", loader=load)
+                self.assertEqual(loads, ["cuda", "cpu"])
+                self.assertEqual(result["stats"]["model"], "cpu-whisper")
+                self.assertEqual(result["intervals"], baseline["intervals"])
+                for key in ("clips", "located", "candidateClips", "retries", "recognizedSeconds"):
+                    self.assertEqual(result["stats"][key], baseline["stats"][key], key)
+
+    def test_unavailable_or_failed_cpu_fallback_runs_dense_only_for_english(self):
+        class Failing:
+            def __init__(self, device):
+                self.device, self.name = device, device + "-recognizer"
+
+            def recognize(self, _clips, _language):
+                raise RuntimeError(self.device + " inference failed")
+
+        class DenseFallbackStages(WorkerStages):
+            called = False
+            remaining = None
+            had_result = None
+
+            def run(self, job, session, should_stop):
+                self.called = True
+                self.remaining = list((job.folder / "tracks").glob("*.pcm"))
+                self.had_result = (job.folder / "result.json").exists()
+                book_job.write_reserved(job, session, job.folder / "result.json",
+                                        {"jobId": job.key, "engine": self.engine, "outcome": "mapped",
+                                         "intervals": [{"paragraphId": "dense-only"}]}, should_stop)
+
+        for language, cpu_missing in [("eng", True), ("eng", False), ("deu", True), ("deu", False)]:
+            with self.subTest(language=language, cpu_missing=cpu_missing):
+                text = ("The rabbit was in the garden and she said that he had the key to the door. " if language == "eng"
+                        else "Der Mann war in der Stadt und die Frau hatte das Buch, das sie nicht lesen konnte. ") * 8
+                sentences = [{"id": f"p{i}", "text": text + str(i)} for i in range(10)]
+                stages = DenseFallbackStages(self.root / "media", lambda: None, device="cuda",
+                                             env={"ALIGNMENT_SPARSE_SYNC": "1"})
+                jobs = BookJobs(self.root / f"fallback-{language}-{cpu_missing}", stages,
+                                SessionRegistry(DiskBudget(128 * 1024 * 1024)))
+                request = {"jobId": "fallback", "recordingId": "r", "language": language, "sparseSync": True,
+                           "sentences": sentences,
+                           "tracks": [{"id": "t", "audio": str(self.audio), "duration": 120.}]}
+                loads = []
+
+                def load(_language, device, _folder, _env):
+                    loads.append(device)
+                    if device == "cpu" and cpu_missing:
+                        raise sparse_recognizer.SparseUnavailable("CPU model missing")
+                    return Failing(device)
+
+                with mock.patch.object(sparse_recognizer, "recognizer", side_effect=load):
+                    jobs.start(request)
+                    limit = time.monotonic() + 20
+                    while time.monotonic() < limit:
+                        status = jobs.status("fallback")
+                        if status["state"] in ("done", "failed"):
+                            break
+                        time.sleep(.02)
+                    self.assertEqual(loads, ["cuda", "cpu"])
+                    if language == "eng":
+                        self.assertEqual(status["state"], "done", status)
+                        self.assertTrue(stages.called)
+                        self.assertEqual(stages.remaining, [])
+                        self.assertFalse(stages.had_result)
+                        self.assertEqual(jobs.result("fallback")["intervals"], [{"paragraphId": "dense-only"}])
+                    else:
+                        self.assertEqual(status["state"], "failed", status)
+                        self.assertFalse(stages.called)
+                        self.assertIn("CPU fallback", status["error"])
+                jobs.shutdown()
+
+    def test_cancellation_between_track_identities_prevents_the_next_hash(self):
+        stages = WorkerStages(self.root / "media", lambda: None, device="cpu", env={"ALIGNMENT_SPARSE_SYNC": "1"})
+        jobs = BookJobs(self.root / "identity-cancel", stages, SessionRegistry(DiskBudget(128 * 1024 * 1024)))
+        request = {"jobId": "identity", "recordingId": "r", "language": "eng", "sparseSync": True,
+                   "sentences": [{"id": "p", "text": "The rabbit and the girl were in the garden." * 5}],
+                   "tracks": [{"id": str(i), "audio": str(self.audio), "duration": 120.} for i in range(3)]}
+        seen = []
+
+        def identity(_session, index, _track):
+            seen.append(index)
+            jobs._jobs["identity"].stop.set()
+
+        with mock.patch.object(sparse_recognizer, "recognizer", return_value=FakeRecognizer([])), \
+             mock.patch.object(stages, "track_identity", side_effect=identity), \
+             mock.patch("book_audio.plan_tracks") as plan:
+            jobs.start(request)
+            limit = time.monotonic() + 5
+            while time.monotonic() < limit and jobs.status("identity")["state"] not in ("cancelled", "failed"):
+                time.sleep(.01)
+            self.assertEqual(jobs.status("identity")["state"], "cancelled")
+            self.assertEqual(seen, [0])
+            plan.assert_not_called()
+        jobs.shutdown()
+
+    def test_cancelled_cuda_failure_does_not_start_cpu_fallback(self):
+        entered, release = threading.Event(), threading.Event()
+
+        class BlockingFailure:
+            name, device = "gpu", "cuda"
+
+            def recognize(self, _clips, _language):
+                entered.set()
+                release.wait(5)
+                raise RuntimeError("CUDA failed while cancelled")
+
+        stages = WorkerStages(self.root / "media", lambda: None, device="cuda", env={"ALIGNMENT_SPARSE_SYNC": "1"})
+        jobs = BookJobs(self.root / "cuda-cancel", stages, SessionRegistry(DiskBudget(128 * 1024 * 1024)))
+        request = {"jobId": "cancel-gpu", "recordingId": "r", "language": "eng", "sparseSync": True,
+                   "sentences": [{"id": "p", "text": "The rabbit and the girl were in the garden." * 5}],
+                   "tracks": [{"id": "t", "audio": str(self.short_audio()), "duration": 12.}]}
+        loads = []
+
+        def load(_language, device, _folder, _env):
+            loads.append(device)
+            return BlockingFailure()
+
+        with mock.patch.object(sparse_recognizer, "recognizer", side_effect=load):
+            jobs.start(request)
+            self.assertTrue(entered.wait(10))
+            answer = []
+            thread = threading.Thread(target=lambda: answer.append(jobs.cancel("cancel-gpu")))
+            thread.start()
+            limit = time.monotonic() + 5
+            while time.monotonic() < limit and not jobs._jobs["cancel-gpu"].stop.is_set():
+                time.sleep(.01)
+            release.set()
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(answer[0]["state"], "cancelled")
+            self.assertEqual(loads, ["cuda"])
+            self.assertEqual(jobs.registry.budget.reserved(), 0)
+        jobs.shutdown()
+
+    def test_cancelled_model_load_failure_does_not_start_dense_fallback(self):
+        entered, release = threading.Event(), threading.Event()
+        stages = WorkerStages(self.root / "media", lambda: None, device="cuda", env={"ALIGNMENT_SPARSE_SYNC": "1"})
+        jobs = BookJobs(self.root / "load-cancel", stages, SessionRegistry(DiskBudget(128 * 1024 * 1024)))
+        request = {"jobId": "cancel-load", "recordingId": "r", "language": "eng", "sparseSync": True,
+                   "sentences": [{"id": "p", "text": "The rabbit and the girl were in the garden." * 5}],
+                   "tracks": [{"id": "t", "audio": str(self.short_audio()), "duration": 12.}]}
+
+        def load(*_args):
+            entered.set()
+            release.wait(5)
+            raise sparse_recognizer.SparseUnavailable("model unavailable")
+
+        with mock.patch.object(sparse_recognizer, "recognizer", side_effect=load), \
+             mock.patch.object(stages, "run") as dense:
+            jobs.start(request)
+            self.assertTrue(entered.wait(10))
+            answer = []
+            thread = threading.Thread(target=lambda: answer.append(jobs.cancel("cancel-load")))
+            thread.start()
+            limit = time.monotonic() + 5
+            while time.monotonic() < limit and not jobs._jobs["cancel-load"].stop.is_set():
+                time.sleep(.01)
+            release.set()
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(answer[0]["state"], "cancelled")
+            dense.assert_not_called()
+            self.assertEqual(jobs.registry.budget.reserved(), 0)
+        jobs.shutdown()
+
     def test_digest_keeps_old_identity_but_distinguishes_sparse_requests(self):
         request = {"recordingId": "r", "language": "eng", "sentences": [], "tracks": []}
         self.assertEqual(book_job.request_digest(request), book_job.request_digest({**request, "sparseSync": None}))
@@ -236,7 +467,7 @@ class SparseJobTests(unittest.TestCase):
         stages = WorkerStages(self.root / "media", lambda: None, device="cpu", env={"ALIGNMENT_SPARSE_SYNC": "1"})
         jobs = BookJobs(self.root / "jobs-cancel", stages, SessionRegistry(DiskBudget(128 * 1024 * 1024)))
         request = {"jobId": "cancel", "recordingId": "r", "language": "eng", "sparseSync": True,
-                   "sentences": sentences, "tracks": [{"id": "t", "audio": str(self.audio), "duration": 120.}]}
+                   "sentences": sentences, "tracks": [{"id": "t", "audio": str(self.short_audio()), "duration": 12.}]}
         with mock.patch.object(sparse_recognizer, "recognizer", return_value=Blocking(sentences)):
             jobs.start(request)
             self.assertTrue(entered.wait(10))

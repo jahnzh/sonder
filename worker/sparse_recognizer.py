@@ -43,6 +43,7 @@ class EnglishCtc:
         self.model = resident_model(media_folder)
         if self.model.device.type != "cuda":
             raise SparseUnavailable("The English Wav2Vec2 model is not on the GPU.")
+        self.device = "cuda"
         self.name = "wav2vec2-base-cuda"
 
     def recognize(self, clips, _language):
@@ -68,6 +69,7 @@ class GermanCtc:
         tokenizer = AutoTokenizer.from_pretrained(str(path), local_files_only=True)
         self.vocabulary = {value: key for key, value in tokenizer.get_vocab().items()}
         self.blank = self.model.config.pad_token_id
+        self.device = "cuda"
         self.name = "wav2vec2-german-cuda"
 
     def recognize(self, clips, _language):

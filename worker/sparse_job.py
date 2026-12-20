@@ -3,6 +3,10 @@ from contextlib import nullcontext
 import time
 
 
+class SparseInferenceFailed(RuntimeError):
+    """Recognition failed after a model loaded; no partial map may be published."""
+
+
 def run(stages, job, session, language, should_stop):
     import numpy as np
     import book_report
@@ -23,23 +27,33 @@ def run(stages, job, session, language, should_stop):
         return (stages.admission.hold_background(should_stop, on_wait=job.gate_wait)
                 if stages.admission is not None else nullcontext())
 
+    def load_model(device):
+        stopped()
+        try:
+            with encode_queue(device).hold(job.key, should_stop), gate():
+                started = time.monotonic()
+                model = sparse_recognizer.recognizer(language, device, stages.media_folder, stages.env)
+                job.timing("sparseModel", time.monotonic() - started)
+        except (EncodeCancelled, GateWaitStopped):
+            raise Stopped()
+        except Exception:
+            stopped()
+            raise
+        stopped()
+        return model
+
     # Load before decoding so an unavailable sparse model can fall back cleanly.
-    queue = encode_queue(stages.device)
-    try:
-        with queue.hold(job.key, should_stop), gate():
-            started = time.monotonic()
-            model = sparse_recognizer.recognizer(language, stages.device, stages.media_folder, stages.env)
-            job.timing("sparseModel", time.monotonic() - started)
-    except (EncodeCancelled, GateWaitStopped):
-        raise Stopped()
+    model = load_model(stages.device)
     stopped()
     job.update(state="decoding")
     tracks = job.request["tracks"]
     discard_partial(job.folder)
     session.claim_disk(folder_bytes(job.folder) + stages_state_bytes(job))
     started = time.monotonic()
-    identities = [stages.track_identity(session, i, track) for i, track in enumerate(tracks)]
-    del identities  # the digest also pins session.audio_versions for the final change check
+    for i, track in enumerate(tracks):
+        stopped()
+        stages.track_identity(session, i, track)  # also pins audio_versions for the final change check
+        stopped()
     try:
         plans = plan_tracks([{"index": i, "id": track["id"], "audio": track["audio"],
                               "duration": track.get("duration")} for i, track in enumerate(tracks)],
@@ -54,111 +68,170 @@ def run(stages, job, session, language, should_stop):
         raise Stopped()
     job.timing("decode", time.monotonic() - started)
     stopped()
-    pcms = [np.memmap(job.folder / "tracks" / meta["pcm"], dtype="<i2", mode="r") for meta in metas]
-    timeline, total = [], 0.
-    for meta, track in zip(metas, tracks):
-        duration = meta["samples"] / 16000
-        timeline.append({"id": track["id"], "offset": total, "duration": duration})
-        total += duration
-    sentences = job.request["sentences"]
-    started = time.monotonic()
-    index = sparse_text.TextIndex(sentences, language, should_stop)
-    clock = sparse_text.speech_clock(pcms, should_stop=should_stop)
-    job.timing("sparsePrepare", time.monotonic() - started)
-    stopped()
-    job.update(state="encoding")
-    job.progress(tracksTotal=len(tracks), tracksDecoded=len(tracks), tracksEncoded=0,
-                 audioSecondsEncoded=0, audioSecondsTotal=int(total))
-    anchors, attempted, located, retries, recognized = [], 0, 0, 0, 0.
-    recent = []
-    started = time.monotonic()
-
-    def recognize(pcm, starts, length):
-        nonlocal recognized
-        stopped()
-        clips = [np.asarray(pcm[round(a * 16000):round((a + length) * 16000)], dtype=np.float32) / 32768
-                 for a in starts]
-        try:
-            with queue.hold(job.key, should_stop), gate():
-                rows = model.recognize(clips, language)
-        except (EncodeCancelled, GateWaitStopped):
-            raise Stopped()
-        stopped()
-        recognized += sum(len(clip) / 16000 for clip in clips)
-        if len(rows) != len(clips):
-            raise RuntimeError("Sparse recognition returned the wrong number of clips.")
-        return rows
-
-    for t, (pcm, track) in enumerate(zip(pcms, timeline)):
-        cursor, duration = 0., track["duration"]
-        # Start at 40% sampled (6 s in 15); use 20% after consistent anchors.
-        while cursor + 6 <= duration:
+    pcms = []
+    try:
+        for meta in metas:
             stopped()
-            step = 30. if len(recent) >= 4 and sum(recent[-4:]) >= 3 else 15.
-            starts = []
-            while len(starts) < 4 and cursor + 6 <= duration:
-                starts.append(cursor)
-                cursor += step
-            rows = recognize(pcm, starts, 6.)
-            for a, words in zip(starts, rows):
-                absolute = [(word, track["offset"] + a + start, track["offset"] + a + end)
-                            for word, start, end in words]
-                points = index.locate(absolute)
-                attempted += 1
-                if not points and a + 9 <= duration:
-                    # A short, shifted retry catches a boundary or pause without guessing a position.
-                    retries += 1
-                    again = recognize(pcm, [a + 3], 6.)[0]
-                    absolute = [(word, track["offset"] + a + 3 + start, track["offset"] + a + 3 + end)
-                                for word, start, end in again]
-                    points = index.locate(absolute)
-                if points and (not anchors or points[0][1] > anchors[-1][-1][1]):
-                    anchors.append(points)
-                    located += 1
-                    recent.append(1)
-                else:
-                    recent.append(0)
-            job.progress(audioSecondsEncoded=min(int(total), int(track["offset"] + min(cursor, duration))),
-                         sparseClips=attempted, sparseLocated=located, sparseRetries=retries)
-        job.progress(tracksEncoded=t + 1)
-    job.timing("sparseRecognize", time.monotonic() - started)
-    candidates = located
-    anchors = sparse_text.increasing_anchors(anchors)
-    located = len(anchors)
-    for i, track in enumerate(tracks):
-        if file_version(track["audio"]) != session.audio_versions[i]:
-            raise RuntimeError("Audio changed during sparse alignment.")
-    stopped()
-    job.update(state="finishing")
-    started = time.monotonic()
-    mapped = sparse_text.intervals(sentences, index, anchors, clock, timeline, should_stop) if located >= 2 else []
-    titles = book_report.section_titles(job.request.get("sections"))
-    ids = {row["paragraphId"] for row in mapped}
-    match = {"matches": bool(mapped), "locatedClips": located, "sampledClips": attempted}
-    rows = [{"id": track["id"], "decodedSeconds": item["duration"],
-             "containerSeconds": meta["durationCheck"].get("containerSeconds"),
-             "differenceSeconds": meta["durationCheck"].get("differenceSeconds"),
-             "durationOk": meta["durationCheck"].get("ok"), "ranges": meta.get("ranges")}
-            for track, item, meta in zip(tracks, timeline, metas)]
-    result = {"jobId": job.key, "engine": stages.engine, "recordingId": job.request.get("recordingId"),
-              "audioFingerprint": job.request.get("audioFingerprint"),
-              "outcome": "mapped" if mapped else "text_mismatch", "sentences": len(sentences),
-              "mapped": len(mapped), "intervals": mapped, "textMatch": match, "tracks": rows,
-              "unsyncedPassages": book_report.unsynced_passages(sentences, ids, titles),
-              "flags": book_report.flags(sentences, mapped,
-                                         [{"id": row["id"], "seconds": row["decodedSeconds"]} for row in rows], titles),
-              "stats": {"sparse": True, "language": language, "model": model.name, "clips": attempted,
-                        "located": located, "candidateClips": candidates, "retries": retries, "recognizedSeconds": recognized,
-                        "audioSeconds": total}}
-    job.timing("sparseFinish", time.monotonic() - started)
-    with job.lock:
-        result["stageTimings"] = dict(job.state.get("stageTimings", {}))
-    stopped()
-    write_reserved(job, session, job.folder / "result.json", result, should_stop)
-    for pcm in pcms:
-        pcm._mmap.close()
-    for i in range(len(metas)):
-        session.drop_decoded(i)
+            pcms.append(np.memmap(job.folder / "tracks" / meta["pcm"], dtype="<i2", mode="r"))
+        timeline, total = [], 0.
+        for meta, track in zip(metas, tracks):
+            duration = meta["samples"] / 16000
+            timeline.append({"id": track["id"], "offset": total, "duration": duration})
+            total += duration
+        sentences = job.request["sentences"]
+        started = time.monotonic()
+        with stages.cpu.claim(1):
+            index = sparse_text.TextIndex(sentences, language, should_stop)
+            clock = sparse_text.speech_clock(pcms, should_stop=should_stop)
+        job.timing("sparsePrepare", time.monotonic() - started)
+        stopped()
+        job.update(state="encoding")
+        job.progress(tracksTotal=len(tracks), tracksDecoded=len(tracks), tracksEncoded=0,
+                     audioSecondsEncoded=0, audioSecondsTotal=int(total))
+
+        def model_device(active):
+            device = getattr(active, "device", stages.device)
+            device = str(getattr(device, "type", device))
+            # The resident GPU model may say "cuda" while this host's queue is
+            # keyed by "cuda:0"; keep the same device lease as dense jobs.
+            return str(stages.device) if device.startswith("cuda") and str(stages.device).startswith("cuda") else device
+
+        def collect(active):
+            # Every attempt starts from nothing. If an inference fails, none of
+            # its anchors, counters or recognition results enter the retry.
+            anchors, attempted, located, retries, recognized = [], 0, 0, 0, 0.
+            recent = []
+
+            def recognize(pcm, starts, length):
+                nonlocal recognized
+                stopped()
+                clips = [np.asarray(pcm[round(a * 16000):round((a + length) * 16000)], dtype=np.float32) / 32768
+                         for a in starts]
+                device = model_device(active)
+                cpu = stages.cpu.claim(2) if device.startswith("cpu") else nullcontext()
+                try:
+                    with encode_queue(device).hold(job.key, should_stop), gate(), cpu:
+                        rows = active.recognize(clips, language)
+                    if len(rows) != len(clips):
+                        raise RuntimeError("Sparse recognition returned the wrong number of clips.")
+                except (Stopped, EncodeCancelled, GateWaitStopped):
+                    raise Stopped()
+                except Exception as error:
+                    stopped()  # cancellation always wins over a model failure
+                    raise SparseInferenceFailed(f"{active.name}: {error}") from error
+                stopped()
+                recognized += sum(len(clip) / 16000 for clip in clips)
+                return rows
+
+            for t, (pcm, track) in enumerate(zip(pcms, timeline)):
+                cursor, duration = 0., track["duration"]
+                # Start at 40% sampled (6 s in 15); use 20% after consistent anchors.
+                while cursor + 6 <= duration:
+                    stopped()
+                    step = 30. if len(recent) >= 4 and sum(recent[-4:]) >= 3 else 15.
+                    starts = []
+                    while len(starts) < 4 and cursor + 6 <= duration:
+                        starts.append(cursor)
+                        cursor += step
+                    rows = recognize(pcm, starts, 6.)
+                    for a, words in zip(starts, rows):
+                        absolute = [(word, track["offset"] + a + start, track["offset"] + a + end)
+                                    for word, start, end in words]
+                        with stages.cpu.claim(1):
+                            points = index.locate(absolute)
+                        attempted += 1
+                        if not points and a + 9 <= duration:
+                            retries += 1
+                            again = recognize(pcm, [a + 3], 6.)[0]
+                            absolute = [(word, track["offset"] + a + 3 + start, track["offset"] + a + 3 + end)
+                                        for word, start, end in again]
+                            with stages.cpu.claim(1):
+                                points = index.locate(absolute)
+                        if points and (not anchors or points[0][1] > anchors[-1][-1][1]):
+                            anchors.append(points)
+                            located += 1
+                            recent.append(1)
+                        else:
+                            recent.append(0)
+                    job.progress(audioSecondsEncoded=min(int(total), int(track["offset"] + min(cursor, duration))),
+                                 sparseClips=attempted, sparseLocated=located, sparseRetries=retries)
+                job.progress(tracksEncoded=t + 1)
+            return anchors, attempted, located, retries, recognized
+
+        started = time.monotonic()
+        try:
+            collected = collect(model)
+        except SparseInferenceFailed as error:
+            job.timing("sparseRecognize", time.monotonic() - started)
+            stopped()
+            if not model_device(model).startswith("cuda"):
+                raise sparse_recognizer.SparseUnavailable(f"Sparse inference failed: {error}") from error
+            # A GPU failure can leave a partial chain. Start a new complete pass
+            # with local CPU Whisper, never reusing the failed pass's anchors.
+            try:
+                fallback = load_model("cpu")
+                if not model_device(fallback).startswith("cpu"):
+                    raise sparse_recognizer.SparseUnavailable("The fallback recognizer is not on the CPU.")
+            except Stopped:
+                raise
+            except Exception as fallback_error:
+                stopped()
+                raise sparse_recognizer.SparseUnavailable(
+                    f"Sparse GPU inference failed ({error}); CPU fallback unavailable: {fallback_error}") from fallback_error
+            model = fallback
+            job.progress(sparseFallback=str(error), tracksEncoded=0, audioSecondsEncoded=0,
+                         sparseClips=0, sparseLocated=0, sparseRetries=0)
+            started = time.monotonic()
+            try:
+                collected = collect(model)
+            except SparseInferenceFailed as fallback_error:
+                stopped()
+                raise sparse_recognizer.SparseUnavailable(
+                    f"Sparse GPU inference failed ({error}); CPU fallback failed: {fallback_error}") from fallback_error
+        job.timing("sparseRecognize", time.monotonic() - started)
+        anchors, attempted, located, retries, recognized = collected
+        candidates = located
+        with stages.cpu.claim(1):
+            anchors = sparse_text.increasing_anchors(anchors)
+        located = len(anchors)
+        for i, track in enumerate(tracks):
+            stopped()
+            if file_version(track["audio"]) != session.audio_versions[i]:
+                raise RuntimeError("Audio changed during sparse alignment.")
+        stopped()
+        job.update(state="finishing")
+        started = time.monotonic()
+        with stages.cpu.claim(1):
+            mapped = sparse_text.intervals(sentences, index, anchors, clock, timeline, should_stop) if located >= 2 else []
+            titles = book_report.section_titles(job.request.get("sections"))
+            ids = {row["paragraphId"] for row in mapped}
+            match = {"matches": bool(mapped), "locatedClips": located, "sampledClips": attempted}
+            rows = [{"id": track["id"], "decodedSeconds": item["duration"],
+                     "containerSeconds": meta["durationCheck"].get("containerSeconds"),
+                     "differenceSeconds": meta["durationCheck"].get("differenceSeconds"),
+                     "durationOk": meta["durationCheck"].get("ok"), "ranges": meta.get("ranges")}
+                    for track, item, meta in zip(tracks, timeline, metas)]
+            result = {"jobId": job.key, "engine": stages.engine, "recordingId": job.request.get("recordingId"),
+                      "audioFingerprint": job.request.get("audioFingerprint"),
+                      "outcome": "mapped" if mapped else "text_mismatch", "sentences": len(sentences),
+                      "mapped": len(mapped), "intervals": mapped, "textMatch": match, "tracks": rows,
+                      "unsyncedPassages": book_report.unsynced_passages(sentences, ids, titles),
+                      "flags": book_report.flags(sentences, mapped,
+                                                 [{"id": row["id"], "seconds": row["decodedSeconds"]} for row in rows], titles),
+                      "stats": {"sparse": True, "language": language, "model": model.name, "clips": attempted,
+                                "located": located, "candidateClips": candidates, "retries": retries,
+                                "recognizedSeconds": recognized, "audioSeconds": total}}
+        job.timing("sparseFinish", time.monotonic() - started)
+        with job.lock:
+            result["stageTimings"] = dict(job.state.get("stageTimings", {}))
+        stopped()
+        write_reserved(job, session, job.folder / "result.json", result, should_stop)
+    finally:
+        # CPU or dense fallback must not hold or reuse a failed pass's PCM.
+        for pcm in pcms:
+            pcm._mmap.close()
+        for meta in metas:
+            session.drop_decoded(meta["index"])
 
 
 def stages_state_bytes(_job):

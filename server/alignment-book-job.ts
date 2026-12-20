@@ -35,7 +35,8 @@ import { retireStagingName } from "./alignment-pool-sweep.ts";
 import * as transition from "./alignment-transitions.ts";
 import { publishAlignmentWithTrackOrder } from "./alignment-track-order.ts";
 import { sqlite } from "./db.ts";
-import { iso3 } from "./language.ts";
+import { iso3, language } from "./language.ts";
+import { verifiedEnglishForModal } from "./alignment-modal-language.ts";
 import type * as schema from "./schema.ts";
 
 type Track = typeof schema.tracks.$inferSelect;
@@ -80,6 +81,8 @@ export type BookRun = {
   requeue?(job: AlignmentJob): void;
   /** Resolves a track's local server audio file path for Modal upload. */
   localAudio?(track: Track): string | null;
+  /** The recording's language tag; the English-only cloud image requires English audio metadata. */
+  audioLanguage?: string | null;
   /** Computes the recording's audio fingerprint so post-publish track reordering keeps maps current (#1010). */
   audioFingerprint?(recordingId: string): string;
   current(): WorkerLease | null;
@@ -98,8 +101,10 @@ async function tryModalFallback(
   current: AlignmentJob, book: BookText, tracks: Track[], run: BookRun, workerJobId: string, resume: boolean,
 ): Promise<{ handled: true } | { handled: false; job: AlignmentJob }> {
   const id = current.id, generation = current.generation;
-  // The current Modal image has only the dense English model; sparse requests stay on provisioned pool hosts.
-  if (current.sparseSync) return { handled: false, job: current };
+  // The image can only align English. A prior cloud job must still be resumed so
+  // it can finish and release its sandbox; a new one needs evidence from text.
+  if (!resume && (language(run.audioLanguage ?? "") !== "en" || !verifiedEnglishForModal(book)))
+    return { handled: false, job: current };
   if (!run.localAudio) return { handled: false, job: current };
   let written = "";
   const outcome = await runModalBookJob({

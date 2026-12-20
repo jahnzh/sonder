@@ -11,8 +11,9 @@ its previous map under the existing publication guard; a result that is empty
 or more than two percentage points worse does not replace it.
 
 The worker detects the language from the ebook text, including German or
-Mandarin text tagged English. An English/German metadata conflict can be
-prepared when sparse sync is enabled; the worker still needs matching speech.
+Mandarin text tagged English. An English/German or English/Mandarin metadata
+conflict can be prepared when sparse sync is enabled; the worker still needs
+matching speech.
 Other detected or explicitly tagged languages are unsupported. A sparse job
 that cannot establish reliable matches reports a text mismatch and leaves the
 passages unsynced rather than extrapolating over the book. The reading map and
@@ -51,17 +52,23 @@ name and expect a download. Confirm the CTranslate2 CUDA libraries match that
 host's CUDA installation before turning the flag on. On WSL, the worker's
 `LD_LIBRARY_PATH` must include the NVIDIA library directories installed in
 its Python environment and `/usr/lib/wsl/lib`; PyTorch CUDA working alone does
-not establish that CTranslate2 can load its CUDA libraries. The current Modal image
-has only the dense English model, so sparse requests use the configured worker
-pool, including its CPU fallback, instead of Modal.
+not establish that CTranslate2 can load its CUDA libraries. The current Modal
+image has only the dense English model. It can serve a book whose text verifies
+as English and whose recording is tagged English, under the existing budget
+and zero-net-spend guards; uncertain or non-English text or recording metadata
+stays on the local pool, including its CPU fallback.
 
 On CUDA the worker tries the language's specialist model, then local Whisper;
 if CUDA Whisper cannot load, it tries CPU Whisper. CPU uses Whisper. If no
 sparse model can load, English uses the existing dense whole-book pipeline,
 including the CPU SEW-D Tiny path. German or Mandarin instead fails that host
 with a reason so the pool can try another; it must not run English dense CTC on
-a different language. A later inference or decoding error follows the usual
-job failure and host failover path. The old window endpoints are unchanged.
+a different language. If CUDA inference fails after loading, the worker drops
+that attempt's anchors and starts recognition again with local CPU Whisper.
+If CPU Whisper also fails or is unavailable, English may use dense alignment;
+other languages fail the host and can try the next one. Cancellation wins over
+fallback. Decoding errors follow the usual job failure and host failover path.
+The old window endpoints are unchanged.
 
 ## Coverage and operation
 

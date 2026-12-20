@@ -81,6 +81,46 @@ class SparseTextTests(unittest.TestCase):
                                      [{"id": "track", "offset": 0., "duration": 15.}])
         self.assertFalse(any(10 <= int(row["paragraphId"]) <= 30 for row in rows))
 
+    def test_omitted_passage_is_not_filled_at_two_and_a_half_times_local_pace(self):
+        import numpy as np
+        sentences = [{"id": str(i), "text": "abcdefghij"} for i in range(80)]
+        index = sparse_text.TextIndex(sentences, "en")
+        # The neighboring clips read 10 characters/s. The gap would require 625
+        # characters in 25 s: 375 more than the local narration supports.
+        anchors = [[(0, 0.), (60, 6.)], [(685, 31.), (745, 37.)]]
+        axis = np.arange(0, 40, .02)
+        rows = sparse_text.intervals(sentences, index, anchors, (axis, axis),
+                                     [{"id": "track", "offset": 0., "duration": 40.}])
+        ids = {int(row["paragraphId"]) for row in rows}
+        self.assertTrue({1, 2}.issubset(ids))
+        self.assertFalse(ids & set(range(7, 68)))
+        self.assertTrue({69, 70}.issubset(ids))
+
+    def test_bridge_keeps_passages_with_supported_local_pace(self):
+        import numpy as np
+        sentences = [{"id": str(i), "text": "abcdefghij"} for i in range(40)]
+        index = sparse_text.TextIndex(sentences, "en")
+        anchors = [[(0, 0.), (60, 6.)], [(335, 31.), (395, 37.)]]
+        axis = np.arange(0, 40, .02)
+        rows = sparse_text.intervals(sentences, index, anchors, (axis, axis),
+                                     [{"id": "track", "offset": 0., "duration": 40.}])
+        self.assertTrue({"10", "20", "30"}.issubset({row["paragraphId"] for row in rows}))
+
+    def test_long_gap_cannot_hide_hundreds_of_extra_characters_at_a_plausible_ratio(self):
+        import numpy as np
+        sentences = [{"id": str(i), "text": "abcdefghij"} for i in range(200)]
+        index = sparse_text.TextIndex(sentences, "en")
+        # A 1.375x bridge is under the relative limit, but still invents 375
+        # characters over 25 seconds compared with both adjacent clips.
+        anchors = [[(0, 0.), (240, 6.)], [(1615, 31.), (1855, 37.)]]
+        axis = np.arange(0, 40, .02)
+        rows = sparse_text.intervals(sentences, index, anchors, (axis, axis),
+                                     [{"id": "track", "offset": 0., "duration": 40.}])
+        ids = {int(row["paragraphId"]) for row in rows}
+        self.assertTrue({1, 2}.issubset(ids))
+        self.assertFalse(ids & set(range(30, 160)))
+        self.assertTrue({162, 163}.issubset(ids))
+
     def test_early_false_match_does_not_discard_the_rest_of_the_book(self):
         clips = [[(900, 0.), (910, 1.)], [(10, 15.), (20, 16.)],
                  [(30, 30.), (40, 31.)], [(50, 45.), (60, 46.)]]

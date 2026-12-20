@@ -30,7 +30,7 @@
     "maxWait": 3600,
     "maxParallel": 1,
     "ceiling": 1,
-    "workerPython": "/usr/bin/python3",
+    "workerPython": "/home/jahn/sonder-ci-python/bin/python3",
     "workerTorch": false,
     "estimate": {
       "fixedSeconds": 212,

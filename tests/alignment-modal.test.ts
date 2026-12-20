@@ -2,6 +2,7 @@
 // Uses real SQLite, in-process fake local pool workers (wsl GPU + lisa CPU), and a deterministic fake ModalTransport.
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { eq } from "drizzle-orm";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -23,7 +24,10 @@ const ebookPath = join(process.env.MEDIA_ROOT, "book.epub");
 writeFileSync(
   ebookPath,
   await readerFixture({
-    bodies: ["<p>First sentence. Another sentence.</p>", "<p>Middle sentence. Last sentence.</p>"],
+    bodies: [
+      "<p>The first story was about the girl and the rabbit, and she had the book with her. Another day the rabbit said that she would find the garden with her sister and they were happy.</p>",
+      "<p>The middle story was about the garden and the flowers that she had found there. The last story was about her sister and the rabbit, who said that they would go home together.</p>",
+    ],
   }),
 );
 
@@ -277,6 +281,7 @@ async function settled(id: string, statuses = ["partial", "ready", "error", "can
 }
 
 beforeEach(async () => {
+  delete process.env.ALIGNMENT_SPARSE_SYNC;
   stopAlignments();
   await waitSchedulerIdle();
   sqlite.exec("DELETE FROM alignment_jobs; DELETE FROM alignment_modal_runs;");
@@ -293,6 +298,7 @@ beforeEach(async () => {
 });
 
 after(async () => {
+  delete process.env.ALIGNMENT_SPARSE_SYNC;
   stopAlignments();
   await waitSchedulerIdle();
   await fake?.close();
@@ -351,6 +357,78 @@ test("uses Modal GPU when local GPU is offline before local CPU, validates resul
   assert.ok(waitIdx > 0, "runner command must include --wait-start-seconds");
   assert.equal(modalCtrl.lastCreateInput?.command[waitIdx + 1], "540");
   assert.equal(listOpenModalRuns().length, 0);
+});
+
+test("verified sparse English keeps the guarded Modal fallback and billed spend still forces local CPU", async () => {
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  const first = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  assert.equal((await settled(first.id)).bookJob?.hostId, "modal");
+  assert.equal(modalCtrl.createCalls, 1);
+  const request = JSON.parse(modalCtrl.sandboxes.get("sb-fake-1")!.writes["/tmp/sonder-job/request.json"]);
+  assert.equal(request.language, "eng");
+  assert.equal(request.sparseSync, undefined, "the English-only image uses dense alignment");
+
+  modalCtrl.billedCostUsd = 0.02;
+  const second = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  const done = await settled(second.id);
+  assert.equal(done.bookJob?.hostId, "lisa");
+  assert.match(done.poolErrors?.modal ?? "", /non-zero net billed/i);
+  assert.equal(modalCtrl.createCalls, 1, "billed spend never starts another sandbox");
+});
+
+test("verified sparse English can use Modal after a local GPU failure", async () => {
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  setModalEnv(true);
+  fake.hosts.wsl.failAt = { stage: "encoding", error: "CUDA failure" };
+  const job = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  assert.equal((await settled(job.id)).bookJob?.hostId, "modal");
+  assert.equal(fake.hosts.wsl.starts.length, 1);
+  assert.equal(fake.hosts.lisa.starts.length, 0);
+  assert.equal(modalCtrl.createCalls, 1);
+});
+
+test("English-tagged German and Mandarin bypass the English-only Modal image", async () => {
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  const texts = [
+    "Der Mann war in der Stadt und die Frau hatte das Buch, das sie nicht lesen konnte. ".repeat(10),
+    "他在那里的时候看见一个人走过来对他说今天我们一起回家吧。".repeat(10),
+    "The girl and the rabbit were in the garden and she had the book with her. ".repeat(25) +
+      "Der Mann war in der Stadt und die Frau hatte das Buch, das sie nicht lesen konnte. ".repeat(50),
+  ];
+  for (const [index, text] of texts.entries()) {
+    fake.hosts.wsl.down = index < 2;
+    fake.hosts.wsl.failAt = index === 2 ? { stage: "encoding", error: "CUDA failure" } : null;
+    const id = `modal-mislabelled-${++n}`;
+    const path = join(process.env.MEDIA_ROOT!, `${id}.epub`);
+    writeFileSync(path, await readerFixture({ language: "en", bodies: [`<p>${text}</p>`, `<p>${text}</p>`] }));
+    db.insert(schema.ebookEditions).values({ id, workId: "modal-work", format: "epub", source: path }).run();
+    const job = await createAlignment(id, makeRecording().recordingId, undefined, "anchored");
+    assert.equal((await settled(job.id)).bookJob?.hostId, "lisa");
+  }
+  assert.equal(modalCtrl.billingCalls, 0);
+  assert.equal(modalCtrl.createCalls, 0);
+  assert.equal(fake.hosts.wsl.starts.length, 1);
+  assert.equal(fake.hosts.lisa.starts.length, 3);
+  assert.ok(fake.hosts.lisa.starts.every((request) => request.sparseSync === true));
+});
+
+test("non-English audio metadata bypasses Modal even when the ebook text is English", async () => {
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  for (const language of ["de", "zh"]) {
+    const rec = makeRecording();
+    const row = db.select().from(schema.recordings).where(eq(schema.recordings.id, rec.recordingId)).get()!;
+    db.update(schema.editions).set({ language }).where(eq(schema.editions.id, row.editionId)).run();
+    const job = await createAlignment("modal-ebook", rec.recordingId, undefined, "anchored");
+    assert.equal((await settled(job.id)).bookJob?.hostId, "lisa");
+  }
+  assert.equal(modalCtrl.billingCalls, 0);
+  assert.equal(modalCtrl.createCalls, 0);
 });
 
 test("falls over from failed local GPU to Modal GPU before local CPU", async () => {

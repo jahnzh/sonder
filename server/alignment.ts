@@ -187,11 +187,12 @@ export function audioFingerprint(recordingId: string, stable = true) {
     .digest("hex");
   return stable ? `audio-v2:${hash}` : hash;
 }
-/** A German text is sometimes tagged English; the sparse worker verifies it against narration. */
+/** German or Mandarin text is sometimes tagged English; the sparse worker verifies it against narration. */
 function compatibleAlignmentLanguages(edition: string | null | undefined, ebook: string | null | undefined) {
   if (!languagesConflict(edition, ebook)) return true;
   const tags = new Set([iso3(edition ?? ""), iso3(ebook ?? "")]);
-  return bookJobsEnabled() && process.env.ALIGNMENT_SPARSE_SYNC === "1" && tags.has("eng") && tags.has("deu");
+  return bookJobsEnabled() && process.env.ALIGNMENT_SPARSE_SYNC === "1" && tags.has("eng") &&
+    (tags.has("deu") || tags.has("zho"));
 }
 
 export async function alignmentOptions(ebookId: string, recordingId: string) {
@@ -1509,6 +1510,7 @@ async function runAlignmentJobSteps(pending: AlignmentJob, run: RunLease) {
         },
         requeue: (current) => { transition.requeue(current); },
         localAudio,
+        audioLanguage: context.edition.language,
         audioFingerprint,
         current: () => run.lease,
         stopping: () => stopping,

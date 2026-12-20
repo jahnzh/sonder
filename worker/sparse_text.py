@@ -40,6 +40,13 @@ class Cancelled(Exception):
     pass
 
 
+# A bridge may cover an omitted passage even when its average rate is within a
+# broad absolute range. Bound both its relative rate and unexplained text.
+MAX_BRIDGE_RATE_RATIO = 1.5
+MAX_BRIDGE_EXTRA_SECONDS = 3.0
+MAX_BRIDGE_EXTRA_CHARS = {"en": 45, "de": 45, "zh": 18}
+
+
 def _check(should_stop):
     if should_stop and should_stop():
         raise Cancelled()
@@ -254,7 +261,13 @@ def intervals(sentences, index, anchors, clock, tracks, should_stop=None):
                      if clip and clip[-1][1] - clip[0][1] >= .5]
             typical = median(rates) if rates else None
             rate = dp / dt if dt > 0 else 0
-            plausible = typical is None or .4 * typical <= rate <= 2.5 * typical
+            # A long omitted passage can still average a superficially plausible
+            # rate. Require nearby speech as evidence and cap the extra text the
+            # bridge would have to explain at that observed pace.
+            extra = dp - typical * dt if typical is not None else float("inf")
+            allowance = max(MAX_BRIDGE_EXTRA_CHARS[index.language], (typical or 0) * MAX_BRIDGE_EXTRA_SECONDS)
+            plausible = (typical is not None and .5 * typical <= rate <= MAX_BRIDGE_RATE_RATIO * typical
+                         and extra <= allowance)
             if dt > 0 and dt <= 60 and dp > 0 and low <= rate <= high and plausible:
                 groups[-1].extend(current)
                 previous = current
