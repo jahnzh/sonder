@@ -565,7 +565,8 @@ export async function createApp(options?: {
   registerPreparedAhead(app);
   // The background loops start in this order and stop in reverse when the app closes (ADR 0010).
   const background = backgroundRunner(app, options?.background);
-  registerFeedbackRoutes(app);
+  // Keep feedback's async response hook out of synchronous reader conflict replies.
+  app.register(async (feedback) => registerFeedbackRoutes(feedback));
   try {
     await startFeedbackIntake(app);
   } catch (error) {
