@@ -223,10 +223,10 @@ export async function runTranscription(now = Date.now(), run: (row: FeedbackRow)
     const retry = failure.retryable && row.transcript_attempts < TRANSCRIBE_MAX_ATTEMPTS;
     const at = Date.now();
     const updated = sqlite.prepare(`UPDATE feedback_reports SET transcript_status=?,transcript_error=?,next_attempt_at=?,
-      transcript_claim=NULL,transcript_claimed_at=NULL,ready_at=COALESCE(ready_at,?),updated_at=? WHERE id=? AND transcript_claim=?`)
+      transcript_claim=NULL,transcript_claimed_at=NULL,ready_at=CASE WHEN ? THEN ready_at ELSE COALESCE(ready_at,?) END,updated_at=? WHERE id=? AND transcript_claim=?`)
       .run(retry ? "pending" : "failed", failure.message, retry ? at + retryDelay(row.transcript_attempts) : 0,
-        at, at, row.id, row.transcript_claim);
-    if (updated.changes && !row.ready_at) signalFeedbackSafely(log);
+        retry ? 1 : 0, at, at, row.id, row.transcript_claim);
+    if (updated.changes && !retry && !row.ready_at) signalFeedbackSafely(log);
   }
 }
 

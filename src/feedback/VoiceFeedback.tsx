@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, LoaderCircle, Mic, Square, X } from "lucide-react";
 import { api } from "../lib";
@@ -17,9 +17,11 @@ type Phase = "idle" | "starting" | "recording" | "preparing" | "review" | "uploa
 type Category = "bug" | "ui" | "idea" | "other";
 type Position = { side: "left" | "right"; bottom: number };
 type Draft = { id: string; audio: Blob; screenshot: Blob | null; snapshot: FeedbackSnapshot; duration: number };
+type SentReport = { scope: string; id: number; text: string; savedAt: number };
 // An expired session can unmount the recorder before an upload error is shown. Keep its draft in this page's memory,
 // scoped to the same account and server, so signing back in can retry it without exposing it to another account.
 const drafts = new Map<string, { draft: Draft; category: Category; includeScreenshot: boolean; savedAt: number }>();
+const sentReports = new Map<string, SentReport>();
 const categories: { id: Category; label: string }[] = [
   { id: "bug", label: "Bug" }, { id: "ui", label: "Layout" }, { id: "idea", label: "Idea" }, { id: "other", label: "Other" },
 ];
@@ -49,8 +51,17 @@ function micError(error: unknown): string {
 function portalTarget(): Element {
   const fullscreen = document.fullscreenElement;
   const scope = fullscreen || document;
-  const dialogs = scope.querySelectorAll("dialog[open]");
-  return dialogs[dialogs.length - 1] || fullscreen || document.body;
+  const dialogs = [...scope.querySelectorAll<HTMLElement>('dialog[open],[role="dialog"],[role="alertdialog"]')];
+  if (fullscreen instanceof HTMLElement && fullscreen.matches('dialog[open],[role="dialog"],[role="alertdialog"]')) dialogs.unshift(fullscreen);
+  const active = dialogs.filter((node) => {
+    if (node.dataset.state === "closed" || node.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
+    for (let item: HTMLElement | null = node; item; item = item.parentElement) {
+      const style = getComputedStyle(item);
+      if (style.display === "none" || style.visibility === "hidden") return false;
+    }
+    return true;
+  });
+  return active[active.length - 1] || fullscreen || document.body;
 }
 
 function ScreenshotPreview({ blob }: { blob: Blob }) {
@@ -69,7 +80,12 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
   const [enabled, setEnabled] = useState(false);
   const [phase, setPhase] = useState<Phase>("idle");
   const [position, setPosition] = useState<Position>(loadPosition);
-  const [container, setContainer] = useState<Element>(portalTarget);
+  const [portalHost] = useState(() => {
+    const host = document.createElement("div");
+    host.className = "feedback-portal-host";
+    host.setAttribute("popover", "manual");
+    return host;
+  });
   const [elapsed, setElapsed] = useState(0);
   const [category, setCategory] = useState<Category>("other");
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -77,13 +93,15 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [transcript, setTranscript] = useState("");
+  const [lastReport, setLastReport] = useState<SentReport | null>(null);
+  const scopeRef = useRef(draftKey);
+  scopeRef.current = draftKey;
   const phaseRef = useRef<Phase>("idle");
   const trail = useRef(new FeedbackTrail(feedbackPage(route)));
   const snapshot = useRef<FeedbackSnapshot | null>(null);
   const screenshot = useRef<Promise<Blob | null> | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const stream = useRef<MediaStream | null>(null);
-  const chunks = useRef<Blob[]>([]);
   const startedAt = useRef(0);
   const generation = useRef(0);
   const stopAfterStart = useRef(false);
@@ -96,6 +114,8 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
   const go = useCallback((value: Phase) => { phaseRef.current = value; setPhase(value); }, []);
 
   useEffect(() => {
+    const sent = sentReports.get(draftKey);
+    setLastReport(sent && Date.now() - sent.savedAt <= 86_400_000 ? sent : null);
     const saved = drafts.get(draftKey);
     if (!saved) return;
     if (Date.now() - saved.savedAt > 3_600_000) { drafts.delete(draftKey); return; }
@@ -118,13 +138,29 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
   }, []);
   useEffect(() => enabled ? trail.current.install() : undefined, [enabled]);
   useEffect(() => { if (enabled) trail.current.navigate(feedbackPage(route)); }, [route, enabled]);
-  useEffect(() => {
-    const update = () => setContainer(portalTarget());
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    const update = () => {
+      const target = portalTarget();
+      if (portalHost.parentElement !== target) {
+        const focused = portalHost.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+        target.appendChild(portalHost);
+        // A modal may have hidden or made the old body-level host inert before it moved.
+        portalHost.removeAttribute("aria-hidden");
+        portalHost.removeAttribute("inert");
+        if (focused?.isConnected) focused.focus({ preventScroll: true });
+      }
+      if (typeof portalHost.showPopover === "function") {
+        try { if (!portalHost.matches(":popover-open")) portalHost.showPopover(); }
+        catch { /* A browser without a usable top layer keeps the in-dialog control. */ }
+      }
+    };
+    update();
     const observer = new MutationObserver(update);
-    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open"] });
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open", "data-state", "hidden", "inert", "aria-hidden", "class", "style"] });
     document.addEventListener("fullscreenchange", update);
-    return () => { observer.disconnect(); document.removeEventListener("fullscreenchange", update); };
-  }, []);
+    return () => { observer.disconnect(); document.removeEventListener("fullscreenchange", update); portalHost.remove(); };
+  }, [enabled, portalHost]);
   useEffect(() => {
     const resize = () => setPosition((old) => ({ ...old, bottom: clampBottom(old.bottom) }));
     window.addEventListener("resize", resize);
@@ -166,18 +202,21 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
     release();
     if (!keepPlayback) restorePlayback();
     drafts.delete(draftKey);
-    chunks.current = [];
     stopAfterStart.current = false;
     setDraft(null); setError(""); setElapsed(0); setTranscript(""); setExpanded(false); setIncludeScreenshot(true);
     go("idle");
   };
-  useEffect(() => () => {
-    generation.current++;
-    clearTimers();
-    const active = recorder.current;
-    if (active && active.state !== "inactive") active.stop();
-    release();
-  }, []);
+  useEffect(() => {
+    scopeRef.current = draftKey;
+    return () => {
+      generation.current++;
+      scopeRef.current = "";
+      clearTimers();
+      const active = recorder.current;
+      if (active && active.state !== "inactive") active.stop();
+      release();
+    };
+  }, [draftKey]);
 
   const stop = () => {
     if (phaseRef.current === "starting") { stopAfterStart.current = true; return; }
@@ -222,23 +261,24 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
         const mime = mimeType();
         active = new MediaRecorder(captured, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 32_000 });
       } catch (err) { release(); restorePlayback(); setError(micError(err)); go("error"); return; }
-      chunks.current = [];
+      const chunks: Blob[] = [];
       recorder.current = active;
-      active.ondataavailable = (event) => { if (event.data.size) chunks.current.push(event.data); };
+      active.ondataavailable = (event) => { if (generation.current === serial && recorder.current === active && event.data.size) chunks.push(event.data); };
       active.onerror = () => {
+        if (generation.current !== serial || recorder.current !== active) return;
         if (active.state !== "inactive") active.stop();
         else if (generation.current === serial) {
           release(); restorePlayback(); setError("The microphone stopped unexpectedly. Please try again."); go("error");
         }
       };
       active.onstop = () => {
+        if (generation.current !== serial || recorder.current !== active) return;
         window.clearTimeout(timer.current); window.clearInterval(tick.current);
         release();
-        if (generation.current !== serial) return;
         const stoppedAt = Date.now();
         const length = stoppedAt - startedAt.current;
-        const audio = new Blob(chunks.current, { type: active.mimeType || "audio/webm" });
-        chunks.current = []; recorder.current = null;
+        const audio = new Blob(chunks, { type: active.mimeType || "audio/webm" });
+        recorder.current = null;
         if (length < MIN_RECORD_MS || audio.size < 512) {
           restorePlayback(); setError("That was too short. Tap to start and stop, or hold while you talk."); go("error"); return;
         }
@@ -294,17 +334,35 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
     if (press.stop) { stop(); return; }
     if (press.started && performance.now() - press.time >= HOLD_MS) { mode.current = "hold"; stop(); }
   };
+  const refreshStatus = async (id: number): Promise<boolean> => {
+    const scope = draftKey;
+    try {
+      const status = await api<{ transcriptStatus: string; transcript: string; transcriptError: string; retryable: boolean }>(`/feedback/mine/${id}`);
+      if (scopeRef.current !== scope || sentReports.get(scope)?.id !== id) return true;
+      const text = status.transcriptStatus === "done" ? status.transcript || "No speech detected."
+        : status.transcriptStatus === "failed" ? "Audio saved. An administrator can retry transcription."
+        : status.transcriptError ? "Audio saved. Transcription will retry." : "Audio saved. Transcribing…";
+      const report = { scope, id, text, savedAt: Date.now() };
+      sentReports.set(scope, report);
+      setLastReport(report);
+      if (phaseRef.current === "sent") setTranscript(text);
+      return status.transcriptStatus === "done" || status.transcriptStatus === "failed";
+    } catch {
+      if (scopeRef.current === scope && phaseRef.current === "sent") setTranscript("Could not refresh the status. Try again.");
+      return false;
+    }
+  };
   const poll = (id: number) => {
     const until = Date.now() + 120_000;
     window.clearInterval(polling.current);
-    polling.current = window.setInterval(() => {
-      if (Date.now() >= until) { window.clearInterval(polling.current); return; }
-      void api<{ transcriptStatus: string; transcript: string; transcriptError: string; retryable: boolean }>(`/feedback/mine/${id}`).then((status) => {
-        if (status.transcriptStatus === "done") { setTranscript(status.transcript || "No speech detected."); window.clearInterval(polling.current); }
-        else if (status.transcriptStatus === "failed") { setTranscript("Audio saved. An administrator can retry transcription."); window.clearInterval(polling.current); }
-        else if (status.transcriptError) setTranscript("Audio saved. Transcription will retry.");
-      }).catch(() => { /* Keep polling after a temporary connection failure. */ });
+    let inFlight = false;
+    const timerId = window.setInterval(() => {
+      if (Date.now() >= until) { window.clearInterval(timerId); return; }
+      if (inFlight) return;
+      inFlight = true;
+      void refreshStatus(id).then((done) => { if (done) window.clearInterval(timerId); }).finally(() => { inFlight = false; });
     }, 3000);
+    polling.current = timerId;
   };
   const send = async () => {
     if (!draft || phaseRef.current !== "review") return;
@@ -319,8 +377,14 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
     form.append("duration_ms", String(draft.duration));
     try {
       const result = await api<{ report: { id: number } }>("/feedback/voice", { method: "POST", headers: { "X-Sonder-Feedback-Id": draft.id }, body: form });
-      drafts.delete(draftKey); setDraft(null); restorePlayback(); setTranscript("Audio saved. Transcribing…"); setExpanded(true); go("sent"); poll(result.report.id);
+      if (scopeRef.current !== draftKey) return;
+      const report = { scope: draftKey, id: result.report.id, text: "Audio saved. Transcribing…", savedAt: Date.now() };
+      sentReports.set(draftKey, report);
+      while (sentReports.size > 20) sentReports.delete(sentReports.keys().next().value!);
+      setLastReport(report);
+      drafts.delete(draftKey); setDraft(null); restorePlayback(); setTranscript(report.text); setExpanded(true); go("sent"); poll(result.report.id);
     } catch (err) {
+      if (scopeRef.current !== draftKey) return;
       setError((err as Error).message || "Could not send the voice note. Please try again.");
       go("review");
     }
@@ -338,17 +402,18 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
           <strong>Review voice note · {duration(draft.duration)}</strong>
           <FeedbackAudioPreview blob={draft.audio} label="Review voice note" beforePlay={pausePlayback} audiobookPlaying={player.playing} />
           <p>Your audiobook is paused while you record and review. It resumes afterward if you leave its controls untouched. Nothing is sent until you choose Send.</p>
-          <div className="feedback-categories" role="group" aria-label="Feedback category">{categories.map((c) => <button key={c.id} type="button" aria-pressed={category === c.id} onClick={() => setCategory(c.id)}>{c.label}</button>)}</div>
-          {draft.screenshot && <label className="feedback-include"><input type="checkbox" checked={includeScreenshot} onChange={(event) => setIncludeScreenshot(event.target.checked)} /> Include a redacted screenshot (no text or images)</label>}
+          <div className="feedback-categories" role="group" aria-label="Feedback category">{categories.map((c) => <button key={c.id} type="button" aria-pressed={category === c.id} onClick={() => { setCategory(c.id); const saved = drafts.get(draftKey); if (saved) drafts.set(draftKey, { ...saved, category: c.id }); }}>{c.label}</button>)}</div>
+          {draft.screenshot && <label className="feedback-include"><input type="checkbox" checked={includeScreenshot} onChange={(event) => { const include = event.target.checked; setIncludeScreenshot(include); const saved = drafts.get(draftKey); if (saved) drafts.set(draftKey, { ...saved, includeScreenshot: include }); }} /> Include a redacted screenshot (no text or images)</label>}
           {draft.screenshot && includeScreenshot && <ScreenshotPreview blob={draft.screenshot} />}
           <p>Recent control taps and the page type are included. Text, book content and input values are excluded.</p>
           {error && <p role="alert" className="feedback-error">{error}</p>}
           <div className="feedback-actions"><button type="button" onClick={() => reset()}>Discard</button><button type="button" onClick={() => { reset(true); begin(); }}>Re-record</button><button type="button" className="feedback-primary" onClick={() => void send()}>{error ? "Retry" : "Send"}</button></div>
         </>}
         {phase === "error" && <><p role="alert" className="feedback-error">{error}</p><button type="button" onClick={() => reset()}>Dismiss</button></>}
-        {phase === "sent" && <p role="status">{transcript || "Audio saved."}</p>}
+        {phase === "sent" && <><p role="status">{transcript || "Audio saved."}</p>{lastReport?.scope === draftKey && <button type="button" onClick={() => void refreshStatus(lastReport.id)}>Refresh status</button>}</>}
       </div>}
       {(busy || phase === "sent") && <><button type="button" className="feedback-mini" onClick={() => reset()} aria-label={busy ? "Discard voice note" : "Close voice feedback"}><X size={16} /></button><button type="button" className="feedback-status" onClick={() => setExpanded((value) => !value)} aria-expanded={panel}>{busy ? duration(elapsed) : "Saved"} <ChevronDown size={15} /></button></>}
+      {phase === "idle" && lastReport?.scope === draftKey && <button type="button" className="feedback-status" onClick={() => { setTranscript(lastReport.text); setExpanded(true); go("sent"); void refreshStatus(lastReport.id); }}>Last voice note</button>}
       {waiting && <span className="feedback-status" role="status">{phase === "preparing" ? "Preparing…" : "Sending…"}</span>}
       <button type="button" className={`feedback-mic ${busy ? "recording" : ""}`} disabled={waiting || phase === "review"}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
@@ -357,6 +422,6 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
         aria-label={busy ? "Stop and review voice feedback" : "Record voice feedback: tap or hold to talk"} title="Voice feedback: tap to record, hold to talk, drag to move">
         {phase === "recording" ? <Square size={17} fill="currentColor" /> : waiting || phase === "starting" ? <LoaderCircle size={20} /> : phase === "sent" ? <Check size={20} /> : <Mic size={20} />}
       </button>
-    </div>, container,
+    </div>, portalHost,
   );
 }

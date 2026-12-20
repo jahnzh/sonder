@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, closeSync, constants, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, realpathSync, unlinkSync } from "node:fs";
 import { connect } from "node:net";
 import { isAbsolute, join } from "node:path";
 import Fastify from "fastify";
@@ -25,12 +25,8 @@ function requireIntake(req: FastifyRequest, requireUnix: boolean): void {
   const path = process.env.SONDER_FEEDBACK_INTAKE_TOKEN_FILE;
   if (!match || !path || !isAbsolute(path)) throw unavailable();
   let expected: string;
-  try {
-    const st = lstatSync(path);
-    if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1 || (st.mode & 0o077) !== 0 || st.size > 4096) throw unavailable();
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try { expected = readFileSync(fd, "utf8").trim(); } finally { closeSync(fd); }
-  } catch (error) { throw Object.assign(unavailable(), { cause: error }); }
+  try { expected = readPrivateToken(path); }
+  catch (error) { throw Object.assign(unavailable(), { cause: error }); }
   const a = Buffer.from(match[1]);
   const b = Buffer.from(expected);
   if (b.length < 32 || a.length !== b.length || !timingSafeEqual(a, b)) throw unavailable();

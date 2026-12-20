@@ -138,7 +138,7 @@ test("a failed transcription preserves the report, retries later, and completes 
   const failed = sqlite.prepare("SELECT transcript_status,transcript_attempts,ready_at,next_attempt_at,message FROM feedback_reports WHERE id=?").get(voiceId) as Record<string, any>;
   assert.equal(failed.transcript_status, "pending");
   assert.equal(failed.transcript_attempts, 1);
-  assert.ok(failed.ready_at);
+  assert.equal(failed.ready_at, null, "retryable failure cannot be claimed before the later transcript");
   assert.ok(failed.next_attempt_at > Date.now());
   assert.equal(failed.message, "synthetic note");
   assert.equal(claimTranscription(Date.now()), null);
@@ -147,8 +147,10 @@ test("a failed transcription preserves the report, retries later, and completes 
   assert.equal(claimTranscription(failed.next_attempt_at + 1), null);
   sqlite.prepare("UPDATE feedback_reports SET transcript_status='pending',transcript_claim=NULL,transcript_claimed_at=NULL,next_attempt_at=0 WHERE id=?").run(voiceId);
   await runTranscription(Date.now(), async () => ({ text: "Synthetic transcript", segments: [{ start: 0.2, end: 1, text: "Synthetic transcript" }] }));
-  const done = sqlite.prepare("SELECT transcript_status,message,transcript_segments FROM feedback_reports WHERE id=?").get(voiceId) as Record<string, string>;
+  const done = sqlite.prepare("SELECT transcript_status,message,transcript_segments,ready_at,triage_status FROM feedback_reports WHERE id=?").get(voiceId) as Record<string, any>;
   assert.equal(done.transcript_status, "done");
+  assert.ok(done.ready_at);
+  assert.equal(done.triage_status, "pending");
   assert.equal(done.message, "synthetic note\n\n[Voice] Synthetic transcript");
   assert.equal(JSON.parse(done.transcript_segments)[0].start, 0.2);
 });
@@ -204,6 +206,25 @@ test("intake has a separate loopback capability and never replays completed clai
   assert.equal((await req(admin, "PATCH", `/api/feedback/admin/${textId}`, { status: "resolved" })).statusCode, 200);
   assert.equal((await req(admin, "PATCH", `/api/feedback/admin/${textId}`, { status: "open" })).statusCode, 200);
   assert.equal((sqlite.prepare("SELECT triage_status FROM feedback_reports WHERE id=?").get(textId) as { triage_status: string }).triage_status, "pending");
+});
+
+test("text retries use a per-user draft key without suppressing edits or a new report", async () => {
+  const key = "ad746e78-87e5-4e4f-9e32-753149eb0859";
+  const payload = { category: "idea", page: "settings-page", message: "Synthetic draft" };
+  const send = (cookie: string, draftKey: string, body = payload) => app.inject({
+    method: "POST", url: "/api/feedback", cookies: { sonder_session: cookie }, headers: { "x-sonder-feedback-id": draftKey }, payload: body,
+  });
+  const first = await send(reader, key);
+  const retried = await send(reader, key);
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(retried.json().report.id, first.json().report.id);
+  assert.equal((await send(reader, key, { ...payload, message: "Changed draft" })).statusCode, 409);
+  const differentAccount = await send(admin, key);
+  assert.equal(differentAccount.statusCode, 200);
+  assert.notEqual(differentAccount.json().report.id, first.json().report.id);
+  const newDraft = await send(reader, "f8cc95b1-66b8-425b-af5b-aad4817431ad");
+  assert.equal(newDraft.statusCode, 200);
+  assert.notEqual(newDraft.json().report.id, first.json().report.id);
 });
 
 test("the private transcriber request uses the agreed model and multipart contract with a synthetic token", async () => {

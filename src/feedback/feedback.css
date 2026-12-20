@@ -1,3 +1,15 @@
+.feedback-portal-host { display: contents; }
+.feedback-portal-host:popover-open {
+  display: block;
+  inset: auto;
+  width: 0;
+  height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: transparent;
+}
 .feedback-floating {
   position: fixed;
   z-index: 1000;

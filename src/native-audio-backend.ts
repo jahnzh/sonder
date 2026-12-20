@@ -616,6 +616,8 @@ export class NativeAudioBackend implements AudioBackend {
   async pauseForFeedback(): Promise<boolean> {
     const loadId = this.loadId;
     const revision = this.loadRevision;
+    const previous = this.feedbackResumeToken;
+    const oldTransport = this.transportRevision;
     const transport = ++this.transportRevision;
     const wasPaused = this._paused;
     const intentGeneration = this.feedbackIntentGeneration;
@@ -630,7 +632,10 @@ export class NativeAudioBackend implements AudioBackend {
       this.applyStatus(status);
       const confirmed = status.paused === true && status.feedbackPauseConfirmed === true &&
         status.feedbackIntentGeneration === intentGeneration && status.seekGeneration === seekGeneration && this.transportRevision === transport;
-      if (confirmed) this.feedbackResumeToken = { loadId, intentGeneration, seekGeneration, loadRevision: revision, transportRevision: transport };
+      if (confirmed && !wasPaused) this.feedbackResumeToken = { loadId, intentGeneration, seekGeneration, loadRevision: revision, transportRevision: transport };
+      else if (confirmed && previous && previous.loadId === loadId && previous.loadRevision === revision &&
+          previous.transportRevision === oldTransport && previous.intentGeneration === intentGeneration && previous.seekGeneration === seekGeneration)
+        this.feedbackResumeToken = { ...previous, transportRevision: transport };
       else if (this.transportRevision === transport) this._paused = wasPaused;
       return confirmed;
     } catch (error) {

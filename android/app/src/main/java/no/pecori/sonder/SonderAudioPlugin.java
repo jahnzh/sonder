@@ -481,7 +481,7 @@ public class SonderAudioPlugin extends Plugin {
             MediaItem item = service.getCurrentMediaItem();
             boolean matches = generation.longValue() == SonderAudioService.getFeedbackTransportGeneration()
                 && seekGeneration.longValue() == SonderAudioService.getSeekGeneration()
-                && item != null && expectedLoadId.equals(item.mediaId) && service.getPlayWhenReady();
+                && item != null && expectedLoadId.equals(item.mediaId);
             if (matches) {
                 service.pause();
                 ctrl.pause();

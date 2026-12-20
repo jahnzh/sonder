@@ -1090,7 +1090,7 @@ function LibraryApp({
         />
         {/* An old reader link (#613 part 2) opens the Read face above, once the server names the work. */}
         <EditionLinkFollower notify={notify} />
-        <VoiceFeedback route={address.route.name} userId={user.id} />
+        <VoiceFeedback key={user.id} route={address.route.name} userId={user.id} />
         {notice && <Toast text={notice.text} error={notice.error} onDismiss={() => setNotice(null)} />}
       </div>
     </PlayerProvider>

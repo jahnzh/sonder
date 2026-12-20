@@ -88,10 +88,20 @@ export function registerFeedbackRoutes(app: FastifyInstance): void {
   app.post("/api/feedback", (req) => {
     const user = feedbackUser(req);
     const input = textInput.parse(req.body);
+    const key = requestKey(req);
     const now = Date.now();
-    const row = sqlite.prepare(`INSERT INTO feedback_reports(user_id,username,source,category,message,page,created_at,updated_at,ready_at)
-      VALUES(?,?,'text',?,?,?,?,?,?) RETURNING *`).get(user.id, user.username, input.category, input.message, input.page, now, now, now) as FeedbackRow;
-    signalFeedbackSafely((message) => app.log.warn(message));
+    const { row, inserted } = sqlite.transaction(() => {
+      const existing = key ? sqlite.prepare("SELECT * FROM feedback_reports WHERE user_id=? AND request_key=?").get(user.id, key) as FeedbackRow | undefined : undefined;
+      if (existing) {
+        if (existing.source !== "text" || existing.category !== input.category || existing.message !== input.message || existing.page !== input.page)
+          throw markError(409, "This feedback draft changed. Please send it again.");
+        return { row: existing, inserted: false };
+      }
+      const row = sqlite.prepare(`INSERT INTO feedback_reports(user_id,username,source,category,request_key,message,page,created_at,updated_at,ready_at)
+        VALUES(?,?,'text',?,?,?,?,?,?,?) RETURNING *`).get(user.id, user.username, input.category, key, input.message, input.page, now, now, now) as FeedbackRow;
+      return { row, inserted: true };
+    }).immediate();
+    if (inserted) signalFeedbackSafely((message) => app.log.warn(message));
     return { ok: true, report: { id: row.id } };
   });
 

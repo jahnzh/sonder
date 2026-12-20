@@ -219,6 +219,40 @@ test("native feedback resume requires the service to confirm the unchanged item 
   backend.destroy();
 });
 
+test("feedback confirms a manually requested native pause before recording and never resumes it", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  backend.load({ url: "https://example.invalid/audio" });
+  await Promise.resolve();
+  emit("state", { feedbackIntentGeneration: 1, seekGeneration: 7 });
+  await backend.play();
+  plugin.pause = () => new Promise(() => {}); // The optimistic UI pause has not reached the service yet.
+  backend.pause();
+  let finish!: (status: SonderAudioStatus) => void;
+  plugin.pauseForFeedback = () => new Promise((resolve) => { finish = resolve; });
+  let settled = false;
+  const confirmation = backend.pauseForFeedback().then((value) => { settled = true; return value; });
+  await Promise.resolve();
+  assert.equal(settled, false);
+  finish({ paused: true, feedbackPauseConfirmed: true, feedbackIntentGeneration: 1, seekGeneration: 7 });
+  assert.equal(await confirmation, true);
+  assert.equal(await backend.resumeAfterFeedback(), false, "a manual pause is never resumed by feedback");
+  backend.destroy();
+});
+
+test("rechecking the paused service for draft preview keeps the original feedback resume lease", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  backend.load({ url: "https://example.invalid/audio" });
+  await Promise.resolve();
+  emit("state", { feedbackIntentGeneration: 1, seekGeneration: 7 });
+  await backend.play();
+  assert.equal(await backend.pauseForFeedback(), true);
+  assert.equal(await backend.pauseForFeedback(), true);
+  assert.equal(await backend.resumeAfterFeedback(), true);
+  backend.destroy();
+});
+
 test("NativeAudioBackend propagates timeupdate and ended events and cleans up listeners on destroy", async () => {
   const { plugin, emit, getRemovedHandles } = makeMockPlugin();
   const backend = new NativeAudioBackend(plugin);

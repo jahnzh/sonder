@@ -130,12 +130,15 @@ export function FeedbackPage({ admin, available }: { admin: boolean; available: 
   const [sent, setSent] = useState(false);
   const [sending, setSending] = useState(false);
   const [revision, setRevision] = useState(0);
+  const requestKey = useRef<string | null>(null);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (message.trim().length < 3) { setError("Please write at least three characters."); return; }
     setSending(true); setError(""); setSent(false);
     try {
-      await api("/feedback", { method: "POST", body: JSON.stringify({ category, message: message.trim(), page: "settings-page" }) });
+      requestKey.current ??= crypto.randomUUID();
+      await api("/feedback", { method: "POST", headers: { "X-Sonder-Feedback-Id": requestKey.current }, body: JSON.stringify({ category, message: message.trim(), page: "settings-page" }) });
+      requestKey.current = null;
       setMessage(""); setSent(true); setRevision((value) => value + 1);
     } catch (err) { setError((err as Error).message || "Could not send feedback. Please try again."); }
     finally { setSending(false); }
@@ -145,9 +148,9 @@ export function FeedbackPage({ admin, available }: { admin: boolean; available: 
     <form onSubmit={submit} className="feedback-form">
       <h3>Send feedback</h3>
       <p>Tell the administrator about a problem or an idea.</p>
-      <div className="feedback-categories" role="group" aria-label="Feedback category">{categories.map((item) => <button key={item.value} type="button" aria-pressed={category === item.value} onClick={() => setCategory(item.value)}>{item.label}</button>)}</div>
+      <div className="feedback-categories" role="group" aria-label="Feedback category">{categories.map((item) => <button key={item.value} type="button" disabled={sending} aria-pressed={category === item.value} onClick={() => { if (item.value !== category) requestKey.current = null; setCategory(item.value); }}>{item.label}</button>)}</div>
       <label htmlFor="feedback-message">Your message</label>
-      <textarea id="feedback-message" value={message} onChange={(event) => setMessage(event.target.value)} maxLength={4000} rows={5} placeholder="What went wrong, or what could be better?" />
+      <textarea id="feedback-message" value={message} disabled={sending} onChange={(event) => { requestKey.current = null; setMessage(event.target.value); }} maxLength={4000} rows={5} placeholder="What went wrong, or what could be better?" />
       {error && <p role="alert" className="feedback-error">{error}</p>}
       {sent && <p role="status">Feedback saved for review. Thank you.</p>}
       <button type="submit" disabled={sending || message.trim().length < 3}>{sending ? "Sending…" : "Send feedback"}</button>

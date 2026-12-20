@@ -989,7 +989,18 @@ export function PlayerProvider({
     const el = audio.current;
     if (feedbackLease.current?.pending) throw new Error("The audiobook is still pausing. Try voice feedback again in a moment.");
     if (loading) throw new Error("The audiobook is still starting. Try voice feedback again in a moment.");
-    if (!el.src || el.paused) return null;
+    if (!el.src) return null;
+    const alreadyPaused = el.paused;
+    const existing = feedbackLease.current;
+    if (alreadyPaused && existing && !existing.invalid) {
+      existing.pending = true;
+      try {
+        const confirmed = el.pauseForFeedback ? await el.pauseForFeedback() : el.paused;
+        if (!confirmed || existing.invalid || feedbackLease.current !== existing || !el.paused)
+          throw new Error("The audiobook changed while it was pausing. Try voice feedback again.");
+        return null;
+      } finally { existing.pending = false; }
+    }
     const { book: currentBook, track: currentTrack } = state.current;
     if (!currentBook || !currentTrack) throw new Error("The audiobook is still starting. Try voice feedback again in a moment.");
     invalidateFeedbackLease();
@@ -1011,6 +1022,7 @@ export function PlayerProvider({
       throw new Error("The audiobook changed while it was pausing. Try voice feedback again.");
     }
     lease.pending = false;
+    if (alreadyPaused) return () => { if (feedbackLease.current === lease) feedbackLease.current = null; };
     const before: FeedbackPlaybackState = {
       request, generation: loadGeneration, recordingId: currentBook.recordingId, trackId: currentTrack.id,
       position: elementPlace(), paused: true, visible: true, sleepExpired: false,
