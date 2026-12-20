@@ -20,6 +20,7 @@ export function isSettingsPage(page: string): page is SettingsPage {
 export type Route =
   | { name: "library" }
   | { name: "discover" }
+  | { name: "author"; author: string }
   /** The Get sheet without a book (#575, spec #572 "Addresses"): a recording search for the words, over Discover. */
   | { name: "discover-get"; query: string }
   | { name: "activity"; part: ActivityPart }
@@ -123,6 +124,10 @@ export function readAddress(hash: string): Route {
   if (old) return old.read(rest) ?? nothing(old.place);
   switch (head) {
     case "discover": {
+      if (rest.length === 2 && rest[0] === "author") {
+        const author = decode(rest[1])?.trim();
+        if (author && author.length >= 2 && author.length <= 150) return { name: "author", author };
+      }
       const query = rest.length === 2 && rest[0] === "get" ? decode(rest[1]) : null;
       if (query) return { name: "discover-get", query };
       return rest.length ? nothing(head) : { name: head };
@@ -197,6 +202,8 @@ export function writeAddress(route: Route): string {
       return route.part === "now" ? "#activity" : `#activity/${route.part}`;
     case "worker":
       return `#activity/server/${part(route.worker)}`;
+    case "author":
+      return `#discover/author/${part(route.author)}`;
     case "discover-get":
       return `#discover/get/${part(route.query)}`;
     case "settings-page":
@@ -237,6 +244,7 @@ export function placeOf(route: Route): Place {
     case "discover":
     case "settings":
       return route.name;
+    case "author":
     case "discover-get":
       return "discover";
     case "settings-page":
@@ -284,6 +292,7 @@ export function parentOf(route: Route): Route | null {
     // Keyboard shortcuts belongs to Playback, whose row opens it (#614).
     case "settings-page":
       return route.page === "keyboard" ? { name: "settings-page", page: "playback" } : { name: "settings" };
+    case "author":
     case "discover-get":
       return { name: "discover" };
     case "gallery-child":
@@ -354,6 +363,7 @@ function built(route: Route): boolean {
     case "series-add":
     case "series-book":
     case "library":
+    case "author":
     case "discover":
     // The Get sheet without a book (#575, #576): the recording chosen makes the book.
     case "discover-get":

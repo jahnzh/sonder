@@ -1,3 +1,4 @@
+import { AuthorLinks } from "../parts/AuthorLinks";
 // The Book page (#532, spec #526 "The Book page"; boards Book.dc.html, BookMore.dc.html, BookGetting.dc.html,
 // BookSeries.dc.html; and #533's BookNotInLibrary.dc.html, BookNothing.dc.html, BookPdf.dc.html): `#book/<workId>`. The head (the back button named after where it goes, Favorite), the intro
 // (cover, title, author, the series line, the place line), Listen and Read; Files (Audiobook, Ebook, Reading sync);
@@ -335,7 +336,7 @@ export function BookPage(props: Props) {
         <Cover className="book-page-cover" src={work.cover} title={work.title} author={work.author} workId={work.workId} />
         <div className="book-page-names">
           <h1 className="book-page-title type-heading">{work.title}</h1>
-          <p className="book-page-muted type-label">{work.author}</p>
+          <p className="book-page-muted type-label"><AuthorLinks names={[work.author]} /></p>
           {model.series &&
             (model.series.id != null ? (
               <button

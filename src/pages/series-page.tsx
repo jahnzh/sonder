@@ -1,3 +1,4 @@
+import { AuthorLinks } from "../parts/AuthorLinks";
 // The Series page (#562, spec #560 "The Series page"; boards Series.dc.html, SeriesMore.dc.html, DesktopSeries.dc.html
 // for the column): `#series/<id>` for a saved series. The Page header (the back button named after where it goes, the
 // series' name as its Title), the intro line, Books · N with the series rows, Related works · N, then Remove series.
@@ -358,18 +359,21 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
     />
   );
   if (pickerOnly) return picker;
+  const intro = series?.author && model?.intro.startsWith(series.author)
+    ? <><AuthorLinks names={[series.author]} />{model.intro.slice(series.author.length)}</>
+    : model?.intro;
 
   return (
     <section className="series-page" aria-label="Series">
       {beside ? (
         <div className="series-page-beside-head">
           <h2 className="type-heading">{model?.title ?? ""}</h2>
-          <span className="type-label">{model ? model.intro : error ? "" : "Loading…"}</span>
+          <span className="type-label">{model ? intro : error ? "" : "Loading…"}</span>
         </div>
       ) : (
         <>
           <PageHeader title={model?.title ?? ""} back />
-          {model && <p className="series-page-intro type-label">{model.intro}</p>}
+          {model && <p className="series-page-intro type-label">{intro}</p>}
           {!model && !error && <p className="series-page-intro type-label">Loading…</p>}
         </>
       )}
