@@ -16,6 +16,18 @@ export type BookStartRequest = {
 };
 
 const count = z.number().int().nonnegative().finite();
+/** Optional diagnostics from a sparse result; dense workers have different `stats`. */
+export const sparseStats = z.object({
+  sparse: z.literal(true),
+  language: z.enum(["en", "de", "zh"]),
+  model: z.string().min(1).max(200),
+  clips: count,
+  located: count,
+  candidateClips: count.optional(),
+  retries: count,
+  recognizedSeconds: z.number().nonnegative().finite(),
+  audioSeconds: z.number().nonnegative().finite(),
+});
 export const bookProgress = z.object({
   jobId: z.string(),
   engine: z.string().optional(),

@@ -1,8 +1,10 @@
 """Whole-book sparse jobs with real decoding and a deterministic recognizer."""
 import os
+import json
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import wave
@@ -46,6 +48,72 @@ class FakeRecognizer:
             text = " ".join(s["text"] for s in self.sentences[index:index + 2])
             rows.append([(text, 0., 6.)])
         return rows
+
+
+class DenseStages:
+    """A minimal old dense pipeline for rollout and capability checks."""
+    def __init__(self, enabled):
+        self.env = {"ALIGNMENT_SPARSE_SYNC": "1" if enabled else "0"}
+        self.called = False
+
+    def encode_position(self, _key):
+        return None
+
+    def run(self, job, _session, _should_stop):
+        self.called = True
+        (job.folder / "result.json").write_text(json.dumps({"jobId": job.key, "engine": book_job.BOOK_ENGINE,
+                                                            "outcome": "mapped", "intervals": []}))
+
+
+class SparseRoutingTests(unittest.TestCase):
+    def run_job(self, language, text, enabled, unavailable=False):
+        with tempfile.TemporaryDirectory() as folder:
+            stages = DenseStages(enabled)
+            jobs = BookJobs(Path(folder) / "jobs", stages, SessionRegistry(DiskBudget(1024 * 1024)))
+            request = {"jobId": "routing", "recordingId": "r", "language": language, "sparseSync": True,
+                       "sentences": [{"id": "p", "text": text}],
+                       "tracks": [{"id": "t", "audio": "/unused", "duration": 10}]}
+            with mock.patch("sparse_job.run", side_effect=sparse_recognizer.SparseUnavailable("missing model")) as run:
+                jobs.start(request)
+                until = time.monotonic() + 5
+                while time.monotonic() < until:
+                    status = jobs.status("routing")
+                    if status["state"] in ("done", "failed"):
+                        break
+                    time.sleep(.01)
+                self.assertEqual(run.called, enabled)
+                self.assertEqual(status["state"], "failed" if unavailable else "done", status)
+                if unavailable:
+                    self.assertFalse(stages.called)
+                    self.assertIn("disabled" if not enabled else "missing model", status["error"])
+                else:
+                    self.assertTrue(stages.called)
+                    self.assertIn("sparseFallback", status["progress"])
+                jobs.shutdown()
+
+    def test_disabled_or_unavailable_sparse_english_uses_dense(self):
+        text = "The rabbit was in the garden and she said that he had the key to the door. " * 5
+        self.run_job("eng", text, False)
+        self.run_job("eng", text, True)
+
+    def test_unavailable_german_fails_for_host_failover_instead_of_english_dense(self):
+        text = "Der Mann war in der Stadt und die Frau hatte das Buch, das sie nicht lesen konnte. " * 5
+        self.run_job("eng", text, False, unavailable=True)
+        self.run_job("deu", text, True, unavailable=True)
+
+    def test_unsupported_language_never_uses_an_english_model(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stages = DenseStages(True)
+            jobs = BookJobs(Path(folder) / "jobs", stages, SessionRegistry(DiskBudget(1024 * 1024)))
+            jobs.start({"jobId": "unsupported", "recordingId": "r", "language": "spa", "sparseSync": True,
+                        "sentences": [{"id": "p", "text": "Una historia de aventuras en la casa."}],
+                        "tracks": [{"id": "t", "audio": "/unused", "duration": 10}]})
+            limit = time.monotonic() + 5
+            while time.monotonic() < limit and jobs.status("unsupported")["state"] not in ("done", "failed"):
+                time.sleep(.01)
+            self.assertEqual(jobs.result("unsupported")["outcome"], "language_not_supported")
+            self.assertFalse(stages.called)
+            jobs.shutdown()
 
 
 @unittest.skipUnless(np is not None and FFMPEG, "numpy, rapidfuzz and ffmpeg are required")
@@ -117,10 +185,55 @@ class SparseJobTests(unittest.TestCase):
         self.assertEqual(result["outcome"], "text_mismatch")
         self.assertEqual(result["intervals"], [])
 
+    def test_text_matching_releases_the_device_queue_between_batches(self):
+        import sparse_text
+        from book_encode import encode_queue
+        original = sparse_text.TextIndex.locate
+
+        def locate(index, *args):
+            self.assertIsNone(encode_queue("cpu").holder)
+            return original(index, *args)
+
+        sentences = [{"id": f"p{i}", "text": f"The traveller remembers an extraordinary journey number {i:05d}."}
+                     for i in range(40)]
+        with mock.patch.object(sparse_text.TextIndex, "locate", locate):
+            self.assertEqual(self.run_book("eng", sentences)["outcome"], "mapped")
+
     def test_digest_keeps_old_identity_but_distinguishes_sparse_requests(self):
         request = {"recordingId": "r", "language": "eng", "sentences": [], "tracks": []}
         self.assertEqual(book_job.request_digest(request), book_job.request_digest({**request, "sparseSync": None}))
         self.assertNotEqual(book_job.request_digest(request), book_job.request_digest({**request, "sparseSync": True}))
+
+    def test_cancel_during_recognition_stops_and_releases_the_job(self):
+        entered, release = threading.Event(), threading.Event()
+
+        class Blocking(FakeRecognizer):
+            def recognize(self, clips, language):
+                entered.set()
+                release.wait(5)
+                return super().recognize(clips, language)
+
+        sentences = [{"id": f"p{i}", "text": f"The traveller remembers the extraordinary journey {i:05d}."}
+                     for i in range(40)]
+        stages = WorkerStages(self.root / "media", lambda: None, device="cpu", env={"ALIGNMENT_SPARSE_SYNC": "1"})
+        jobs = BookJobs(self.root / "jobs-cancel", stages, SessionRegistry(DiskBudget(128 * 1024 * 1024)))
+        request = {"jobId": "cancel", "recordingId": "r", "language": "eng", "sparseSync": True,
+                   "sentences": sentences, "tracks": [{"id": "t", "audio": str(self.audio), "duration": 120.}]}
+        with mock.patch.object(sparse_recognizer, "recognizer", return_value=Blocking(sentences)):
+            jobs.start(request)
+            self.assertTrue(entered.wait(10))
+            answer = []
+            thread = threading.Thread(target=lambda: answer.append(jobs.cancel("cancel")))
+            thread.start()
+            limit = time.monotonic() + 5
+            while time.monotonic() < limit and not jobs._jobs["cancel"].stop.is_set():
+                time.sleep(.01)
+            release.set()
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(answer[0]["state"], "cancelled")
+            self.assertEqual(jobs.registry.budget.reserved(), 0)
+        jobs.shutdown()
 
 
 if __name__ == "__main__":

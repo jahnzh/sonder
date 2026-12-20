@@ -25,7 +25,7 @@
 import { basename } from "node:path";
 import { alignmentJobActive, bookWorkerJobId, type AlignmentInterval, type AlignmentJob, type AlignmentOutcome, type BookJobCounts, type ReaderBook } from "../src/reading-types.ts";
 import { wordCount } from "./alignment-anchors.ts";
-import { bookProgress, bookResult, bookWorker, type BookAnswer, type BookProgress, type BookResult, type BookStartRequest } from "./alignment-book-worker.ts";
+import { bookProgress, bookResult, bookWorker, sparseStats, type BookAnswer, type BookProgress, type BookResult, type BookStartRequest } from "./alignment-book-worker.ts";
 import { BOOK_ENGINES, isBookEngine } from "./alignment-engine.ts";
 import { unsyncedPassages } from "./alignment-passages.ts";
 import { getAlignmentPoolCoordinator, hostDisabled, clearPoolStaging, storedStaging, type AlignmentJobPoolState, type PoolHostId, type WorkerLease } from "./alignment-pool.ts";
@@ -636,6 +636,9 @@ export function applyBookResult(
   job: AlignmentJob, book: Pick<ReaderBook, "sections">, trackIds: ReadonlySet<string>, result: BookResult,
 ): { status: "partial" } | { error: string; outcome: AlignmentOutcome } {
   job.engine = result.engine;
+  const sparse = sparseStats.safeParse(result.stats);
+  if (sparse.success) job.sparseResult = sparse.data;
+  else delete job.sparseResult;
   const timings = numbers(result.stageTimings);
   if (timings && Object.keys(timings).length) job.stageTimings = timings;
   job.elapsedSeconds = Object.values(timings ?? {}).reduce((sum, seconds) => sum + seconds, 0);

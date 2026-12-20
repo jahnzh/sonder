@@ -62,8 +62,8 @@ def run(stages, job, session, language, should_stop):
         total += duration
     sentences = job.request["sentences"]
     started = time.monotonic()
-    index = sparse_text.TextIndex(sentences, language)
-    clock = sparse_text.speech_clock(pcms)
+    index = sparse_text.TextIndex(sentences, language, should_stop)
+    clock = sparse_text.speech_clock(pcms, should_stop=should_stop)
     job.timing("sparsePrepare", time.monotonic() - started)
     stopped()
     job.update(state="encoding")
@@ -79,9 +79,9 @@ def run(stages, job, session, language, should_stop):
         clips = [np.asarray(pcm[round(a * 16000):round((a + length) * 16000)], dtype=np.float32) / 32768
                  for a in starts]
         try:
-            with gate():
+            with queue.hold(job.key, should_stop), gate():
                 rows = model.recognize(clips, language)
-        except GateWaitStopped:
+        except (EncodeCancelled, GateWaitStopped):
             raise Stopped()
         stopped()
         recognized += sum(len(clip) / 16000 for clip in clips)
@@ -89,42 +89,38 @@ def run(stages, job, session, language, should_stop):
             raise RuntimeError("Sparse recognition returned the wrong number of clips.")
         return rows
 
-    try:
-        with queue.hold(job.key, should_stop):
-            for t, (pcm, track) in enumerate(zip(pcms, timeline)):
-                cursor, duration = 0., track["duration"]
-                # Start at 40% sampled (6 s in 15); use 20% after consistent anchors.
-                while cursor + 6 <= duration:
-                    stopped()
-                    step = 30. if len(recent) >= 4 and sum(recent[-4:]) >= 3 else 15.
-                    starts = []
-                    while len(starts) < 4 and cursor + 6 <= duration:
-                        starts.append(cursor)
-                        cursor += step
-                    rows = recognize(pcm, starts, 6.)
-                    for a, words in zip(starts, rows):
-                        absolute = [(word, track["offset"] + a + start, track["offset"] + a + end)
-                                    for word, start, end in words]
-                        points = index.locate(absolute)
-                        attempted += 1
-                        if not points and a + 9 <= duration:
-                            # A short, shifted retry catches a boundary or pause without guessing a position.
-                            retries += 1
-                            again = recognize(pcm, [a + 3], 6.)[0]
-                            absolute = [(word, track["offset"] + a + 3 + start, track["offset"] + a + 3 + end)
-                                        for word, start, end in again]
-                            points = index.locate(absolute)
-                        if points and (not anchors or points[0][1] > anchors[-1][-1][1]):
-                            anchors.append(points)
-                            located += 1
-                            recent.append(1)
-                        else:
-                            recent.append(0)
-                    job.progress(audioSecondsEncoded=min(int(total), int(track["offset"] + min(cursor, duration))),
-                                 sparseClips=attempted, sparseLocated=located, sparseRetries=retries)
-                job.progress(tracksEncoded=t + 1)
-    except EncodeCancelled:
-        raise Stopped()
+    for t, (pcm, track) in enumerate(zip(pcms, timeline)):
+        cursor, duration = 0., track["duration"]
+        # Start at 40% sampled (6 s in 15); use 20% after consistent anchors.
+        while cursor + 6 <= duration:
+            stopped()
+            step = 30. if len(recent) >= 4 and sum(recent[-4:]) >= 3 else 15.
+            starts = []
+            while len(starts) < 4 and cursor + 6 <= duration:
+                starts.append(cursor)
+                cursor += step
+            rows = recognize(pcm, starts, 6.)
+            for a, words in zip(starts, rows):
+                absolute = [(word, track["offset"] + a + start, track["offset"] + a + end)
+                            for word, start, end in words]
+                points = index.locate(absolute)
+                attempted += 1
+                if not points and a + 9 <= duration:
+                    # A short, shifted retry catches a boundary or pause without guessing a position.
+                    retries += 1
+                    again = recognize(pcm, [a + 3], 6.)[0]
+                    absolute = [(word, track["offset"] + a + 3 + start, track["offset"] + a + 3 + end)
+                                for word, start, end in again]
+                    points = index.locate(absolute)
+                if points and (not anchors or points[0][1] > anchors[-1][-1][1]):
+                    anchors.append(points)
+                    located += 1
+                    recent.append(1)
+                else:
+                    recent.append(0)
+            job.progress(audioSecondsEncoded=min(int(total), int(track["offset"] + min(cursor, duration))),
+                         sparseClips=attempted, sparseLocated=located, sparseRetries=retries)
+        job.progress(tracksEncoded=t + 1)
     job.timing("sparseRecognize", time.monotonic() - started)
     candidates = located
     anchors = sparse_text.increasing_anchors(anchors)
@@ -135,7 +131,7 @@ def run(stages, job, session, language, should_stop):
     stopped()
     job.update(state="finishing")
     started = time.monotonic()
-    mapped = sparse_text.intervals(sentences, index, anchors, clock, timeline) if located >= 2 else []
+    mapped = sparse_text.intervals(sentences, index, anchors, clock, timeline, should_stop) if located >= 2 else []
     titles = book_report.section_titles(job.request.get("sections"))
     ids = {row["paragraphId"] for row in mapped}
     match = {"matches": bool(mapped), "locatedClips": located, "sampledClips": attempted}

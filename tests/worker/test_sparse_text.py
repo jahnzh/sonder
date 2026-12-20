@@ -2,6 +2,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "worker"))
 import sparse_text
@@ -36,9 +37,10 @@ class SparseTextTests(unittest.TestCase):
 
     def test_mandarin_pinyin_can_match_homophones(self):
         text = "今天早晨我走过古老的街道听见远处有人轻轻说话"
-        heard = "金天早晨我走过古老的街道听见远处有人轻轻说话"
+        heard = "金天枣辰我走过谷老的街稻听见园处友仁青青说华"
         index = sparse_text.TextIndex([{"text": text}], "zh")
-        self.assertGreater(len(index._locate([(heard, 1., 8.)], -1, True)), 8)
+        self.assertEqual(index._locate([(heard, 1., 8.)], -1, False), [])
+        self.assertGreater(len(index.locate([(heard, 1., 8.)])), 8)
 
     def test_map_uses_anchors_and_leaves_large_gaps_and_edges_unsynced(self):
         import numpy as np
@@ -58,10 +60,34 @@ class SparseTextTests(unittest.TestCase):
         index = sparse_text.TextIndex([{"text": text}], "en")
         self.assertEqual(index.locate([(text, 1., 7.)], after=len(index.text)), [])
 
+    def test_repeated_text_does_not_become_a_unique_anchor(self):
+        phrase = "the strange white rabbit ran across the old garden"
+        index = sparse_text.TextIndex([{"text": "x " + phrase + " y " + phrase}], "en")
+        self.assertEqual(index.locate([(phrase, 1., 7.)]), [])
+
+    def test_an_edition_jump_with_implausible_local_pacing_is_not_filled(self):
+        import numpy as np
+        sentences = [{"id": str(i), "text": "abcdefghij"} for i in range(50)]
+        index = sparse_text.TextIndex(sentences, "en")
+        anchors = [[(1, 0.), (11, 1.)], [(411, 11.), (421, 12.)]]
+        axis = np.arange(0, 15, .02)
+        rows = sparse_text.intervals(sentences, index, anchors, (axis, axis),
+                                     [{"id": "track", "offset": 0., "duration": 15.}])
+        self.assertFalse(any(10 <= int(row["paragraphId"]) <= 30 for row in rows))
+
     def test_early_false_match_does_not_discard_the_rest_of_the_book(self):
         clips = [[(900, 0.), (910, 1.)], [(10, 15.), (20, 16.)],
                  [(30, 30.), (40, 31.)], [(50, 45.), (60, 46.)]]
         self.assertEqual(sparse_text.increasing_anchors(clips), clips[1:])
+
+    def test_silent_mandarin_clip_does_not_build_the_pinyin_index(self):
+        index = sparse_text.TextIndex([{"text": "今天我们一起走过古老的街道"}], "zh")
+        with mock.patch.object(index, "_pinyin_index", side_effect=AssertionError("not needed")):
+            self.assertEqual(index.locate([]), [])
+
+    def test_text_index_obeys_cancellation(self):
+        with self.assertRaises(sparse_text.Cancelled):
+            sparse_text.TextIndex([{"text": "a long passage"}], "en", lambda: True)
 
 
 if __name__ == "__main__":

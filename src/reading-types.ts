@@ -209,6 +209,18 @@ export type AlignmentJob = {
   engine: string;
   /** Chosen when this generation was planned; changing the rollout never changes a retained request. */
   sparseSync?: true;
+  /** Actual sparse backend and coverage evidence, absent when the job fell back to dense. */
+  sparseResult?: {
+    sparse: true;
+    language: "en" | "de" | "zh";
+    model: string;
+    clips: number;
+    located: number;
+    candidateClips?: number;
+    retries: number;
+    recognizedSeconds: number;
+    audioSeconds: number;
+  };
   /** Identifies jobs prepared with CTC passage validation. */
   ctcValidationVersion?: 1;
   /** Runtime details for CTC diagnostics; neither changes the map generation. */

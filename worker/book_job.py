@@ -639,15 +639,22 @@ class BookJobs:
                     from sparse_recognizer import SparseUnavailable
                     try:
                         sparse_job.run(self.stages, job, session, language, should_stop)
-                    except SparseUnavailable:
+                    except SparseUnavailable as error:
                         if language != "en":
                             raise
                         # Keep the existing dense English path when an optional model is absent.
+                        job.progress(sparseFallback=str(error))
                     else:
                         if should_stop():
                             raise Stopped()
                         self._finish(job, read_json(job.folder / "result.json"))
                         return
+                elif language and language != "en":
+                    # Another provisioned host may be able to run this job.
+                    from sparse_recognizer import SparseUnavailable
+                    raise SparseUnavailable("Sparse sync is disabled on this worker.")
+                elif language == "en":
+                    job.progress(sparseFallback="Sparse sync is disabled on this worker.")
                 if language != "en":
                     language = None
             if language not in ("eng", "en"):

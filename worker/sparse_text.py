@@ -36,6 +36,15 @@ _TAGS = {"en": "en", "eng": "en", "english": "en", "de": "de", "deu": "de", "ger
          "zh": "zh", "zho": "zh", "chi": "zh", "cmn": "zh", "chinese": "zh", "mandarin": "zh"}
 
 
+class Cancelled(Exception):
+    pass
+
+
+def _check(should_stop):
+    if should_stop and should_stop():
+        raise Cancelled()
+
+
 def detect_language(sentences, hint=""):
     sample = " ".join(s["text"] if isinstance(s, dict) else s for s in sentences)[:500_000].casefold()
     letters = [c for c in sample if c.isalpha()]
@@ -56,9 +65,11 @@ def detect_language(sentences, hint=""):
     return _TAGS.get(tag) or ("en" if not tag else None)
 
 
-def _index(text, size, stride=3):
+def _index(text, size, stride=3, should_stop=None):
     found = {}
     for i in range(0, max(0, len(text) - size + 1), stride):
+        if i % 49152 == 0:
+            _check(should_stop)
         key = text[i:i + size]
         found[key] = None if key in found else i
     return found
@@ -70,31 +81,38 @@ def _phonetic(text):
 
 
 class TextIndex:
-    def __init__(self, sentences, language):
+    def __init__(self, sentences, language, should_stop=None):
         self.language = language
+        self.should_stop = should_stop
         self.ranges = []
         parts, position = [], 0
-        for sentence in sentences:
+        for n, sentence in enumerate(sentences):
+            if n % 1024 == 0:
+                _check(should_stop)
             text = normalize(sentence["text"])
             parts.append(text)
             self.ranges.append((position, position + len(text)))
             position += len(text)
         self.text = "".join(parts)
         self.size = 5 if language == "zh" else 9
-        self.index = _index(self.text, self.size)
+        self.index = _index(self.text, self.size, should_stop=should_stop)
         self.pinyin = None
 
     def _pinyin_index(self):
         if self.pinyin is None:
             from pypinyin import lazy_pinyin
-            parts = lazy_pinyin(self.text, errors=lambda value: list(value))
             positions, output = array("I"), []
-            for i, part in enumerate(parts):
-                part = normalize(part)
-                positions.extend([i] * len(part))
-                output.append(part)
+            for offset in range(0, len(self.text), 20000):
+                _check(self.should_stop)
+                parts = lazy_pinyin(self.text[offset:offset + 20000], errors=lambda value: list(value))
+                for i, part in enumerate(parts, offset):
+                    # The book is already simplified; pinyin output needs only
+                    # case folding and filtering, not an OpenCC pass per syllable.
+                    part = "".join(c for c in part.casefold() if c.isalnum())
+                    positions.extend([i] * len(part))
+                    output.append(part)
             text = "".join(output)
-            self.pinyin = (text, positions, _index(text, 12))
+            self.pinyin = (text, positions, _index(text, 12, should_stop=self.should_stop))
         return self.pinyin
 
     def locate(self, words, after=-1):
@@ -109,11 +127,7 @@ class TextIndex:
 
     def _locate(self, words, after, phonetic):
         from rapidfuzz.distance import Levenshtein
-        if phonetic:
-            book, positions, idx = self._pinyin_index()
-            size = 12
-        else:
-            book, positions, idx, size = self.text, None, self.index, self.size
+        size = 12 if phonetic else self.size
         chunks, times = [], []
         for word, start, end in words:
             if end <= start:
@@ -126,6 +140,10 @@ class TextIndex:
         heard = "".join(chunks)
         if len(heard) < size * 2:
             return []
+        if phonetic:
+            book, positions, idx = self._pinyin_index()
+        else:
+            book, positions, idx = self.text, None, self.index
         offsets = [idx.get(heard[i:i + size]) for i in range(len(heard) - size + 1)]
         votes = [position - i for i, position in enumerate(offsets) if position is not None]
         if len(votes) < 2:
@@ -161,7 +179,7 @@ class TextIndex:
         return points if len(points) >= (4 if phonetic else size) else []
 
 
-def speech_clock(pcms, sample_rate=16000):
+def speech_clock(pcms, sample_rate=16000, should_stop=None):
     """Build a 20 ms clock, streaming PCM in small blocks instead of loading a book."""
     import numpy as np
     width = sample_rate // 50
@@ -169,6 +187,7 @@ def speech_clock(pcms, sample_rate=16000):
     carry = np.empty(0, dtype=np.float32)
     for pcm in pcms:
         for start in range(0, len(pcm), width * 3000):
+            _check(should_stop)
             block = np.asarray(pcm[start:start + width * 3000], dtype=np.float32)
             if len(carry):
                 block = np.concatenate((carry, block))
@@ -213,7 +232,7 @@ def increasing_anchors(clips):
     return list(reversed(chain))
 
 
-def intervals(sentences, index, anchors, clock, tracks):
+def intervals(sentences, index, anchors, clock, tracks, should_stop=None):
     """Map only complete sentences bracketed by locally plausible, nearby anchors.
 
     Anchors are separate clips, each a list of (text position, book seconds).
@@ -223,16 +242,25 @@ def intervals(sentences, index, anchors, clock, tracks):
     seconds, weighted = clock
     groups = []
     low, high = (.3, 16) if index.language == "zh" else (1.5, 65)
+    previous = None
     for current in anchors:
         if len(current) < 2:
             continue
         if groups:
             a, b = groups[-1][-1], current[0]
             dt, dp = b[1] - a[1], b[0] - a[0]
-            if dt > 0 and dt <= 60 and dp > 0 and low <= dp / dt <= high:
+            rates = [(clip[-1][0] - clip[0][0]) / (clip[-1][1] - clip[0][1])
+                     for clip in (previous, current)
+                     if clip and clip[-1][1] - clip[0][1] >= .5]
+            typical = median(rates) if rates else None
+            rate = dp / dt if dt > 0 else 0
+            plausible = typical is None or .4 * typical <= rate <= 2.5 * typical
+            if dt > 0 and dt <= 60 and dp > 0 and low <= rate <= high and plausible:
                 groups[-1].extend(current)
+                previous = current
                 continue
         groups.append(list(current))
+        previous = current
     prepared = []
     for group in groups:
         positions, times = zip(*group)
@@ -240,7 +268,9 @@ def intervals(sentences, index, anchors, clock, tracks):
     ends = [positions[-1] for positions, _ in prepared]
     offsets = [row["offset"] for row in tracks]
     result = []
-    for sentence, (start, end) in zip(sentences, index.ranges):
+    for n, (sentence, (start, end)) in enumerate(zip(sentences, index.ranges)):
+        if n % 1024 == 0:
+            _check(should_stop)
         if end <= start:
             continue
         n = bisect_right(ends, start)

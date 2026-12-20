@@ -704,6 +704,14 @@ test("the worker's result becomes the stored map in one function: checked interv
   assert.equal(job.anchoring?.stage, "done");
   assert.deepEqual(job.anchoring?.samples, []);
 
+  const sparse = base();
+  const sparseDetail = { sparse: true as const, language: "de" as const, model: "whisper-local-cpu", clips: 8,
+    located: 6, candidateClips: 7, retries: 1, recognizedSeconds: 54, audioSeconds: 180 };
+  applyBookResult(sparse, book, trackIds, { ...result("mapped", [interval(first.id, 1)]), stats: sparseDetail });
+  assert.deepEqual(sparse.sparseResult, sparseDetail);
+  applyBookResult(sparse, book, trackIds, result("mapped", [interval(first.id, 1)]));
+  assert.equal(sparse.sparseResult, undefined, "a dense fallback must not retain old sparse diagnostics");
+
   const mismatch = base();
   assert.deepEqual(applyBookResult(mismatch, book, trackIds, result("text_mismatch", [])), { status: "partial" });
   assert.deepEqual(mismatch.intervals, []);
