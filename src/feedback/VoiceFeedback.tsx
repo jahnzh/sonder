@@ -20,7 +20,7 @@ type Draft = { id: string; audio: Blob; screenshot: Blob | null; snapshot: Feedb
 type SentReport = { scope: string; id: number; text: string; savedAt: number };
 // An expired session can unmount the recorder before an upload error is shown. Keep its draft in this page's memory,
 // scoped to the same account and server, so signing back in can retry it without exposing it to another account.
-const drafts = new Map<string, { draft: Draft; category: Category; includeScreenshot: boolean; savedAt: number }>();
+const drafts = new Map<string, { draft: Draft; category: Category; includeScreenshot: boolean; submitted: boolean; savedAt: number }>();
 const sentReports = new Map<string, SentReport>();
 const categories: { id: Category; label: string }[] = [
   { id: "bug", label: "Bug" }, { id: "ui", label: "Layout" }, { id: "idea", label: "Idea" }, { id: "other", label: "Other" },
@@ -90,6 +90,7 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
   const [category, setCategory] = useState<Category>("other");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [includeScreenshot, setIncludeScreenshot] = useState(true);
+  const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [transcript, setTranscript] = useState("");
@@ -119,7 +120,7 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
     const saved = drafts.get(draftKey);
     if (!saved) return;
     if (Date.now() - saved.savedAt > 3_600_000) { drafts.delete(draftKey); return; }
-    setDraft(saved.draft); setCategory(saved.category); setIncludeScreenshot(saved.includeScreenshot); go("review");
+    setDraft(saved.draft); setCategory(saved.category); setIncludeScreenshot(saved.includeScreenshot); setSubmitted(saved.submitted); go("review");
   }, [draftKey, go]);
 
   useEffect(() => {
@@ -158,8 +159,15 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
     update();
     const observer = new MutationObserver(update);
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open", "data-state", "hidden", "inert", "aria-hidden", "class", "style"] });
-    document.addEventListener("fullscreenchange", update);
-    return () => { observer.disconnect(); document.removeEventListener("fullscreenchange", update); portalHost.remove(); };
+    const fullscreenChanged = () => {
+      // Fullscreen enters the top layer after an already-open popover. Reopen the host so the recorder stays above it.
+      const focused = portalHost.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+      try { if (portalHost.matches(":popover-open")) portalHost.hidePopover(); } catch { /* The ordinary in-dialog control remains available. */ }
+      update();
+      if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+    };
+    document.addEventListener("fullscreenchange", fullscreenChanged);
+    return () => { observer.disconnect(); document.removeEventListener("fullscreenchange", fullscreenChanged); portalHost.remove(); };
   }, [enabled, portalHost]);
   useEffect(() => {
     const resize = () => setPosition((old) => ({ ...old, bottom: clampBottom(old.bottom) }));
@@ -203,7 +211,7 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
     if (!keepPlayback) restorePlayback();
     drafts.delete(draftKey);
     stopAfterStart.current = false;
-    setDraft(null); setError(""); setElapsed(0); setTranscript(""); setExpanded(false); setIncludeScreenshot(true);
+    setDraft(null); setError(""); setElapsed(0); setTranscript(""); setExpanded(false); setIncludeScreenshot(true); setSubmitted(false);
     go("idle");
   };
   useEffect(() => {
@@ -292,7 +300,7 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
           const complete: FeedbackSnapshot = { ...base, trail: trail.current.current(base.pressed_at - 90_000),
             recording: { started_at: startedAt.current, stopped_at: stoppedAt, duration_ms: length, mode: mode.current } };
           const prepared = { id: crypto.randomUUID(), audio, screenshot: shot && shot.size <= 4 * 1024 * 1024 ? shot : null, snapshot: complete, duration: length };
-          drafts.set(draftKey, { draft: prepared, category, includeScreenshot: true, savedAt: Date.now() });
+          drafts.set(draftKey, { draft: prepared, category, includeScreenshot: true, submitted: false, savedAt: Date.now() });
           setDraft(prepared);
           go("review");
         })();
@@ -368,11 +376,15 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
     if (!draft || phaseRef.current !== "review") return;
     go("uploading"); setError("");
     const form = new FormData();
-    drafts.set(draftKey, { draft, category, includeScreenshot, savedAt: Date.now() });
+    const saved = drafts.get(draftKey);
+    const frozenCategory = saved?.category ?? category;
+    const frozenScreenshot = saved?.includeScreenshot ?? includeScreenshot;
+    drafts.set(draftKey, { draft, category: frozenCategory, includeScreenshot: frozenScreenshot, submitted: true, savedAt: Date.now() });
+    setSubmitted(true);
     form.append("audio", draft.audio, "voice");
-    if (includeScreenshot && draft.screenshot) form.append("screenshot", draft.screenshot, "screenshot.jpg");
+    if (frozenScreenshot && draft.screenshot) form.append("screenshot", draft.screenshot, "screenshot.jpg");
     form.append("snapshot", JSON.stringify(draft.snapshot));
-    form.append("category", category);
+    form.append("category", frozenCategory);
     form.append("page", draft.snapshot.page);
     form.append("duration_ms", String(draft.duration));
     try {
@@ -402,12 +414,14 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
           <strong>Review voice note · {duration(draft.duration)}</strong>
           <FeedbackAudioPreview blob={draft.audio} label="Review voice note" beforePlay={pausePlayback} audiobookPlaying={player.playing} />
           <p>Your audiobook is paused while you record and review. It resumes afterward if you leave its controls untouched. Nothing is sent until you choose Send.</p>
-          <div className="feedback-categories" role="group" aria-label="Feedback category">{categories.map((c) => <button key={c.id} type="button" aria-pressed={category === c.id} onClick={() => { setCategory(c.id); const saved = drafts.get(draftKey); if (saved) drafts.set(draftKey, { ...saved, category: c.id }); }}>{c.label}</button>)}</div>
-          {draft.screenshot && <label className="feedback-include"><input type="checkbox" checked={includeScreenshot} onChange={(event) => { const include = event.target.checked; setIncludeScreenshot(include); const saved = drafts.get(draftKey); if (saved) drafts.set(draftKey, { ...saved, includeScreenshot: include }); }} /> Include a redacted screenshot (no text or images)</label>}
+          <div className="feedback-categories" role="group" aria-label="Feedback category">{categories.map((c) => <button key={c.id} type="button" disabled={submitted} aria-pressed={category === c.id} onClick={() => { setCategory(c.id); const saved = drafts.get(draftKey); if (saved && !saved.submitted) drafts.set(draftKey, { ...saved, category: c.id }); }}>{c.label}</button>)}</div>
+          {draft.screenshot && <label className="feedback-include"><input type="checkbox" disabled={submitted} checked={includeScreenshot} onChange={(event) => { const include = event.target.checked; setIncludeScreenshot(include); const saved = drafts.get(draftKey); if (saved && !saved.submitted) drafts.set(draftKey, { ...saved, includeScreenshot: include }); }} /> Include a redacted screenshot (no text or images)</label>}
+          {!draft.screenshot && <p>No screenshot is attached.</p>}
           {draft.screenshot && includeScreenshot && <ScreenshotPreview blob={draft.screenshot} />}
           <p>Recent control taps and the page type are included. Text, book content and input values are excluded.</p>
+          {submitted && <p>This note may already have been sent. Retry uses the same category and attachments. Discard removes the local draft; it does not delete a note already saved.</p>}
           {error && <p role="alert" className="feedback-error">{error}</p>}
-          <div className="feedback-actions"><button type="button" onClick={() => reset()}>Discard</button><button type="button" onClick={() => { reset(true); begin(); }}>Re-record</button><button type="button" className="feedback-primary" onClick={() => void send()}>{error ? "Retry" : "Send"}</button></div>
+          <div className="feedback-actions"><button type="button" onClick={() => reset()}>Discard</button><button type="button" onClick={() => { reset(true); begin(); }}>Re-record</button><button type="button" className="feedback-primary" onClick={() => void send()}>{submitted ? "Retry" : "Send"}</button></div>
         </>}
         {phase === "error" && <><p role="alert" className="feedback-error">{error}</p><button type="button" onClick={() => reset()}>Dismiss</button></>}
         {phase === "sent" && <><p role="status">{transcript || "Audio saved."}</p>{lastReport?.scope === draftKey && <button type="button" onClick={() => void refreshStatus(lastReport.id)}>Refresh status</button>}</>}
