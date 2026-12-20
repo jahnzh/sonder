@@ -43,6 +43,17 @@
   display: flex;
   flex-direction: column;
 }
+/* Listen owns its update notice while the full-screen dialog makes the shell inert. */
+.now-playing-listen .app-update,
+.now-playing-face > .app-update {
+  position: static;
+  inset: auto;
+  max-width: none;
+  margin: 0 0 var(--space-16);
+}
+.now-playing-face > .app-update {
+  margin: calc(var(--space-16) + var(--sonder-safe-top, env(safe-area-inset-top, 0px))) var(--space-16) 0;
+}
 .now-playing-face > .reader-room {
   flex: 1;
   min-height: 0;

@@ -117,15 +117,19 @@ app once before installing the first release APK. Every later release APK update
 An installed version containing the updater checks its signed-in server when the app opens, returns to the foreground,
 or comes back online, and periodically while it is visible. Stable (`no.pecori.sonder`) and beta
 (`no.pecori.sonder.beta`) discover only their own channel. An update notice and Settings › App offer the newest strictly
-higher version. Tapping Update downloads the single published APK for that channel over HTTPS using the signed-in
-account. The app verifies its length and SHA-256, package name, version and signing certificate against the installed
+higher version. The notice is also available in Listen, and the reader shows it in its foot. Tapping Update first
+pauses playback and waits for the confirmed playback and pending reader positions to be saved on the device. If a
+position cannot be saved, the installer does not open and the notice offers a retry. The app then downloads the single
+published APK for that channel over HTTPS using the signed-in account. The app verifies its length and SHA-256,
+package name, version and signing certificate against the installed
 app, then opens Android's installer. Android verifies the APK and asks the user to confirm. No ADB connection is used for
 this update. Settings, local progress and downloads remain in place when Android installs a compatible update.
 
 Android 8 and later may first ask the user to allow Sonder to install unknown apps. Enable that permission, return to
 Sonder and tap Update again. Cancelling the system prompt leaves the old app installed and Settings › App offers another
-try. If a newer release replaces the one shown, the app checks again and asks for a fresh Update tap; Settings › App
-also offers Check even while an update is shown. An offline server, expired login, interrupted download, corrupt APK,
+try. If a newer release replaces the one shown, the app checks again and asks for a fresh Update tap. If that check
+fails, the notice or reader foot offers Retry check; Settings › App also offers Check even while an update is shown.
+An offline server, expired login, interrupted download, corrupt APK,
 wrong package or signer, equal or older version, or a server that is not HTTPS leaves the existing installation in
 place; sign in or resolve the problem and retry. Updates require a single unchanged signing certificate; signing-key rotation is not supported by this updater.
 

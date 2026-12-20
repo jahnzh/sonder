@@ -95,6 +95,10 @@ export function useUpdateNoticeClaimed(): boolean {
 }
 /** A notice owned by the reader or Settings must not also appear in the shell. */
 export const showAppUpdateNotice = (available: unknown, claimed: boolean) => !!available && !claimed;
+/** An open native Listen dialog owns the notice because the shell behind it is inert. */
+export const listenOwnsUpdateNotice = (open: boolean, face: string, android: boolean) => open && face === "listen" && android;
+/** Keep one usable notice in the dialog even while its Listen face is loading. */
+export const listenUpdateLocation = (owns: boolean, faceReady: boolean) => owns ? (faceReady ? "face" : "fallback") : null;
 
 /** Reloads into the new build: pauses, lets the page save its place, waits for queued progress, then reloads. */
 export async function reloadForUpdate(pause: () => void): Promise<void> {

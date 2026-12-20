@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createNativeUpdateStore, type NativeUpdateDependencies } from "../src/native-app-update-state";
+import { createNativeUpdateStore, nativeUpdateAction, type NativeUpdateDependencies } from "../src/native-app-update-state";
+import { messageToShow, noMessages } from "../src/reader-messages";
 
 const release = (versionCode: number, sha = String(versionCode % 10).repeat(64)) => ({
   available: true, channel: "stable", packageName: "no.pecori.sonder", versionCode,
@@ -12,6 +13,7 @@ function fixture() {
   let origin = "https://example.invalid";
   let response: () => Promise<Response> = async () => reply({ available: false });
   let install: NativeUpdateDependencies["install"] = async () => ({ status: "cancelled" });
+  let checkpointReaders: NativeUpdateDependencies["checkpointReaders"] = async () => {};
   let unauthorized = 0, pagehides = 0, pauses = 0;
   const events = new EventTarget();
   events.addEventListener("pagehide", () => pagehides++);
@@ -21,14 +23,15 @@ function fixture() {
     appInfo: async () => ({ id: "no.pecori.sonder", build: "40" }),
     request: async () => response(),
     unauthorized: () => { unauthorized++; },
-    flushProgress: async () => {},
+    checkpointReaders: () => checkpointReaders(),
     install: async (options) => install(options),
   };
   const store = createNativeUpdateStore(deps);
   return { store, events, setToken: (value: string | null) => { token = value; },
     setOrigin: (value: string) => { origin = value; }, setResponse: (value: typeof response) => { response = value; },
     setInstall: (value: typeof install) => { install = value; },
-    pause: () => { pauses++; }, counts: () => ({ unauthorized, pagehides, pauses }) };
+    setReaderCheckpoint: (value: typeof checkpointReaders) => { checkpointReaders = value; },
+    pause: async () => { pauses++; }, counts: () => ({ unauthorized, pagehides, pauses }) };
 }
 
 test("a delayed old session 401 cannot log out the new session", async () => {
@@ -134,4 +137,127 @@ test("repeated taps cannot start two installer downloads", async () => {
   resolve({ status: "cancelled" });
   await first;
   assert.match(f.store.snapshot().message ?? "", /cancelled/i);
+});
+
+test("installation waits for the explicit playback checkpoint and reader writes", async () => {
+  const f = fixture();
+  f.setResponse(async () => reply(release(41)));
+  await f.store.check();
+  let finishPlayback!: () => void, finishReader!: () => void;
+  let installed = false;
+  const checkpoint = () => new Promise<void>((resolve) => { finishPlayback = resolve; });
+  f.setReaderCheckpoint(() => new Promise<void>((resolve) => { finishReader = resolve; }));
+  f.setInstall(async () => { installed = true; return { status: "cancelled" }; });
+  const installing = f.store.install(checkpoint);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(installed, false, "the installer must wait for the playback checkpoint");
+  finishPlayback();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(installed, false, "the installer must wait for pending reader places");
+  finishReader();
+  await installing;
+  assert.equal(installed, true);
+});
+
+test("a superseded download keeps a visible retry notice until fresh discovery succeeds", async () => {
+  const f = fixture();
+  f.setResponse(async () => reply(release(41)));
+  await f.store.check();
+  f.setInstall(async () => { throw Object.assign(new Error("Update replaced"), { code: "UPDATE_SUPERSEDED" }); });
+  f.setResponse(async () => { throw new Error("offline"); });
+  await f.store.install(f.pause);
+  assert.equal(f.store.snapshot().available, null);
+  assert.equal(f.store.notice()?.sha256, release(41).sha256, "the banner and reader foot can still show a retry");
+  assert.deepEqual(nativeUpdateAction(f.store.snapshot()), { kind: "check", label: "Retry check", disabled: false });
+  assert.deepEqual(messageToShow(noMessages, { now: 0, playing: false, conflict: null,
+    update: f.store.notice()?.sha256 ?? null, nativeUpdate: true }),
+    { kind: "update", build: release(41).sha256, native: true });
+  f.setResponse(async () => reply(release(42)));
+  await f.store.check(true);
+  assert.equal(f.store.snapshot().available?.versionCode, 42);
+  assert.equal(f.store.notice()?.sha256, release(42).sha256);
+  assert.equal(f.store.snapshot().message, null);
+});
+
+test("background success clears a manual check error while preserving install errors", async () => {
+  const f = fixture();
+  f.setResponse(async () => reply(release(41)));
+  await f.store.check();
+  f.setResponse(async () => { throw new Error("offline"); });
+  await f.store.check(true);
+  assert.match(f.store.snapshot().message ?? "", /could not check/i);
+  f.setResponse(async () => reply(release(42)));
+  await f.store.check();
+  assert.equal(f.store.snapshot().message, null);
+  f.setInstall(async () => { throw new Error("Download failed"); });
+  await f.store.install(f.pause);
+  await f.store.check();
+  assert.equal(f.store.snapshot().message, "Download failed");
+});
+
+
+test("a failed reader checkpoint prevents launching Android's installer", async () => {
+  const f = fixture();
+  f.setResponse(async () => reply(release(41)));
+  await f.store.check();
+  let called = false;
+  f.setReaderCheckpoint(async () => { throw new Error("Reader storage unavailable"); });
+  f.setInstall(async () => { called = true; return { status: "cancelled" }; });
+  await f.store.install(f.pause);
+  assert.equal(called, false);
+  assert.equal(f.store.snapshot().message, "Reader storage unavailable");
+  assert.equal(f.store.snapshot().installing, false);
+});
+
+test("refreshing unchanged superseded metadata never makes the old APK installable", async () => {
+  const f = fixture();
+  f.setResponse(async () => reply(release(41)));
+  await f.store.check();
+  let attempts = 0;
+  f.setInstall(async () => { attempts++; throw Object.assign(new Error("Update replaced"), { code: "UPDATE_SUPERSEDED" }); });
+  await f.store.install(f.pause);
+  assert.equal(f.store.snapshot().available, null);
+  assert.equal(nativeUpdateAction(f.store.snapshot()).kind, "check");
+  await f.store.check();
+  assert.equal(f.store.snapshot().available, null);
+  assert.equal(f.store.notice()?.sha256, release(41).sha256);
+  assert.match(f.store.snapshot().message ?? "", /unavailable/i);
+  assert.equal(attempts, 1);
+});
+
+test("an account change during playback checkpoint skips reader writes and the installer", async () => {
+  const f = fixture();
+  f.setResponse(async () => reply(release(41)));
+  await f.store.check();
+  let finish!: () => void, readers = 0, installs = 0;
+  f.setReaderCheckpoint(async () => { readers++; });
+  f.setInstall(async () => { installs++; return { status: "cancelled" }; });
+  const running = f.store.install(() => new Promise<void>((resolve) => { finish = resolve; }));
+  await new Promise((resolve) => setImmediate(resolve));
+  f.setToken("new"); f.store.authChanged(); finish();
+  await running;
+  assert.equal(readers, 0);
+  assert.equal(installs, 0);
+});
+
+test("a successful empty background response clears a failed manual check", async () => {
+  const f = fixture();
+  f.setResponse(async () => { throw new Error("offline"); });
+  await f.store.check(true);
+  assert.match(f.store.snapshot().message ?? "", /could not check/i);
+  f.setResponse(async () => reply({ available: false }));
+  await f.store.check();
+  assert.equal(f.store.snapshot().message, null);
+});
+
+test("a token change without a notification cannot leave the next session stuck preparing", async () => {
+  const f = fixture();
+  f.setResponse(async () => reply(release(41)));
+  await f.store.check();
+  let finish!: () => void;
+  const running = f.store.install(() => new Promise<void>((resolve) => { finish = resolve; }));
+  await new Promise((resolve) => setImmediate(resolve));
+  f.setToken("new"); finish();
+  await running;
+  assert.equal(f.store.snapshot().installing, false);
 });

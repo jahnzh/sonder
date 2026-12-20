@@ -1,4 +1,5 @@
 import { continuesAtBoundary, type SleepTimer } from "./playback-warming";
+import { checkpointPlaybackForUpdate } from "./update-checkpoint";
 import {
   createContext,
   useContext,
@@ -101,6 +102,8 @@ type PlayerState = {
   prepare: (book:Book)=>Promise<void>;
   toggle: () => void;
   pause: () => void;
+  /** Pause and durably save playback before the Android installer may restart the app. */
+  checkpointForUpdate: () => Promise<void>;
   setPlaybackSource: (choice: PlaybackSourceChoice) => Promise<void>;
   seek: (n: number) => void;
   /** Seeks in the book in the player; answers where it goes, or null when it does not move. */
@@ -348,7 +351,7 @@ export function PlayerProvider({
     lastSave.current = Date.now();
     onProgressRef.current(p);
     el.noteNativeProgress?.(p.updatedAt);
-    void saveProgress(p);
+    return saveProgress(p);
   }, [progressClock, elementPlace]);
   const rememberPosition = useCallback((recordingId: string, entry: PositionEntry, onRecord?: RecordedPosition) => {
     void updatePositionHistory(recordingId, entry).catch(() => {
@@ -971,6 +974,16 @@ export function PlayerProvider({
     audio.current.pause();
     setLoading(false);
   }, []);
+  const checkpointForUpdate = useCallback(async () => {
+    ++pauses.current;
+    ++playRequests.current;
+    const el = audio.current;
+    const owner = userId(), token = getAuthToken(), origin = getServerOrigin();
+    await checkpointPlaybackForUpdate(el, persist, () => !!(state.current.book && state.current.track), checkpointReady.current,
+      () => userId() === owner && getAuthToken() === token && getServerOrigin() === origin);
+    setPlaying(false);
+    setLoading(false);
+  }, [persist]);
   const setPlaybackSource = useCallback(
     async (choice: PlaybackSourceChoice) => {
       const { book, track } = state.current;
@@ -1456,6 +1469,7 @@ export function PlayerProvider({
         prepare: (book)=>play(book,undefined,0,false),
         toggle,
         pause,
+        checkpointForUpdate,
         setPlaybackSource,
         seek,
         seekTrack,

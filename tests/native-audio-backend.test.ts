@@ -1321,3 +1321,42 @@ test("a failed earlier seek does not discard a newer queued seek", async () => {
     backend.destroy();
   }
 });
+
+test("the update checkpoint waits for native pause and applies its confirmed position", async () => {
+  const { plugin, calls } = makeMockPlugin();
+  let finish!: (status: SonderAudioStatus) => void;
+  let requested: Parameters<SonderAudioPluginInterface["pause"]>[0];
+  plugin.pause = (options) => { requested = options; return new Promise((resolve) => { finish = resolve; }); };
+  const backend = new NativeAudioBackend(plugin);
+  backend.load({ url: "https://example.invalid/audio" });
+  await Promise.resolve();
+  const { loadId } = calls[0].args as { loadId: string };
+  let completed = false;
+  const paused = backend.pauseForCheckpoint().then(() => { completed = true; });
+  await Promise.resolve(); assert.equal(completed, false);
+  assert.deepEqual(requested, { checkpoint: true, loadId });
+  finish({ paused: true, currentTime: 74.5, duration: 300, positionSource: "service", loadId });
+  await paused;
+  assert.equal(backend.currentTime, 74.5);
+  assert.equal(backend.paused, true);
+  backend.destroy();
+});
+
+test("the update checkpoint rejects a stale track or a controller-only position", async () => {
+  const { plugin, calls } = makeMockPlugin();
+  let finish!: (status: SonderAudioStatus) => void;
+  plugin.pause = () => new Promise((resolve) => { finish = resolve; });
+  const backend = new NativeAudioBackend(plugin);
+  backend.load({ url: "https://example.invalid/one" });
+  await Promise.resolve();
+  const { loadId } = calls[0].args as { loadId: string };
+  const pause = backend.pauseForCheckpoint();
+  backend.load({ url: "https://example.invalid/two" });
+  finish({ paused: true, currentTime: 74, positionSource: "service", loadId });
+  await assert.rejects(pause, /confirm the playback position/i);
+  const next = calls.filter((call) => call.method === "load").at(-1)!.args as { loadId: string };
+  const controller = backend.pauseForCheckpoint();
+  finish({ paused: true, currentTime: 75, positionSource: "controller", loadId: next.loadId });
+  await assert.rejects(controller, /confirm the playback position/i);
+  backend.destroy();
+});

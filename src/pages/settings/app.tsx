@@ -54,7 +54,7 @@ function NativeAppPage() {
       {isAndroidUpdateApp() && <>
         <Row label="Updates" value={update.available ? `Version ${update.available.versionName} is ready` : "Check for an update"}
           control={update.available ? (
-            <Button kind="primary" disabled={update.installing} onClick={() => void installNativeUpdate(() => { if (player.playing) player.toggle(); })}>
+            <Button kind="primary" disabled={update.installing} onClick={() => void installNativeUpdate(player.checkpointForUpdate)}>
               {update.installing ? "Preparing…" : "Update"}
             </Button>
           ) : undefined} />

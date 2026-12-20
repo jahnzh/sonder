@@ -511,11 +511,22 @@ public class SonderAudioPlugin extends Plugin {
     @PluginMethod
     public void pause(PluginCall call) {
         boolean invalidateSeek = Boolean.TRUE.equals(call.getBoolean("invalidateSeek"));
+        boolean checkpoint = Boolean.TRUE.equals(call.getBoolean("checkpoint"));
         String pauseLoadId = call.getString("loadId");
         withController(call, ctrl -> {
             if (invalidateSeek && pauseLoadId != null && !pauseLoadId.equals(currentLoadId)) {
                 call.resolve(buildStatus(ctrl));
                 return;
+            }
+            if (checkpoint) {
+                Player service = SonderAudioService.getActivePlayer();
+                MediaItem item = service != null ? service.getCurrentMediaItem() : null;
+                if (pauseLoadId == null || !pauseLoadId.equals(currentLoadId) || item == null || !pauseLoadId.equals(item.mediaId)) {
+                    call.reject("Could not confirm the playback position. Wait and retry.");
+                    return;
+                }
+                // The service owns the real position; pausing only its controller is asynchronous.
+                service.pause();
             }
             if (invalidateSeek) {
                 SonderAudioService.invalidateBridgeSeeks();
@@ -524,7 +535,7 @@ public class SonderAudioPlugin extends Plugin {
                 if (service != null) service.pause();
             }
             ctrl.pause();
-            JSObject status = buildStatus(ctrl);
+            JSObject status = buildStatus(ctrl, checkpoint);
             if (invalidateSeek) status.put("seekInvalidated", true);
             call.resolve(status);
         });

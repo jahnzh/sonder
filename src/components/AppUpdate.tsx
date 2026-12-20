@@ -2,18 +2,19 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { RefreshCw, X } from "lucide-react";
 import { usePlayer } from "../player";
 import { isNativeApp } from "../api-config";
-import { dismissNativeUpdate, installNativeUpdate, isAndroidUpdateApp, useNativeUpdate, useNativeUpdateNotice } from "../native-app-update";
+import { checkNativeUpdate, dismissNativeUpdate, installNativeUpdate, isAndroidUpdateApp, useNativeUpdate, useNativeUpdateNotice } from "../native-app-update";
+import { nativeUpdateAction } from "../native-app-update-state";
 import { dismissUpdate, reloadForUpdate, showAppUpdateNotice, useUpdateNotice, useUpdateNoticeClaimed } from "../app-update";
 export function AppUpdate() {
   if (isAndroidUpdateApp()) return <NativeAppUpdate />;
   return isNativeApp() ? null : <WebAppUpdate />;
 }
 
-function NativeAppUpdate() {
-  const available = useNativeUpdateNotice();
-  const { installing, message } = useNativeUpdate();
+export function NativeAppUpdate({ inDialog = false }: { inDialog?: boolean }) {
+  const updateNotice = useNativeUpdateNotice();
+  const state = useNativeUpdate();
   const claimed = useUpdateNoticeClaimed();
-  const shown = showAppUpdateNotice(available, claimed);
+  const shown = showAppUpdateNotice(updateNotice, inDialog ? false : claimed);
   const player = usePlayer();
   const notice = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -25,14 +26,15 @@ function NativeAppUpdate() {
     observer.observe(element);
     return () => { observer.disconnect(); shell.style.removeProperty("--shell-update"); };
   }, [shown]);
-  if (!shown || !available) return null;
+  if (!shown || !updateNotice) return null;
+  const action = nativeUpdateAction(state);
   return (
     <aside ref={notice} className="app-update" role="status">
-      <span><strong>An app update is ready</strong><small>{message ?? `Version ${available.versionName} is available. Your downloads and settings are kept.`}</small></span>
-      <button className="button subtle" disabled={installing} onClick={() => void installNativeUpdate(() => { if (player.playing) player.toggle(); })}>
-        <RefreshCw size={14} />{installing ? "Preparing…" : "Update app"}
+      <span><strong>{state.available ? "An app update is ready" : "Check for an app update"}</strong><small>{state.message ?? `Version ${updateNotice.versionName} is available. Your downloads and settings are kept.`}</small></span>
+      <button className="button subtle" disabled={action.disabled} onClick={() => void (action.kind === "check" ? checkNativeUpdate(true) : installNativeUpdate(player.checkpointForUpdate))}>
+        <RefreshCw size={14} />{action.label}
       </button>
-      <button className="icon-button" aria-label="Dismiss update notice" onClick={() => dismissNativeUpdate(available)}><X size={15} /></button>
+      <button className="icon-button" aria-label="Dismiss update notice" onClick={() => dismissNativeUpdate(updateNotice)}><X size={15} /></button>
     </aside>
   );
 }

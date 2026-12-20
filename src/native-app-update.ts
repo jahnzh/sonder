@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { getAuthToken, getOrCreateDeviceId, getServerOrigin, isNativeApp, onAuthContextChange } from "./api-config";
-import { fetchWithoutSessionEffects, localDB } from "./lib";
+import { fetchWithoutSessionEffects } from "./lib";
+import { readingUpdateCheckpoints } from "./update-checkpoint";
 import { createNativeUpdateStore, type NativeUpdateDependencies } from "./native-app-update-state";
 
 export function isAndroidUpdateApp(): boolean {
@@ -19,7 +20,7 @@ const store = createNativeUpdateStore({
     credentials: "omit", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000),
   }),
   unauthorized: () => window.dispatchEvent(new Event("sonder:unauthorized")),
-  flushProgress: () => localDB.progress.toArray(),
+  checkpointReaders: () => readingUpdateCheckpoints.run(),
   install: async (options) => {
     const { registerPlugin } = await import("@capacitor/core");
     const plugin = registerPlugin<{ installUpdate(options: Parameters<NativeUpdateDependencies["install"]>[0]): Promise<{ status: "permission" | "installed" | "cancelled" }> }>("SonderAudio");

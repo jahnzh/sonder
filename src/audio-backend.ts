@@ -74,6 +74,8 @@ export interface AudioBackend {
   load(source: AudioBackendSource): void;
   play(): Promise<void>;
   pause(): void;
+  /** Pauses native playback and resolves with its confirmed position for a durable update checkpoint. */
+  pauseForCheckpoint?(): Promise<void>;
   seek(seconds: number): void;
   setPlaybackRate(rate: number): void;
   setPreload(preload: "none" | "metadata" | "auto"): void;
