@@ -6,12 +6,15 @@
 // Listen: the cover and the book, the timeline, the transport, then Speed, Sleep timer and Chapters, then Plays from,
 // Earlier positions and Keep on this device, as rows. Read: the reader's page with the face control in its head. It
 // replaces the expanded player, its Playback options panel and the reader inside it.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Loader2, Pause, Play } from "lucide-react";
 import { Dialog } from "../components/ui/dialog";
 import { PositionHistoryDialog } from "../components/PositionHistoryDialog";
 import { PlaybackTimeline } from "../components/PlaybackTimeline";
 import { ReaderView } from "../components/Reader";
+import { NativeAppUpdate } from "../components/AppUpdate";
+import { claimUpdateNotice, listenOwnsUpdateNotice, listenUpdateLocation } from "../app-update";
+import { isAndroidUpdateApp } from "../native-app-update";
 import { Button } from "../parts/Button";
 import { Group } from "../parts/Group";
 import { Picker, PickerChoices, PickerDialog } from "../parts/Picker";
@@ -88,6 +91,8 @@ export function NowPlaying(props: NowPlayingProps) {
 function NowPlayingScreen({ workId, face, open, ...props }: NowPlayingProps & { workId: string; face: Face; open: boolean }) {
   const address = useAddress();
   const p = usePlayer();
+  const ownsUpdate = listenOwnsUpdateNotice(open, face, isAndroidUpdateApp());
+  useLayoutEffect(() => ownsUpdate ? claimUpdateNotice() : undefined, [ownsUpdate]);
   const { work, status } = useWork(workId);
   const deviceChoice = useDeviceEbookChoice(workId);
   const epub = work ? chosenEbook(work, deviceChoice) : null;
@@ -135,6 +140,7 @@ function NowPlayingScreen({ workId, face, open, ...props }: NowPlayingProps & { 
   const close = () => goBackFrom({ name: face, workId }, { name: "book", workId });
   const faceControl = <FaceSwitch workId={workId} face={face} mayGet={props.mayGet} exists={exists} />;
   const shown = known && exists(face);
+  const updateLocation = listenUpdateLocation(ownsUpdate, !!(shown && book && work));
   return (
     <Dialog
       open={open}
@@ -146,6 +152,7 @@ function NowPlayingScreen({ workId, face, open, ...props }: NowPlayingProps & { 
       className="now-playing-screen"
     >
       <div className="now-playing-face" data-face={face}>
+        {updateLocation === "fallback" && <NativeAppUpdate inDialog />}
         {face === "read" && epub && facts?.epub ? (
           <ReaderView
             key={epub.id}
@@ -158,7 +165,7 @@ function NowPlayingScreen({ workId, face, open, ...props }: NowPlayingProps & { 
             faceControl={faceControl}
           />
         ) : face === "listen" && shown && book && work ? (
-          <ListenFace work={work} book={book} epub={epub?.id ?? null} faceControl={faceControl} onClose={close} {...props} />
+          <ListenFace work={work} book={book} epub={epub?.id ?? null} faceControl={faceControl} onClose={close} showUpdate={updateLocation === "face"} {...props} />
         ) : (
           <header className="now-playing-head">
             <CloseButton onClick={close} />
@@ -274,8 +281,9 @@ function ListenFace({
   epub,
   faceControl,
   onClose,
+  showUpdate,
   ...props
-}: NowPlayingProps & { work: LibraryWork; book: Book; epub: string | null; faceControl: ReactNode; onClose: () => void }) {
+}: NowPlayingProps & { work: LibraryWork; book: Book; epub: string | null; faceControl: ReactNode; onClose: () => void; showUpdate: boolean }) {
   const address = useAddress();
   const p = usePlayer();
   const [sleepOpen, setSleepOpen] = useState(false);
@@ -331,6 +339,7 @@ function ListenFace({
   const openChapter = (target: ListeningChapter) => void p.play(book, target.track, target.start, { kind: "chapter" });
   const rows = (
     <>
+      {showUpdate && <NativeAppUpdate inDialog />}
       {p.error && playsThis && (
         <p className="now-playing-error type-label" role="alert">
           {p.error}

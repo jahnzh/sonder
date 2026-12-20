@@ -26,6 +26,8 @@ export function cn(...inputs: ClassValue[]) {
 }
 // Guard all script-initiated API requests, including downloads and ebook fetches.
 const nativeFetch = window.fetch.bind(window);
+// A captured-session request can decide whether a response is still current before any auth side effects.
+export const fetchWithoutSessionEffects = nativeFetch;
 let resolvingMismatch = false;
 
 export function mismatchShouldReload(

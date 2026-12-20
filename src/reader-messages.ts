@@ -38,6 +38,8 @@ export type MessageContext = {
   conflict: { chapter: string } | null;
   /** The newer build on the server, unless it was dismissed. */
   update: string | null;
+  /** Native updates open Android’s installer instead of reloading the web app. */
+  nativeUpdate?: boolean;
   /** Back to narration is locating the passage from the audio (#592); absent in callers from before it. */
   locating?: boolean;
 };
@@ -47,7 +49,7 @@ export type ReaderMessage =
   | { kind: "error"; error: ReaderError }
   | { kind: "notice"; notice: ReaderNotice }
   | { kind: "locating" }
-  | { kind: "update"; build: string };
+  | { kind: "update"; build: string; native?: boolean };
 
 export const noMessages: ReaderMessages = { error: null, notice: null };
 
@@ -104,7 +106,7 @@ export function messageToShow(state: ReaderMessages, context: MessageContext): R
   if (state.error) return { kind: "error", error: state.error.error };
   if (context.locating) return { kind: "locating" };
   if (state.notice && noticeDue(state, context.now)) return { kind: "notice", notice: state.notice.notice };
-  if (context.update && !context.playing) return { kind: "update", build: context.update };
+  if (context.update && !context.playing) return { kind: "update", build: context.update, ...(context.nativeUpdate ? { native: true } : {}) };
   return null;
 }
 

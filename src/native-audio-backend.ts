@@ -56,7 +56,7 @@ export interface SonderAudioPluginInterface {
     position?: number;
   }): Promise<SonderAudioStatus>;
   play(): Promise<SonderAudioStatus>;
-  pause(options?: { invalidateSeek?: boolean; loadId?: string }): Promise<SonderAudioStatus>;
+  pause(options?: { invalidateSeek?: boolean; checkpoint?: boolean; loadId?: string }): Promise<SonderAudioStatus>;
   pauseForFeedback?(options: FeedbackPlaybackIdentity): Promise<SonderAudioStatus>;
   resumeAfterFeedback?(options: FeedbackPlaybackIdentity): Promise<SonderAudioStatus>;
   seek(options: { position: number; seekId?: string; seekGeneration?: number; loadId?: string }): Promise<SonderAudioStatus>;
@@ -499,6 +499,10 @@ export class NativeAudioBackend implements AudioBackend {
     for (const handler of [...set]) handler();
   }
 
+  get installedLoadId(): string | null {
+    return this.loadId;
+  }
+
   get src(): string {
     return this._src;
   }
@@ -610,6 +614,30 @@ export class NativeAudioBackend implements AudioBackend {
       .catch((error) => {
         console.warn("NativeAudioBackend.pause failed", error);
       });
+  }
+
+  async pauseForCheckpoint(): Promise<void> {
+    this.feedbackResumeToken = null;
+    const transport = ++this.transportRevision;
+    const loadId = this.loadId;
+    const revision = this.loadRevision;
+    const wasPaused = this._paused;
+    this._paused = true;
+    try {
+      const status = await this.plugin.pause({ checkpoint: true, ...(loadId ? { loadId } : {}) });
+      if (this.destroyed || !loadId || this.loadId !== loadId || this.loadRevision !== revision || this.transportRevision !== transport ||
+          status.loadId !== loadId || !this.isCurrentStatus(status) || status.paused !== true ||
+          status.positionSource !== "service" || status.seeking === true || this.pendingSeekTarget !== null ||
+          this.recoveringSeek || this.uncertainPosition ||
+          (this.seekGeneration !== null && (typeof status.seekGeneration !== "number" || !Number.isFinite(status.seekGeneration) || status.seekGeneration < this.seekGeneration)) ||
+          typeof status.currentTime !== "number" || !Number.isFinite(status.currentTime) || status.currentTime < 0) {
+        throw new Error("Could not confirm the playback position. Wait and retry.");
+      }
+      this.applyStatus(status);
+    } catch (error) {
+      if (!this.destroyed && this.loadId === loadId && this.loadRevision === revision && this.transportRevision === transport) this._paused = wasPaused;
+      throw error;
+    }
   }
 
   /** The microphone must wait for Media3 to confirm the pause, not just the optimistic mirror. */

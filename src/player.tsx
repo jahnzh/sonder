@@ -1,4 +1,5 @@
 import { continuesAtBoundary, type SleepTimer } from "./playback-warming";
+import { checkpointFailedPlayback, checkpointPlaybackForUpdate, installedPlayback, preserveSavedPlaybackPosition, recoverFailedStream } from "./update-checkpoint";
 import {
   createContext,
   useContext,
@@ -102,6 +103,8 @@ type PlayerState = {
   prepare: (book:Book)=>Promise<void>;
   toggle: () => void;
   pause: () => void;
+  /** Pause and durably save playback before the Android installer may restart the app. */
+  checkpointForUpdate: () => Promise<void>;
   /** Temporarily pause for feedback; release resumes only if the same unchanged playback is still paused. */
   suspendForFeedback: () => Promise<(() => void) | null>;
   /** The listener has not restarted or changed a feedback-held player while microphone permission was pending. */
@@ -197,11 +200,17 @@ export function PlayerProvider({
   const [progressClock] = useState(createProgressClock);
   const checkpointReady = useRef<Promise<void>>(Promise.resolve());
   const pendingSeek = useRef<number | null>(null);
+  const failedLoad = useRef<ReturnType<typeof installedPlayback>>(null);
   // Native seeks expose their target immediately, but it is not yet a durable playback position.
   const saveWhenSeekLands = useRef(false);
   // The seek a load made from `loadedmetadata`, held as the place until it is seen to land (src/seek-landing.ts).
   const landing = useRef<Landing | null>(null);
   const generation = useRef(0);
+  const pendingItem = useCallback(() => {
+    const { book, track } = state.current;
+    return pendingSeek.current !== null && book && track
+      ? installedPlayback(audio.current, book.recordingId, track.id) : null;
+  }, []);
   const feedbackLease = useRef<{ id: symbol; invalid: boolean; pending: boolean } | null>(null);
   const invalidateFeedbackLease = useCallback(() => { if (feedbackLease.current) feedbackLease.current.invalid = true; }, []);
   /** The element's place, or a load's seek target while that seek has not been seen to land. */
@@ -355,7 +364,7 @@ export function PlayerProvider({
     lastSave.current = Date.now();
     onProgressRef.current(p);
     el.noteNativeProgress?.(p.updatedAt);
-    void saveProgress(p);
+    return saveProgress(p);
   }, [progressClock, elementPlace]);
   const rememberPosition = useCallback((recordingId: string, entry: PositionEntry, onRecord?: RecordedPosition) => {
     void updatePositionHistory(recordingId, entry).catch(() => {
@@ -455,6 +464,7 @@ export function PlayerProvider({
       streamLoad.current = null;
       stall.current?.cancel();
       pendingSeek.current = position;
+      failedLoad.current = null;
       setSource(shownFor(target));
       setError(null);
       setLoading(true);
@@ -475,13 +485,17 @@ export function PlayerProvider({
             generation.current === load.generation &&
             !(e instanceof DOMException && e.name === "AbortError")
           ) {
+            failedLoad.current = pendingItem();
             setLoading(false);
             setError("This chapter couldn’t start. Please try again.");
           }
         }
       return true;
     });
-  }, [failures]);
+  }, [failures, pendingItem]);
+  const recoverAfterError = useCallback(() => recoverFailedStream(pendingItem, recoverOnDevice, (item) => {
+    failedLoad.current = item;
+  }), [pendingItem, recoverOnDevice]);
   // Jumps that load another track record the position left a moment after they
   // start; an undo waits for them so it sees that entry.
   const pendingJumps = useRef(new Set<Promise<void>>());
@@ -610,6 +624,7 @@ export function PlayerProvider({
       const local = looksForDevice(plan) ? await deviceCopyPlayUrl(selected) : null;
       const step = startingStep(plan, !!local);
       if (!step) {
+        if (request !== playRequests.current || currentGeneration !== generation.current) return;
         setLoading(false);
         setError(
           "This device copy is incomplete. Remove it and download it again, or choose another source.",
@@ -662,6 +677,7 @@ export function PlayerProvider({
           })
           .catch(() => {});
       pendingSeek.current = targetPosition;
+      failedLoad.current = null;
       persistAfterLoad.current = saveAfterLoad;
       setBook(b);
       setTrack(selected);
@@ -706,7 +722,9 @@ export function PlayerProvider({
             streaming: streamLoad.current?.generation === currentGeneration,
           });
           if (action === "ignore") return;
-          if (action === "recover" && (await recoverOnDevice())) return;
+          if (action === "recover") {
+            if (await recoverAfterError()) return;
+          } else failedLoad.current = pendingItem();
           if (currentGeneration !== generation.current) return;
           setLoading(false);
           setError(
@@ -717,7 +735,7 @@ export function PlayerProvider({
         }
       }
     },
-    [persist, speedFor, applyRate, recoverOnDevice, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, aim],
+    [persist, speedFor, applyRate, recoverAfterError, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, aim, pendingItem],
   );
   const play = useCallback(
     async (
@@ -985,6 +1003,27 @@ export function PlayerProvider({
     audio.current.pause();
     setLoading(false);
   }, [invalidateFeedbackLease]);
+  const checkpointForUpdate = useCallback(async () => {
+    invalidateFeedbackLease();
+    ++pauses.current;
+    ++playRequests.current;
+    const el = audio.current;
+    const owner = userId(), token = getAuthToken(), origin = getServerOrigin();
+    await checkpointPlaybackForUpdate(el, persist, () => !!(state.current.book && state.current.track), checkpointReady.current,
+      () => userId() === owner && getAuthToken() === token && getServerOrigin() === origin, () => {
+        const { book, track } = state.current;
+        if (!book || !track) return;
+        return checkpointFailedPlayback(failedLoad.current,
+          installedPlayback(el, book.recordingId, track.id), pendingSeek.current, () => {
+          const { db } = accountDatabase();
+          const known = book.progress?.recordingId === book.recordingId ? book.progress : undefined;
+          return db.transaction("rw", db.progress, () => preserveSavedPlaybackPosition(known,
+            () => db.progress.get(book.recordingId), (value) => db.progress.put({ ...value, pending: false })));
+        });
+      });
+    setPlaying(false);
+    setLoading(false);
+  }, [persist, invalidateFeedbackLease]);
   const suspendForFeedback = useCallback(async (): Promise<(() => void) | null> => {
     const el = audio.current;
     if (feedbackLease.current?.pending) throw new Error("The audiobook is still pausing. Try voice feedback again in a moment.");
@@ -1163,6 +1202,7 @@ export function PlayerProvider({
       positionState();
     };
     const loaded = () => {
+      failedLoad.current = null;
       if (
         state.current.track &&
         Number.isFinite(el.duration) &&
@@ -1232,8 +1272,11 @@ export function PlayerProvider({
     const failed = () => {
       watchdog.cancel();
       const load = streamLoad.current;
-      if (!el.src || load?.generation !== generation.current) return failLoad();
-      void recoverOnDevice().then((recovered) => {
+      if (!el.src || load?.generation !== generation.current) {
+        failedLoad.current = pendingItem();
+        return failLoad();
+      }
+      void recoverAfterError().then((recovered) => {
         if (!recovered && load.generation === generation.current) {
           watchdog.cancel();
           failLoad();
@@ -1276,6 +1319,7 @@ export function PlayerProvider({
         // over and over while the error is shown.
         watchdog.cancel();
         el.pause();
+        failedLoad.current = pendingItem();
         failLoad();
         return true;
       });
@@ -1292,6 +1336,7 @@ export function PlayerProvider({
     // An external controller's seek is newer than a load's held target and any optimistic UI seek.
     // Clear both before `seeked` can retry the old landing, and save the actual place even when paused.
     const externalSeek = () => {
+      failedLoad.current = null;
       invalidateFeedbackLease();
       pendingSeek.current = null;
       landing.current = null;
@@ -1403,7 +1448,7 @@ export function PlayerProvider({
       window.removeEventListener("keydown", keydown);
       navigator.serviceWorker?.removeEventListener("message", mediaSource);
     };
-  }, [armChapter, clearSleep, persist, next, previous, skip, seek, toggle, recoverOnDevice, failures, rememberPosition, catchUp, resumeFromPause, restoreNativeCheckpoint, speeds, invalidateFeedbackLease]);
+  }, [armChapter, clearSleep, persist, next, previous, skip, seek, toggle, recoverOnDevice, recoverAfterError, pendingItem, failures, rememberPosition, catchUp, resumeFromPause, restoreNativeCheckpoint, speeds, invalidateFeedbackLease]);
   const speedTarget = book?.recordingId ?? fallback?.recordingId;
   useEffect(() => {
     // Shows the fallback book's speed before playback and follows a changed
@@ -1537,6 +1582,7 @@ export function PlayerProvider({
         prepare: (book)=>play(book,undefined,0,false),
         toggle,
         pause,
+        checkpointForUpdate,
         suspendForFeedback,
         canRecordFeedback: () => audio.current.paused && !feedbackLease.current?.invalid && !feedbackLease.current?.pending,
         setPlaybackSource,
