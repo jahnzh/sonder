@@ -36,8 +36,10 @@ import { Button } from "../parts/Button";
 import { ReaderFootMessage, tappedControl, useReaderMessages, useReaderUpdate } from "./ReaderFootMessage";
 import { messagePlace, messageToShow, type ReaderError, type ReaderNotice } from "../reader-messages";
 import { dismissUpdate, reloadForUpdate } from "../app-update";
+import { checkNativeUpdate, dismissNativeUpdate, installNativeUpdate, isAndroidUpdateApp } from "../native-app-update";
+import { createReaderPlaceCheckpoint, readingUpdateCheckpoints } from "../update-checkpoint";
 import { usePlayer, type SeekTarget } from "../player";
-import { api, forgetPositionHistory, localDB, userStorageKey } from "../lib";
+import { AccountChanged, api, forgetPositionHistory, localDB, userId, userStorageKey } from "../lib";
 import { offlineLookup } from "../lookup-offline";
 import {
   loadPreparedReader,
@@ -224,19 +226,7 @@ export function ReaderView({
   // Saves of places chosen by hand that the following module ran, counted on the pages for the browser
   // tests, with data-save-waiting while one still waits: together they show a delayed save had its chance.
   const manualSaves = useRef(0);
-  followingEvents.current = {
-    manualSave: (locator) => {
-      viewport.current?.setAttribute("data-manual-saves", String(++manualSaves.current));
-      void saveReading(id, locator, "reading", mapRef.current?.recordingId).catch(() => {});
-    },
-    // A map for this ebook that matches the recording in the player, with a narrated sentence at its position.
-    narrationToFollow: () => {
-      const player = playerRef.current;
-      return narrationAt(player.book, player.track?.id, player.position);
-    },
-    retry: () => setFollowRevision((value) => value + 1),
-    clearFollowError: () => messages.clearError("narration"),
-  };
+  const [readingOwner] = useState(userId);
   const [following] = useState(() => createReaderFollowing<TextLocator>({
     onManualSave: (locator) => followingEvents.current.manualSave(locator),
     narrationToFollow: () => followingEvents.current.narrationToFollow(),
@@ -246,6 +236,29 @@ export function ReaderView({
     onFollowingChange: setFollow,
     onSaveWaiting: (waiting) => viewport.current?.toggleAttribute("data-save-waiting", waiting),
   }));
+  // The timer and the reader's other local writes can still be in flight when Android opens the installer.
+  const [readingCheckpoint] = useState(() => createReaderPlaceCheckpoint<{
+    locator: TextLocator; origin: "reading" | "listening"; recordingId?: string;
+  }>(
+    () => { const locator = following.pendingManual(); return locator ? { locator, origin: "reading", recordingId: mapRef.current?.recordingId } : null; },
+    ({ locator, origin, recordingId: recording }) => {
+      if (userId() !== readingOwner) throw new AccountChanged();
+      return saveReading(id, locator, origin, recording);
+    },
+  ));
+  followingEvents.current = {
+    manualSave: (locator) => {
+      viewport.current?.setAttribute("data-manual-saves", String(++manualSaves.current));
+      void readingCheckpoint.save({ locator, origin: "reading", recordingId: mapRef.current?.recordingId }).catch(() => {});
+    },
+    // A map for this ebook that matches the recording in the player, with a narrated sentence at its position.
+    narrationToFollow: () => {
+      const player = playerRef.current;
+      return narrationAt(player.book, player.track?.id, player.position);
+    },
+    retry: () => setFollowRevision((value) => value + 1),
+    clearFollowError: () => messages.clearError("narration"),
+  };
   // The map shown, and whether the server confirmed it: the following module decides from these
   // whether a back to narration may drop a save, and whether a Read from audio answer is still current.
   const showMap = (job: AlignmentJob | null, confirmed: boolean) => {
@@ -390,15 +403,15 @@ export function ReaderView({
         setConflict((event as CustomEvent).detail.current);
     };
     const persist = () => {
-      const manual = following.pendingManual();
-      if (manual)
-        void saveReading(
-          id,
-          manual,
-          "reading",
-          mapRef.current?.recordingId,
-        );
+      const locator = following.pendingManual();
+      if (locator) void readingCheckpoint.save({ locator, origin: "reading", recordingId: mapRef.current?.recordingId }).catch(() => {});
     };
+    let closed = false;
+    const releaseUpdateCheckpoint = readingUpdateCheckpoints.register(async () => {
+      if (userId() !== readingOwner) { releaseUpdateCheckpoint(); return; }
+      await readingCheckpoint.checkpoint();
+      if (closed) releaseUpdateCheckpoint();
+    });
     const rejected = (event: Event) => {
       const detail = (event as CustomEvent).detail;
       if (detail.id !== id) return;
@@ -427,8 +440,14 @@ export function ReaderView({
       window.removeEventListener("pagehide", persist);
       window.removeEventListener("sonder:reading-conflict", conflicting);
       window.removeEventListener("sonder:bookmark-rejected", rejected);
+      closed = true;
       const manual = following.takeManualSave();
-      if (manual) void saveReading(id, manual, "reading", mapRef.current?.recordingId);
+      if (manual) void readingCheckpoint.save({ locator: manual, origin: "reading", recordingId: mapRef.current?.recordingId }).catch(() => {});
+      // Keep the checkpoint registered while a closing reader's write is in flight. If it fails, a later update
+      // attempt can retry it before installation.
+      void readingCheckpoint.settled().then(releaseUpdateCheckpoint, (error) => {
+        if (error instanceof AccountChanged || userId() !== readingOwner) releaseUpdateCheckpoint();
+      });
     };
   }, [id]);
   // A saved place for a sentence of the prepared book: the sentence id, no CFI. A place an older build saved with a CFI
@@ -637,7 +656,7 @@ export function ReaderView({
     const place = preparedLocator(paragraphId) ?? value;
     latest.current = place;
     setLocator(place);
-    if (persist) await saveReading(id, place, "listening", recordingId);
+    if (persist) await readingCheckpoint.save({ locator: place, origin: "listening", recordingId });
     view.highlight(paragraphId);
     highlight.current = paragraphId;
     // A narrated sentence that crosses a page is shown on the page of the word being narrated.
@@ -1288,6 +1307,7 @@ export function ReaderView({
     playing: p.playing,
     conflict: conflict ? { chapter: sections.find((section) => section.index === conflict.locator.section)?.title?.trim() || "" } : null,
     update,
+    nativeUpdate: isAndroidUpdateApp(),
     locating: recovering,
   });
   const messageActions = {
@@ -1320,7 +1340,9 @@ export function ReaderView({
       });
     },
     reload: () => void reloadForUpdate(() => { if (playerRef.current.playing) playerRef.current.toggle(); }),
-    dismissUpdate,
+    installUpdate: () => void installNativeUpdate(() => playerRef.current.checkpointForUpdate()),
+    checkUpdate: () => void checkNativeUpdate(true),
+    dismissUpdate: (build: string) => isAndroidUpdateApp() ? dismissNativeUpdate({ sha256: build }) : dismissUpdate(build),
   };
   // Routine messages use the status line (#890). A message that replaces the transport closes its setting pop-up.
   const messageAt = message ? messagePlace(message, { controls, recording }) : null;

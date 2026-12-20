@@ -1,14 +1,20 @@
 package no.pecori.sonder;
 
+import android.app.Activity;
 import android.content.ComponentName;
+import android.content.Intent;
+import android.os.Build;
+import android.provider.Settings;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import androidx.activity.result.ActivityResult;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
@@ -24,7 +30,10 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.google.common.util.concurrent.ListenableFuture;
+import java.io.File;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -32,6 +41,74 @@ import java.util.Map;
 @CapacitorPlugin(name = "SonderAudio")
 @UnstableApi
 public class SonderAudioPlugin extends Plugin {
+
+    // This shared bridge is registered by both the stable activity and the existing beta activity.
+    private final AtomicBoolean updateBusy = new AtomicBoolean(false);
+    @Nullable private File pendingUpdate;
+
+    @PluginMethod
+    public void installUpdate(PluginCall call) {
+        if (!updateBusy.compareAndSet(false, true)) { call.reject("An update is already in progress."); return; }
+        if (Build.VERSION.SDK_INT >= 26 && !getContext().getPackageManager().canRequestPackageInstalls()) {
+            try {
+                Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getContext().getPackageName()));
+                getActivity().startActivity(settings);
+                JSObject result = new JSObject(); result.put("status", "permission");
+                call.resolve(result);
+            } catch (Exception error) { call.reject("Allow Sonder to install updates in Android settings, then retry."); }
+            finally { updateBusy.set(false); }
+            return;
+        }
+        String origin = call.getString("origin");
+        String token = call.getString("token");
+        String channel = call.getString("channel");
+        String digest = call.getString("sha256");
+        Double size = number(call, "size"), version = number(call, "versionCode");
+        if (size == null || version == null || !finite(size) || !finite(version) ||
+            size != Math.floor(size) || version != Math.floor(version)) {
+            updateBusy.set(false); call.reject("The update information is invalid."); return;
+        }
+        new Thread(() -> {
+            try {
+                File candidate = NativeAppUpdate.download(getContext(), origin, token, channel, digest, size.longValue(), version.longValue());
+                getActivity().runOnUiThread(() -> {
+                    try {
+                        // Recheck the package immediately before asking the system installer.
+                        NativeAppUpdate.verify(getContext(), candidate, channel, version.longValue());
+                        if (Build.VERSION.SDK_INT >= 26 && !getContext().getPackageManager().canRequestPackageInstalls())
+                            throw new Exception("Allow Sonder to install updates in Android settings, then retry.");
+                        Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", candidate);
+                        Intent intent = new Intent(Intent.ACTION_INSTALL_PACKAGE);
+                        intent.setData(uri);
+                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        intent.putExtra(Intent.EXTRA_RETURN_RESULT, true);
+                        pendingUpdate = candidate;
+                        startActivityForResult(call, intent, "updateInstallResult");
+                    } catch (Exception error) {
+                        candidate.delete(); pendingUpdate = null; updateBusy.set(false);
+                        call.reject(error.getMessage() == null ? "Could not open the Android installer. Try again." : error.getMessage());
+                    }
+                });
+            } catch (Exception error) {
+                updateBusy.set(false);
+                String message = error.getMessage() == null ? "Could not download the update. Try again." : error.getMessage();
+                if (error instanceof NativeAppUpdate.Superseded) call.reject(message, "UPDATE_SUPERSEDED");
+                else call.reject(message);
+            }
+        }, "sonder-update-download").start();
+    }
+
+    @ActivityCallback
+    private void updateInstallResult(PluginCall call, ActivityResult activityResult) {
+        if (pendingUpdate != null) pendingUpdate.delete();
+        pendingUpdate = null;
+        updateBusy.set(false);
+        if (call == null) return;
+        JSObject result = new JSObject();
+        result.put("status", activityResult.getResultCode() == Activity.RESULT_OK ? "installed" : "cancelled");
+        call.resolve(result);
+    }
 
     private static final long TICK_INTERVAL_MS = 250L;
     @Nullable private String sleepId;
@@ -441,11 +518,22 @@ public class SonderAudioPlugin extends Plugin {
     @PluginMethod
     public void pause(PluginCall call) {
         boolean invalidateSeek = Boolean.TRUE.equals(call.getBoolean("invalidateSeek"));
+        boolean checkpoint = Boolean.TRUE.equals(call.getBoolean("checkpoint"));
         String pauseLoadId = call.getString("loadId");
         withController(call, ctrl -> {
             if (invalidateSeek && pauseLoadId != null && !pauseLoadId.equals(currentLoadId)) {
                 call.resolve(buildStatus(ctrl));
                 return;
+            }
+            if (checkpoint) {
+                Player service = SonderAudioService.getActivePlayer();
+                MediaItem item = service != null ? service.getCurrentMediaItem() : null;
+                if (pauseLoadId == null || !pauseLoadId.equals(currentLoadId) || item == null || !pauseLoadId.equals(item.mediaId)) {
+                    call.reject("Could not confirm the playback position. Wait and retry.");
+                    return;
+                }
+                // The service owns the real position; pausing only its controller is asynchronous.
+                service.pause();
             }
             if (invalidateSeek) {
                 SonderAudioService.invalidateBridgeSeeks();
@@ -454,7 +542,7 @@ public class SonderAudioPlugin extends Plugin {
                 if (service != null) service.pause();
             }
             ctrl.pause();
-            JSObject status = buildStatus(ctrl);
+            JSObject status = buildStatus(ctrl, checkpoint);
             if (invalidateSeek) status.put("seekInvalidated", true);
             call.resolve(status);
         });

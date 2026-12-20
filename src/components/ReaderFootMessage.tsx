@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { Pause, Play, X } from "lucide-react";
 import { Button } from "../parts/Button";
 import { claimUpdateNotice, useUpdateNotice } from "../app-update";
+import { isAndroidUpdateApp, useNativeUpdate, useNativeUpdateNotice } from "../native-app-update";
+import { nativeUpdateAction } from "../native-app-update-state";
 import {
   clearError,
   clearNotice,
@@ -50,7 +52,9 @@ export function useReaderMessages() {
  * inside Now playing stays mounted while its dialog is closed, so being mounted is not enough).
  */
 export function useReaderUpdate(text: RefObject<HTMLElement | null>) {
-  const update = useUpdateNotice();
+  const webUpdate = useUpdateNotice();
+  const nativeUpdate = useNativeUpdateNotice();
+  const update = isAndroidUpdateApp() ? nativeUpdate?.sha256 ?? null : webUpdate;
   useEffect(() => {
     const element = text.current;
     if (!element || typeof IntersectionObserver === "undefined") return;
@@ -94,6 +98,8 @@ export type MessageActions = {
   stay: () => void;
   goThere: () => void;
   reload: () => void;
+  installUpdate: () => void;
+  checkUpdate: () => void;
   dismissUpdate: (build: string) => void;
 };
 
@@ -107,10 +113,12 @@ export function ReaderFootMessage({
   actions: MessageActions;
   play: { playing: boolean; toggle: () => void } | null;
 }) {
-  const text = messageText(message);
+  const native = useNativeUpdate();
+  const updateAction = nativeUpdateAction(native);
+  const text = message.kind === "update" && message.native && native.message ? native.message : messageText(message);
   const reloading = useRef(false);
-  const action = (label: string, onClick: () => void, name?: string) => (
-    <Button kind="quiet" className="reader-message-action" data-message-action="" aria-label={name} onClick={onClick}>
+  const action = (label: string, onClick: () => void, name?: string, disabled = false) => (
+    <Button kind="quiet" className="reader-message-action" data-message-action="" aria-label={name} onClick={onClick} disabled={disabled}>
       {label}
     </Button>
   );
@@ -138,7 +146,7 @@ export function ReaderFootMessage({
       )}
       {message.kind === "update" && (
         <>
-          {action("Reload", () => {
+          {message.native ? action(updateAction.label, updateAction.kind === "install" ? actions.installUpdate : actions.checkUpdate, undefined, updateAction.disabled) : action("Reload", () => {
             if (reloading.current) return;
             reloading.current = true;
             actions.reload();

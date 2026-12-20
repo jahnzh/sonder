@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { checkpointFailedPlayback, checkpointPlaybackForUpdate, installedPlayback, preserveSavedPlaybackPosition, recoverFailedStream } from "../src/update-checkpoint.ts";
 import {
   NativeAudioBackend,
   type SonderAudioPluginInterface,
@@ -1455,4 +1456,153 @@ test("a failed earlier seek does not discard a newer queued seek", async () => {
     console.warn = warn;
     backend.destroy();
   }
+});
+
+for (const pending of [false, true]) test(`cancelling a device-copy lookup with recovery ${pending ? "pending" : "finished"} keeps the failed item retryable`, async () => {
+  const { plugin } = makeMockPlugin();
+  plugin.load = async () => ({ paused: true, readyState: 0, currentTime: 0 });
+  plugin.pause = async (options) => ({
+    paused: true, currentTime: 0, positionSource: "service", loadId: options?.loadId,
+  });
+  const backend = new NativeAudioBackend(plugin);
+  const source = { url: "https://example.invalid/audio", trackId: "chapter" };
+  const current = () => installedPlayback(backend, "book", source.trackId);
+  assert.equal(current(), null);
+  backend.load(source);
+  await Promise.resolve();
+  let failed: ReturnType<typeof current> = null;
+  let finish!: (recovered: boolean) => void;
+  const recovery = recoverFailedStream(current, () => new Promise<boolean>((resolve) => { finish = resolve; }),
+    (item) => { failed = item; });
+  if (!pending) {
+    finish(false);
+    await recovery;
+  }
+  let request = 1;
+  const lookup = ++request;
+  let resolveUrl!: (url: string) => void;
+  const replacement = new Promise<string>((resolve) => { resolveUrl = resolve; }).then((url) => {
+    if (request === lookup) backend.load({ ...source, url });
+  });
+  let saved = { position: 128, updatedAt: 20 };
+  const checkpoint = () => {
+    ++request;
+    return checkpointPlaybackForUpdate(backend, () => undefined, () => true, Promise.resolve(), () => true,
+      () => checkpointFailedPlayback(failed, current(), 128, () => preserveSavedPlaybackPosition(
+        { position: 128, updatedAt: 20 }, async () => saved, async (value) => { saved = value; })));
+  };
+  if (pending) {
+    await assert.rejects(checkpoint(), /playback position/i, "the first update cancels the lookup while recovery is undecided");
+    saved = { position: 132, updatedAt: 21 };
+    finish(false);
+    await recovery;
+  } else {
+    saved = { position: 132, updatedAt: 21 };
+    await checkpoint();
+  }
+  resolveUrl("blob:device-copy");
+  await replacement;
+  await checkpoint();
+  assert.deepEqual(saved, { position: 132, updatedAt: 21 });
+  backend.load(source);
+  await assert.rejects(checkpoint(), /playback position/i, "even the same URL has a new native item");
+  backend.destroy();
+});
+
+test("late stream recovery failure cannot mark a real replacement even at the same URL", async () => {
+  const { plugin } = makeMockPlugin();
+  plugin.load = async () => ({ paused: true, readyState: 0, currentTime: 0 });
+  const backend = new NativeAudioBackend(plugin);
+  const source = { url: "https://example.invalid/audio", trackId: "chapter" };
+  const current = () => installedPlayback(backend, "book", source.trackId);
+  backend.load(source);
+  const first = current();
+  let finish!: (recovered: boolean) => void;
+  const remembered: ReturnType<typeof current>[] = [];
+  const recovery = recoverFailedStream(current, () => new Promise<boolean>((resolve) => { finish = resolve; }),
+    (item) => remembered.push(item));
+  backend.load(source);
+  assert.notDeepEqual(current(), first);
+  finish(false);
+  await recovery;
+  assert.deepEqual(remembered, []);
+  backend.destroy();
+});
+
+test("the update checkpoint waits for native pause and applies its confirmed position", async () => {
+  const { plugin, calls } = makeMockPlugin();
+  let finish!: (status: SonderAudioStatus) => void;
+  let requested: Parameters<SonderAudioPluginInterface["pause"]>[0];
+  plugin.pause = (options) => { requested = options; return new Promise((resolve) => { finish = resolve; }); };
+  const backend = new NativeAudioBackend(plugin);
+  backend.load({ url: "https://example.invalid/audio" });
+  await Promise.resolve();
+  const { loadId } = calls[0].args as { loadId: string };
+  let completed = false;
+  const paused = backend.pauseForCheckpoint().then(() => { completed = true; });
+  await Promise.resolve(); assert.equal(completed, false);
+  assert.deepEqual(requested, { checkpoint: true, loadId });
+  finish({ paused: true, currentTime: 74.5, duration: 300, positionSource: "service", loadId });
+  await paused;
+  assert.equal(backend.currentTime, 74.5);
+  assert.equal(backend.paused, true);
+  backend.destroy();
+});
+
+test("the update checkpoint rejects a stale track or a controller-only position", async () => {
+  const { plugin, calls } = makeMockPlugin();
+  let finish!: (status: SonderAudioStatus) => void;
+  plugin.pause = () => new Promise((resolve) => { finish = resolve; });
+  const backend = new NativeAudioBackend(plugin);
+  backend.load({ url: "https://example.invalid/one" });
+  await Promise.resolve();
+  const { loadId } = calls[0].args as { loadId: string };
+  const pause = backend.pauseForCheckpoint();
+  backend.load({ url: "https://example.invalid/two" });
+  finish({ paused: true, currentTime: 74, positionSource: "service", loadId });
+  await assert.rejects(pause, /confirm the playback position/i);
+  const next = calls.filter((call) => call.method === "load").at(-1)!.args as { loadId: string };
+  const controller = backend.pauseForCheckpoint();
+  finish({ paused: true, currentTime: 75, positionSource: "controller", loadId: next.loadId });
+  await assert.rejects(controller, /confirm the playback position/i);
+  backend.destroy();
+});
+
+test("an update checkpoint cancels feedback's right to resume playback", async () => {
+  const { plugin, emit, calls } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  backend.load({ url: "https://example.invalid/audio" });
+  await Promise.resolve();
+  emit("state", { feedbackIntentGeneration: 1, seekGeneration: 7 });
+  await backend.play();
+  assert.equal(await backend.pauseForFeedback(), true);
+  plugin.pause = async (options) => ({
+    paused: true, currentTime: 74, positionSource: "service", loadId: options?.loadId,
+    feedbackIntentGeneration: 1, seekGeneration: 7,
+  });
+  await backend.pauseForCheckpoint();
+  assert.equal(await backend.resumeAfterFeedback(), false);
+  assert.equal(calls.some((call) => call.method === "resumeAfterFeedback"), false);
+  assert.equal(backend.paused, true);
+  assert.equal(backend.currentTime, 74);
+  backend.destroy();
+});
+
+test("a late update checkpoint cannot undo a newer confirmed feedback pause", async () => {
+  const { plugin, emit, calls } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  backend.load({ url: "https://example.invalid/audio" });
+  await Promise.resolve();
+  emit("state", { feedbackIntentGeneration: 1, seekGeneration: 7 });
+  await backend.play();
+  let finish!: (status: SonderAudioStatus) => void;
+  plugin.pause = () => new Promise((resolve) => { finish = resolve; });
+  const checkpoint = backend.pauseForCheckpoint();
+  assert.equal(await backend.pauseForFeedback(), true);
+  const { loadId } = calls[0].args as { loadId: string };
+  finish({ paused: true, currentTime: 74, positionSource: "service", loadId, feedbackIntentGeneration: 1, seekGeneration: 7 });
+  await assert.rejects(checkpoint, /confirm the playback position/i);
+  assert.equal(backend.paused, true);
+  assert.notEqual(backend.currentTime, 74);
+  backend.destroy();
 });

@@ -74,6 +74,8 @@ export interface AudioBackend {
   load(source: AudioBackendSource): void;
   play(): Promise<void>;
   pause(): void;
+  /** Pauses native playback and resolves with its confirmed position for a durable update checkpoint. */
+  pauseForCheckpoint?(): Promise<void>;
   /** Pause and confirm it before opening the microphone; older/custom backends may omit this. */
   pauseForFeedback?(): Promise<boolean>;
   /** Resume only if no external transport or seek occurred after the feedback pause. */
@@ -82,6 +84,8 @@ export interface AudioBackend {
   setPlaybackRate(rate: number): void;
   setPreload(preload: "none" | "metadata" | "auto"): void;
   readonly src: string;
+  /** Identity of the native item handed to load(), independent of pending source lookups. */
+  readonly installedLoadId?: string | null;
   readonly currentTime: number;
   readonly duration: number;
   readonly paused: boolean;

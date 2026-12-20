@@ -2,7 +2,7 @@ import { mayWarmText, stablePlayback } from "./playback-warming";
 import { userStorageKey } from "./lib";
 import { alignmentJobNeedsPolling, warmMap } from "./alignment-map-lifecycle";
 import { alignmentMapDeps } from "./alignment-map-deps";
-import { api, localDB, authDB, userId } from "./lib";
+import { api, localDB, authDB, userId, AccountChanged } from "./lib";
 import { apiUrl, getOrCreateDeviceId } from "./api-config";
 import { EBOOK_DEVICE_EVENT, writesAsCache, type ReaderFileRecord } from "./ebook-keep";
 import type {
@@ -152,7 +152,9 @@ export async function saveReading(
   origin: "reading" | "listening" = "reading",
   recordingId?: string,
 ) {
+  const owner = userId();
   const previous = await readingState(id);
+  if (userId() !== owner) throw new AccountChanged();
   const value: PendingReading = {
     checkpoint: {
       locator,
@@ -169,7 +171,7 @@ export async function saveReading(
     ...(previous?.resolve ? { resolve: true } : {}),
   };
   await storeReading(id, value);
-  if (!value.conflict) void syncReading(id).catch(() => {});
+  if (userId() === owner && !value.conflict) void syncReading(id).catch(() => {});
 }
 export async function loadReader(id: string): Promise<ReaderBook> {
   let book: ReaderBook;

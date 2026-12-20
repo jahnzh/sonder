@@ -73,6 +73,17 @@ fi
 
 mkdir -p "$OUT_DIR"
 OUT_DIR=$(cd "$OUT_DIR" && pwd)
+SIGNED_APK="$OUT_DIR/sonder-$VERSION_CODE-$SHORT.apk"
+UPDATES_DIR=${SONDER_ANDROID_UPDATES_DIR:-$(dirname "$TARGET")/android-updates}
+publish_signed() {
+  node "$ROOT/scripts/publish-android-update.mjs" stable "$SIGNED_APK" "$TARGET" "$UPDATES_DIR" "$BUILD_TOOLS" "$TARGET" "$VERSION_CODE"
+  echo '[android-release] The signed APK is available through the authenticated stable update channel.'
+}
+# A failed mirror or a lost response can be retried without rebuilding or re-signing the same commit.
+if (( INSTALL )) && [[ -f $SIGNED_APK ]]; then
+  publish_signed
+  exit 0
+fi
 TMP=$(mktemp -d "$OUT_DIR/.android-transfer.XXXXXXXX")
 STAGE=''
 LEASED=0
@@ -169,9 +180,11 @@ EXPECTED=$(timeout 45s "${SSH[@]}" "timeout --signal=TERM --kill-after=5s 20s sh
 ACTUAL=$(sha256sum "$TMP/unsigned.apk" | cut -d' ' -f1)
 [[ $EXPECTED =~ ^[0-9a-f]{64}$ && $ACTUAL == "$EXPECTED" ]] || { echo 'Transferred Android APK did not match the remote file' >&2; exit 1; }
 echo "[android-release] APK transfer: $(( $(date +%s%3N) - start )) ms"
-ARGS=("$TMP/unsigned.apk" "$OUT_DIR/sonder-$VERSION_CODE-$SHORT.apk" "$SIGNING_DIR/keystore.properties" "$BUILD_TOOLS" "$VERSION_CODE")
-if (( INSTALL )); then ARGS+=("$TARGET"); fi
+ARGS=("$TMP/unsigned.apk" "$SIGNED_APK" "$SIGNING_DIR/keystore.properties" "$BUILD_TOOLS" "$VERSION_CODE")
 start=$(date +%s%3N)
 node "$ROOT/scripts/android-sign-release.mjs" "${ARGS[@]}"
 echo "[android-release] local signing and verification: $(( $(date +%s%3N) - start )) ms"
-if (( INSTALL )); then echo '[android-release] Phone: open the authenticated /api/app/android.apk link and confirm the Android update.'; fi
+if (( INSTALL )); then
+  # Publication and verification of the legacy mirror and stable channel share the channel lock.
+  publish_signed
+fi

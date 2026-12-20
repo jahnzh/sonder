@@ -380,7 +380,7 @@ Steps 3 to 7 of the reader plan (#799, #802 to #806): the reader shows the prepa
 
 ## Android app
 
-The Capacitor app in `android/` is sideloaded from Settings › App, which serves `data/sonder-android.apk`. Release APKs are signed with Sonder's own key and built with `scripts/build-android-release.sh`; the key, its backup and the first switch from the debug build are in `docs/ANDROID_RELEASE.md`.
+The Capacitor app in `android/` is sideloaded from Settings › App, which serves `data/sonder-android.apk`. Release APKs are signed with Sonder's own key and built with `scripts/build-android-release.sh`; the key, channel publication, in-app update bootstrap and first switch from the debug build are in `docs/ANDROID_RELEASE.md`.
 
 ## Storage and security
 
