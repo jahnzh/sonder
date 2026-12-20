@@ -48,6 +48,9 @@ import { dropWorkSearches } from "./work-search.ts";
 import { registerEbookSetRoutes } from "./ebook-set-routes.ts";
 import { CSP_REPORT_PATH, cspMode, registerCsp } from "./csp.ts";
 import { registerAppearance } from "./appearance.ts";
+import { registerFeedbackRoutes } from "./feedback-routes.ts";
+import { startFeedbackIntake } from "./feedback-intake.ts";
+import { feedbackLoop } from "./feedback-queue.ts";
 import { registerAccountRequests } from "./account-requests.ts";
 import { registerInvites } from "./invites.ts";
 import { registerReader } from "./reader.ts";
@@ -562,6 +565,14 @@ export async function createApp(options?: {
   registerPreparedAhead(app);
   // The background loops start in this order and stop in reverse when the app closes (ADR 0010).
   const background = backgroundRunner(app, options?.background);
+  registerFeedbackRoutes(app);
+  try {
+    await startFeedbackIntake(app);
+  } catch (error) {
+    // A missing optional host intake must never stop playback or the main server.
+    app.log.warn({ reason: error instanceof Error ? error.name : "unknown" }, "Feedback intake is unavailable");
+  }
+  background.add(feedbackLoop((message) => app.log.warn(message)));
   registerAlignment(app); // adds the alignment loop
   const activityDeps = {
     sqlite,

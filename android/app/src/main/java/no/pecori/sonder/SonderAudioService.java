@@ -28,9 +28,11 @@ public class SonderAudioService extends MediaSessionService {
     private static volatile DefaultHttpDataSource.Factory activeHttpFactory;
     static final String BRIDGE_CONTROLLER = "no.pecori.sonder.audio.bridge";
     private static long seekGeneration = 0;
+    private static long feedbackTransportGeneration = 0;
     private static long sleepStopGeneration = -1;
     @Nullable private static SonderAudioService activeService;
     @Nullable private static ExternalSeekListener externalSeekListener;
+    @Nullable private static Runnable externalTransportListener;
 
     interface ExternalSeekListener {
         void onExternalSeek(@NonNull Player player);
@@ -46,6 +48,22 @@ public class SonderAudioService extends MediaSessionService {
 
     static long getSeekGeneration() {
         return seekGeneration;
+    }
+
+    static long getFeedbackTransportGeneration() { return feedbackTransportGeneration; }
+    static void setExternalTransportListener(@Nullable Runnable listener) { externalTransportListener = listener; }
+    static void clearExternalTransportListener(@NonNull Runnable listener) {
+        if (externalTransportListener == listener) externalTransportListener = null;
+    }
+
+    /** The check and resume run on the player looper, so an external command cannot slip between them. */
+    static boolean resumeFeedbackFromBridge(long expectedGeneration, long expectedSeekGeneration, @Nullable String expectedLoadId) {
+        Player current = getActivePlayer();
+        if (current == null || expectedGeneration != feedbackTransportGeneration || expectedSeekGeneration != seekGeneration || current.getPlayWhenReady()) return false;
+        MediaItem item = current.getCurrentMediaItem();
+        if (expectedLoadId == null || item == null || !expectedLoadId.equals(item.mediaId)) return false;
+        current.play();
+        return current.getPlayWhenReady();
     }
 
     /** Invalidates bridge seeks that may still be waiting to execute. */
@@ -82,11 +100,23 @@ public class SonderAudioService extends MediaSessionService {
     private final class SessionPlayer extends ForwardingPlayer {
         SessionPlayer(@NonNull Player player) { super(player); }
 
-        private void sessionSeek(@NonNull Runnable action) {
+        private boolean fromBridge() {
             MediaSession.ControllerInfo caller = mediaSession != null
                 ? mediaSession.getControllerForCurrentRequest() : null;
-            boolean fromBridge = caller != null && caller.getUid() == Process.myUid()
+            return caller != null && caller.getUid() == Process.myUid()
                 && caller.getConnectionHints().getBoolean(BRIDGE_CONTROLLER, false);
+        }
+
+        private void sessionTransport(@NonNull Runnable action) {
+            if (!fromBridge()) {
+                feedbackTransportGeneration++;
+                if (externalTransportListener != null) externalTransportListener.run();
+            }
+            action.run();
+        }
+
+        private void sessionSeek(@NonNull Runnable action) {
+            boolean fromBridge = fromBridge();
             if (!fromBridge) seekGeneration++;
             action.run();
             if (!fromBridge && externalSeekListener != null && player != null) {
@@ -94,6 +124,10 @@ public class SonderAudioService extends MediaSessionService {
             }
         }
 
+        @Override public void play() { sessionTransport(() -> super.play()); }
+        @Override public void pause() { sessionTransport(() -> super.pause()); }
+        @Override public void stop() { sessionTransport(() -> super.stop()); }
+        @Override public void setPlayWhenReady(boolean ready) { sessionTransport(() -> super.setPlayWhenReady(ready)); }
         @Override public void seekTo(long positionMs) { sessionSeek(() -> super.seekTo(positionMs)); }
         @Override public void seekTo(int index, long positionMs) { sessionSeek(() -> super.seekTo(index, positionMs)); }
         @Override public void seekToDefaultPosition() { sessionSeek(() -> super.seekToDefaultPosition()); }
@@ -134,6 +168,7 @@ public class SonderAudioService extends MediaSessionService {
         super.onCreate();
         activeService = this;
         seekGeneration++;
+        feedbackTransportGeneration++;
 
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
@@ -177,6 +212,7 @@ public class SonderAudioService extends MediaSessionService {
 
     @Override
     public void onDestroy() {
+        feedbackTransportGeneration++;
         activeHttpFactory = null;
         if (activeService == this) activeService = null;
         if (mediaSession != null) {

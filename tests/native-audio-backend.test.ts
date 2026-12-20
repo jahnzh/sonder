@@ -24,6 +24,14 @@ function makeMockPlugin() {
       calls.push({ method: "pause" });
       return { paused: true };
     },
+    async pauseForFeedback(options) {
+      calls.push({ method: "pauseForFeedback", args: options });
+      return { paused: true, feedbackPauseConfirmed: true, feedbackIntentGeneration: options.intentGeneration, seekGeneration: options.seekGeneration, loadId: options.loadId };
+    },
+    async resumeAfterFeedback(options) {
+      calls.push({ method: "resumeAfterFeedback", args: options });
+      return { paused: false, feedbackResumeConfirmed: true, feedbackIntentGeneration: options.intentGeneration, seekGeneration: options.seekGeneration, loadId: options.loadId };
+    },
     async seek(options) {
       calls.push({ method: "seek", args: options });
       return { currentTime: options.position, seeking: false };
@@ -115,6 +123,99 @@ test("NativeAudioBackend forwards load with Authorization headers, play, pause, 
   backend.pause();
   assert.equal(backend.paused, true);
 
+  backend.destroy();
+});
+
+test("feedback waits for a confirmed native pause and reports a refusal", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  backend.load({ url: "https://example.invalid/audio" });
+  await Promise.resolve();
+  emit("state", { feedbackIntentGeneration: 1, seekGeneration: 7 });
+  await backend.play();
+  let finish!: (status: SonderAudioStatus) => void;
+  plugin.pauseForFeedback = () => new Promise((resolve) => { finish = resolve; });
+  let settled = false;
+  const waiting = backend.pauseForFeedback().then((result) => { settled = true; return result; });
+  await Promise.resolve();
+  assert.equal(settled, false);
+  finish({ paused: true, feedbackPauseConfirmed: true, feedbackIntentGeneration: 1, seekGeneration: 7 });
+  assert.equal(await waiting, true);
+  await backend.play();
+  plugin.pauseForFeedback = async () => ({ paused: true, feedbackPauseConfirmed: false });
+  assert.equal(await backend.pauseForFeedback(), false);
+  assert.equal(backend.paused, false);
+  delete plugin.pauseForFeedback;
+  await assert.rejects(() => backend.pauseForFeedback(), /needs an update/);
+  assert.equal(backend.paused, false);
+  backend.destroy();
+});
+
+test("a late feedback pause or resume response cannot undo a newer transport command", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  backend.load({ url: "https://example.invalid/audio" });
+  await Promise.resolve();
+  emit("state", { feedbackIntentGeneration: 1, seekGeneration: 7 });
+  await backend.play();
+  let finishPause!: (status: SonderAudioStatus) => void;
+  plugin.pauseForFeedback = () => new Promise((resolve) => { finishPause = resolve; });
+  const pause = backend.pauseForFeedback();
+  await backend.play();
+  finishPause({ paused: true, feedbackPauseConfirmed: true });
+  assert.equal(await pause, false);
+  assert.equal(backend.paused, false);
+  let finishPlay!: (status: SonderAudioStatus) => void;
+  plugin.play = () => new Promise((resolve) => { finishPlay = resolve; });
+  const play = backend.play();
+  backend.pause();
+  await Promise.resolve();
+  finishPlay({ paused: false });
+  await play;
+  assert.equal(backend.paused, true);
+  backend.destroy();
+});
+
+test("native feedback resume uses the service identity and respects an external no-op pause", async () => {
+  const { plugin, emit, calls } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  backend.load({ url: "https://example.invalid/audio" });
+  await Promise.resolve();
+  emit("state", { feedbackIntentGeneration: 1, seekGeneration: 7 });
+  await backend.play();
+  assert.equal(await backend.pauseForFeedback(), true);
+  let external = 0;
+  backend.onExternalPlaybackIntent(() => external++);
+  emit("feedbackTransport", { feedbackIntentGeneration: 2 });
+  assert.equal(external, 1);
+  emit("state", { paused: false, feedbackIntentGeneration: 1, seekGeneration: 7 });
+  assert.equal(backend.paused, true, "an older state cannot undo the external intent");
+  assert.equal(await backend.resumeAfterFeedback(), false);
+  assert.equal(calls.filter((call) => call.method === "resumeAfterFeedback").length, 0);
+  assert.equal(backend.paused, true);
+  backend.destroy();
+});
+
+test("native feedback resume requires the service to confirm the unchanged item and seek", async () => {
+  const { plugin, emit, calls } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  backend.load({ url: "https://example.invalid/audio" });
+  await Promise.resolve();
+  emit("state", { feedbackIntentGeneration: 1, seekGeneration: 7 });
+  await backend.play();
+  assert.equal(await backend.pauseForFeedback(), true);
+  plugin.resumeAfterFeedback = async (options) => ({ paused: true, feedbackResumeConfirmed: false, feedbackIntentGeneration: options.intentGeneration, seekGeneration: options.seekGeneration });
+  assert.equal(await backend.resumeAfterFeedback(), false);
+  assert.equal(backend.paused, true);
+  await backend.play();
+  assert.equal(await backend.pauseForFeedback(), true);
+  plugin.resumeAfterFeedback = async (options) => {
+    calls.push({ method: "resumeAfterFeedback", args: options });
+    return { paused: false, feedbackResumeConfirmed: true, feedbackIntentGeneration: options.intentGeneration, seekGeneration: options.seekGeneration };
+  };
+  assert.equal(await backend.resumeAfterFeedback(), true);
+  assert.equal(backend.paused, false);
+  assert.equal((calls.find((call) => call.method === "resumeAfterFeedback")?.args as { seekGeneration: number }).seekGeneration, 7);
   backend.destroy();
 });
 

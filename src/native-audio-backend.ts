@@ -33,7 +33,13 @@ export type SonderAudioStatus = {
   seekDeferred?: boolean;
   seekInvalidated?: boolean;
   sleepId?: string;
+  /** True only after the Android service player itself accepted a feedback pause. */
+  feedbackPauseConfirmed?: boolean;
+  feedbackResumeConfirmed?: boolean;
+  feedbackIntentGeneration?: number;
 };
+
+type FeedbackPlaybackIdentity = { loadId: string; intentGeneration: number; seekGeneration: number };
 
 export interface SonderAudioPluginInterface {
   load(options: {
@@ -51,6 +57,8 @@ export interface SonderAudioPluginInterface {
   }): Promise<SonderAudioStatus>;
   play(): Promise<SonderAudioStatus>;
   pause(options?: { invalidateSeek?: boolean; loadId?: string }): Promise<SonderAudioStatus>;
+  pauseForFeedback?(options: FeedbackPlaybackIdentity): Promise<SonderAudioStatus>;
+  resumeAfterFeedback?(options: FeedbackPlaybackIdentity): Promise<SonderAudioStatus>;
   seek(options: { position: number; seekId?: string; seekGeneration?: number; loadId?: string }): Promise<SonderAudioStatus>;
   setPlaybackRate(options: { rate: number }): Promise<SonderAudioStatus>;
   setSleep(options: Exclude<NativeSleepTimer, null> | { kind: "off" }): Promise<void>;
@@ -98,6 +106,7 @@ export class NativeAudioBackend implements AudioBackend {
   private readonly plugin: SonderAudioPluginInterface;
   private readonly listeners = new Map<AudioBackendEvent, Set<() => void>>();
   private readonly externalSeekListeners = new Set<() => void>();
+  private readonly externalPlaybackListeners = new Set<() => void>();
   private readonly pluginHandles: Promise<PluginListenerHandle>[] = [];
   private destroyed = false;
 
@@ -118,6 +127,9 @@ export class NativeAudioBackend implements AudioBackend {
   private seekCheck: ReturnType<typeof setTimeout> | null = null;
   private seekTimeout: ReturnType<typeof setTimeout> | null = null;
   private loadRevision = 0;
+  private transportRevision = 0;
+  private feedbackIntentGeneration: number | null = null;
+  private feedbackResumeToken: (FeedbackPlaybackIdentity & { loadRevision: number; transportRevision: number }) | null = null;
   private loadSnapshot: SonderAudioStatus | null | undefined;
   private loadResponse: Promise<SonderAudioStatus | null> | null = null;
   private recoveringSeek = false;
@@ -135,6 +147,9 @@ export class NativeAudioBackend implements AudioBackend {
   }
 
   private attachPluginListeners(): void {
+    this.pluginHandles.push(this.plugin.addListener("feedbackTransport", (status) => {
+      this.observeFeedbackIntent(status);
+    }));
     this.pluginHandles.push(
       this.plugin.addListener("state", (status) => {
         this.applyStatus(status);
@@ -172,6 +187,17 @@ export class NativeAudioBackend implements AudioBackend {
     }
   }
 
+  private observeFeedbackIntent(status: SonderAudioStatus): void {
+    const next = status.feedbackIntentGeneration;
+    if (typeof next !== "number" || !Number.isSafeInteger(next) || next < 0) return;
+    if (this.feedbackIntentGeneration !== null && next > this.feedbackIntentGeneration) {
+      this.transportRevision++;
+      this.feedbackResumeToken = null;
+      if (!this.destroyed) for (const handler of [...this.externalPlaybackListeners]) handler();
+    }
+    if (this.feedbackIntentGeneration === null || next > this.feedbackIntentGeneration) this.feedbackIntentGeneration = next;
+  }
+
   private clearSeekCheck(): void {
     if (this.seekCheck !== null) clearTimeout(this.seekCheck);
     if (this.seekTimeout !== null) clearTimeout(this.seekTimeout);
@@ -181,6 +207,8 @@ export class NativeAudioBackend implements AudioBackend {
 
   // The same URL can be loaded more than once; Android tags each native media item separately.
   private isCurrentStatus(status: SonderAudioStatus | null | undefined): boolean {
+    if (typeof status?.feedbackIntentGeneration === "number" && this.feedbackIntentGeneration !== null &&
+        status.feedbackIntentGeneration < this.feedbackIntentGeneration) return false;
     if (this.requireGeneration && (typeof status?.seekGeneration !== "number" ||
         !Number.isFinite(status.seekGeneration) ||
         (this.recoveryFloor !== null && status.seekGeneration <= this.recoveryFloor))) return false;
@@ -423,6 +451,7 @@ export class NativeAudioBackend implements AudioBackend {
 
   private applyStatus(status: SonderAudioStatus | null | undefined): void {
     if (!status || !this.isCurrentStatus(status)) return;
+    this.observeFeedbackIntent(status);
     if (typeof status.seekGeneration === "number" && Number.isFinite(status.seekGeneration)) {
       if (this.seekGeneration !== null && status.seekGeneration < this.seekGeneration) return;
       if (this.seekGeneration !== null && status.seekGeneration > this.seekGeneration) {
@@ -504,6 +533,7 @@ export class NativeAudioBackend implements AudioBackend {
 
   load(source: AudioBackendSource): void {
     this.clearSeekCheck();
+    this.feedbackResumeToken = null;
     const loadId = `${loadSession}-${++nextLoadId}`;
     const revision = ++this.loadRevision;
     this.loadId = loadId;
@@ -558,24 +588,70 @@ export class NativeAudioBackend implements AudioBackend {
   }
 
   async play(): Promise<void> {
+    this.feedbackResumeToken = null;
     const loadId = this.loadId;
     const revision = this.loadRevision;
+    const transport = ++this.transportRevision;
     this._paused = false;
     this._ended = false;
     const status = await this.plugin.play();
-    if (this.loadId === loadId && this.loadRevision === revision) this.applyStatus(status);
+    if (this.loadId === loadId && this.loadRevision === revision && this.transportRevision === transport) this.applyStatus(status);
   }
 
   pause(): void {
+    this.feedbackResumeToken = null;
     const loadId = this.loadId;
     const revision = this.loadRevision;
+    const transport = ++this.transportRevision;
     this._paused = true;
     void this.plugin
       .pause()
-      .then((status) => { if (this.loadId === loadId && this.loadRevision === revision) this.applyStatus(status); })
+      .then((status) => { if (this.loadId === loadId && this.loadRevision === revision && this.transportRevision === transport) this.applyStatus(status); })
       .catch((error) => {
         console.warn("NativeAudioBackend.pause failed", error);
       });
+  }
+
+  /** The microphone must wait for Media3 to confirm the pause, not just the optimistic mirror. */
+  async pauseForFeedback(): Promise<boolean> {
+    const loadId = this.loadId;
+    const revision = this.loadRevision;
+    const transport = ++this.transportRevision;
+    const wasPaused = this._paused;
+    const intentGeneration = this.feedbackIntentGeneration;
+    const seekGeneration = this.seekGeneration;
+    this.feedbackResumeToken = null;
+    this._paused = true;
+    try {
+      if (!this.plugin.pauseForFeedback || !this.plugin.resumeAfterFeedback || !loadId || intentGeneration === null || seekGeneration === null)
+        throw new Error("The Android app needs an update before recording feedback.");
+      const status = await this.plugin.pauseForFeedback({ loadId, intentGeneration, seekGeneration });
+      if (this.loadId !== loadId || this.loadRevision !== revision || this.transportRevision !== transport || !this.isCurrentStatus(status)) return false;
+      this.applyStatus(status);
+      const confirmed = status.paused === true && status.feedbackPauseConfirmed === true &&
+        status.feedbackIntentGeneration === intentGeneration && status.seekGeneration === seekGeneration && this.transportRevision === transport;
+      if (confirmed) this.feedbackResumeToken = { loadId, intentGeneration, seekGeneration, loadRevision: revision, transportRevision: transport };
+      else if (this.transportRevision === transport) this._paused = wasPaused;
+      return confirmed;
+    } catch (error) {
+      if (this.loadId === loadId && this.loadRevision === revision && this.transportRevision === transport) this._paused = wasPaused;
+      throw error;
+    }
+  }
+
+  /** Android checks transport, seek and item identity atomically on the service player. */
+  async resumeAfterFeedback(): Promise<boolean> {
+    const token = this.feedbackResumeToken;
+    this.feedbackResumeToken = null;
+    if (!token || !this.plugin.resumeAfterFeedback || this.loadId !== token.loadId || this.loadRevision !== token.loadRevision ||
+        this.transportRevision !== token.transportRevision || this.feedbackIntentGeneration !== token.intentGeneration ||
+        this.seekGeneration !== token.seekGeneration || !this._paused) return false;
+    const transport = ++this.transportRevision;
+    const status = await this.plugin.resumeAfterFeedback({ loadId: token.loadId, intentGeneration: token.intentGeneration, seekGeneration: token.seekGeneration });
+    if (this.loadId !== token.loadId || this.loadRevision !== token.loadRevision || this.transportRevision !== transport || !this.isCurrentStatus(status)) return false;
+    this.applyStatus(status);
+    return status.feedbackResumeConfirmed === true && status.feedbackIntentGeneration === token.intentGeneration &&
+      status.seekGeneration === token.seekGeneration && this.transportRevision === transport;
   }
 
   seek(seconds: number): void {
@@ -690,6 +766,11 @@ export class NativeAudioBackend implements AudioBackend {
     return () => { this.externalSeekListeners.delete(handler); };
   }
 
+  onExternalPlaybackIntent(handler: () => void): () => void {
+    this.externalPlaybackListeners.add(handler);
+    return () => { this.externalPlaybackListeners.delete(handler); };
+  }
+
   destroy(): void {
     this.destroyed = true;
     this.clearSeekCheck();
@@ -697,6 +778,7 @@ export class NativeAudioBackend implements AudioBackend {
     this.queuedSeek = null;
     this.listeners.clear();
     this.externalSeekListeners.clear();
+    this.externalPlaybackListeners.clear();
     void this.plugin.pause().catch((error) => {
       console.warn("NativeAudioBackend.destroy pause failed", error);
     });

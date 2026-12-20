@@ -74,6 +74,10 @@ export interface AudioBackend {
   load(source: AudioBackendSource): void;
   play(): Promise<void>;
   pause(): void;
+  /** Pause and confirm it before opening the microphone; older/custom backends may omit this. */
+  pauseForFeedback?(): Promise<boolean>;
+  /** Resume only if no external transport or seek occurred after the feedback pause. */
+  resumeAfterFeedback?(): Promise<boolean>;
   seek(seconds: number): void;
   setPlaybackRate(rate: number): void;
   setPreload(preload: "none" | "metadata" | "auto"): void;
@@ -93,6 +97,7 @@ export interface AudioBackend {
   setActionHandlers(handlers: AudioBackendActionHandlers): void;
   /** A seek from a native controller, reported before the ordinary `seeked` event. */
   onExternalSeek?(handler: () => void): () => void;
+  onExternalPlaybackIntent?(handler: () => void): () => void;
   on(event: AudioBackendEvent, handler: () => void): () => void;
   destroy(): void;
 }
@@ -148,6 +153,11 @@ export class WebAudioBackend implements AudioBackend {
 
   pause(): void {
     this.element.pause();
+  }
+
+  async pauseForFeedback(): Promise<boolean> {
+    this.element.pause();
+    return this.element.paused;
   }
 
   seek(seconds: number): void {

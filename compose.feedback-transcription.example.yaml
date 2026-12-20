@@ -1,0 +1,10 @@
+# Optional, reviewed deployment override. This file does not install credentials or enable a service.
+services:
+  sonder:
+    environment:
+      SONDER_TRANSCRIBE_TOKEN_FILE: /run/secrets/sonder-whisper.token
+    volumes:
+      - type: bind
+        source: ${SONDER_WHISPER_TOKEN_SOURCE:?Set the absolute path to the private Whisper token file}
+        target: /run/secrets/sonder-whisper.token
+        read_only: true
