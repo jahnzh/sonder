@@ -499,6 +499,10 @@ export class NativeAudioBackend implements AudioBackend {
     for (const handler of [...set]) handler();
   }
 
+  get installedLoadId(): string | null {
+    return this.loadId;
+  }
+
   get src(): string {
     return this._src;
   }

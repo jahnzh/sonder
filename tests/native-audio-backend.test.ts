@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { checkpointFailedPlayback, checkpointPlaybackForUpdate, installedPlayback, preserveSavedPlaybackPosition } from "../src/update-checkpoint.ts";
 import {
   NativeAudioBackend,
   type SonderAudioPluginInterface,
@@ -1455,6 +1456,43 @@ test("a failed earlier seek does not discard a newer queued seek", async () => {
     console.warn = warn;
     backend.destroy();
   }
+});
+
+test("cancelling a device-copy lookup keeps the failed native item retryable until a real reload", async () => {
+  const { plugin } = makeMockPlugin();
+  plugin.load = async () => ({ paused: true, readyState: 0, currentTime: 0 });
+  plugin.pause = async (options) => ({
+    paused: true, currentTime: 0, positionSource: "service", loadId: options?.loadId,
+  });
+  const backend = new NativeAudioBackend(plugin);
+  const source = { url: "https://example.invalid/audio", trackId: "chapter" };
+  const current = () => installedPlayback(backend, "book", source.trackId);
+  assert.equal(current(), null);
+  backend.load(source);
+  await Promise.resolve();
+  const failed = current();
+  assert.ok(failed);
+  let request = 1;
+  const lookup = ++request;
+  let resolveUrl!: (url: string) => void;
+  const replacement = new Promise<string>((resolve) => { resolveUrl = resolve; }).then((url) => {
+    if (request === lookup) backend.load({ ...source, url });
+  });
+  let saved = { position: 132, updatedAt: 21 };
+  const checkpoint = () => {
+    ++request;
+    return checkpointPlaybackForUpdate(backend, () => undefined, () => true, Promise.resolve(), () => true,
+      () => checkpointFailedPlayback(failed, current(), 128, () => preserveSavedPlaybackPosition(
+        { position: 128, updatedAt: 20 }, async () => saved, async (value) => { saved = value; })));
+  };
+  await checkpoint();
+  resolveUrl("blob:device-copy");
+  await replacement;
+  await checkpoint();
+  assert.deepEqual(saved, { position: 132, updatedAt: 21 });
+  backend.load(source);
+  await assert.rejects(checkpoint(), /playback position/i, "even the same URL has a new native item");
+  backend.destroy();
 });
 
 test("the update checkpoint waits for native pause and applies its confirmed position", async () => {

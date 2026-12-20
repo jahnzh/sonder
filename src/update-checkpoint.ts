@@ -14,7 +14,15 @@ export function createUpdateCheckpointRegistry() {
 
 export const readingUpdateCheckpoints = createUpdateCheckpointRegistry();
 
-type PlaybackIdentity = { recordingId: string; trackId: string; generation: number };
+type PlaybackIdentity = { recordingId: string; trackId: string; loadId: string };
+
+/** A cancelled device-copy lookup advances the play request but leaves the native item in place. */
+export function installedPlayback(
+  backend: { readonly installedLoadId?: string | null }, recordingId: string, trackId: string,
+): PlaybackIdentity | null {
+  const loadId = backend.installedLoadId;
+  return loadId ? { recordingId, trackId, loadId } : null;
+}
 
 /** An abandoned pre-metadata load has no confirmed position; keep the previous save instead. */
 export function checkpointFailedPlayback(
@@ -23,7 +31,7 @@ export function checkpointFailedPlayback(
   pendingSeek: number | null,
   preserve: () => Promise<void>,
 ): Promise<void> | undefined {
-  if (!failed || !current || pendingSeek === null || failed.generation !== current.generation ||
+  if (!failed || !current || pendingSeek === null || failed.loadId !== current.loadId ||
       failed.recordingId !== current.recordingId || failed.trackId !== current.trackId) return;
   return preserve();
 }

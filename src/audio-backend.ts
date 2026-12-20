@@ -84,6 +84,8 @@ export interface AudioBackend {
   setPlaybackRate(rate: number): void;
   setPreload(preload: "none" | "metadata" | "auto"): void;
   readonly src: string;
+  /** Identity of the native item handed to load(), independent of pending source lookups. */
+  readonly installedLoadId?: string | null;
   readonly currentTime: number;
   readonly duration: number;
   readonly paused: boolean;

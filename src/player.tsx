@@ -1,5 +1,5 @@
 import { continuesAtBoundary, type SleepTimer } from "./playback-warming";
-import { checkpointFailedPlayback, checkpointPlaybackForUpdate, preserveSavedPlaybackPosition } from "./update-checkpoint";
+import { checkpointFailedPlayback, checkpointPlaybackForUpdate, installedPlayback, preserveSavedPlaybackPosition } from "./update-checkpoint";
 import {
   createContext,
   useContext,
@@ -200,7 +200,7 @@ export function PlayerProvider({
   const [progressClock] = useState(createProgressClock);
   const checkpointReady = useRef<Promise<void>>(Promise.resolve());
   const pendingSeek = useRef<number | null>(null);
-  const failedLoad = useRef<{ recordingId: string; trackId: string; generation: number } | null>(null);
+  const failedLoad = useRef<ReturnType<typeof installedPlayback>>(null);
   // Native seeks expose their target immediately, but it is not yet a durable playback position.
   const saveWhenSeekLands = useRef(false);
   // The seek a load made from `loadedmetadata`, held as the place until it is seen to land (src/seek-landing.ts).
@@ -209,7 +209,7 @@ export function PlayerProvider({
   const rememberFailedLoad = useCallback(() => {
     const { book, track } = state.current;
     failedLoad.current = pendingSeek.current !== null && book && track
-      ? { recordingId: book.recordingId, trackId: track.id, generation: generation.current } : null;
+      ? installedPlayback(audio.current, book.recordingId, track.id) : null;
   }, []);
   const feedbackLease = useRef<{ id: symbol; invalid: boolean; pending: boolean } | null>(null);
   const invalidateFeedbackLease = useCallback(() => { if (feedbackLease.current) feedbackLease.current.invalid = true; }, []);
@@ -622,7 +622,6 @@ export function PlayerProvider({
       const step = startingStep(plan, !!local);
       if (!step) {
         if (request !== playRequests.current || currentGeneration !== generation.current) return;
-        rememberFailedLoad();
         setLoading(false);
         setError(
           "This device copy is incomplete. Remove it and download it again, or choose another source.",
@@ -1011,7 +1010,7 @@ export function PlayerProvider({
         const { book, track } = state.current;
         if (!book || !track) return;
         return checkpointFailedPlayback(failedLoad.current,
-          { recordingId: book.recordingId, trackId: track.id, generation: generation.current }, pendingSeek.current, () => {
+          installedPlayback(el, book.recordingId, track.id), pendingSeek.current, () => {
           const { db } = accountDatabase();
           const known = book.progress?.recordingId === book.recordingId ? book.progress : undefined;
           return db.transaction("rw", db.progress, () => preserveSavedPlaybackPosition(known,
