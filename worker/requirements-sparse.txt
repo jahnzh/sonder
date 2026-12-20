@@ -1,0 +1,6 @@
+# Optional sparse whole-book recognition. Keep either deployed 4.8.x CTranslate2 build.
+faster-whisper==1.2.1
+ctranslate2>=4.8.4,<5
+rapidfuzz>=3.14,<5
+pypinyin>=0.55,<1
+opencc-python-reimplemented==0.1.7

@@ -25,7 +25,7 @@
 import { basename } from "node:path";
 import { alignmentJobActive, bookWorkerJobId, type AlignmentInterval, type AlignmentJob, type AlignmentOutcome, type BookJobCounts, type ReaderBook } from "../src/reading-types.ts";
 import { wordCount } from "./alignment-anchors.ts";
-import { bookProgress, bookResult, bookWorker, type BookAnswer, type BookProgress, type BookResult, type BookStartRequest } from "./alignment-book-worker.ts";
+import { bookProgress, bookResult, bookWorker, sparseStats, type BookAnswer, type BookProgress, type BookResult, type BookStartRequest } from "./alignment-book-worker.ts";
 import { BOOK_ENGINES, isBookEngine } from "./alignment-engine.ts";
 import { unsyncedPassages } from "./alignment-passages.ts";
 import { getAlignmentPoolCoordinator, hostDisabled, clearPoolStaging, storedStaging, type AlignmentJobPoolState, type PoolHostId, type WorkerLease } from "./alignment-pool.ts";
@@ -35,6 +35,8 @@ import { retireStagingName } from "./alignment-pool-sweep.ts";
 import * as transition from "./alignment-transitions.ts";
 import { publishAlignmentWithTrackOrder } from "./alignment-track-order.ts";
 import { sqlite } from "./db.ts";
+import { iso3, language } from "./language.ts";
+import { verifiedEnglishForModal } from "./alignment-modal-language.ts";
 import type * as schema from "./schema.ts";
 
 type Track = typeof schema.tracks.$inferSelect;
@@ -79,6 +81,8 @@ export type BookRun = {
   requeue?(job: AlignmentJob): void;
   /** Resolves a track's local server audio file path for Modal upload. */
   localAudio?(track: Track): string | null;
+  /** The recording's language tag; the English-only cloud image requires English audio metadata. */
+  audioLanguage?: string | null;
   /** Computes the recording's audio fingerprint so post-publish track reordering keeps maps current (#1010). */
   audioFingerprint?(recordingId: string): string;
   current(): WorkerLease | null;
@@ -97,6 +101,11 @@ async function tryModalFallback(
   current: AlignmentJob, book: BookText, tracks: Track[], run: BookRun, workerJobId: string, resume: boolean,
 ): Promise<{ handled: true } | { handled: false; job: AlignmentJob }> {
   const id = current.id, generation = current.generation;
+  // New sparse jobs may have misleading language tags; verify them before
+  // using the English-only image. Dense jobs keep their previous eligibility,
+  // and a cloud job already in flight must still be resumed and released.
+  if (current.sparseSync && !resume && (language(run.audioLanguage ?? "") !== "en" || !verifiedEnglishForModal(book)))
+    return { handled: false, job: current };
   if (!run.localAudio) return { handled: false, job: current };
   let written = "";
   const outcome = await runModalBookJob({
@@ -209,6 +218,7 @@ export async function runBookJob(started: AlignmentJob, book: BookText, tracks: 
     const lease = run.current()!;
     const resume = job.bookJob?.id === workerJobId && job.bookJob.hostId === lease.hostId && !TERMINAL.has(job.bookJob.state);
     const end = await driveOnHost({ id, generation, recordingId: job.recordingId, audioFingerprint: job.audioFingerprint,
+      sparseSync: job.sparseSync,
       workerJobId, lease, resume, run, book, tracks });
     if (end.kind === "stopped" || end.kind === "done") return;
     job = transition.alignmentJob(id);
@@ -313,7 +323,7 @@ async function cancelWorkerJob(target: CancelTarget, workerJobId: string) {
 }
 
 /** The start request: the ebook's sentences in reading order and the staged tracks in play order. */
-function startRequest(job: Pick<AlignmentJob, "recordingId" | "audioFingerprint">, book: BookText, tracks: Track[], lease: WorkerLease, workerJobId: string): BookStartRequest {
+function startRequest(job: Pick<AlignmentJob, "recordingId" | "audioFingerprint" | "sparseSync">, book: BookText, tracks: Track[], lease: WorkerLease, workerJobId: string): BookStartRequest {
   // Durations are read fresh: a streamed file's length is only known once its server copy finishes.
   const durations = new Map(
     (sqlite.prepare("SELECT id, duration FROM tracks WHERE recording_id=?").all(job.recordingId) as { id: string; duration: number }[])
@@ -323,7 +333,8 @@ function startRequest(job: Pick<AlignmentJob, "recordingId" | "audioFingerprint"
     jobId: workerJobId,
     recordingId: job.recordingId,
     audioFingerprint: job.audioFingerprint,
-    language: "eng",
+    language: job.sparseSync ? iso3(book.language) : "eng",
+    ...(job.sparseSync ? { sparseSync: true } : {}),
     sentences: book.sections.flatMap((section) =>
       section.paragraphs.map((paragraph) => ({ id: paragraph.id, section: section.index, text: paragraph.text }))),
     tracks: tracks.map((track) => {
@@ -351,6 +362,7 @@ type HostRun = {
   generation: string | undefined;
   recordingId: string;
   audioFingerprint: AlignmentJob["audioFingerprint"];
+  sparseSync?: true;
   workerJobId: string;
   lease: WorkerLease;
   /** The worker's job was started (or a start was sent) by an earlier run of this generation: poll it first. */
@@ -630,6 +642,9 @@ export function applyBookResult(
   job: AlignmentJob, book: Pick<ReaderBook, "sections">, trackIds: ReadonlySet<string>, result: BookResult,
 ): { status: "partial" } | { error: string; outcome: AlignmentOutcome } {
   job.engine = result.engine;
+  const sparse = sparseStats.safeParse(result.stats);
+  if (sparse.success) job.sparseResult = sparse.data;
+  else delete job.sparseResult;
   const timings = numbers(result.stageTimings);
   if (timings && Object.keys(timings).length) job.stageTimings = timings;
   job.elapsedSeconds = Object.values(timings ?? {}).reduce((sum, seconds) => sum + seconds, 0);

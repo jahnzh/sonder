@@ -1,8 +1,10 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { tempDir } from "./temp-dir.ts";
 
 // The worker's logic is plain Python so it can be tested without fastapi.
 //
@@ -27,10 +29,10 @@ const interpreter = required || "python3";
 // setup script) must run the 33 tests of the real whole-book stages as well (#878); they also need ffmpeg. A host
 // that declares it has none ("0") skips them, and the check's summary says so.
 const withTorch = required !== "" && process.env.SONDER_WORKER_TORCH === "1";
-const NEEDED = ["numpy", "fastapi", "uvicorn", "httpx", ...(withTorch ? ["torch"] : [])];
+const NEEDED = ["numpy", "fastapi", "uvicorn", "httpx", "rapidfuzz", "pypinyin", "opencc", ...(withTorch ? ["torch"] : [])];
 const NEEDLESS_SKIP = withTorch
-  ? /numpy is not installed|numpy is optional outside the worker environment|fastapi and uvicorn are needed|fastapi is not installed|torch and ffmpeg are needed|torch and numpy are optional|TestClient are needed|ffmpeg is not installed/
-  : /numpy is not installed|numpy is optional outside the worker environment|fastapi and uvicorn are needed|fastapi is not installed/;
+  ? /numpy is not installed|numpy is optional outside the worker environment|fastapi and uvicorn are needed|fastapi is not installed|numpy, rapidfuzz and ffmpeg are required|sparse test dependency is not installed|torch and ffmpeg are needed|torch and numpy are optional|TestClient are needed|ffmpeg is not installed/
+  : /numpy is not installed|numpy is optional outside the worker environment|fastapi and uvicorn are needed|fastapi is not installed|numpy, rapidfuzz and ffmpeg are required|sparse test dependency is not installed/;
 const available = spawnSync(interpreter, ["--version"]).status === 0;
 const root = fileURLToPath(new URL("..", import.meta.url));
 const workerTests = fileURLToPath(new URL("./worker/", import.meta.url));
@@ -70,11 +72,28 @@ function nothingSkippedNeedlessly(output: string) {
 
 describe("worker deadline tests pass", { concurrency: true, skip: !available && !required && "python3 is not installed" }, () => {
   const light = modules.filter((module) => !HEAVY.includes(module));
+  test("the stdin installer uses the same lightweight requirements as a checkout", () => {
+    const folder = tempDir("sonder-python-setup-");
+    const target = join(folder, "env"), capture = join(folder, "pip-args");
+    mkdirSync(join(target, "bin"), { recursive: true });
+    writeFileSync(join(target, "bin", "python3"),
+      '#!/bin/sh\nif [ "$1" = "-m" ]; then printf "%s\\n" "$@" > "$CHECK_CAPTURE"; else cat >/dev/null; fi\n',
+      { mode: 0o755 });
+    const script = readFileSync(join(root, "scripts/setup-check-python.sh"), "utf8");
+    const installed = spawnSync("bash", ["-s", "--", target], {
+      cwd: folder, input: script, encoding: "utf8", env: { ...process.env, CHECK_CAPTURE: capture },
+    });
+    assert.equal(installed.status, 0, installed.stderr);
+    const installedRequirements = readFileSync(capture, "utf8").trim().split("\n").slice(5).sort();
+    const expected = readFileSync(join(workerTests, "requirements-check.txt"), "utf8").split("\n")
+      .map((line) => line.trim()).filter((line) => line && !line.startsWith("#")).sort();
+    assert.deepEqual(installedRequirements, expected);
+  });
   test("on a check host the interpreter is there and imports what the worker's tests need", { skip: !required && "no check host named its interpreter (SONDER_WORKER_PYTHON)" }, () => {
     assert.ok(available, `${interpreter} does not run: ${SETUP}`);
     const imports = spawnSync(interpreter, ["-B", "-c", `import ${NEEDED.join(", ")}`], { encoding: "utf8" });
     assert.equal(imports.status, 0, `${interpreter} cannot import ${NEEDED.join(", ")}: ${SETUP}${withTorch ? " (with --torch)" : ""}\n${imports.stderr}`);
-    if (withTorch) assert.equal(spawnSync("ffmpeg", ["-version"]).status, 0, "ffmpeg is not installed on this check host; the whole-book tests decode with it");
+    assert.equal(spawnSync("ffmpeg", ["-version"]).status, 0, "ffmpeg is not installed on this check host; the whole-book and sparse tests decode with it");
   });
   test("every Python test module is run: the heavy ones by class, the others together", () => {
     assert.ok(modules.length >= 19, `tests/worker has ${modules.length} test modules`);
