@@ -1,5 +1,5 @@
 import { continuesAtBoundary, type SleepTimer } from "./playback-warming";
-import { checkpointFailedPlayback, checkpointPlaybackForUpdate, installedPlayback, preserveSavedPlaybackPosition } from "./update-checkpoint";
+import { checkpointFailedPlayback, checkpointPlaybackForUpdate, installedPlayback, preserveSavedPlaybackPosition, recoverFailedStream } from "./update-checkpoint";
 import {
   createContext,
   useContext,
@@ -206,9 +206,9 @@ export function PlayerProvider({
   // The seek a load made from `loadedmetadata`, held as the place until it is seen to land (src/seek-landing.ts).
   const landing = useRef<Landing | null>(null);
   const generation = useRef(0);
-  const rememberFailedLoad = useCallback(() => {
+  const pendingItem = useCallback(() => {
     const { book, track } = state.current;
-    failedLoad.current = pendingSeek.current !== null && book && track
+    return pendingSeek.current !== null && book && track
       ? installedPlayback(audio.current, book.recordingId, track.id) : null;
   }, []);
   const feedbackLease = useRef<{ id: symbol; invalid: boolean; pending: boolean } | null>(null);
@@ -485,14 +485,17 @@ export function PlayerProvider({
             generation.current === load.generation &&
             !(e instanceof DOMException && e.name === "AbortError")
           ) {
-            rememberFailedLoad();
+            failedLoad.current = pendingItem();
             setLoading(false);
             setError("This chapter couldn’t start. Please try again.");
           }
         }
       return true;
     });
-  }, [failures, rememberFailedLoad]);
+  }, [failures, pendingItem]);
+  const recoverAfterError = useCallback(() => recoverFailedStream(pendingItem, recoverOnDevice, (item) => {
+    failedLoad.current = item;
+  }), [pendingItem, recoverOnDevice]);
   // Jumps that load another track record the position left a moment after they
   // start; an undo waits for them so it sees that entry.
   const pendingJumps = useRef(new Set<Promise<void>>());
@@ -719,9 +722,10 @@ export function PlayerProvider({
             streaming: streamLoad.current?.generation === currentGeneration,
           });
           if (action === "ignore") return;
-          if (action === "recover" && (await recoverOnDevice())) return;
+          if (action === "recover") {
+            if (await recoverAfterError()) return;
+          } else failedLoad.current = pendingItem();
           if (currentGeneration !== generation.current) return;
-          rememberFailedLoad();
           setLoading(false);
           setError(
             navigator.onLine
@@ -731,7 +735,7 @@ export function PlayerProvider({
         }
       }
     },
-    [persist, speedFor, applyRate, recoverOnDevice, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, aim, rememberFailedLoad],
+    [persist, speedFor, applyRate, recoverAfterError, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, aim, pendingItem],
   );
   const play = useCallback(
     async (
@@ -1268,8 +1272,11 @@ export function PlayerProvider({
     const failed = () => {
       watchdog.cancel();
       const load = streamLoad.current;
-      if (!el.src || load?.generation !== generation.current) return failLoad();
-      void recoverOnDevice().then((recovered) => {
+      if (!el.src || load?.generation !== generation.current) {
+        failedLoad.current = pendingItem();
+        return failLoad();
+      }
+      void recoverAfterError().then((recovered) => {
         if (!recovered && load.generation === generation.current) {
           watchdog.cancel();
           failLoad();
@@ -1285,7 +1292,6 @@ export function PlayerProvider({
     // stuck where the seek or buffer underrun left it.
     const failLoad = () => {
       // The load is abandoned: its source switch must not apply to a later one.
-      rememberFailedLoad();
       sourceSwitch.current = null;
       landing.current = null;
       setLoading(false);
@@ -1313,6 +1319,7 @@ export function PlayerProvider({
         // over and over while the error is shown.
         watchdog.cancel();
         el.pause();
+        failedLoad.current = pendingItem();
         failLoad();
         return true;
       });
@@ -1441,7 +1448,7 @@ export function PlayerProvider({
       window.removeEventListener("keydown", keydown);
       navigator.serviceWorker?.removeEventListener("message", mediaSource);
     };
-  }, [armChapter, clearSleep, persist, next, previous, skip, seek, toggle, recoverOnDevice, failures, rememberPosition, catchUp, resumeFromPause, restoreNativeCheckpoint, speeds, invalidateFeedbackLease]);
+  }, [armChapter, clearSleep, persist, next, previous, skip, seek, toggle, recoverOnDevice, recoverAfterError, pendingItem, failures, rememberPosition, catchUp, resumeFromPause, restoreNativeCheckpoint, speeds, invalidateFeedbackLease]);
   const speedTarget = book?.recordingId ?? fallback?.recordingId;
   useEffect(() => {
     // Shows the fallback book's speed before playback and follows a changed

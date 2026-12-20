@@ -24,6 +24,25 @@ export function installedPlayback(
   return loadId ? { recordingId, trackId, loadId } : null;
 }
 
+function samePlayback(a: PlaybackIdentity, b: PlaybackIdentity) {
+  return a.loadId === b.loadId && a.recordingId === b.recordingId && a.trackId === b.trackId;
+}
+
+/** A replacement request may cancel recovery without ever replacing the failed native item. */
+export async function recoverFailedStream(
+  pendingItem: () => PlaybackIdentity | null,
+  recover: () => Promise<boolean>,
+  remember: (item: PlaybackIdentity) => void,
+): Promise<boolean> {
+  const failed = pendingItem();
+  const recovered = await recover().catch(() => false);
+  if (!recovered && failed) {
+    const current = pendingItem();
+    if (current && samePlayback(failed, current)) remember(failed);
+  }
+  return recovered;
+}
+
 /** An abandoned pre-metadata load has no confirmed position; keep the previous save instead. */
 export function checkpointFailedPlayback(
   failed: PlaybackIdentity | null,
@@ -31,8 +50,7 @@ export function checkpointFailedPlayback(
   pendingSeek: number | null,
   preserve: () => Promise<void>,
 ): Promise<void> | undefined {
-  if (!failed || !current || pendingSeek === null || failed.loadId !== current.loadId ||
-      failed.recordingId !== current.recordingId || failed.trackId !== current.trackId) return;
+  if (!failed || !current || pendingSeek === null || !samePlayback(failed, current)) return;
   return preserve();
 }
 
