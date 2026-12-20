@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(SonderAudioPlugin.class);
         super.onCreate(savedInstanceState);
+        if (getBridge() != null) BetaWindowInsets.install(getBridge().getWebView());
         // The system bars sit on Sonder's dark background (styles.xml), so their icons must be
         // light in the system's light theme too. The StatusBar plugin sets the status bar again
         // once the page loads (native-shell.ts); the navigation bar is only set here.

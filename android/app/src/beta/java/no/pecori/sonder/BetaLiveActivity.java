@@ -22,6 +22,7 @@ public final class BetaLiveActivity extends BridgeActivity {
         try { super.onCreate(state); }
         catch (RuntimeException | LinkageError error) { BetaLiveLauncherActivity.returnToBundle(this); return; }
         if (isolated) {
+            if (getBridge() != null) BetaWindowInsets.install(getBridge().getWebView());
             if (getBridge() != null) client = BetaLiveClient.installIfConfigured(this, getBridge(), session);
             if (client == null) BetaLiveLauncherActivity.returnToBundle(this);
         }

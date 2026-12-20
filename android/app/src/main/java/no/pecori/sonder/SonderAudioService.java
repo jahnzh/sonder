@@ -1,5 +1,6 @@
 package no.pecori.sonder;
 
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.os.Process;
 import androidx.annotation.NonNull;
@@ -158,7 +159,11 @@ public class SonderAudioService extends MediaSessionService {
             .setSeekForwardIncrementMs(30_000L)
             .build();
 
-        mediaSession = new MediaSession.Builder(this, new SessionPlayer(player)).build();
+        Intent openApp = new Intent(this, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent sessionActivity = PendingIntent.getActivity(this, 0, openApp,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        mediaSession = new MediaSession.Builder(this, new SessionPlayer(player)).setSessionActivity(sessionActivity).build();
         SonderSleepTimer.INSTANCE.attach(player, this);
     }
 

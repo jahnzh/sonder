@@ -7,6 +7,7 @@ import { api, authDB, selectUserStorage } from "../lib";
 import { DEFAULT_NATIVE_SERVER_ORIGIN, getServerOrigin, isNativeApp, setAuthToken, setServerOrigin } from "../api-config";
 import { Button } from "../parts/Button";
 import { Sheet } from "../parts/Sheet";
+import { shownRoom } from "../parts/shown-room";
 import "../signin.css";
 
 export type Account = { id: number; username: string; role: "admin" | "user" };
@@ -24,8 +25,39 @@ export async function rememberAccount(user: Account, required: boolean) {
 
 /** The page around Sign in and Join: Sonder's name over one column. */
 export function SignInPage({ children }: { children: ReactNode }) {
+  const page = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const element = page.current;
+    if (!element) return;
+    const view = window.visualViewport;
+    const fit = () => {
+      const active = document.activeElement;
+      if (!(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) || !element.contains(active) ||
+          (view && Math.abs(view.scale - 1) > 0.01)) {
+        element.style.removeProperty("--signin-keyboard-inset");
+        return;
+      }
+      const room = view ? shownRoom(view, window.innerHeight) : { top: 0, bottom: 0 };
+      element.style.setProperty("--signin-keyboard-inset", `${room.bottom}px`);
+      const rect = active.getBoundingClientRect();
+      const top = view?.offsetTop ?? 0;
+      const bottom = top + (view?.height ?? window.innerHeight);
+      const margin = parseFloat(getComputedStyle(element).getPropertyValue("--space-8")) || 0;
+      if (rect.bottom > bottom - margin) window.scrollBy(0, rect.bottom - bottom + margin);
+      else if (rect.top < top + margin) window.scrollBy(0, rect.top - top - margin);
+    };
+    element.addEventListener("focusin", fit);
+    window.addEventListener("resize", fit);
+    view?.addEventListener("resize", fit);
+    return () => {
+      element.removeEventListener("focusin", fit);
+      window.removeEventListener("resize", fit);
+      view?.removeEventListener("resize", fit);
+      element.style.removeProperty("--signin-keyboard-inset");
+    };
+  }, []);
   return (
-    <main className="signin-page">
+    <main ref={page} className="signin-page">
       <div className="signin-column">
         <div className="signin-brand">
           <span className="signin-brand-mark" aria-hidden="true" />

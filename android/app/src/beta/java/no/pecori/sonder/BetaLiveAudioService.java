@@ -1,5 +1,6 @@
 package no.pecori.sonder;
 
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.os.Looper;
 import android.os.Process;
@@ -216,7 +217,12 @@ public class BetaLiveAudioService extends MediaSessionService {
                 return Futures.immediateFailedFuture(new SecurityException("Live playlists are restricted to the in-process bridge"));
             }
         };
-        mediaSession = new MediaSession.Builder(this, new SessionPlayer(player)).setCallback(callback).build();
+        Intent openApp = new Intent(this, BetaLiveActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent sessionActivity = PendingIntent.getActivity(this, 0, openApp,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        mediaSession = new MediaSession.Builder(this, new SessionPlayer(player))
+            .setCallback(callback).setSessionActivity(sessionActivity).build();
         BetaLiveSleepTimer.INSTANCE.attach(player, this);
     }
 

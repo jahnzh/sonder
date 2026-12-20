@@ -6,7 +6,7 @@
   min-height: 100dvh;
   box-sizing: border-box;
   padding: max(var(--edge), env(safe-area-inset-top)) max(var(--edge), env(safe-area-inset-right))
-    max(var(--edge), env(safe-area-inset-bottom)) max(var(--edge), env(safe-area-inset-left));
+    calc(max(var(--edge), env(safe-area-inset-bottom)) + var(--signin-keyboard-inset, 0px)) max(var(--edge), env(safe-area-inset-left)); /* tokens: room for the keyboard inset reported by the visual viewport */
   display: flex;
   justify-content: center;
   background: var(--background);
