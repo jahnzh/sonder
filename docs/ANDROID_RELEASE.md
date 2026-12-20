@@ -148,9 +148,10 @@ are never cached; publishing another release leaves older APK files on disk but 
 Deploy the server changes that resolve the legacy APK through the stable manifest before publishing the first channel
 release. For stable, `scripts/build-android-release.sh --install` builds only a fetched main commit, signs one APK, and
 verifies and publishes those bytes under the shared channel lock. The manifest is the single pointer for both HTTP
-downloads; the old legacy file remains a compatibility mirror. If the final mirror replacement fails, the server still
-serves the published manifest's APK. Correct the error and run the same `--install <commit>` again: it reuses the saved
-signed APK and verifies its version and identity. Keep that APK; a newly signed same-version file with different bytes
+downloads; the old legacy file remains a compatibility mirror. If the final mirror replacement fails, the publisher
+restores the previous manifest. If interrupted between those operations, the server still serves the manifest's APK;
+correct the error and run the same `--install <commit>` again to repair the mirror. It reuses the saved signed APK and
+verifies its version and identity. Keep that APK; a newly signed same-version file with different bytes
 will be refused. If an interrupted process left `.publish.lock`, follow the recovery below before retrying.
 
 Build beta with the separate beta-only key and monotonically increasing beta version, using the beta source and its

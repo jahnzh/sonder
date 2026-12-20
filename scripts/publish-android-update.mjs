@@ -69,7 +69,9 @@ try {
   if (built.versionCode < trusted.versionCode || (built.versionCode === trusted.versionCode && digest !== trustedDigest)) {
     throw new Error("APK must be newer than the trusted baseline, or exactly the same APK");
   }
+  let previousManifest;
   if (existsSync(manifestPath)) {
+    previousManifest = readFileSync(manifestPath);
     const current = readManifest(manifestPath, channel);
     const currentPath = join(channelDir, `${current.sha256}.apk`);
     const old = inspect(currentPath);
@@ -111,7 +113,19 @@ try {
   const stagedManifest = join(stage, "latest.json");
   writeFileSync(stagedManifest, `${JSON.stringify(manifest)}\n`, { mode: 0o644 });
   renameSync(stagedManifest, manifestPath);
-  if (stagedLegacy) renameSync(stagedLegacy, legacyTarget);
+  if (stagedLegacy) {
+    try {
+      renameSync(stagedLegacy, legacyTarget);
+    } catch (error) {
+      // An ordinary mirror failure must leave both publications at the old release. If the process is killed
+      // between these renames, HTTP still resolves through the manifest and an identical retry repairs the mirror.
+      if (previousManifest) {
+        writeFileSync(stagedManifest, previousManifest, { mode: 0o644 });
+        renameSync(stagedManifest, manifestPath);
+      } else rmSync(manifestPath, { force: true });
+      throw error;
+    }
+  }
   console.log(`Published ${channel} ${built.versionName} (${built.versionCode}), SHA-256 ${digest}`);
 } finally {
   if (stage) rmSync(stage, { recursive: true, force: true });

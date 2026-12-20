@@ -110,22 +110,41 @@ test("stable legacy and channel publication share a lock and the same APK, with 
   assert.deepEqual(readFileSync(legacy), readFileSync(next));
 });
 
-test("a failure after publishing the manifest can be retried with exactly the same signed APK", () => {
+test("a mirror failure rolls back the channel and can be retried with the same signed APK", () => {
   const f = fixture();
   const old = f.apk("old.apk", { version: 1 });
   const next = f.apk("next.apk", { version: 2 });
+  assert.equal(f.run("stable", old, old).status, 0);
+  const previous = f.read("stable");
   const legacy = join(f.dir, "legacy");
   mkdirSync(legacy); // Replacing this directory with a file makes the final rename fail.
   const run = () => spawnSync(process.execPath, [script, "stable", next, old, f.updates,
     join(f.dir, "tools"), legacy, "2"], { encoding: "utf8" });
   assert.notEqual(run().status, 0);
-  const manifest = f.read("stable");
-  assert.equal(manifest.sha256, createHash("sha256").update(readFileSync(next)).digest("hex"));
+  assert.deepEqual(f.read("stable"), previous);
   assert.equal(existsSync(join(f.updates, ".publish.lock")), false);
   rmSync(legacy, { recursive: true });
   writeFileSync(legacy, readFileSync(old));
   const retry = run();
   assert.equal(retry.status, 0, retry.stderr);
   assert.deepEqual(readFileSync(legacy), readFileSync(next));
-  assert.deepEqual(f.read("stable"), manifest);
+  assert.equal(f.read("stable").sha256, createHash("sha256").update(readFileSync(next)).digest("hex"));
+});
+
+test("a failed first stable publication leaves the legacy bootstrap authoritative", () => {
+  const f = fixture();
+  const old = f.apk("old.apk", { version: 1 });
+  const next = f.apk("next.apk", { version: 2 });
+  const legacy = join(f.dir, "legacy");
+  mkdirSync(legacy);
+  const run = () => spawnSync(process.execPath, [script, "stable", next, old, f.updates,
+    join(f.dir, "tools"), legacy, "2"], { encoding: "utf8" });
+  assert.notEqual(run().status, 0);
+  assert.equal(existsSync(join(f.updates, "stable", "latest.json")), false);
+  rmSync(legacy, { recursive: true });
+  writeFileSync(legacy, readFileSync(old));
+  const retry = run();
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(readFileSync(legacy), readFileSync(next));
+  assert.equal(f.read("stable").versionCode, 2);
 });
