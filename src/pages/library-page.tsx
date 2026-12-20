@@ -25,6 +25,7 @@ import {
   chipLabel,
   continueShown,
   libraryShortcuts,
+  librarySource,
   controlLabel,
   emptyShelf,
   filterLibrary,
@@ -85,7 +86,7 @@ export function LibraryPage({
   /**
    * The works decide what stands above the chips (`libraryDecided`, #841): the device's stored works and places have
    * been read, and a device that holds no works has the server's first answer. Until then an empty list is not an
-   * empty library, and neither the Continue block nor the chips are drawn: the chips do not move once they are shown.
+   * empty library. The chips stay above Continue as the library changes.
    */
   decided: boolean;
   /** `GET /api/books` as the player knows it: Continue's Play plays the chosen recording's entry. */
@@ -377,22 +378,23 @@ function WorkTile({ work, onOpen }: { work: LibraryWork; onOpen: () => void }) {
 function WorkRow({ work, kept, online, onOpen }: { work: LibraryWork; kept: boolean; online: boolean; onOpen: () => void }) {
   const marks = coverMarks(work);
   const kinds = marks.kind === "downloading" ? [{ kind: "audiobook" as const }] : marks.marks.map((mark) => ({ kind: MARK_KIND[mark], name: COVER_MARK_NAMES[mark] }));
-  const recording = chosenRecording(work);
-  const stream = online && recording?.tracks.length && !recording.faults?.recording &&
-    ((!recording.faults?.server && recording.serverStored) ||
-      (!recording.faults?.original && recording.tracks.every((track) => track.sourceType !== "local")));
+  const source = librarySource(work, kept, online);
   const progress = progressFraction(work);
   return (
-    <BookRow title={work.title} workId={work.workId} cover={work.cover || null} edgeMarks={kinds} onClick={onOpen}
+    <BookRow title={work.title} actionLabel={`About ${work.title}`} workId={work.workId} cover={work.cover || null} edgeMarks={kinds} onClick={onOpen}
       status={
         <span className="library-row-details">
           <span className="library-row-author">{work.author}</span>
           <span className="library-row-place">
-            {kept ? <CircleArrowDown size={15} aria-label="On device" /> : stream ? <Cloud size={15} aria-label="Stream" /> : null}
-            <span>{shortPlace(work)}</span>
+            {source && (
+              <span className="library-row-icon" role="img" aria-label={source} title={source}>
+                {kept ? <CircleArrowDown size={15} aria-hidden="true" /> : <Cloud size={15} aria-hidden="true" />}
+              </span>
+            )}
+            <span className="library-row-time">{shortPlace(work)}</span>
             {progress > 0 && <ProgressBar progress={progress} />}
           </span>
-          {(kept || stream) && <span className="library-row-source">{kept ? "On device" : "Stream"}</span>}
+          {source && <span aria-hidden="true" className="library-row-source">{source}</span>}
         </span>
       }
     />
@@ -463,15 +465,16 @@ function ContinueCard({ work, books, onOpen }: { work: LibraryWork; books: Book[
   const recording = chosenRecording(work);
   const book = recording ? books.find((b) => b.recordingId === recording.recordingId && b.tracks.length > 0) ?? null : null;
   const active = !!book && player.book?.id === book.id;
+  const place = shortPlace(work);
   return (
     <div className="library-continue">
-      <button type="button" className="library-continue-open" onClick={onOpen} aria-label={`Continue ${work.title}`} aria-description={shortPlace(work)}>
+      <button type="button" className="library-continue-open" onClick={onOpen} aria-label={`Continue ${work.title}`} aria-description={place}>
         <span className="library-continue-cover" aria-hidden="true">
           <Cover src={work.cover} title={work.title} workId={work.workId} />
         </span>
         <span className="library-continue-text">
           <span className="library-continue-title type-body">{work.title}</span>
-          <span className="library-continue-line type-label">{shortPlace(work)}</span>
+          <span className="library-continue-line type-label">{place}</span>
           <ProgressBar progress={progressFraction(work)} />
         </span>
       </button>

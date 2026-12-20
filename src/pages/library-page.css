@@ -496,7 +496,7 @@
   gap: 2px;
 }
 .library-row-author,
-.library-row-place > span:first-of-type {
+.library-row-time {
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -507,10 +507,11 @@
   min-width: 0;
   font-variant-numeric: tabular-nums;
 }
-.library-row-place svg {
+.library-row-icon {
+  display: flex;
   flex: none;
 }
-.library-row-place svg[aria-label="On device"] {
+.library-row-icon[aria-label="On device"] {
   color: var(--accent);
 }
 .library-row-place .part-progress {
@@ -522,9 +523,16 @@
   display: none;
 }
 @media (min-width: 900px) {
+  .library-list .part-book-row-title {
+    max-width: calc(100% - max(190px, 35%) - 122px);
+  }
   .library-row-details {
     grid-template-columns: minmax(0, 1fr) minmax(190px, 35%) 90px;
     gap: var(--space-16);
+  }
+  .library-row-place,
+  .library-row-source {
+    transform: translateY(-50%);
   }
   .library-row-source {
     display: block;

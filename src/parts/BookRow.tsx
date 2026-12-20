@@ -11,7 +11,8 @@ import "./book-row.css";
 
 export type BookRowProps = {
   title: string;
-  /** One status line. */
+  /** Optional action name, with the status and file marks read as a description. */
+  actionLabel?: string;
   status: ReactNode;
   linkedStatus?: ReactNode;
   /** A word in front of the status line, in the accent colour ("New · Not in your library" on the Series page). */
@@ -53,7 +54,7 @@ export type BookRowProps = {
   workId?: string | null;
 };
 
-export function BookRow({ title, status, linkedStatus, lead, cover, number, marks = [], progress, onClick, action, failed, trailing, coverIcon, raised, edgeMarks, wrap, workId }: BookRowProps) {
+export function BookRow({ title, actionLabel, status, linkedStatus, lead, cover, number, marks = [], progress, onClick, action, failed, trailing, coverIcon, raised, edgeMarks, wrap, workId }: BookRowProps) {
   const id = useId();
   const numbered = number != null && number !== "";
   const names = [
@@ -66,6 +67,9 @@ export function BookRow({ title, status, linkedStatus, lead, cover, number, mark
   ]
     .filter(Boolean)
     .join(" ");
+  const buttonName = actionLabel
+    ? { "aria-label": actionLabel, "aria-describedby": names.split(" ").filter((name) => name !== `${id}-title`).join(" ") }
+    : { "aria-labelledby": names };
   const body = (
     <>
       {numbered && (
@@ -144,7 +148,7 @@ export function BookRow({ title, status, linkedStatus, lead, cover, number, mark
   if (onClick) {
     return (
       <li className="part-book-row-item">
-        <button type="button" className="part-book-row" {...data} aria-labelledby={names} onClick={onClick}>
+        <button type="button" className="part-book-row" {...data} {...buttonName} onClick={onClick}>
           {body}
           {!trailing && !edgeMarks && (
             <span className="part-book-row-end">

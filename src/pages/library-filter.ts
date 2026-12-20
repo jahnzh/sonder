@@ -37,7 +37,7 @@ export function readSort(stored: string | null | undefined): SortOrder {
   return (SORT_ORDERS as readonly string[]).includes(stored ?? "") ? (stored as SortOrder) : "recent";
 }
 export function readView(stored: string | null | undefined): "grid" | "list" {
-  return stored === "list" ? "list" : "grid";
+  return stored === "grid" ? "grid" : "list";
 }
 export type LibraryView = "grid" | "list";
 
@@ -301,4 +301,16 @@ export function shortPlace(work: LibraryWork): string {
   if (percent != null) return `${percent}% of the ebook`;
   if (line === "Not started") return `${Math.round(progressFraction(work) * 100)}% complete`;
   return line.replace(/^Chapter [0-9]+ · /, "");
+}
+
+/** Only completed Keep entries qualify. Files on the server still require a connection. */
+export function librarySource(work: LibraryWork, kept: boolean, online: boolean): "On device" | "Stream" | null {
+  if (kept) return "On device";
+  const recording = chosenRecording(work);
+  if (!online || !recording?.tracks.length || recording.faults?.recording) return null;
+  const available = recording.tracks.every((track) =>
+    (!recording.faults?.server && (recording.serverStored || track.serverAvailable || track.sourceType === "local")) ||
+    (!recording.faults?.original && track.sourceType !== "local"),
+  );
+  return available ? "Stream" : null;
 }
