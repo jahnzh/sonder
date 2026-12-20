@@ -3,13 +3,15 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
-const [channel, apk, baseline, root, tools] = process.argv.slice(2);
+const [channel, apk, baseline, root, tools, legacyTarget, expectedVersion] = process.argv.slice(2);
 const packages = { stable: "no.pecori.sonder", beta: "no.pecori.sonder.beta" };
 if (!Object.hasOwn(packages, channel ?? "") || !apk || !baseline || !root || !tools) {
-  throw new Error("Usage: publish-android-update.mjs stable|beta signed.apk trusted-baseline.apk updates-dir build-tools-dir");
+  throw new Error("Usage: publish-android-update.mjs stable|beta signed.apk trusted-baseline.apk updates-dir build-tools-dir [legacy-target [expected-version]]");
 }
+if (legacyTarget && channel !== "stable") throw new Error("A legacy target is valid only for stable");
+if (expectedVersion && (!/^\d+$/.test(expectedVersion) || Number(expectedVersion) < 1)) throw new Error("Invalid expected version");
 const channelDir = join(root, channel);
 const manifestPath = join(channelDir, "latest.json");
 const packageName = packages[channel];
@@ -48,7 +50,7 @@ mkdirSync(channelDir, { recursive: true });
 // An interrupted publisher leaves this lock for inspection rather than racing another publication.
 const lockPath = join(root, ".publish.lock");
 const lock = openSync(lockPath, "wx", 0o600);
-let stage;
+let stage, legacyStage;
 try {
   stage = mkdtempSync(join(channelDir, ".publish-"));
   // Inspect and publish the same private snapshot even if the source path is replaced meanwhile.
@@ -57,6 +59,7 @@ try {
   const size = statSync(stagedApk).size;
   if (size < 1 || size > 500 * 1024 * 1024) throw new Error("APK size is invalid");
   const built = inspect(stagedApk);
+  if (expectedVersion && built.versionCode !== Number(expectedVersion)) throw new Error("APK version does not match the requested commit");
   const digest = await sha256(stagedApk);
   const stagedBaseline = join(stage, "baseline.apk");
   copyFileSync(baseline, stagedBaseline);
@@ -87,6 +90,15 @@ try {
     if (await sha256(otherApk) !== manifest.sha256) throw new Error("Other channel's APK does not match its manifest");
     if (inspect(otherApk, packages[other]).signer === built.signer) throw new Error("Stable and beta must have different signers");
   }
+  // Prepare both copies before publishing either pointer. The manifest is the authoritative pointer used by
+  // both HTTP routes; the legacy file is a compatibility mirror and can be repaired by an identical retry.
+  let stagedLegacy;
+  if (legacyTarget) {
+    legacyStage = mkdtempSync(join(dirname(legacyTarget), ".android-publish-"));
+    stagedLegacy = join(legacyStage, "sonder-android.apk");
+    copyFileSync(stagedApk, stagedLegacy);
+    chmodSync(stagedLegacy, 0o644);
+  }
   const destination = join(channelDir, `${digest}.apk`);
   chmodSync(stagedApk, 0o644);
   if (existsSync(destination)) {
@@ -99,9 +111,11 @@ try {
   const stagedManifest = join(stage, "latest.json");
   writeFileSync(stagedManifest, `${JSON.stringify(manifest)}\n`, { mode: 0o644 });
   renameSync(stagedManifest, manifestPath);
+  if (stagedLegacy) renameSync(stagedLegacy, legacyTarget);
   console.log(`Published ${channel} ${built.versionName} (${built.versionCode}), SHA-256 ${digest}`);
 } finally {
   if (stage) rmSync(stage, { recursive: true, force: true });
+  if (legacyStage) rmSync(legacyStage, { recursive: true, force: true });
   closeSync(lock);
   rmSync(lockPath, { force: true });
 }

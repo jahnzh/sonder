@@ -53,6 +53,10 @@ final class NativeAppUpdate {
             throw new Exception("The update was signed by a different key.");
     }
 
+    static class Superseded extends Exception {
+        Superseded() { super("This update was replaced. Check for the latest update."); }
+    }
+
     /** No arbitrary URLs or redirects receive the bearer credential. HTTPS is required. */
     static File download(Context context, String origin, String token, String requestedChannel,
                          String digest, long size, long versionCode) throws Exception {
@@ -81,7 +85,9 @@ final class NativeAppUpdate {
             connection.setReadTimeout(45000);
             connection.setRequestProperty("Authorization", "Bearer " + token);
             connection.setRequestProperty("Accept-Encoding", "identity");
-            if (connection.getResponseCode() != 200) throw new Exception("The server could not provide the update. Try again.");
+            int status = connection.getResponseCode();
+            if (status == 404 || status == 410) throw new Superseded();
+            if (status != 200) throw new Exception("The server could not provide the update. Try again.");
             long length = connection.getContentLength();
             if (length != -1 && length != size) throw new Exception("The update download has the wrong size.");
             MessageDigest hash = MessageDigest.getInstance("SHA-256");

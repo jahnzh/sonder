@@ -90,3 +90,17 @@ test("open server mode never exposes the authenticated update channel", async ()
     process.env.APP_PASSWORD = original;
   }
 });
+
+test("legacy download resolves through the stable manifest even if its mirror is stale", async () => {
+  const previous = join(root, "db", "sonder-android.apk");
+  writeFileSync(previous, "older legacy APK");
+  const current = make("stable", "new stable package", 42);
+  const legacy = await app.inject({ method: "GET", url: "/api/app/android.apk", cookies });
+  assert.equal(legacy.statusCode, 200);
+  assert.deepEqual(legacy.rawPayload, current.bytes);
+  const metadata = await app.inject({ method: "GET", url: "/api/app/android", cookies });
+  assert.equal(metadata.json().size, current.metadata.size);
+  writeFileSync(join(current.dir, "latest.json"), "malformed");
+  assert.equal((await app.inject({ method: "GET", url: "/api/app/android.apk", cookies })).statusCode, 404);
+  assert.deepEqual((await app.inject({ method: "GET", url: "/api/app/android", cookies })).json(), { available: false });
+});

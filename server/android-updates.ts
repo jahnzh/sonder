@@ -22,6 +22,26 @@ async function published(channel: AndroidUpdateChannel) {
   }
 }
 
+/** Both legacy download and channel update resolve through the same atomic stable manifest when present.
+ * Undefined means a server that has not published a channel yet; null means an invalid manifest (fail closed).
+ */
+export async function stableApkForLegacy(): Promise<{ path: string; size: number } | null | undefined> {
+  let text: string;
+  try {
+    text = await readFile(join(updateDir(), "stable", "latest.json"), "utf8");
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+    throw error;
+  }
+  try {
+    const update = text.length <= 4096 ? parseAndroidUpdate(JSON.parse(text), "stable") : null;
+    return update ? { path: join(updateDir(), "stable", `${update.sha256}.apk`), size: update.size } : null;
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
 export function registerAndroidUpdates(app: FastifyInstance) {
   app.get<{ Params: { channel: string } }>("/api/app/android/updates/:channel", async (req, reply) => {
     reply.header("Cache-Control", "no-store");

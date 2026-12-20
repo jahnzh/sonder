@@ -220,3 +220,12 @@ test("errors and conflicts keep the lower row, including while the controls are 
     }
   }
 });
+
+test("a native update is presented in the reader foot and waits for narration", () => {
+  const update = "ab".repeat(32);
+  const paused = messageToShow(noMessages, at(0, { update, nativeUpdate: true }));
+  assert.deepEqual(paused, { kind: "update", build: update, native: true });
+  assert.equal(messageText(paused!), "An update is ready.");
+  assert.equal(messagePlace(paused!, { controls: true, recording: true }), "timeline");
+  assert.equal(messageToShow(noMessages, at(0, { update, nativeUpdate: true, playing: true })), null);
+});

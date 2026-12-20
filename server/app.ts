@@ -135,7 +135,7 @@ import type { Book } from "../src/types.ts";
 import { ownCover } from "../src/types.ts";
 import { getWorkMediaStates } from "./work-media-state.ts";
 import { shareEdition, shareStoredWorksOnce, shareWork } from "./one-library.ts";
-import { registerAndroidUpdates } from "./android-updates.ts";
+import { registerAndroidUpdates, stableApkForLegacy } from "./android-updates.ts";
 const uploadDir = importedDir;
 const ANDROID_APK_FILENAME = "sonder-android.apk";
 function androidApkPath(): string {
@@ -429,8 +429,10 @@ export async function createApp(options?: {
   registerAndroidUpdates(app);
   app.get("/api/health", async () => ({ ok: true }));
   app.get("/api/app/android", async () => {
-    const info = await statAndroidApk(androidApkPath());
-    if (!info) return { available: false };
+    const published = await stableApkForLegacy();
+    if (published === null) return { available: false };
+    const info = await statAndroidApk(published?.path ?? androidApkPath());
+    if (!info || (published && info.size !== published.size)) return { available: false };
     return {
       available: true,
       filename: ANDROID_APK_FILENAME,
@@ -442,13 +444,15 @@ export async function createApp(options?: {
     method: ["GET", "HEAD"],
     url: "/api/app/android.apk",
     handler: async (req, reply) => {
-      const apkPath = androidApkPath();
+      const published = await stableApkForLegacy();
+      if (published === null) return reply.code(404).send({ error: "Android app package is not available on this server." });
+      const apkPath = published?.path ?? androidApkPath();
       let file: FileHandle | undefined;
       let stream: Readable | undefined;
       try {
         file = await (options?.openAndroidApk ?? ((path) => open(path, "r")))(apkPath);
         const info = await file.stat();
-        if (!info.isFile()) {
+        if (!info.isFile() || (published && info.size !== published.size)) {
           await file.close();
           file = undefined;
           return reply.code(404).send({ error: "Android app package is not available on this server." });

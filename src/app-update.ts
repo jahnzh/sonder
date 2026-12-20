@@ -89,9 +89,12 @@ export function claimUpdateNotice(): () => void {
 }
 
 /** Whether a reader on screen or Settings › App shows the update instead of the app's notice. */
+export const isUpdateNoticeClaimed = () => claims > 0;
 export function useUpdateNoticeClaimed(): boolean {
-  return useSyncExternalStore(subscribe, () => claims > 0);
+  return useSyncExternalStore(subscribe, isUpdateNoticeClaimed);
 }
+/** A notice owned by the reader or Settings must not also appear in the shell. */
+export const showAppUpdateNotice = (available: unknown, claimed: boolean) => !!available && !claimed;
 
 /** Reloads into the new build: pauses, lets the page save its place, waits for queued progress, then reloads. */
 export async function reloadForUpdate(pause: () => void): Promise<void> {

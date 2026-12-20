@@ -46,20 +46,24 @@ function NativeAppPage() {
   const version = useNativeVersion();
   const update = useNativeUpdate();
   const player = usePlayer();
+  useEffect(() => claimUpdateNotice(), []);
   return (
     <Group caption="This app" note={update.message ?? undefined}>
       <Row label="Version" value={version ?? ""} />
       <Row label="Build" value={runningBuild()} />
-      {isAndroidUpdateApp() && <Row label="Updates" value={update.available ? `Version ${update.available.versionName} is ready` : "Check for an update"}
-        control={update.available ? (
-          <Button kind="primary" disabled={update.installing} onClick={() => void installNativeUpdate(() => { if (player.playing) player.toggle(); })}>
-            {update.installing ? "Preparing…" : "Update"}
-          </Button>
-        ) : (
-          <Button kind="secondary" disabled={update.checking} onClick={() => void checkNativeUpdate(true)}>
+      {isAndroidUpdateApp() && <>
+        <Row label="Updates" value={update.available ? `Version ${update.available.versionName} is ready` : "Check for an update"}
+          control={update.available ? (
+            <Button kind="primary" disabled={update.installing} onClick={() => void installNativeUpdate(() => { if (player.playing) player.toggle(); })}>
+              {update.installing ? "Preparing…" : "Update"}
+            </Button>
+          ) : undefined} />
+        <Row label="Check for updates" control={
+          <Button kind="secondary" disabled={update.checking || update.installing} onClick={() => void checkNativeUpdate(true)}>
             {update.checking ? "Checking…" : "Check"}
           </Button>
-        )} />}
+        } />
+      </>}
     </Group>
   );
 }

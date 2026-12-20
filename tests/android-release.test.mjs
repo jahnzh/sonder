@@ -240,9 +240,12 @@ test("the complete update command builds, transfers and replaces only its isolat
   const remote = join(f.dir, "origin.git");
   const remoteHome = join(f.dir, "remote-home");
   mkdirSync(remoteHome);
+  writeFileSync(join(f.repo, "second-commit"), "next version");
+  execFileSync("git", ["add", "second-commit"], { cwd: f.repo });
+  execFileSync("git", ["commit", "-m", "next version"], { cwd: f.repo, stdio: "pipe" });
   execFileSync("git", ["clone", "--bare", f.repo, remote], { stdio: "pipe" });
   execFileSync("git", ["remote", "add", "origin", remote], { cwd: f.repo });
-  f.apk(f.current, { version: 0 });
+  f.apk(f.current, { version: 1 });
   executable(join(f.bin, "ssh"), localSshStub);
   executable(join(f.bin, "ps"), '#!/bin/sh\nexit 0\n');
   executable(join(f.bin, "npm"), '#!/bin/sh\ncase "$1" in --version) echo 10;; ci) mkdir -p node_modules;; run) :;; esac\n');
@@ -251,13 +254,20 @@ test("the complete update command builds, transfers and replaces only its isolat
     cwd: f.repo, env: { ...f.env, HOME: remoteHome, SONDER_APK_TARGET: f.current }, encoding: "utf8",
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(JSON.parse(readFileSync(f.current, "utf8")).version, 1);
+  assert.equal(JSON.parse(readFileSync(f.current, "utf8")).version, 2);
   const manifest = JSON.parse(readFileSync(join(f.dir, "android-updates", "stable", "latest.json"), "utf8"));
-  assert.equal(manifest.versionCode, 1);
+  assert.equal(manifest.versionCode, 2);
   assert.deepEqual(readFileSync(join(f.dir, "android-updates", "stable", `${manifest.sha256}.apk`)), readFileSync(f.current));
   assert.deepEqual(readFileSync(f.log, "utf8").trim().split("\n"), ["acquire", "release"]);
   assert.equal(existsSync(join(f.env.TEST_GUARD_ROOT, "android-release-active")), false);
   assert.match(result.stdout, /APK transfer: \d+ ms/);
+  // A same-commit retry uses the original signed bytes and does not contact the build host again.
+  executable(join(f.bin, "ssh"), '#!/bin/sh\nexit 87\n');
+  const retry = spawnSync("bash", [join(f.repo, "scripts/build-android-release.sh"), "--install"], {
+    cwd: f.repo, env: { ...f.env, HOME: remoteHome, SONDER_APK_TARGET: f.current }, encoding: "utf8",
+  });
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(f.dir, "android-updates", "stable", "latest.json"), "utf8")), manifest);
 });
 
 test("a user-at-lisa host alias acquires the lease and refuses an active emulator", () => {

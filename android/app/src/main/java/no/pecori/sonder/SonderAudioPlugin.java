@@ -92,7 +92,9 @@ public class SonderAudioPlugin extends Plugin {
                 });
             } catch (Exception error) {
                 updateBusy.set(false);
-                call.reject(error.getMessage() == null ? "Could not download the update. Try again." : error.getMessage());
+                String message = error.getMessage() == null ? "Could not download the update. Try again." : error.getMessage();
+                if (error instanceof NativeAppUpdate.Superseded) call.reject(message, "UPDATE_SUPERSEDED");
+                else call.reject(message);
             }
         }, "sonder-update-download").start();
     }

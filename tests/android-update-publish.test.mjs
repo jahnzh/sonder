@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { tempDir } from "./temp-dir.ts";
@@ -87,4 +87,45 @@ test("publication stops if the current APK is corrupt or the shared publication 
   writeFileSync(join(f.updates, ".publish.lock"), "busy");
   assert.notEqual(f.run("stable", next, old).status, 0);
   assert.deepEqual(f.read("stable"), published);
+});
+
+test("stable legacy and channel publication share a lock and the same APK, with an idempotent retry", () => {
+  const f = fixture();
+  const legacy = f.apk("legacy.apk", { version: 1 });
+  const next = f.apk("next.apk", { version: 2 });
+  const run = () => spawnSync(process.execPath, [script, "stable", next, legacy, f.updates,
+    join(f.dir, "tools"), legacy], { encoding: "utf8" });
+  mkdirSync(f.updates, { recursive: true });
+  writeFileSync(join(f.updates, ".publish.lock"), "busy");
+  assert.notEqual(run().status, 0);
+  assert.notDeepEqual(readFileSync(legacy), readFileSync(next));
+  assert.equal(existsSync(join(f.updates, "stable", "latest.json")), false);
+  rmSync(join(f.updates, ".publish.lock"));
+  const first = run();
+  assert.equal(first.status, 0, first.stderr);
+  assert.deepEqual(readFileSync(legacy), readFileSync(next));
+  assert.equal(f.read("stable").sha256, createHash("sha256").update(readFileSync(legacy)).digest("hex"));
+  const retry = run();
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(readFileSync(legacy), readFileSync(next));
+});
+
+test("a failure after publishing the manifest can be retried with exactly the same signed APK", () => {
+  const f = fixture();
+  const old = f.apk("old.apk", { version: 1 });
+  const next = f.apk("next.apk", { version: 2 });
+  const legacy = join(f.dir, "legacy");
+  mkdirSync(legacy); // Replacing this directory with a file makes the final rename fail.
+  const run = () => spawnSync(process.execPath, [script, "stable", next, old, f.updates,
+    join(f.dir, "tools"), legacy, "2"], { encoding: "utf8" });
+  assert.notEqual(run().status, 0);
+  const manifest = f.read("stable");
+  assert.equal(manifest.sha256, createHash("sha256").update(readFileSync(next)).digest("hex"));
+  assert.equal(existsSync(join(f.updates, ".publish.lock")), false);
+  rmSync(legacy, { recursive: true });
+  writeFileSync(legacy, readFileSync(old));
+  const retry = run();
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(readFileSync(legacy), readFileSync(next));
+  assert.deepEqual(f.read("stable"), manifest);
 });

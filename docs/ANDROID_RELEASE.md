@@ -1,7 +1,8 @@
 # Android release signing
 
-The Android app (`android/`, app id `no.pecori.sonder`) is sideloaded: Settings › App serves
-`DATA_DIR/sonder-android.apk`. A release build is signed with Sonder's own release key so each
+The Android app (`android/`, app id `no.pecori.sonder`) is sideloaded: Settings › App serves the stable channel's
+published APK, or `DATA_DIR/sonder-android.apk` before the first channel publication. A release build is signed with
+Sonder's own release key so each
 newer APK installs over the one on the phone.
 
 ## The key
@@ -49,7 +50,7 @@ updated in place.
 
 An explicit commit may be supplied after `--install`, but it must already be in the freshly fetched
 main history. The command refuses a different package or signing certificate and requires a higher
-versionCode than the APK already served. A branch-only update could have a higher commit count than
+versionCode than the APK already served, unless retrying the exact same signed APK. A branch-only update could have a higher commit count than
 the next main release, so it cannot be published this way. For example, after `701b4d75` has been
 reviewed, checked and merged, run the command above to build the merged main tip. Without
 `--install`, the command builds the requested commit (or `HEAD`) without changing the served APK;
@@ -123,9 +124,10 @@ this update. Settings, local progress and downloads remain in place when Android
 
 Android 8 and later may first ask the user to allow Sonder to install unknown apps. Enable that permission, return to
 Sonder and tap Update again. Cancelling the system prompt leaves the old app installed and Settings › App offers another
-try. An offline server, expired login, interrupted download, corrupt APK, wrong package or signer, equal or older
-version, or a server that is not HTTPS leaves the existing installation in place; sign in or resolve the problem and
-retry. Updates require a single unchanged signing certificate; signing-key rotation is not supported by this updater.
+try. If a newer release replaces the one shown, the app checks again and asks for a fresh Update tap; Settings › App
+also offers Check even while an update is shown. An offline server, expired login, interrupted download, corrupt APK,
+wrong package or signer, equal or older version, or a server that is not HTTPS leaves the existing installation in
+place; sign in or resolve the problem and retry. Updates require a single unchanged signing certificate; signing-key rotation is not supported by this updater.
 
 **Bootstrap:** Existing installed APKs cannot run code they do not contain. After incorporating this updater into a
 stable release, an existing stable user must once sign in through a browser, download the release from Settings › App or
@@ -143,15 +145,13 @@ manifest. Set `SONDER_ANDROID_UPDATES_DIR` on the server and publisher to change
 account sees the same publication per channel. Metadata and APK endpoints require a real signed-in session (they are unavailable in open server mode) and
 are never cached; publishing another release leaves older APK files on disk but the API no longer serves them.
 
-For stable, `scripts/build-android-release.sh --install` still builds only a fetched main commit, signs one APK, checks
-it against the prior legacy package, and publishes those same bytes to the stable channel and legacy download. If the
-final channel-publication step fails after the legacy file was replaced, inspect the error and retry just publication
-with the already signed APK and trusted current legacy APK; do not rebuild or generate a new key:
-
-```sh
-node scripts/publish-android-update.mjs stable /private/signed-stable.apk /private/trusted-stable.apk \
-  /path/to/data/android-updates /path/to/android-sdk/build-tools/35.0.0
-```
+Deploy the server changes that resolve the legacy APK through the stable manifest before publishing the first channel
+release. For stable, `scripts/build-android-release.sh --install` builds only a fetched main commit, signs one APK, and
+verifies and publishes those bytes under the shared channel lock. The manifest is the single pointer for both HTTP
+downloads; the old legacy file remains a compatibility mirror. If the final mirror replacement fails, the server still
+serves the published manifest's APK. Correct the error and run the same `--install <commit>` again: it reuses the saved
+signed APK and verifies its version and identity. Keep that APK; a newly signed same-version file with different bytes
+will be refused. If an interrupted process left `.publish.lock`, follow the recovery below before retrying.
 
 Build beta with the separate beta-only key and monotonically increasing beta version, using the beta source and its
 own documented build workflow. After inspecting and transferring the **signed** beta APK to the publication host,

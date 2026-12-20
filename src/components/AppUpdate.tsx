@@ -3,7 +3,7 @@ import { RefreshCw, X } from "lucide-react";
 import { usePlayer } from "../player";
 import { isNativeApp } from "../api-config";
 import { dismissNativeUpdate, installNativeUpdate, isAndroidUpdateApp, useNativeUpdate, useNativeUpdateNotice } from "../native-app-update";
-import { dismissUpdate, reloadForUpdate, useUpdateNotice, useUpdateNoticeClaimed } from "../app-update";
+import { dismissUpdate, reloadForUpdate, showAppUpdateNotice, useUpdateNotice, useUpdateNoticeClaimed } from "../app-update";
 export function AppUpdate() {
   if (isAndroidUpdateApp()) return <NativeAppUpdate />;
   return isNativeApp() ? null : <WebAppUpdate />;
@@ -12,6 +12,8 @@ export function AppUpdate() {
 function NativeAppUpdate() {
   const available = useNativeUpdateNotice();
   const { installing, message } = useNativeUpdate();
+  const claimed = useUpdateNoticeClaimed();
+  const shown = showAppUpdateNotice(available, claimed);
   const player = usePlayer();
   const notice = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -22,8 +24,8 @@ function NativeAppUpdate() {
     const observer = new ResizeObserver(keep);
     observer.observe(element);
     return () => { observer.disconnect(); shell.style.removeProperty("--shell-update"); };
-  }, [available]);
-  if (!available) return null;
+  }, [shown]);
+  if (!shown || !available) return null;
   return (
     <aside ref={notice} className="app-update" role="status">
       <span><strong>An app update is ready</strong><small>{message ?? `Version ${available.versionName} is available. Your downloads and settings are kept.`}</small></span>
@@ -43,7 +45,7 @@ function WebAppUpdate() {
   const inReader = useUpdateNoticeClaimed();
   const [applying, setApplying] = useState(false);
   const player = usePlayer();
-  const shown = !!available && !inReader;
+  const shown = showAppUpdateNotice(available, inReader);
   const notice = useRef<HTMLElement>(null);
   // The notice stands in the shell's foot (shell.css, #733): its height and gaps are kept free under the page's
   // content, so it never lies over it, and the toast stands above it.
@@ -60,7 +62,7 @@ function WebAppUpdate() {
       shell.style.removeProperty("--shell-update");
     };
   }, [shown]);
-  if (!shown) return null;
+  if (!shown || !available) return null;
   return (
     <aside ref={notice} className="app-update" role="status">
       <span>

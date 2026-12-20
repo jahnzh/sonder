@@ -36,6 +36,7 @@ import { Button } from "../parts/Button";
 import { ReaderFootMessage, tappedControl, useReaderMessages, useReaderUpdate } from "./ReaderFootMessage";
 import { messagePlace, messageToShow, type ReaderError, type ReaderNotice } from "../reader-messages";
 import { dismissUpdate, reloadForUpdate } from "../app-update";
+import { dismissNativeUpdate, installNativeUpdate, isAndroidUpdateApp } from "../native-app-update";
 import { usePlayer, type SeekTarget } from "../player";
 import { api, forgetPositionHistory, localDB, userStorageKey } from "../lib";
 import { offlineLookup } from "../lookup-offline";
@@ -1288,6 +1289,7 @@ export function ReaderView({
     playing: p.playing,
     conflict: conflict ? { chapter: sections.find((section) => section.index === conflict.locator.section)?.title?.trim() || "" } : null,
     update,
+    nativeUpdate: isAndroidUpdateApp(),
     locating: recovering,
   });
   const messageActions = {
@@ -1320,7 +1322,8 @@ export function ReaderView({
       });
     },
     reload: () => void reloadForUpdate(() => { if (playerRef.current.playing) playerRef.current.toggle(); }),
-    dismissUpdate,
+    installUpdate: () => void installNativeUpdate(() => { if (playerRef.current.playing) playerRef.current.toggle(); }),
+    dismissUpdate: (build: string) => isAndroidUpdateApp() ? dismissNativeUpdate({ sha256: build }) : dismissUpdate(build),
   };
   // Routine messages use the status line (#890). A message that replaces the transport closes its setting pop-up.
   const messageAt = message ? messagePlace(message, { controls, recording }) : null;
