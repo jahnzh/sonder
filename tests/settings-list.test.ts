@@ -15,7 +15,7 @@ const rows = (input: SettingsListInput) =>
 
 test("the administrator's list: Personal, Server and This device, each row with its value (board Settings.dc.html)", () => {
   assert.deepEqual(rows(base), [
-    ["Personal", ["account|Account|jahn · Admin", "appearance|Appearance|Forest", "playback|Playback|1.2×"]],
+    ["Personal", ["account|Account|jahn · Admin", "appearance|Appearance|Forest", "playback|Playback|1.2×", "feedback|Feedback|"]],
     ["Server", ["connections|Connections|TorBox", "users|Users|3 accounts", "library|Library and storage|"]],
     ["This device", ["app|App|Installed"]],
   ]);
@@ -24,7 +24,7 @@ test("the administrator's list: Personal, Server and This device, each row with 
 test("someone who is not the administrator: no Connections since Hardcover went, and no Server group (#721 part d)", () => {
   const list = rows({ ...base, user: { username: "reader", role: "user" }, accounts: null, installed: false });
   assert.deepEqual(list, [
-    ["Personal", ["account|Account|reader · User", "appearance|Appearance|Forest", "playback|Playback|1.2×"]],
+    ["Personal", ["account|Account|reader · User", "appearance|Appearance|Forest", "playback|Playback|1.2×", "feedback|Feedback|"]],
     ["This device", ["app|App|Install"]],
   ]);
 });

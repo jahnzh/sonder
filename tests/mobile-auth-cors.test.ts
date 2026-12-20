@@ -225,6 +225,7 @@ test("CORS preflight, allowed/disallowed origins, and custom CORS_ORIGINS env va
       "Content-Type",
       "X-Sonder-User-Id",
       "X-Sonder-Device-Id",
+      "X-Sonder-Feedback-Id",
       "X-Sonder-Download",
       "Range",
       "If-Range",

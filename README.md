@@ -14,7 +14,7 @@ docker compose build
 docker compose up -d --no-build
 ```
 
-Reading-sync alignment runs on the remote CTC pool hosts, not on this server; set them up with `scripts/install-ctc-workers.sh` (see [CTC pool setup](docs/CTC_WORKER_POOL.md) and the optional credit-limited [Modal GPU fallback](docs/MODAL_FALLBACK.md)).
+Reading-sync alignment runs on the remote CTC pool hosts, not on this server; set them up with `scripts/install-ctc-workers.sh` (see [CTC pool setup](docs/CTC_WORKER_POOL.md), [sparse multilingual sync and rollback](docs/SPARSE_READING_SYNC.md), and the optional credit-limited [Modal GPU fallback](docs/MODAL_FALLBACK.md)).
 
 Open **https://sonder.pecori.no** and sign in as `admin` with `APP_PASSWORD` from `.env` (an empty username also signs in as admin). Caddy proxies this domain to the loopback-only app on port 3001; HTTPS cookies are enabled. The site block is recorded in `deploy/audiobooks.caddy`. For development, `npm run dev` starts the frontend at **http://localhost:5173** and the API at port 3001. Stop the production container before running development on the same API port. The server reads `.env` at startup.
 
@@ -385,6 +385,8 @@ The Capacitor app in `android/` is sideloaded from Settings › App, which serve
 Sonder Beta is a separate, privately signed Android installation for testing changes alongside the stable app. Its identity and isolated build steps are in `docs/ANDROID_BETA.md`.
 
 ## Storage and security
+
+Authenticated feedback, private voice-note storage, transcription configuration and the inactive host intake contract are described in [docs/FEEDBACK.md](docs/FEEDBACK.md).
 
 - `data/sonder.db`: canonical library, recordings, tracks, download jobs, encrypted integration settings, and independent ebook editions.
 - `data/.encryption-key`: generated AES-256-GCM key. Back it up with the database; losing it makes saved integration credentials unreadable.

@@ -104,11 +104,17 @@ public class SonderAudioPlugin extends Plugin {
         notifyListeners("seeked", status);
         notifyListeners("state", status);
     };
+    private final Runnable externalTransportListener = () -> {
+        JSObject event = new JSObject();
+        event.put("feedbackIntentGeneration", SonderAudioService.getFeedbackTransportGeneration());
+        notifyListeners("feedbackTransport", event);
+    };
 
     @Override
     public void load() {
         super.load();
         SonderAudioService.setExternalSeekListener(externalSeekListener);
+        SonderAudioService.setExternalTransportListener(externalTransportListener);
     }
 
     private interface ControllerTask {
@@ -230,6 +236,7 @@ public class SonderAudioPlugin extends Plugin {
         status.put("positionSource", servicePlayer != null ? "service" : "controller");
         status.put("seekConfirmed", maskedSeekConfirmed);
         status.put("seekGeneration", SonderAudioService.getSeekGeneration());
+        status.put("feedbackIntentGeneration", SonderAudioService.getFeedbackTransportGeneration());
         return status;
     }
 
@@ -453,6 +460,57 @@ public class SonderAudioPlugin extends Plugin {
         });
     }
 
+    // The controller masks pause immediately even while the service is still playing. Feedback
+    // opens the microphone only after the actual service player has been paused on its looper.
+    @PluginMethod
+    public void pauseForFeedback(PluginCall call) {
+        Double generation = number(call, "intentGeneration");
+        Double seekGeneration = number(call, "seekGeneration");
+        String expectedLoadId = call.getString("loadId");
+        if (generation == null || !finite(generation) || generation < 0 || generation != Math.floor(generation) ||
+            seekGeneration == null || !finite(seekGeneration) || seekGeneration < 0 || seekGeneration != Math.floor(seekGeneration) || expectedLoadId == null) {
+            call.reject("Invalid feedback playback identity.");
+            return;
+        }
+        withController(call, ctrl -> {
+            Player service = SonderAudioService.getActivePlayer();
+            if (service == null) {
+                call.reject("The audiobook player is unavailable.");
+                return;
+            }
+            MediaItem item = service.getCurrentMediaItem();
+            boolean matches = generation.longValue() == SonderAudioService.getFeedbackTransportGeneration()
+                && seekGeneration.longValue() == SonderAudioService.getSeekGeneration()
+                && item != null && expectedLoadId.equals(item.mediaId);
+            if (matches) {
+                service.pause();
+                ctrl.pause();
+            }
+            JSObject status = buildStatus(ctrl, true);
+            status.put("feedbackPauseConfirmed", matches && !service.getPlayWhenReady());
+            call.resolve(status);
+        });
+    }
+
+    @PluginMethod
+    public void resumeAfterFeedback(PluginCall call) {
+        Double generation = number(call, "intentGeneration");
+        Double seekGeneration = number(call, "seekGeneration");
+        String expectedLoadId = call.getString("loadId");
+        if (generation == null || !finite(generation) || generation < 0 || generation != Math.floor(generation) ||
+            seekGeneration == null || !finite(seekGeneration) || seekGeneration < 0 || seekGeneration != Math.floor(seekGeneration) || expectedLoadId == null) {
+            call.reject("Invalid feedback playback identity.");
+            return;
+        }
+        withController(call, ctrl -> {
+            boolean resumed = SonderAudioService.resumeFeedbackFromBridge(generation.longValue(), seekGeneration.longValue(), expectedLoadId);
+            JSObject status = buildStatus(ctrl, true);
+            if (resumed) status.put("paused", false);
+            status.put("feedbackResumeConfirmed", resumed);
+            call.resolve(status);
+        });
+    }
+
     @PluginMethod
     public void seek(PluginCall call) {
         Double position = call.getDouble("position");
@@ -633,6 +691,7 @@ public class SonderAudioPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         SonderAudioService.clearExternalSeekListener(externalSeekListener);
+        SonderAudioService.clearExternalTransportListener(externalTransportListener);
         stopTicker();
         SonderSleepTimer.INSTANCE.clearListener(sleepFinished);
         if (controller != null) {

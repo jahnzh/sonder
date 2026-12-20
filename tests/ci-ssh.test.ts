@@ -952,6 +952,8 @@ test("tracked scripts/ci-hosts.json contains lisa and WSL entries", () => {
   assert.equal(config.lisa.tmpdir, "/home/jahn/sonder-ci-tmp");
   assert.equal(config.lisa.maxWait, 3600);
   assert.equal(config.lisa.maxParallel, 1);
+  assert.equal(config.lisa.workerPython, "/home/jahn/sonder-ci-python/bin/python3");
+  assert.equal(config.lisa.workerTorch, false);
   assert.equal(config["192.168.1.119"].host, "192.168.1.119");
   assert.equal(config["192.168.1.119"].remoteBase, "");
   assert.equal(config["192.168.1.119"].tmpdir, "");

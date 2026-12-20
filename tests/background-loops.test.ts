@@ -24,10 +24,11 @@ const app = await createApp({ background: { manual: true } });
 const runner = backgroundRunner(app);
 after(() => rmSync(temp, { recursive: true, force: true }));
 
-test("the app runs its fourteen loops in one runner (Guide added, #934), with the intervals and immediate runs they always had", { timeout: 10_000 }, () => {
+test("the app runs its loops in one runner, with the intervals and immediate runs they declare", { timeout: 10_000 }, () => {
   assert.deepEqual(
     runner.processes().map(({ id, intervalMs, runAtStart, pausedBy }) => ({ id, intervalMs, runAtStart: !!runAtStart, pausedBy })),
     [
+      { id: "feedback", intervalMs: 5_000, runAtStart: true, pausedBy: undefined },
       { id: "alignment", intervalMs: 5_000, runAtStart: false, pausedBy: "alignment" },
       { id: "activity-sampler", intervalMs: 60_000, runAtStart: false, pausedBy: undefined },
       { id: "acquisitions", intervalMs: 10_000, runAtStart: true, pausedBy: "acquisitions" },

@@ -17,7 +17,7 @@ with_torch=0
 if [[ ${1:-} == --torch ]]; then with_torch=1; shift; fi
 target=${1:-$HOME/sonder-ci-python}
 torch_pin="torch==2.8.0+cpu"
-requirements="numpy fastapi uvicorn httpx"
+requirements="numpy fastapi uvicorn httpx rapidfuzz>=3.14,<5 pypinyin>=0.55,<1 opencc-python-reimplemented==0.1.7"
 here=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)
 if [[ -n $here && -f $here/../tests/worker/requirements-check.txt ]]; then
   requirements=$(grep -vE '^\s*(#|$)' "$here/../tests/worker/requirements-check.txt" | tr '\n' ' ')
@@ -35,8 +35,8 @@ if [[ $with_torch -eq 1 ]]; then
     --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple "$torch_pin"
 fi
 "$target/bin/python3" - <<'PY'
-import sys, numpy, fastapi, uvicorn, httpx
-line = f"setup-check-python: {sys.executable} python {sys.version.split()[0]}, numpy {numpy.__version__}, fastapi {fastapi.__version__}, uvicorn {uvicorn.__version__}, httpx {httpx.__version__}"
+import sys, numpy, fastapi, uvicorn, httpx, rapidfuzz, pypinyin, opencc
+line = f"setup-check-python: {sys.executable} python {sys.version.split()[0]}, numpy {numpy.__version__}, fastapi {fastapi.__version__}, uvicorn {uvicorn.__version__}, httpx {httpx.__version__}, rapidfuzz {rapidfuzz.__version__}, pypinyin {pypinyin.__version__}, opencc available"
 try:
     import torch
     line += f", torch {torch.__version__} (cuda available: {torch.cuda.is_available()})"
