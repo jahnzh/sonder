@@ -133,7 +133,7 @@ export function BookRow({ title, actionLabel, status, linkedStatus, lead, cover,
             {body}
           </div>
         ) : onClick ? (
-          <button type="button" className="part-book-row" {...data} aria-labelledby={names} onClick={onClick}>
+          <button type="button" className="part-book-row" {...data} {...buttonName} onClick={onClick}>
             {body}
           </button>
         ) : (
