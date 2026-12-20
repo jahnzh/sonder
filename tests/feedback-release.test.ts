@@ -1,5 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-dir.ts";
 
@@ -14,8 +15,24 @@ process.env.SONDER_FEEDBACK_INTAKE_ENABLED = "false";
 delete process.env.SONDER_TRANSCRIBE_TOKEN_FILE;
 const { createApp } = await import("../server/app.ts");
 const { sqlite } = await import("../server/db.ts");
-const app = await createApp({ background: { manual: true } });
+// Exercise the production SPA fallback even when this checkout has no build.
+const cwd = process.cwd();
+mkdirSync(join(root, "dist"));
+writeFileSync(join(root, "dist", "index.html"), "<title>Synthetic app</title>");
+process.chdir(root);
+const app = await createApp({ background: { manual: true } }).finally(() => process.chdir(cwd));
 after(async () => { await app.close(); sqlite.close(); });
+
+test("the public SPA never handles private feedback intake paths", async () => {
+  assert.equal((await app.inject({ method: "GET", url: "/settings" })).statusCode, 200);
+  for (const url of ["/internal/feedback", "/internal/feedback?check=1", "/internal/feedback/claim"]) {
+    for (const method of ["GET", "POST"] as const) {
+      const response = await app.inject({ method, url });
+      assert.equal(response.statusCode, 404, method + " " + url);
+      assert.deepEqual(response.json(), { error: "Not found" });
+    }
+  }
+});
 
 test("signed-in user text and synthetic audio appear in the private administrator inbox", async () => {
   const adminLogin = await app.inject({ method: "POST", url: "/api/auth/login", payload: { password: "synthetic-admin-password" } });

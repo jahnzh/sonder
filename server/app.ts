@@ -1720,7 +1720,7 @@ export async function createApp(options?: {
   if (existsSync(resolve("dist/index.html"))) {
     await app.register(staticFiles, { root: resolve("dist"), wildcard: false });
     app.setNotFoundHandler(async (req, reply) =>
-      req.url.startsWith("/api/")
+      req.url.startsWith("/api/") || /^\/internal\/feedback(?:[/?]|$)/.test(req.url)
         ? reply.code(404).send({ error: "Not found" })
         : reply.sendFile("index.html"),
     );
