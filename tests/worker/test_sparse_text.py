@@ -168,6 +168,55 @@ class SparseTextTests(unittest.TestCase):
         paused = sparse_text.intervals(sentences, index, anchors, (axis, weighted), tracks)
         self.assertTrue({"10", "20", "30"}.issubset({row["paragraphId"] for row in paused}))
 
+    @needs("numpy")
+    def test_sustained_quiet_audio_is_not_treated_as_a_pause(self):
+        import numpy as np
+        import sparse_job
+
+        rate = 16000
+        end = 27.29
+        # This is 26 dB below the surrounding audio, but is continuous signal,
+        # not silence.  The old relative gate counted its 21 s as about 1 s.
+        loud = np.tile(np.array([16000, -16000], dtype=np.int16), 40 * rate // 2)
+        start_sample, end_sample = 6 * rate, round(end * rate)
+        sentences = [{"id": str(i), "text": "abcdefghij"} for i in range(15)]
+        index = sparse_text.TextIndex(sentences, "en")
+        anchors = [[(0, 0.), (60, 6.)], [(70, end), (150, end + 8.)]]
+        tracks = [{"id": "track", "offset": 0., "duration": 40.}]
+
+        def examine(level, intermittent=False, burst=False):
+            pcm = loud.copy()
+            pcm[start_sample:end_sample] = np.where(pcm[start_sample:end_sample] > 0, level, -level)
+            if intermittent:
+                for sample in range(start_sample, end_sample, rate // 2):
+                    pcm[sample + 3 * rate // 10:min(sample + rate // 2, end_sample)] = 0
+            if burst:
+                a, b = 12 * rate, 12 * rate + rate // 5
+                pcm[a:b] = np.where(loud[a:b] > 0, 800, -800)
+            clock = sparse_text.speech_clock([pcm])
+            speech = float(np.interp(end, *clock) - np.interp(6., *clock))
+            rows = sparse_text.intervals(sentences, index, anchors, clock, tracks)
+            probes = sparse_job.refinement_clips(anchors, tracks, "en", clock, 1, lambda: None)
+            return speech, {row["paragraphId"] for row in rows}, probes
+
+        for level, intermittent in ((800, False), (400, False), (800, True)):
+            with self.subTest(level=level, intermittent=intermittent):
+                speech, ids, probes = examine(level, intermittent=intermittent)
+                self.assertGreater(speech, 19., "quiet sustained signal must remain audible to the clock")
+                self.assertNotIn("6", ids)
+                self.assertEqual(len(probes), 1, "an unsupported bridge remains eligible for a bounded retry")
+
+        for pause_level in (0, 80):
+            with self.subTest(pause_level=pause_level):
+                speech, ids, probes = examine(pause_level)
+                self.assertLess(speech, 1.5, "silence or low background noise should remain a pause")
+                self.assertIn("6", ids)
+                self.assertEqual(probes, [])
+        speech, ids, probes = examine(80, burst=True)
+        self.assertLess(speech, 1.5, "a short quiet noise must not erase a real pause")
+        self.assertIn("6", ids)
+        self.assertEqual(probes, [])
+
     def test_early_false_match_does_not_discard_the_rest_of_the_book(self):
         clips = [[(900, 0.), (910, 1.)], [(10, 15.), (20, 16.)],
                  [(30, 30.), (40, 31.)], [(50, 45.), (60, 46.)]]

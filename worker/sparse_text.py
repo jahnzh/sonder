@@ -206,8 +206,17 @@ def speech_clock(pcms, sample_rate=16000, should_stop=None):
     if not chunks:
         return np.array([0.]), np.array([0.])
     rms = np.concatenate(chunks)
-    gate = max(.0002, float(np.quantile(rms, .85)) * .08)
+    level = float(np.quantile(rms, .85))
+    gate = max(.0002, level * .08)
     active = np.convolve((rms > gate).astype(np.float32), np.ones(7), mode="same") > 0
+    # A quieter narrator can be well below the main gate for an entire passage.
+    # Treat sustained, non-negligible energy as speech rather than compressing
+    # it into a pause; brief noise and the low background floor remain pauses.
+    quiet_gate = max(.0002, level * .02)
+    if len(rms) >= 51 and quiet_gate < gate:
+        _check(should_stop)
+        quiet = np.convolve((rms > quiet_gate).astype(np.float32), np.ones(51, dtype=np.float32), mode="same")
+        active |= quiet >= 20
     seconds = np.arange(len(active) + 1) / 50
     weighted = np.r_[0., np.cumsum(np.where(active, 1., .045)) / 50]
     return seconds, weighted
