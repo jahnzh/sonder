@@ -4,6 +4,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { sqlite } from "./db.ts";
+import { languagesNamed, releaseLanguageFits } from "./release-language.ts";
 import type { acquire as acquireFn } from "./acquisitions.ts";
 import { choosePackFiles, joinPack, packChoicesForWork, packCovering, packWorks, type PackBook, type PackRequest } from "./acquisition-packs.ts";
 import {
@@ -39,6 +40,17 @@ function seriesVolumes(seriesId: string) {
     .all(seriesId) as CatalogueVolume[];
 }
 
+/** A pack can be split by number only when that number identifies one compatible edition. */
+function packEditions<T extends { position: number; language: string | null }>(volumes: T[], language: string): T[] {
+  const compatible = volumes.filter((volume) => {
+    const codes = languagesNamed(volume.language);
+    return !codes.length || codes.includes(language);
+  });
+  const counts = new Map<number, number>();
+  for (const volume of compatible) counts.set(volume.position, (counts.get(volume.position) ?? 0) + 1);
+  return compatible.filter((volume) => counts.get(volume.position) === 1);
+}
+
 /**
  * The user's books of the series that wait for audio: their audio search is pending or running, they are out and
  * have no playable audio.
@@ -46,12 +58,12 @@ function seriesVolumes(seriesId: string) {
 function waitingBooks(userId: number, seriesId: string) {
   const rows = sqlite
     .prepare(
-      `SELECT j.id AS jobId, j.work_id AS workId, c.position, c.title, c.cover FROM series_acquisition_jobs j
+      `SELECT j.id AS jobId, j.work_id AS workId, c.book_id AS bookId, c.position, c.title, c.cover FROM series_acquisition_jobs j
          JOIN series_catalogue_works c ON c.series_id = j.series_id AND c.book_id = j.book_id
         WHERE j.user_id = ? AND j.series_id = ? AND j.kind = 'audio' AND j.status IN ('pending','searching')
           AND c.position IS NOT NULL AND c.unreleased = 0`,
     )
-    .all(userId, seriesId) as { jobId: string; workId: string; position: number; title: string; cover: string | null }[];
+    .all(userId, seriesId) as { jobId: string; workId: string; bookId: string; position: number; title: string; cover: string | null }[];
   return rows.filter((row) => !workHasPlayableAudio(row.workId));
 }
 
@@ -62,6 +74,7 @@ export type SeriesPackStepInput = {
   author: string;
   /** The queue's job for this book, and the book. */
   jobId: string;
+  bookId: string;
   workId: string;
   position: number;
   title: string;
@@ -89,21 +102,34 @@ export async function seriesPackStep(
   mayAcquire: () => boolean = () => true,
 ) {
   const book: PackBook = { workId: input.workId, position: input.position, title: input.title, cover: input.cover };
-  const shared = packCovering(input.seriesId, input.position);
+  const catalogue = seriesVolumes(input.seriesId);
+  const selected = catalogue.find((volume) => volume.bookId === input.bookId);
+  if (!selected || selected.position !== input.position || selected.title !== input.title) return false;
+  const language = seriesAudioLanguage(input.userId, input.seriesId, selected.language);
+  const volumes = packEditions(catalogue, language);
+  if (!volumes.some((volume) => volume.bookId === input.bookId)) return false;
+  const unique = catalogue.filter((volume) => volume.position === selected.position).length === 1;
+  const shared = packCovering(input.seriesId, { ...selected, language }, unique);
   if (shared) {
     await joinPack(shared.id, input.userId, book);
     return true;
   }
-  const waiting = waitingBooks(input.userId, input.seriesId);
+  const eligible = new Set(volumes.map((volume) => volume.bookId));
+  const waiting = waitingBooks(input.userId, input.seriesId).filter((row) => eligible.has(row.bookId));
   if (waiting.length < 2) return false;
   const key = `${input.userId}:${input.seriesId}`;
   const last = packSearchedAt.get(key);
   if (last !== undefined && now() - last < PACK_SEARCH_EVERY_MS) return false;
   packSearchedAt.set(key, now());
-  const volumes = seriesVolumes(input.seriesId);
-  const language = seriesAudioLanguage(input.userId, input.seriesId, volumes.find((volume) => volume.position === input.position)?.language);
   const candidates = await searchSeriesPackCandidates(input.seriesName, input.author, volumes, deps);
-  const choice = pickSeriesPack(candidates, volumes, input.seriesName, new Set(waiting.map((row) => row.position)), language);
+  const safe = candidates.filter((candidate) => {
+    const covered = packCoverage(candidate.title, catalogue, input.seriesName);
+    if (!covered || covered.some((position) => !volumes.some((volume) => volume.position === position))) return false;
+    const ambiguous = catalogue.filter((volume) => covered.includes(volume.position)).length > covered.length;
+    return (language === "en" && !ambiguous) ||
+      releaseLanguageFits(candidate, language, [input.seriesName, ...volumes.map((volume) => volume.title)]) === "fits";
+  });
+  const choice = pickSeriesPack(safe, volumes, input.seriesName, new Set(waiting.map((row) => row.position)), language);
   if (!choice) return false;
   const magnet = await packCandidateMagnet(choice.candidate, deps);
   if (!magnet) return false;
@@ -112,7 +138,7 @@ export async function seriesPackStep(
   const pack: PackRequest = {
     seriesId: input.seriesId,
     seriesName: input.seriesName,
-    volumes: volumes.filter((volume) => choice.covered.includes(volume.position)).map(({ position, title }) => ({ position, title })),
+    volumes: volumes.filter((volume) => choice.covered.includes(volume.position)).map(({ position, title, bookId }) => ({ position, title, bookId, language })),
     works: books.map((row) => ({ workId: row.workId, position: row.position, title: row.title, cover: row.cover })),
   };
   if (!mayAcquire()) throw new Error("cancelled");
@@ -120,6 +146,7 @@ export async function seriesPackStep(
   try {
     job = (await acquire(magnet, {
       title: choice.candidate.title,
+      language: choice.candidate.language,
       author: input.author,
       cover: primary.cover ?? undefined,
       workId: primary.workId,
@@ -184,11 +211,11 @@ function workSeries(userId: number, workId: string) {
     ...entry,
     volumes: sqlite
       .prepare(
-        `SELECT c.title, c.position, c.unreleased, c.cover, u.work_id AS workId FROM series_catalogue_works c
+        `SELECT c.book_id AS bookId, c.language, c.title, c.position, c.unreleased, c.cover, u.work_id AS workId FROM series_catalogue_works c
            LEFT JOIN user_saved_series_works u ON u.user_id = ? AND u.series_id = c.series_id AND u.book_id = c.book_id
           WHERE c.series_id = ? AND c.position IS NOT NULL ORDER BY c.position`,
       )
-      .all(userId, entry.id) as { title: string; position: number; unreleased: number; cover: string | null; workId: string | null }[],
+      .all(userId, entry.id) as (CatalogueVolume & { workId: string | null })[],
   }));
 }
 
@@ -210,7 +237,10 @@ export function describePack(userId: number, workId: string, title: string, seri
     const covered = packCoverage(title, series.volumes, series.name);
     const own = series.volumes.find((volume) => volume.workId === workId);
     if (!covered || !own || !covered.includes(own.position)) continue;
-    const books = series.volumes
+    const language = seriesAudioLanguage(userId, series.id, own.language);
+    const editions = packEditions(series.volumes, language);
+    if (!editions.includes(own) || releaseLanguageFits({ title }, language, [series.name, own.title]) === "other") continue;
+    const books = editions
       .filter((volume) => covered.includes(volume.position))
       .map((volume) => {
         const hasAudio = volume.hasAudio;
@@ -223,13 +253,15 @@ export function describePack(userId: number, workId: string, title: string, seri
             gets: volume.workId === workId || (!!volume.workId && !hasAudio && !volume.unreleased),
           } satisfies PackBookView,
           cover: volume.cover,
+          bookId: volume.bookId,
         };
       });
+    if (books.length !== covered.length) continue;
     const view: PackView = { seriesId: series.id, seriesName: series.name, from: covered[0], to: covered[covered.length - 1], books: books.map((entry) => entry.view) };
     const request: PackRequest = {
       seriesId: series.id,
       seriesName: series.name,
-      volumes: books.map(({ view }) => ({ position: view.position, title: view.title })),
+      volumes: books.map(({ view, bookId }) => ({ position: view.position, title: view.title, bookId, language })),
       works: books
         .filter(({ view }) => view.gets && view.workId)
         .map(({ view, cover }) => ({ workId: view.workId!, position: view.position, title: view.title, cover })),

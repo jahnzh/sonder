@@ -26,7 +26,7 @@ const { enqueueSeriesAcquisition, tickSeriesAcquisition, setSeriesAcquisitionDep
   "../server/series-acquisition.ts"
 );
 const { getWorkMediaState } = await import("../server/work-media-state.ts");
-const { packEditionId, recordPack, importPack } = await import("../server/acquisition-packs.ts");
+const { packCovering, packEditionId, recordPack, importPack } = await import("../server/acquisition-packs.ts");
 const { purgeEditionForTests, removeSavedSeries } = await import("../server/series-removal.ts");
 const { describePack, packRequestFor } = await import("../server/series-pack-step.ts");
 const { acquireReplacing } = await import("../server/acquisitions.ts");
@@ -380,6 +380,101 @@ test("replacing a pack on its way from one book's Get sheet lets only that book 
   assert.notEqual(getWorkMediaState(1, book(1))?.state, "queued");
 });
 
+test("the queue skips a shared English pack and searches the selected German book even at the same number", async () => {
+  const id = "sr-expanse";
+  const german = "w-leviathan-de";
+  seedSeries(id, "The Expanse", 2, (n) => `expanse-${n}`);
+  sqlite.prepare("UPDATE series_catalogue_works SET title='Leviathan Wakes',book_id='bk-leviathan' WHERE series_id=? AND position=1").run(id);
+  sqlite.prepare("UPDATE user_saved_series_works SET book_id='bk-leviathan' WHERE series_id=? AND work_id='expanse-1'").run(id);
+  sqlite.prepare("UPDATE user_saved_series SET language='de' WHERE series_id=?").run(id);
+  db.insert(s.works).values({ id: german, title: "Leviathan erwacht", author: "Ada Author", description: "", genre: "", year: 2020 }).run();
+  sqlite.prepare("INSERT INTO series_catalogue_works(series_id,book_id,work_id,title,position,unreleased,language) VALUES(?,'bk-leviathan-de',?,'Leviathan erwacht',1,0,'de')").run(id, german);
+  sqlite.prepare("INSERT INTO user_saved_series_works(user_id,series_id,book_id,work_id,introduced) VALUES(1,?,'bk-leviathan-de',?,1)").run(id, german);
+  const hash = "6".repeat(40);
+  const pack = "english-expanse";
+  db.insert(s.acquisitions).values({
+    id: pack, hash, magnet: magnet(hash, "Expanse"), backend: "local", title: "The Expanse Books 1-2",
+    language: "English", author: "Ada Author", cover: "", workId: "expanse-2", status: "downloading", progress: 0, createdAt: Date.now(), updatedAt: Date.now(),
+  }).run();
+  recordPack(pack, {
+    seriesId: id, seriesName: "The Expanse",
+    volumes: [{ position: 1, title: "Leviathan Wakes" }, { position: 2, title: "Beta" }],
+    works: [{ workId: "expanse-2", position: 2, title: "Beta" }],
+  });
+
+  const sameTitle = { position: 1, title: "Leviathan Wakes", bookId: "bk-leviathan-de", language: "de" };
+  assert.equal(packCovering(id, sameTitle, true), null, "even an identical title cannot override the pack language");
+  assert.equal(packCovering(id, { ...sameTitle, language: "en" }, false), null, "the legacy pack cannot resolve duplicate numbers");
+  const queries: string[] = [];
+  const got: string[] = [];
+  setSeriesAcquisitionDeps({
+    canAcquireMedia: () => true,
+    seriesAudioDeps: {
+      ...seriesAudioDeps,
+      abbSearch: async (query) => {
+        queries.push(query);
+        return { page: 1, nextPage: null, results: [
+          { id: "wrong", title: "Leviathan Wakes", language: "German" },
+          { id: "ambiguous", title: "The Expanse Book 1", language: "German" },
+          { id: "english", title: "Leviathan erwacht", language: "English" },
+          { id: "right", title: "Leviathan erwacht", language: "German" },
+        ] };
+      },
+      abbMagnetLink: async (source) => magnet(({ wrong: "1", ambiguous: "2", english: "3", right: "4" }[source] ?? "5").repeat(40), source),
+    },
+    acquire: async (link) => {
+      got.push(link);
+      return { ...acquisitionOf(hash)!, id: "selected-release", workId: german, magnet: link };
+    },
+  });
+  enqueueSeriesAcquisition(1, id, [{ bookId: "bk-leviathan-de", workId: german, unreleased: false }], { searchAudio: true });
+  await tickSeriesAcquisition();
+  assert.equal(packRow(pack, german), undefined);
+  assert.equal(queries[0], "Leviathan erwacht");
+  assert.equal(queries.some((query) => query.includes("Leviathan Wakes")), false);
+  assert.equal(got.length, 1);
+  assert.match(got[0], /4444444444/);
+});
+
+test("a new pack is assigned only to the matching waiting book IDs, leaving the other language alone", async () => {
+  const id = "sr-dual";
+  seedSeries(id, "Dual Saga", 2, (n) => `dual-en-${n}`);
+  sqlite.prepare("UPDATE user_saved_series SET language='de' WHERE series_id=?").run(id);
+  for (const position of [1, 2]) {
+    const workId = `dual-de-${position}`;
+    const title = position === 1 ? "Anfang" : "Ende";
+    db.insert(s.works).values({ id: workId, title, author: "Ada Author", description: "", genre: "", year: 2020 }).run();
+    sqlite.prepare("INSERT INTO series_catalogue_works(series_id,book_id,work_id,title,position,unreleased,language) VALUES(?,?,?,?,?,0,'de')")
+      .run(id, workId, workId, title, position);
+    sqlite.prepare("INSERT INTO user_saved_series_works(user_id,series_id,book_id,work_id,introduced) VALUES(1,?,?,?,1)").run(id, workId, workId);
+  }
+  for (const [bookId, workId] of [["dual-de-1", "dual-de-1"], ["dual-de-2", "dual-de-2"], ["sr-dual-bk-1", "dual-en-1"]])
+    db.insert(s.seriesAcquisitionJobs)
+      .values({ id: workId, userId: 1, seriesId: id, bookId, workId, kind: "audio", status: "pending", updatedAt: Date.now() }).run();
+  const { seriesPackStep } = await import("../server/series-pack-step.ts");
+  const requests: Parameters<typeof recordPack>[1][] = [];
+  await seriesPackStep(
+    { userId: 1, seriesId: id, seriesName: "Dual Saga", author: "Ada Author", jobId: "dual-de-1", bookId: "dual-de-1", workId: "dual-de-1", position: 1, title: "Anfang" },
+    async (_link, metadata) => {
+      if (metadata?.language === "German" && metadata.pack) requests.push(metadata.pack);
+      return acquisitionOf(PACK_HASH)!;
+    },
+    {
+      ...seriesAudioDeps,
+      abbSearch: async () => ({ results: [
+        { id: "en", title: "Dual Saga Books 1-2", language: "English" },
+        { id: "ambiguous", title: "Dual Saga Books 1-2" },
+        { id: "de", title: "Dual Saga Books 1-2", language: "German" },
+      ], page: 1, nextPage: null }),
+      abbMagnetLink: async (source) => magnet((source === "de" ? "1" : source === "en" ? "2" : "3").repeat(40), source),
+    },
+  );
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].volumes.map(({ bookId, language }) => [bookId, language]), [["dual-de-1", "de"], ["dual-de-2", "de"]]);
+  assert.deepEqual(requests[0].works.map(({ workId }) => workId).sort(), ["dual-de-1", "dual-de-2"]);
+  assert.equal(jobOf("dual-en-1")?.status, "pending");
+});
+
 test("a pack that is a torrent imported whole before, as one book's, does not end the other books' searches", async () => {
   const { seriesPackStep } = await import("../server/series-pack-step.ts");
   const WHOLE = "sr-whole-saga";
@@ -395,7 +490,7 @@ test("a pack that is a torrent imported whole before, as one book's, does not en
       .run();
   const { acquire } = await import("../server/acquisitions.ts");
   const served = await seriesPackStep(
-    { userId: 1, seriesId: WHOLE, seriesName: "Whole Saga", author: "Ada Author", jobId: "whole-job-2", workId: book(2), position: 2, title: TITLES[1] },
+    { userId: 1, seriesId: WHOLE, seriesName: "Whole Saga", author: "Ada Author", jobId: "whole-job-2", bookId: `${WHOLE}-bk-2`, workId: book(2), position: 2, title: TITLES[1] },
     acquire,
     {
       ...seriesAudioDeps,

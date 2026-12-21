@@ -11,6 +11,7 @@ import * as s from "./schema.ts";
 import { ownCover } from "../src/types.ts";
 import { claimWorkAudio } from "./work-library.ts";
 import { accountRemovedWork, shareWork } from "./one-library.ts";
+import { releaseLanguageFits } from "./release-language.ts";
 import { bareVolumeTitle } from "./series-audio.ts";
 import { packUnits, splitPack, type PackFile, type PackUnit, type PackVolume } from "./series-pack.ts";
 import { autoLinkWorkRecordings } from "./catalogue-links.ts";
@@ -71,8 +72,13 @@ export function recordPack(acquisitionId: string, pack: PackRequest) {
   return sqlite.transaction(() => {
     const existing = packOf(acquisitionId);
     const volumes = existing ? parseJson<PackVolume[]>(existing.volumes, []) : [];
-    for (const volume of pack.volumes)
-      if (!volumes.some((known) => known.position === volume.position)) volumes.push(volume);
+    for (const volume of pack.volumes) {
+      const known = volumes.find((row) => row.position === volume.position);
+      if (!known) volumes.push(volume);
+      else if (volume.bookId && (known.title !== volume.title || (known.bookId && known.bookId !== volume.bookId) ||
+        (known.language && known.language !== volume.language) || (!known.bookId && volume.language !== "en")))
+        throw new Error("This pack covers another edition.");
+    }
     volumes.sort((a, b) => a.position - b.position);
     if (existing)
       db.update(s.acquisitionPacks).set({ volumes: JSON.stringify(volumes) }).where(eq(s.acquisitionPacks.acquisitionId, acquisitionId)).run();
@@ -304,15 +310,26 @@ const JOINABLE = ["checking", "preparing", "downloading", "paused", "ready"] as 
  * A pack of the series that covers the volume and another book may join (ADR 0027 "Sharing"): on its way or done,
  * a done one first, then the newest.
  */
-export function packCovering(seriesId: string, position: number) {
+export function packCovering(seriesId: string, book: Required<PackVolume>, uniquePosition: boolean) {
   const rows = sqlite
     .prepare(
-      `SELECT a.id, a.status, p.volumes FROM acquisition_packs p JOIN acquisitions a ON a.id = p.acquisition_id
+      `SELECT a.id, a.status, a.title, a.language, p.series_name AS seriesName, p.volumes FROM acquisition_packs p JOIN acquisitions a ON a.id = p.acquisition_id
         WHERE p.series_id = ? AND a.status IN (SELECT value FROM json_each(?))
         ORDER BY a.status = 'ready' DESC, a.updated_at DESC`,
     )
-    .all(seriesId, JSON.stringify(JOINABLE)) as { id: string; status: string; volumes: string }[];
-  return rows.find((row) => parseJson<PackVolume[]>(row.volumes, []).some((volume) => volume.position === position)) ?? null;
+    .all(seriesId, JSON.stringify(JOINABLE)) as { id: string; title: string; language: string | null; seriesName: string; volumes: string }[];
+  return rows.find((row) => {
+    const matches = parseJson<PackVolume[]>(row.volumes, []).filter((volume) => volume.position === book.position);
+    if (matches.length !== 1) return false;
+    const [held] = matches;
+    if (held.title !== book.title || (held.bookId && held.bookId !== book.bookId)) return false;
+    if (held.language && held.language !== book.language) return false;
+    const verdict = releaseLanguageFits(row, book.language, [row.seriesName, book.title]);
+    if (verdict === "other") return false;
+    // Legacy packs have no edition id. A shared number or an unnamed foreign release cannot identify one.
+    if (!held.bookId && !uniquePosition) return false;
+    return verdict === "fits" || !!held.language || (uniquePosition && book.language === "en");
+  }) ?? null;
 }
 
 /**

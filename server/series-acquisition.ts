@@ -941,10 +941,10 @@ async function runAudioJob(
   const refs = seriesVolumeRefs(
     catalogue
       .filter((row) => row.position != null)
-      .map((row) => ({ position: row.position as number, title: row.title })),
+      .map((row) => ({ bookId: row.bookId, position: row.position as number, title: row.title, language: row.language })),
     meta.name,
   );
-  const ref = refs.find((entry) => entry.position === volume.position);
+  const ref = refs.find((entry) => entry.bookId === job.bookId);
   if (!ref) throw new Error("This volume could not be matched in the series.");
   const edition = db
     .select()
@@ -1006,6 +1006,7 @@ async function runAudioJob(
       author,
       jobId: job.id,
       workId: job.workId,
+      bookId: job.bookId,
       position: ref.position,
       title: volume.title,
       cover: volume.cover ?? edition?.cover,

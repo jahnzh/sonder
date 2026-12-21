@@ -339,3 +339,26 @@ test("a misspelled series opens in Chinese with its Open Library gap and keeps t
   assert.deepEqual(refreshed.json().works.filter((work: Work) => work.added).map((work: Work) => work.id), ["openlibrary:OL8700W"]);
   assert.equal(sqlite.prepare("SELECT count(*) FROM series_acquisition_jobs WHERE series_id='sr-stars'").pluck().get(), 0);
 });
+
+test("same-number Open Library editions remain selectable and mixed German and Chinese never adopt English audio", async () => {
+  const series = { id: "sr-suns", name: "Distant Suns", books: [
+    seriesMember("suns-1", "The Sun", "Ada Writer", "1", 1),
+  ] };
+  control.series.set(series.id, series);
+  control.openLibrarySeries.set("distant suns", [
+    { key: "/works/OL8710W", title: "Flare", author_name: ["Ada Writer"], language: ["eng"], series_name: [series.name], series_position: ["2"] },
+    { key: "/works/OL8711W", title: "Sonne", author_name: ["Ada Writer"], language: ["ger", "chi"], series_name: [series.name], series_position: ["2"] },
+  ]);
+  const preview = (await call(reader, "GET", "/api/discover/series/sr-suns?language=de")).json();
+  assert.deepEqual(preview.works.map((work: Work) => work.id), ["suns-1", "openlibrary:OL8710W", "openlibrary:OL8711W"]);
+  assert.deepEqual(preview.works[2].editionLanguages, ["de", "zh"]);
+  assert.equal(preview.works[2].selected, true);
+  const save = await call(reader, "POST", "/api/series", { id: series.id, language: "de", bookIds: ["openlibrary:OL8711W"] });
+  assert.equal(save.statusCode, 200, save.body);
+  series.books.push(seriesMember("suns-en", "Sonne", "Ada Writer", "2", 2, { language: "eng" }));
+  const refreshed = (await call(reader, "GET", "/api/series/sr-suns?refresh=1")).json();
+  assert.equal(refreshed.preferredLanguage, "de");
+  assert.deepEqual(refreshed.works.filter((work: Work) => work.added).map((work: Work) => work.id), ["openlibrary:OL8711W"]);
+  assert.deepEqual(refreshed.works.find((work: Work) => work.added).editionLanguages, ["de", "zh"]);
+  assert.equal(sqlite.prepare("SELECT count(*) FROM series_acquisition_jobs WHERE series_id='sr-suns'").pluck().get(), 0);
+});

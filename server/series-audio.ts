@@ -10,7 +10,7 @@ import { MAM_NAME, mam, mamAudiobookRelease, mamLink, mamUsable, type MamRelease
 import { audiobookDbBook, audiobookDbByAsin, audiobookDbRelease } from "./audiobookdb.ts";
 import { findAsin } from "./catalogue-links.ts";
 import { DEFAULT_SERIES_LANGUAGE } from "../src/series-selection.ts";
-import { languageCode, namesLanguage, releaseLanguageFits, type LanguageVerdict } from "./release-language.ts";
+import { languageCode, languagesNamed, namesLanguage, releaseLanguageFits, type LanguageVerdict } from "./release-language.ts";
 import {
   getWorkMediaState,
   markWorkEmptySearch,
@@ -21,6 +21,8 @@ import {
 export type SeriesAudioKind = "plain" | "episodic" | "compilation";
 
 export type SeriesVolumeRef = {
+  bookId?: string;
+  language?: string | null;
   position: number;
   title: string;
   key: string;
@@ -134,12 +136,11 @@ export function isAutoAcquireKind(kind: SeriesAudioKind) {
 }
 
 export function seriesVolumeRefs(
-  volumes: { position: number; title: string }[],
+  volumes: Omit<SeriesVolumeRef, "key">[],
   seriesName?: string,
 ): SeriesVolumeRef[] {
   return volumes.map((volume) => ({
-    position: volume.position,
-    title: volume.title,
+    ...volume,
     key: bareVolumeTitle(volume.title, seriesName),
   }));
 }
@@ -169,9 +170,8 @@ export function classifyVolumeFromTitle(
     const position = Number(numbered[1]);
     if (volumes.some((volume) => volume.position === position)) return position;
   }
-  const first = volumes[0];
-  if (!first) return null;
-  if (normalized.includes(seriesKey) || normalized.includes(first.key)) return 1;
+  const first = volumes.filter((volume) => volume.position === 1);
+  if (first.length && ((seriesKey && normalized.includes(seriesKey)) || first.some((volume) => volume.key && normalized.includes(volume.key)))) return 1;
   return null;
 }
 
@@ -205,7 +205,8 @@ export function buildVolumeSearchQueries(input: {
  */
 export function seriesAudioLanguage(userId: number, seriesId: string, catalogueLanguage: string | null | undefined): string {
   const saved = sqlite.prepare("SELECT language FROM user_saved_series WHERE user_id=? AND series_id=?").pluck().get(userId, seriesId) as string | null | undefined;
-  return languageCode(saved) ?? languageCode(catalogueLanguage) ?? DEFAULT_SERIES_LANGUAGE;
+  const languages = languagesNamed(catalogueLanguage);
+  return languageCode(saved) ?? (languages.length === 1 ? languages[0] : DEFAULT_SERIES_LANGUAGE);
 }
 
 /**
@@ -575,12 +576,22 @@ export async function searchVolumeAudioCandidates(
     position: volume.position,
     author,
   });
+  // A number alone cannot identify a translation. For shared positions require the selected title,
+  // and refuse a release naming two different books even if the provider supplies the right number.
+  const atPosition = allVolumes.filter((entry) => entry.position === volume.position);
+  const matchesEdition = (title: string, position: number | null) => {
+    if (position !== volume.position) return false;
+    if (atPosition.length < 2) return true;
+    const normalized = normalizeSeriesAudioTitle(title);
+    const matches = atPosition.filter((entry) => entry.key && normalized.includes(entry.key));
+    return matches.length === 1 && matches[0].bookId === volume.bookId && matches[0].key === volume.key;
+  };
   return searchAudioCandidates(
     queries,
     {
       // MAM's rows name their series and place in it (#911).
-      mam: (result) => mamVolume(result, allVolumes, seriesName, author) === volume.position,
-      titled: ({ title }) => classifyVolumeFromTitle(title, allVolumes, seriesName) === volume.position,
+      mam: (result) => matchesEdition(result.title, mamVolume(result, allVolumes, seriesName, author)),
+      titled: ({ title }) => matchesEdition(title, classifyVolumeFromTitle(title, allVolumes, seriesName)),
     },
     deps,
   );
@@ -737,9 +748,18 @@ export async function autoAcquireSeriesVolume(
     input.allVolumes,
     deps,
   );
+  const languages = languagesNamed(input.volume.language);
+  const pickLanguage = input.seriesLanguage ?? DEFAULT_SERIES_LANGUAGE;
+  const shared = input.allVolumes.some((entry) => entry.position === input.volume.position && entry.bookId !== input.volume.bookId);
+  const compatible = !languages.length || languages.includes(pickLanguage);
   return acquireAutoPick(
     userId,
-    { ...input, pickLanguage: input.seriesLanguage, ownTitles: [input.title, input.volume.title, input.seriesName] },
+    {
+      ...input, pickLanguage, ownTitles: [input.title, input.volume.title, input.seriesName],
+      // A narrator/length alone cannot disambiguate translations of a catalogue book.
+      editionFits: (candidate) => compatible && (!(shared || languages.length > 1) ||
+        candidateLanguageFits(candidate, pickLanguage, [input.title, input.seriesName]) === "fits"),
+    },
     candidates,
     acquire,
     deps,
@@ -765,6 +785,7 @@ export async function acquireAutoPick(
     expected?: SeriesAudioExpectation | null;
     /** The language the pick takes; English when absent. */
     pickLanguage?: string | null;
+    editionFits?: (candidate: SeriesAudioCandidate) => boolean;
     bookId?: string | null;
     /** The book's and its series' own titles: a language word in one of them is no mark of a language. */
     ownTitles: readonly string[];
@@ -779,7 +800,7 @@ export async function acquireAutoPick(
   const pickLanguage = input.pickLanguage || DEFAULT_SERIES_LANGUAGE;
   const asinOfBook = await resolveCandidateAsins(candidates, { language: pickLanguage, bookId: input.bookId, ownTitles }, deps);
   const chosen = pickAutoAcquireCandidate(
-    candidates.filter((candidate) => mayBePicked(candidate, input.expected, asinOfBook.has(candidate))),
+    candidates.filter((candidate) => (input.editionFits?.(candidate) ?? true) && mayBePicked(candidate, input.expected, asinOfBook.has(candidate))),
     input.expected,
     pickLanguage,
     ownTitles,
@@ -866,13 +887,12 @@ export async function autoAcquireSeriesVolumes(
     input.seriesName,
   );
   const results = [];
-  for (const volume of input.volumes) {
+  for (const [index, volume] of input.volumes.entries()) {
     if (volume.unreleased) {
       results.push({ workId: volume.workId, skipped: "unreleased" as const });
       continue;
     }
-    const ref = refs.find((entry) => entry.position === volume.position);
-    if (!ref) continue;
+    const ref = refs[index];
     results.push({
       workId: volume.workId,
       mediaState: await autoAcquireSeriesVolume(
