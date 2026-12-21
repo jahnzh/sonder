@@ -3,8 +3,12 @@ import { execFileSync } from "node:child_process";
 import { findChangedFiles, targetPlan } from "./check-local-support.mjs";
 
 export function verify(plan, report) {
+  if (!report?.selection || !Array.isArray(report.stages)) return false;
+  const workers = plan.targets.filter((id) => ["cpu", "wsl", "modal", "contract"].includes(id));
+  if (workers.length && (report.workerChecks?.required !== true ||
+      !workers.every((target) => report.workerChecks.results?.[target] === "passed"))) return false;
   const stages = new Map(report.stages.map((stage) => [stage.name, stage.status]));
-  return report.ok && (!plan.targets.includes("contract") || report.workerChecks?.required === true) && report.sha === plan.sha && report.level === plan.level &&
+  return report.ok === true && report.sha === plan.sha && report.level === plan.level &&
     report.selection.baseSha === plan.baseSha && report.selection.browser === plan.browser &&
     JSON.stringify(report.selection.targets) === JSON.stringify(plan.targets) &&
     ["install", "build", "unit", ...(plan.targets.includes("android") ? ["android"] : [])]

@@ -683,6 +683,10 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     // And whether that interpreter has torch: "1" makes the tests that need it fail instead of skip, "0" is a
     // host's stated gap, which the summary below says in one line (#878).
     if (workerPython.SONDER_WORKER_PYTHON && /^[01]$/.test(baseEnv.SONDER_WORKER_TORCH ?? "")) workerPython.SONDER_WORKER_TORCH = baseEnv.SONDER_WORKER_TORCH;
+    // Only successful probes in this snapshot can write receipts. Never accept
+    // an interpreter setting or a passing, possibly filtered Node suite as evidence.
+    const workerResults = {};
+    const evidence = fs.mkdtempSync(path.join(disposableDir, ".worker-checks-"));
     const workerTestsLine = affected.includes("contract") ? workerTestsSummary(workerPython) : "Worker tests skipped by path selection";
     const childEnv = sanitizeEnvironment(baseEnv, {
       PLAYWRIGHT_PORT: String(port),
@@ -773,7 +777,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       const stageArgs = jsonReport
         ? [...stageDef.args, "--", "--reporter=list,json", ...browserLevelArgs(level, selection.scope)]
         : stageDef.args;
-      const stageEnv = {...childEnv, ...(stageDef.name.startsWith("browser") ? shardSetting : {}), ...(stageDef.name === "unit" ? { ...workerPython, SONDER_CHECK_TARGETS: affected.join(",") } : {}), ...stageDef.env, NODE_ENV: stageDef.name === "build" ? "production" : "test"};
+      const stageEnv = {...childEnv, ...(stageDef.name.startsWith("browser") ? shardSetting : {}), ...(stageDef.name === "unit" ? { ...workerPython, SONDER_CHECK_TARGETS: affected.join(","), SONDER_WORKER_RESULTS: evidence } : {}), ...stageDef.env, NODE_ENV: stageDef.name === "build" ? "production" : "test"};
       if (jsonReport) stageEnv.PLAYWRIGHT_JSON_OUTPUT_NAME = playwrightReportPath;
 
       let stageRes;
@@ -805,6 +809,18 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
         activeChild = null;
       }
 
+      if (stageDef.name === "unit" && workerPython.SONDER_WORKER_PYTHON &&
+          fs.existsSync(path.join(disposableDir, "scripts/ci-targets.mjs"))) {
+        for (const target of affected.filter((id) => ["cpu", "wsl", "modal", "contract"].includes(id))) {
+          const file = path.join(evidence, target);
+          const passed = fs.existsSync(file) && fs.readFileSync(file, "utf8") === "passed";
+          workerResults[target] = passed ? "passed" : "missing";
+          if (!passed) {
+            stageRes.exitCode ||= 1;
+            console.error(`[check-local] Missing successful worker probe for ${target}`);
+          }
+        }
+      }
       const stagePassed = stageRes.exitCode === 0 && !stageRes.signal && !stageRes.tooSlow;
       const stageRecord = {
         index: stageIndex,
@@ -969,7 +985,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       failedStage: blockingStage ? blockingStage.name : null,
       changedBrowserSpecs: { baseRef: "origin/main", baseSha: changedBrowserSpecs.base, files: changedBrowserSpecs.files },
       level,
-      workerChecks: { required: !!workerPython.SONDER_WORKER_PYTHON, summary: workerTestsLine },
+      workerChecks: { results: workerResults, required: !!workerPython.SONDER_WORKER_PYTHON, summary: workerTestsLine },
       selection: { ...plan, changedFileCount: changedFiles.files.length },
       browserSlowestTests,
       ...(browserSlowestError ? {browserSlowestError} : {}),

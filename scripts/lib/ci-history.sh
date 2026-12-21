@@ -74,3 +74,10 @@ record_history_check() {
     log "warning: automatic history record-check failed for ${dispatch}: ${out}"
   fi
 }
+
+# Accept only a receipt for the same planned check before posting success.
+verify_plan() {
+  [[ -z ${SONDER_CI_PLAN:-} ]] && return 0
+  node "$ROOT/scripts/ci-targets.mjs" --verify "$LOCAL_REPORT_DIR/check-report.json" ||
+    { log "Missing or inconsistent target report"; return 1; }
+}

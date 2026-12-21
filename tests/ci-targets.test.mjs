@@ -29,9 +29,17 @@ test("nightly uses configured order and overrides, requiring an SDK and test Pyt
 
 test("a missing stage or different base never satisfies an aggregate receipt", () => {
   const plan = { ...targetPlan({files: ["worker/sparse_recognizer.py"], base: "origin"}, "land"), sha: "candidate", level: "land" };
-  const report = { ok: true, workerChecks: { required: true }, selection: plan, sha: plan.sha, level: plan.level,
+  const report = { ok: true, workerChecks: { required: true, results: { cpu: "passed", wsl: "passed", modal: "passed", contract: "passed" } }, selection: plan, sha: plan.sha, level: plan.level,
     stages: ["install","build","unit","browser"].map(name => ({ name, status: name === "browser" ? "skipped" : "passed" })) };
   assert.equal(verify(plan, report), true);
+  for (const target of ["cpu", "wsl", "modal", "contract"]) {
+    for (const status of [undefined, "skipped", "failed"]) {
+      const altered = structuredClone(report);
+      altered.workerChecks.results[target] = status;
+      assert.equal(verify(plan, altered), false);
+    }
+  }
+  assert.equal(verify(plan, { ...report, workerChecks: { required: true } }), false);
   assert.equal(verify({...plan, baseSha: "stale"}, report), false);
   report.stages.splice(2, 1);
   assert.equal(verify(plan, report), false);

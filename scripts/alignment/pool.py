@@ -17,6 +17,11 @@ from urllib.request import urlopen
 
 def healthy(data, target, revision, model, slots):
     device, precision = {"lisa": ("cpu", "float32"), "wsl": ("cuda", "float16")}[target]
+    if (not isinstance(data, dict) or not isinstance(data.get("bookJobs"), dict)
+            or not isinstance(data.get("ctc"), dict) or type(slots) is not int
+            or model not in ("wav2vec2-base", "sew-d-tiny") or not isinstance(revision, str)
+            or not re.fullmatch("[a-f0-9]{40}", revision)):
+        raise ValueError("invalid health identity")
     book, ctc = data["bookJobs"], data["ctc"]
     if not (data["ready"] is True and data["revision"] == revision and
             type(data["slots"]) is int and data["slots"] == slots and 1 <= slots <= 16 and
@@ -52,13 +57,19 @@ def restart(expected):
 
 def switch(staged, before, after, verify):
     healthy(read_health(), **before)
-    exchange(staged)
+    # Move the candidate outside TemporaryDirectory BEFORE the first exchange.
+    # Once exchanged this path holds the running version, even on failed recovery.
+    backup = Path("worker.bak-" + str(time.time_ns()))
+    Path(staged).rename(backup)
+    exchange(backup)
     try:
         restart(after)
         verify()
     except BaseException:
-        exchange(staged)
+        exchange(backup)
         restart(before)
+        healthy(read_health(), **before)
+        backup.rename("worker.failed-" + str(time.time_ns()))
         raise
 
 
@@ -129,7 +140,6 @@ def main(target, revision, config, observed):
         if Path("worker.env").read_bytes() != original_env:
             raise ValueError("configuration changed")
         switch(candidate, before, after, verify)
-        candidate.rename("worker.bak-"+str(time.time_ns()))
 
 
 if __name__ == "__main__":

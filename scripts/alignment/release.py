@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 import uuid
 
@@ -27,9 +28,27 @@ def git(*args):
 
 
 def write(path, value):
-    tmp = path.with_suffix(".new")
+    tmp = path.with_name(path.name + ".new")
     tmp.write_text(value)
     tmp.replace(path)
+
+
+def acknowledged_route(route, nonce):
+    if not isinstance(route, dict) or set(route) != {"nonce", "sshTarget", "workerUrl"}:
+        raise ValueError("invalid acknowledgement")
+    if not all(isinstance(value, str) for value in route.values()) or not re.fullmatch("[a-f0-9]{32}", route["nonce"]):
+        raise ValueError("invalid acknowledgement fields")
+    if route["nonce"] != nonce:
+        return None
+    host, url = route["sshTarget"], route["workerUrl"]
+    if not re.fullmatch(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*", host):
+        raise ValueError("invalid SSH host")
+    parsed = urlsplit(url)
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.port == 0
+            or parsed.username is not None or parsed.query or parsed.fragment
+            or any(c.isspace() or ord(c) < 32 or c == chr(92) for c in url)):
+        raise ValueError("invalid worker URL")
+    return host, url
 
 
 def drain(state, target):
@@ -39,11 +58,13 @@ def drain(state, target):
     write(marker, nonce)
     for _ in range(30):
         time.sleep(1)
-        if ack.exists():
-            route = json.loads(ack.read_text())
-            if route["nonce"] == nonce:
-                return marker, route["sshTarget"], route["workerUrl"]
-    raise RuntimeError("server has not confirmed idle")
+        try:
+            route = acknowledged_route(json.loads(ack.read_text()), nonce)
+        except (FileNotFoundError, json.JSONDecodeError):
+            continue
+        if route and marker.read_text() == nonce:
+            return marker, nonce, *route
+    raise TimeoutError("server has not confirmed idle")
 
 
 def proxy(url):
@@ -52,14 +73,13 @@ def proxy(url):
 
 
 def release_pool(state, target, revision, config, archive):
-    marker, host, url = drain(state, target)
-    if not re.fullmatch(r"[\w@.][\w@.-]*", host):
-        raise ValueError("invalid SSH host")
+    marker, nonce, host, url = drain(state, target)
     original = proxy(url)
-    old = original["revision"]
-    if not re.fullmatch("[a-f0-9]{40}", old):
-        raise ValueError("unknown revision")
-    pool.healthy(original, target, old, original["bookJobs"]["model"], original["slots"])
+    if not isinstance(original, dict) or not isinstance(original.get("bookJobs"), dict):
+        raise ValueError("invalid proxy health")
+    old = original.get("revision")
+    before = dict(target=target, revision=old, model=original["bookJobs"].get("model"), slots=original.get("slots"))
+    pool.healthy(original, **before)
     script = Path(__file__).with_name("pool.py").read_text()
     # The verification harness belongs to the deployer, including when rolling back to a pre-harness revision.
     script = "BENCHMARK = " + repr(Path(__file__).with_name("benchmark.py").read_text()) + "\n" + script
@@ -72,17 +92,18 @@ def release_pool(state, target, revision, config, archive):
             child.stdin.close()
             raise TimeoutError()
         receipt = json.loads(child.stdout.readline())
-        expected = receipt["after"]
-        if expected["revision"] != revision or expected["target"] != target:
+        expected = dict(before, revision=revision)
+        if (not isinstance(receipt, dict) or receipt.get("before") != before or receipt.get("after") != expected
+                or not re.fullmatch("[a-f0-9]{64}", receipt.get("config", "")) or marker.read_text() != nonce):
             raise ValueError("wrong release")
         pool.healthy(proxy(url), **expected)
-        write(state/(target+".observed"), json.dumps(receipt))
+        write(state/(target+".observed"), json.dumps(dict(before=before, after=expected, config=receipt["config"])))
         child.stdin.write(b"commit\n")
         child.stdin.flush()
         if child.wait():
             raise RuntimeError("remote commit failed")
     record = dict(protocol=1, config=receipt["config"])
-    return dict(current=dict(**expected, **record), previous=dict(**receipt["before"], **record)), marker
+    return dict(current=dict(**expected, **record), previous=dict(**before, **record)), (marker, nonce)
 
 
 def release_modal(archive, revision, prior, rollback):
@@ -133,7 +154,11 @@ def release(state, target, requested, rollback):
             record["previous"] = prior.get("previous")
         write(file, json.dumps(record))
         if marker:
-            marker.unlink()
+            path, nonce = marker
+            if path.read_text() != nonce:
+                raise ValueError("drain ownership changed")
+            path.with_name(path.name + ".ack").unlink(missing_ok=True)
+            path.unlink()
         print(target, "verified", revision)
 
 

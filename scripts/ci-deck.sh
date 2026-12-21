@@ -185,12 +185,6 @@ host_reachable() {
   ssh "${SSH_OPTS[@]}" "$SONDER_CI_HOST" true 2>/dev/null
 }
 
-verify_plan() {
-  [[ -z ${SONDER_CI_PLAN:-} ]] && return 0
-  node "$ROOT/scripts/ci-targets.mjs" --verify "$LOCAL_REPORT_DIR/check-report.json" ||
-    { log "Missing or inconsistent target report"; return 1; }
-}
-
 run_local_check() {
   local exit_code
   log "Running npm run check locally for ${FULL_SHA}"

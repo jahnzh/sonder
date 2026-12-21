@@ -80,7 +80,7 @@ class ReleaseTests(unittest.TestCase):
                 patch.object(release, "proxy", side_effect=TimeoutError), patch.object(release.time, "sleep"):
             root = Path(tmp)
             (root/"lisa.json").write_text("{}")
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(TimeoutError):
                 release.release(root, "lisa", "a"*40, False)
             self.assertTrue((root/"lisa.drain").exists())
             self.assertEqual((root/"lisa.json").read_text(), "{}")
@@ -99,6 +99,8 @@ class ReleaseTests(unittest.TestCase):
                 subprocess.run(command.replace("python3 -c", "python3 -B -c"), shell=True, check=True,
                                cwd=tmp, env={"PATH": os.environ["PATH"]}, capture_output=True)
             self.assertEqual(Path(tmp, "REVISION").read_text().strip(), "a"*40)
+        if evidence := os.environ.get("SONDER_WORKER_RESULTS"):
+            Path(evidence, "modal").write_text("passed")
 
     def test_modal_rollback_only_to_verified_environment(self):
         old = dict(workspace="a", environment="prod", app="sonder-alignment", protocol=1,
@@ -155,7 +157,7 @@ class ReleaseTests(unittest.TestCase):
 
             def acknowledge(_):
                 nonce = (state/"lisa.drain").read_text()
-                (state/"lisa.drain.ack").write_text(json.dumps(dict(nonce=nonce, sshTarget="lisa", workerUrl="local")))
+                (state/"lisa.drain.ack").write_text(json.dumps(dict(nonce=nonce, sshTarget="lisa", workerUrl="http://localhost")))
 
             with patch.object(release, "git", return_value=archive.getvalue()), \
                     patch.object(release.time, "sleep", side_effect=acknowledge), \
@@ -168,3 +170,58 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(live.read_text().strip(), "a"*40)
                 self.assertEqual((install/"worker.env").read_text(), config)
                 self.assertNotIn("secret-value", (state/"lisa.json").read_text())
+
+    def test_failed_reverse_exchange_keeps_previous_worker_outside_temporary_cleanup(self):
+        cwd = Path.cwd()
+        real_exchange = pool.exchange
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pool, "read_health", return_value=self.health), \
+                patch.object(pool, "restart", side_effect=TimeoutError):
+            try:
+                os.chdir(tmp)
+                Path("worker").mkdir()
+                Path("worker/REVISION").write_text("a"*40)
+                def fail_reverse(other):
+                    if Path(other, "REVISION").read_text() == "a"*40:
+                        raise OSError("reverse exchange failed")
+                    real_exchange(other)
+                with patch.object(pool, "exchange", side_effect=fail_reverse), self.assertRaises(OSError), \
+                        tempfile.TemporaryDirectory(dir=".") as stage:
+                    Path(stage, "REVISION").write_text("b"*40)
+                    pool.switch(stage, self.before, self.after, Mock())
+                backups = list(Path(".").glob("worker.bak-*/REVISION"))
+                self.assertEqual([path.read_text() for path in backups], ["a"*40])
+            finally:
+                os.chdir(cwd)
+
+    def test_acknowledgements_must_match_and_be_safe_routes(self):
+        nonce = "a"*32
+        route = dict(nonce=nonce, sshTarget="lisa", workerUrl="https://example.org/proxy")
+        self.assertIsNone(release.acknowledged_route(route, "b"*32))
+        for value in [None, [], {}, dict(route, nonce=1), dict(route, sshTarget="-V"), dict(route, sshTarget=""),
+                      dict(route, sshTarget="a@@b"), dict(route, workerUrl="file:///tmp/x"),
+                      dict(route, workerUrl="http://user:pass@host"), dict(route, workerUrl="http:///"),
+                      dict(route, workerUrl="http://example.org:99999"), dict(route, workerUrl="https://a/?token=x")]:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                release.acknowledged_route(value, nonce)
+
+    def test_truncated_ack_and_unusable_health_leave_fence(self):
+        for value in [None, [], {"revision": "a"*40}, dict(self.health, slots=True),
+                      dict(self.health, bookJobs=dict(self.health["bookJobs"], model="other"))]:
+            with tempfile.TemporaryDirectory() as tmp, patch.object(release, "proxy", return_value=value), \
+                    patch.object(release.subprocess, "Popen") as ssh:
+                root = Path(tmp)
+                marker = root/"lisa.drain"
+                ack = root/"lisa.drain.ack"
+                def acknowledge(_):
+                    ack.write_text(json.dumps(dict(nonce=marker.read_text(), sshTarget="lisa",
+                                                   workerUrl="https://example.org")) if ack.exists() else "{")
+                with patch.object(release.time, "sleep", side_effect=acknowledge), self.assertRaises(ValueError):
+                    release.release_pool(root, "lisa", "b"*40, "", b"")
+                self.assertTrue(marker.exists())
+                ssh.assert_not_called()
+
+    def test_modal_rejects_mutable_or_mismatched_tags_before_sdk_access(self):
+        with redirect_stderr(io.StringIO()):
+            for tag in ("latest", "candidate", "b"*40):
+                with self.assertRaises(SystemExit):
+                    modal_image.main(["--release", "a"*40, "--image", "sonder-alignment-worker:"+tag])

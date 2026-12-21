@@ -418,9 +418,11 @@ test("SONDER_CI_ALLOW_STALE_SCRIPTS=1 overrides the stale-scripts refusal", (t) 
 
 test("an unreachable host falls back to a local check of the same commit", (t) => {
   const f = fixture(t);
-  const out = f.run(f.second, { STUB_SSH_MODE: "down" });
+  const out = f.run(f.second, { STUB_SSH_MODE: "down", SONDER_CI_REMOTE_PYTHON: "/host-only/python", SONDER_CI_REMOTE_TORCH: "1",
+    SONDER_WORKER_PYTHON: "", SONDER_WORKER_TORCH: "" });
   assert.equal(out.status, 0, out.output);
   const local = f.localCheckCalls();
+  assert.match(local[0], /python= torch=$/);
   assert.equal(local.length, 1);
   assert.match(local[0], new RegExp(`--ref ${f.second} --output-dir `));
   const record = f.result(f.second);

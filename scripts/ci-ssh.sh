@@ -290,12 +290,6 @@ REMOTE
 # bad argument, a port that could not be leased, a snapshot that could not be made) has judged nothing, so it is
 # recorded as local_setup_failed, which scripts/ci-run.sh does not count as a failed check of the commit; the
 # check's own sentence about it is in the log above. The exit status stays the check's own.
-verify_plan() {
-  [[ -z ${SONDER_CI_PLAN:-} ]] && return 0
-  node "$ROOT/scripts/ci-targets.mjs" --verify "$LOCAL_REPORT_DIR/check-report.json" ||
-    { log "Missing or inconsistent target report"; return 1; }
-}
-
 run_local_check() {
   local exit_code
   log "Running npm run check locally for ${FULL_SHA}"
@@ -696,7 +690,7 @@ REMOTE
   # check.exit, or the wait loop can only conclude that the run died.
   # The host's shard count (its `estimate.shards`), unless the caller set one for this run.
   # The dispatcher's estimate of the browser stage (ci-run.sh): past 1.5 times it the check stops that stage as too slow (#904).
-  remote_bash start "$REMOTE_RUN_DIR" "$FULL_SHA" "$KNOWN_FAILURES" "${REMOTE_TMPDIR:-}" "${SONDER_BROWSER_SHARDS:-$CONFIG_SHARDS}" "${SONDER_WORKER_PYTHON:-$CONFIG_WORKER_PYTHON}" "${SONDER_WORKER_TORCH:-$CONFIG_WORKER_TORCH}" "${SONDER_BROWSER_ESTIMATE_SECONDS:-}" "${SONDER_CHECK_LEVEL:-}" <<'REMOTE'
+  remote_bash start "$REMOTE_RUN_DIR" "$FULL_SHA" "$KNOWN_FAILURES" "${REMOTE_TMPDIR:-}" "${SONDER_BROWSER_SHARDS:-$CONFIG_SHARDS}" "${SONDER_WORKER_PYTHON:-${SONDER_CI_REMOTE_PYTHON:-$CONFIG_WORKER_PYTHON}}" "${SONDER_WORKER_TORCH:-${SONDER_CI_REMOTE_TORCH:-$CONFIG_WORKER_TORCH}}" "${SONDER_BROWSER_ESTIMATE_SECONDS:-}" "${SONDER_CHECK_LEVEL:-}" <<'REMOTE'
 run_dir=$2 sha=$3 known_failures=$4 remote_tmpdir=${5:-} shards=${6:-} worker_python=${7:-} worker_torch=${8:-} browser_estimate=${9:-} level=${10:-}
 cd "$run_dir/checkout" || exit 1
 rm -f "$run_dir/check.exit" "$run_dir/check.pid"

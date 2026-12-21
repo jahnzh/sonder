@@ -368,8 +368,8 @@ if [[ -z ${SONDER_BROWSER_ESTIMATE_SECONDS:-} && ${ESTIMATE:-} =~ (^|$'\n')estim
 fi
 # Preserve the selected fleet entry even when an SSH alias overrides its host.
 if [[ -n ${SONDER_CI_PLAN:-} && -n $DISPATCH_PYTHON ]]; then
-  export SONDER_WORKER_PYTHON=${SONDER_WORKER_PYTHON:-$DISPATCH_PYTHON}
-  export SONDER_WORKER_TORCH=${SONDER_WORKER_TORCH:-$DISPATCH_TORCH}
+  export SONDER_CI_REMOTE_PYTHON=$DISPATCH_PYTHON
+  export SONDER_CI_REMOTE_TORCH=$DISPATCH_TORCH
 fi
 # Distinct loopback ports so two checks admitted on one host do not share
 # Playwright's readiness probe (prototype used 4400+).

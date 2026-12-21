@@ -76,5 +76,6 @@ print(json.dumps(fixture("${device}", "eng")["result"]))
     assert.equal(sparseStats.parse(map.stats).language, "en");
     assert.ok(map.intervals.every((row) => row.trackId === "t1" && request.sentences.some((s) => s.id === row.paragraphId)));
     assert.equal(bookResult.safeParse({ ...map, intervals: [{ ...map.intervals[0], confidence: 2 }] }).success, false);
+    if (process.env.SONDER_WORKER_RESULTS) writeFileSync(join(process.env.SONDER_WORKER_RESULTS, target), "passed");
   });
 }

@@ -5,7 +5,7 @@ workspace and authenticating with `modal token new`:
 
     ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED=1 \
     ALIGNMENT_MODAL_WORKSPACE=<workspace> \
-    python3 worker/modal_image.py
+    npm run deploy:workers -- --target modal --revision HEAD --apply
 
 The published image contains only the pinned PyTorch/torchaudio CUDA stack, ffmpeg, Sonder's worker modules,
 and the SHA-256-verified Wav2Vec2 Base weights under `/opt/sonder-models`. No user media is ever included.
@@ -147,12 +147,14 @@ def release_image(image, folder, revision):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Publish the pinned Sonder Modal alignment worker image.")
-    parser.add_argument("--release")
+    parser.add_argument("--release", required=True)
     parser.add_argument("--app", default=os.environ.get("ALIGNMENT_MODAL_APP", "sonder-alignment"))
-    parser.add_argument("--image", default=os.environ.get("ALIGNMENT_MODAL_IMAGE", "sonder-alignment-worker:latest"))
+    parser.add_argument("--image", required=True)
     parser.add_argument("--environment", default=os.environ.get("ALIGNMENT_MODAL_ENVIRONMENT") or None)
     args = parser.parse_args(argv)
 
+    if not re.fullmatch("[0-9a-f]{40}", args.release) or args.image != "sonder-alignment-worker:" + args.release:
+        parser.error("the image tag must be the full release commit")
     if os.environ.get("ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED") != "1":
         print(
             "Refusing to build: confirm you have set a $0 net spend limit in Modal billing settings "
@@ -184,18 +186,14 @@ def main(argv=None):
 
     app = modal.App.lookup(args.app, create_if_missing=True, environment_name=args.environment)
     image = build_image(Path(__file__).resolve().parent)
-    if args.release:
-        image, manifest = release_image(image, Path(__file__).resolve().parent, args.release)
+    image, manifest = release_image(image, Path(__file__).resolve().parent, args.release)
     image.build(app)
     image.publish(args.image, environment_name=args.environment)
-    if args.release:
-        published = modal.Image.from_name(args.image, environment_name=args.environment)
-        published.hydrate()
-        if published.object_id != image.object_id:
-            raise ValueError("published image id mismatch")
-        print(json.dumps(dict(imageId=image.object_id, manifest=manifest, revision=args.release)))
-        return 0
-    print(f"Published Modal alignment image '{args.image}' in app '{args.app}' (image_id={image.object_id}).")
+    published = modal.Image.from_name(args.image, environment_name=args.environment)
+    published.hydrate()
+    if published.object_id != image.object_id:
+        raise ValueError("published image id mismatch")
+    print(json.dumps(dict(imageId=image.object_id, manifest=manifest, revision=args.release)))
     return 0
 
 
