@@ -820,7 +820,12 @@ export function seriesEbookSources(work: { year: number | null }, configured: Co
  * Start the download of a Prowlarr book release for the work (#901), or of a MyAnonamouse one (#911, MAM's own
  * `.torrent`, local client only); its EPUB joins the set when it is complete.
  */
-async function startEbookTorrent(file: EbookResult, work: { id: string; title: string; author: string }, userId: number) {
+async function startEbookTorrent(
+  file: EbookResult,
+  work: { id: string; title: string; author: string },
+  userId: number,
+  assertSearching?: () => void,
+) {
   const [{ prowlarrMagnet }, { acquire }, { mamIdOfEbookKey, mamLink }] = await Promise.all([
     import("./services.ts"),
     import("./acquisitions.ts"),
@@ -828,13 +833,16 @@ async function startEbookTorrent(file: EbookResult, work: { id: string; title: s
   ]);
   const mamId = file.source === "mam" ? mamIdOfEbookKey(file.md5) : null;
   if (file.source === "mam" && !mamId) throw new Error("This MyAnonamouse release could not be found.");
-  const job = await acquire(mamId ? mamLink(mamId) : await prowlarrMagnet(`prowlarr-${file.md5}`), {
+  assertSearching?.();
+  const magnet = mamId ? mamLink(mamId) : await prowlarrMagnet(`prowlarr-${file.md5}`);
+  assertSearching?.();
+  const job = await acquire(magnet, {
     kind: "ebook",
     workId: work.id,
     title: work.title,
     author: work.author,
     userId,
-  });
+  }, assertSearching);
   return { id: job.id };
 }
 
@@ -851,7 +859,12 @@ export type EbookSetFetch = {
 export async function fetchTopKIntoEbookSet(
   workId: string,
   source: "libgen" = "libgen",
-  options: { sources?: EbookSource[]; userId?: number } = {},
+  options: {
+    sources?: EbookSource[];
+    userId?: number;
+    /** A queue job can disappear while a source is answering. Throw before starting further work for it. */
+    assertSearching?: () => void;
+  } = {},
 ): Promise<EbookSetFetch> {
   const work = db
     .select()
@@ -891,6 +904,7 @@ export async function fetchTopKIntoEbookSet(
   try {
     for (const from of order) {
       if (found() || started || downloaded.length >= remaining) break;
+      options.assertSearching?.();
       const onlyCached = cachedPass && from === "prowlarr";
       let files: EbookResult[];
       try {
@@ -913,6 +927,7 @@ export async function fetchTopKIntoEbookSet(
         failed(searchError);
         continue;
       }
+      options.assertSearching?.();
       const filtered = files.filter(
         (f) =>
           f.extension === "epub" &&
@@ -926,7 +941,7 @@ export async function fetchTopKIntoEbookSet(
         const cached = filtered.find((release) => release.cached);
         if (!cached || earlierEbookTorrent(workId)) continue;
         try {
-          started = (await startTorrent(cached, work, options.userId ?? 1)).id;
+          started = (await startTorrent(cached, work, options.userId ?? 1, options.assertSearching)).id;
         } catch (startError) {
           failed(startError);
         }
@@ -945,7 +960,7 @@ export async function fetchTopKIntoEbookSet(
         const release = from === "mam" ? filtered.find((file) => namesLanguage(file.language, bookLanguage(workId))) : filtered[0];
         if (!release) continue;
         try {
-          started = (await startTorrent(release, work, options.userId ?? 1)).id;
+          started = (await startTorrent(release, work, options.userId ?? 1, options.assertSearching)).id;
         } catch (startError) {
           failed(startError);
         }
@@ -953,6 +968,7 @@ export async function fetchTopKIntoEbookSet(
       }
       for (const file of filtered) {
         if (downloaded.length >= remaining || found()) break;
+        options.assertSearching?.();
         const ebookId = ebookEditionId(file);
         const already = db
           .select()
@@ -964,8 +980,12 @@ export async function fetchTopKIntoEbookSet(
         let saved: { id: string };
         try {
           // An edition another book has stays with it unless the search is the administrator's (#966).
-          saved = await save({ ...file, workId }, { move: options.userId === undefined || userIsAdmin(options.userId) });
+          saved = await save({ ...file, workId }, {
+            move: options.userId === undefined || userIsAdmin(options.userId),
+            assertSearching: options.assertSearching,
+          });
         } catch (saveError) {
+          options.assertSearching?.();
           const existingRow = db
             .select()
             .from(s.ebookEditions)

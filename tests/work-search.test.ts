@@ -109,8 +109,9 @@ type SeriesMamResult = import("../server/series-audio.ts").SeriesMamResult;
 const { classifySeriesAudioKind } = await import("../server/series-audio.ts");
 const { parseAbbListings } = await import("../server/services.ts");
 type SeriesAcquisitionDeps = import("../server/series-acquisition.ts").SeriesAcquisitionDeps;
+const { fetchTopKIntoEbookSet, setEbookSetDeps, resetEbookSetDeps } = await import("../server/ebook-set.ts");
 const { setPaused } = await import("../server/activity-pause.ts");
-const { magnetHash, RELEASE_TAKEN } = await import("../server/acquisitions.ts");
+const { magnetHash, RELEASE_TAKEN, setAcquireDeps } = await import("../server/acquisitions.ts");
 const { getWorkMediaState } = await import("../server/work-media-state.ts");
 const { searchQueuePlaces } = await import("../server/search-queue.ts");
 const { isBookAlone, queueWorkSearch, releaseIsBook, workAudioFacts, workSearchQueries } = await import("../server/work-search.ts");
@@ -245,6 +246,7 @@ afterEach(async () => {
   hold?.open();
   hold = null;
   await tickSeriesAcquisition();
+  resetEbookSetDeps();
   assert.equal(externalRequests, 0, "no request left the process");
 });
 
@@ -349,10 +351,11 @@ test("Add to library queues the audiobook search and the ebook search; a second 
   await add(admin, WASP);
   assert.deepEqual(jobs(WASP), []);
 
-  // The queue's turn: the title, then the title with the author's last name; then the ebook, as a series book's.
+  // The audiobook's queries keep their order, whichever source is asked first.
   resume();
   await tickSeriesAcquisition();
-  assert.deepEqual(searched, ["audio:Excession", "audio:Excession Banks", "ebook:Excession"]);
+  assert.deepEqual(asked("audio"), ["Excession", "Excession Banks"]);
+  assert.deepEqual(asked("ebook"), ["Excession"]);
   assert.deepEqual(jobs().map((job) => [job.kind, job.status, job.error]), [["audio", "done", null], ["ebook", "done", null]]);
   // Nothing found: the work is held "Not added" with Get, and no search line is left.
   assert.deepEqual(getWorkMediaState(ADMIN_ID, EXCESSION), { ...getWorkMediaState(ADMIN_ID, EXCESSION), state: "missing", holdReason: "empty_search" });
@@ -542,7 +545,102 @@ test("Remove from library drops the account's waiting searches; a search running
   await tickSeriesAcquisition();
   assert.deepEqual(acquired, []);
   assert.deepEqual(jobs(), []);
-  assert.deepEqual(asked("ebook"), [], "the ebook search left the queue too");
+  assert.deepEqual(asked("ebook"), ["Excession"], "the ebook search had already started alongside audio");
+});
+
+for (const kind of ["direct file", "cached torrent", "torrent"]) {
+  test(`Remove during the paired ebook lookup prevents a stale ${kind} even after re-adding`, async () => {
+    const held = holdSearch();
+    const calls: string[] = [];
+    const effects: string[] = [];
+    // Exercise the queue's actual fetch with only the source list and provider answers replaced.
+    setSeriesAcquisitionDeps({
+      fetchEbooks: (workId, source, options) => fetchTopKIntoEbookSet(workId, source, {
+        ...options,
+        sources: kind === "direct file" ? ["libgen", "libgenrs"] : kind === "cached torrent" ? ["libgen", "prowlarr"] : ["prowlarr"],
+      }),
+    });
+    setEbookSetDeps({
+      search: async (source) => {
+        calls.push(source);
+        await held.opened;
+        return { website: "", files: [{
+          source, md5: "a".repeat(32), title: "Excession", authors: ["Iain M. Banks"], extension: "epub",
+          language: "English", size: null, year: null, coverUrl: null, url: "https://example.test/book", cached: true,
+        }] };
+      },
+      save: async () => {
+        effects.push("save");
+        throw new Error("Bad EPUB");
+      },
+      startTorrent: async (_file, _work, userId) => {
+        effects.push(`torrent:${userId}`);
+        return { id: "fake" };
+      },
+    });
+    await add(admin, EXCESSION);
+    await held.asked;
+    assert.equal(calls.length, 1);
+    assert.deepEqual(jobs().map((job) => job.status), ["searching", "searching"]);
+    pause();
+    assert.equal((await call(admin, "DELETE", `/api/works/${EXCESSION}/library`)).statusCode, 200);
+    await add(reader, EXCESSION);
+    await add(admin, EXCESSION);
+    held.open();
+    await tickSeriesAcquisition();
+    assert.deepEqual(effects, []);
+    assert.equal(calls.length, 1, "the removed job asked no further source");
+    assert.deepEqual(jobs().map((job) => job.status), ["pending", "pending", "pending", "pending"]);
+
+    resume();
+    await tickSeriesAcquisition();
+    if (kind === "direct file") {
+      assert.deepEqual(effects, ["save", "save", "save", "save"]);
+      assert.equal((await call(reader, "POST", `/api/works/${EXCESSION}/searches/ebook/retry`)).statusCode, 200);
+      await tickSeriesAcquisition();
+      assert.equal(effects.length, 6, "a real retry still reaches both sources");
+    } else {
+      assert.deepEqual(effects, [`torrent:${READER_ID}`, `torrent:${ADMIN_ID}`]);
+    }
+  });
+}
+
+test("Remove while acquire awaits MAM ebook metadata prevents the download claim", async () => {
+  const { mam, mamEbookKey } = await import("../server/sources/myanonamouse.ts");
+  const torrent = readFileSync(new URL("./fixtures/myanonamouse/892986.torrent", import.meta.url));
+  let requested!: (id: number) => void;
+  const metadataRequest = new Promise<number>((resolve) => { requested = resolve; });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  setSeriesAcquisitionDeps({
+    fetchEbooks: (workId, source, options) => fetchTopKIntoEbookSet(workId, source, { ...options, sources: ["mam"] }),
+  });
+  setEbookSetDeps({
+    search: async () => ({ website: "", files: [{
+      source: "mam", md5: mamEbookKey(892986), title: "Excession", authors: ["Iain M. Banks"], extension: "epub",
+      language: "English", size: null, year: null, coverUrl: null, url: "https://example.test/book",
+    }] }),
+  });
+  // Use the real startEbookTorrent and acquire. Only MAM's metadata response waits.
+  setAcquireDeps({ mamTorrentFile: async (id) => {
+    requested(id);
+    await gate;
+    return torrent;
+  } });
+  try {
+    await add(admin, EXCESSION);
+    const run = tickSeriesAcquisition();
+    assert.equal(await Promise.race([metadataRequest, run]), 892986);
+    assert.equal((await call(admin, "DELETE", `/api/works/${EXCESSION}/library`)).statusCode, 200);
+    release();
+    await run;
+    assert.deepEqual(jobs(), []);
+    assert.equal(sqlite.prepare("SELECT count(*) FROM acquisitions").pluck().get(), 0);
+    assert.equal(sqlite.prepare("SELECT count(*) FROM user_acquisitions").pluck().get(), 0);
+  } finally {
+    release();
+    setAcquireDeps({ mamTorrentFile: (id) => mam().torrentFile(id) });
+  }
 });
 
 test("every account that may get media queues its own searches, and its pick is downloaded for it", async () => {
@@ -746,11 +844,94 @@ test("a failed search says why and Retry queues it again; a source out of reach 
   });
 });
 
-test("the series' searches and those of books added on their own wait in one queue, in one order; Activity lists both, a book's own by its book", async () => {
-  // The queue is caught with the first search running: the others wait behind it in the order they were queued.
+test("a paired ebook failure leaves audio running once and the next title waits 30 seconds after audio finishes", async () => {
   const held = holdSearch();
+  const sleeps: number[] = [];
+  let now = Date.now();
+  setSeriesAcquisitionDeps({ intervalMs: 30_000, now: () => now, sleep: async (ms) => { sleeps.push(ms); now += ms; } });
+  ebookSearch = async () => { throw new Error("Bad EPUB"); };
+  releases = [english("exc-en", "Excession - Iain M. Banks")];
   await add(admin, EXCESSION);
   await held.asked;
+  await add(admin, EXCESSION);
+  await add(admin, BRIDGE);
+  const joined = tickSeriesAcquisition();
+  assert.deepEqual(jobs().map((job) => job.status), ["searching", "failed", "pending"]);
+  assert.deepEqual(asked("ebook"), ["Excession"]);
+  assert.deepEqual(sleeps, []);
+  now += 60_000;
+  held.open();
+  await joined;
+  assert.deepEqual(sleeps, [30_000]);
+  assert.deepEqual(asked("ebook"), ["Excession", "The Bridge"]);
+  assert.deepEqual(asked("audio"), ["Excession", "Excession Banks"]);
+  assert.equal(acquired.length, 1);
+  assert.deepEqual(jobs(EXCESSION).map((job) => [job.status, job.error]), [["done", null], ["failed", "Bad EPUB"]]);
+});
+
+test("an ebook at the front can pair with audio and retry alone after its source rests", async () => {
+  pause();
+  await add(admin, EXCESSION);
+  const [audio, ebook] = jobs();
+  sqlite.prepare("UPDATE work_search_jobs SET queued_at=? WHERE id=?").run(audio.queuedAt - 1, ebook.id);
+  let now = Date.now();
+  const retryAt = now + 600_000;
+  setSeriesAcquisitionDeps({ now: () => now });
+  const answer = ebookSearch;
+  ebookSearch = async () => { throw Object.assign(new Error("Library Genesis is limiting requests"), { retryAt }); };
+  resume();
+  const run = tickSeriesAcquisition();
+  assert.deepEqual(jobs().map((job) => job.status), ["searching", "searching"]);
+  await run;
+  assert.deepEqual(jobs().map((job) => [job.status, job.retryAt]), [["done", null], ["pending", retryAt]]);
+  ebookSearch = answer;
+  now = retryAt - 1;
+  await tickSeriesAcquisition();
+  assert.deepEqual(asked("ebook"), ["Excession"]);
+  now = retryAt;
+  await tickSeriesAcquisition();
+  assert.deepEqual(asked("ebook"), ["Excession", "Excession"]);
+  assert.deepEqual(asked("audio"), ["Excession", "Excession Banks"]);
+  assert.deepEqual(jobs().map((job) => job.status), ["done", "done"]);
+});
+
+test("a pair cannot jump a title, cross accounts or start a retry early", async () => {
+  pause();
+  await add(admin, EXCESSION);
+  await add(reader, EXCESSION);
+  await add(admin, BRIDGE);
+  // Audio, another title, ebook, then the other account's audio and its resting ebook.
+  const [audio, ebook, otherAudio, otherEbook, bridge] = jobs();
+  for (const [index, job] of [audio, bridge, ebook, otherAudio, otherEbook].entries())
+    sqlite.prepare("UPDATE work_search_jobs SET queued_at=? WHERE id=?").run(index, job.id);
+  let now = Date.now();
+  sqlite.prepare("UPDATE work_search_jobs SET retry_at=? WHERE id=?").run(now + 600_000, otherEbook.id);
+  const turns: string[][] = [];
+  setSeriesAcquisitionDeps({
+    intervalMs: 30_000, now: () => now,
+    sleep: async (ms) => {
+      turns.push(jobs().filter((job) => job.status === "done").map((job) => job.id));
+      now += ms;
+    },
+  });
+  resume();
+  await tickSeriesAcquisition();
+  assert.deepEqual(turns, [[audio.id], [audio.id, bridge.id], [audio.id, ebook.id, bridge.id]]);
+  assert.deepEqual(jobs().map((job) => job.status), ["done", "done", "done", "pending", "done"]);
+  assert.deepEqual(asked("ebook"), ["The Bridge", "Excession"]);
+});
+
+test("Activity shows both blocked searches running and the series and next title waiting in order", async () => {
+  // Both sources must have started before either is allowed to answer.
+  const held = holdSearch();
+  const answer = ebookSearch;
+  ebookSearch = async (workId) => {
+    await held.opened;
+    return answer(workId);
+  };
+  await add(admin, EXCESSION);
+  await held.asked;
+  assert.deepEqual(asked("ebook"), ["Excession"]);
   await new Promise((resolve) => setTimeout(resolve, 3));
   const saved = await call(admin, "POST", "/api/series", { id: SERIES_ID, bookIds: ["bk-saga-1"], searchAudio: true });
   assert.equal(saved.statusCode, 200, saved.body);
@@ -759,14 +940,14 @@ test("the series' searches and those of books added on their own wait in one que
   const seriesJob = sqlite.prepare("SELECT id, work_id AS workId, status, queued_at AS queuedAt FROM series_acquisition_jobs").get() as { id: string; workId: string; status: string; queuedAt: number };
   const [audio, ebook] = jobs(EXCESSION);
   const [bridge] = jobs(BRIDGE);
-  assert.deepEqual([audio.status, ebook.status, seriesJob.status, bridge.status], ["searching", "pending", "pending", "pending"]);
+  assert.deepEqual([audio.status, ebook.status, seriesJob.status, bridge.status], ["searching", "searching", "pending", "pending"]);
   const places = searchQueuePlaces(sqlite, Date.now());
-  assert.deepEqual([audio.id, ebook.id, seriesJob.id, bridge.id].map((id) => places.get(id) ?? null), [null, 2, 3, 4]);
+  assert.deepEqual([audio.id, ebook.id, seriesJob.id, bridge.id].map((id) => places.get(id) ?? null), [null, null, 3, 4]);
   assert.ok(ebook.queuedAt < seriesJob.queuedAt && seriesJob.queuedAt < bridge.queuedAt);
   // The Book page's rows and the Series page count the same line.
   assert.deepEqual((await workOf(admin, EXCESSION)).searches, {
     audio: { status: "searching", place: null, retrying: false, retryAt: null, reason: null },
-    ebook: { status: "pending", place: 2, retrying: false, retryAt: null, reason: null },
+    ebook: { status: "searching", place: null, retrying: false, retryAt: null, reason: null },
   });
   assert.equal((await workOf(admin, BRIDGE)).searches?.ebook?.place, 4);
   const series = (await call(admin, "GET", `/api/series/${SERIES_ID}`)).json() as { works: { id: string; acquisition: { audio: { place?: number | null } | null } | null }[] };
@@ -777,10 +958,10 @@ test("the series' searches and those of books added on their own wait in one que
   const activity = await collectActivity(deps, { probes: false }, [seriesAcquisitionSource]);
   const fact = (item: (typeof activity.items)[number]) => (item.facts.kind === "series-acquisition" ? [item.facts.place ?? null, item.facts.seriesId ?? null] : []);
   assert.deepEqual(
-    activity.items.map((item) => [item.title, item.detail, item.state, item.workId, ...fact(item)]).sort((a, b) => Number(a[4]) - Number(b[4])),
+    activity.items.map((item) => [item.title, item.detail, item.state, item.workId, ...fact(item)]).sort((a, b) => Number(a[4]) - Number(b[4]) || String(a[1]).localeCompare(String(b[1]))),
     [
       ["Excession", "Book audio", "running", EXCESSION, null, null],
-      ["Excession", "Book ebook", "queued", EXCESSION, 2, null],
+      ["Excession", "Book ebook", "running", EXCESSION, null, null],
       ["Saga opening", "Series audio", "queued", seriesJob.workId, 3, SERIES_ID],
       ["The Bridge", "Book ebook", "queued", BRIDGE, 4, null],
     ],
@@ -793,7 +974,7 @@ test("the series' searches and those of books added on their own wait in one que
   const first = (pattern: RegExp) => searched.findIndex((entry) => pattern.test(entry));
   const order = [first(/^audio:Excession/), first(/^ebook:Excession$/), first(/^audio:.*Saga/), first(/^ebook:The Bridge$/)];
   assert.ok(order.every((index) => index >= 0), searched.join(", "));
-  assert.deepEqual(order, [...order].sort((a, b) => a - b), searched.join(", "));
+  assert.ok(Math.max(order[0], order[1]) < order[2] && order[2] < order[3], searched.join(", "));
 
   // Activity's Retry reaches a book's own failed search by its id; one that has not failed is refused.
   sqlite.prepare("UPDATE work_search_jobs SET status='failed', error='No answer' WHERE id=?").run(bridge.id);
@@ -804,19 +985,19 @@ test("the series' searches and those of books added on their own wait in one que
   assert.equal((await call(admin, "POST", "/api/activity/items/retry", { id: `series-acquisition:${bridge.id}` })).statusCode, 409);
 });
 
-test("Pause is read before every job: the search that runs finishes, the ones behind it wait until the queue is on again", async () => {
-  // Three searches; the queue is switched off while the first one asks its sources.
+test("Pause lets both searches finish and holds the next title until the queue is on again", async () => {
+  // The ebook finishes while the audiobook is still asking its sources.
   const held = holdSearch();
   await add(admin, EXCESSION);
   await add(admin, BRIDGE);
   await held.asked;
-  assert.deepEqual(jobs().map((job) => [job.workId, job.kind, job.status]), [[EXCESSION, "audio", "searching"], [EXCESSION, "ebook", "pending"], [BRIDGE, "ebook", "pending"]]);
+  assert.deepEqual(jobs().map((job) => [job.workId, job.kind, job.status]), [[EXCESSION, "audio", "searching"], [EXCESSION, "ebook", "done"], [BRIDGE, "ebook", "pending"]]);
   pause();
   hold = null;
   held.open();
   await tickSeriesAcquisition();
-  assert.deepEqual(jobs().map((job) => job.status), ["done", "pending", "pending"]);
-  assert.deepEqual(asked("ebook"), []);
+  assert.deepEqual(jobs().map((job) => job.status), ["done", "done", "pending"]);
+  assert.deepEqual(asked("ebook"), ["Excession"]);
 
   // Whoever starts a run: a series saved, an add and a Retry start none while the queue is off.
   const saved = await call(admin, "POST", "/api/series", { id: SERIES_ID, bookIds: ["bk-saga-1"], searchAudio: true });
@@ -825,15 +1006,15 @@ test("Pause is read before every job: the search that runs finishes, the ones be
   sqlite.prepare("UPDATE work_search_jobs SET status='failed', error='No answer' WHERE work_id=?").run(BRIDGE);
   assert.equal((await call(admin, "POST", `/api/works/${BRIDGE}/searches/ebook/retry`)).statusCode, 200);
   await tickSeriesAcquisition();
-  assert.deepEqual(asked("ebook"), []);
+  assert.deepEqual(asked("ebook"), ["Excession"]);
   assert.deepEqual(sqlite.prepare("SELECT status FROM series_acquisition_jobs").pluck().all(), ["pending"]);
-  assert.ok(jobs().every((job) => job.status === "pending" || (job.workId === EXCESSION && job.kind === "audio")));
+  assert.ok(jobs().every((job) => job.status === "pending" || job.workId === EXCESSION));
 
   // On again, they run.
   searched.length = 0;
   resume();
   await tickSeriesAcquisition();
-  assert.deepEqual(asked("ebook").sort(), ["Excession", "The Bridge", "The Wasp Factory"]);
+  assert.deepEqual(asked("ebook").sort(), ["The Bridge", "The Wasp Factory"]);
   assert.ok(asked("audio").some((query) => /Saga/.test(query)));
   assert.deepEqual([...new Set(jobs().map((job) => job.status))], ["done"]);
   assert.deepEqual(sqlite.prepare("SELECT status FROM series_acquisition_jobs").pluck().all(), ["done"]);

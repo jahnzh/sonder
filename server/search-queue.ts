@@ -43,7 +43,7 @@ export const SEARCH_QUEUE_ORDER = "front_at IS NULL, front_at DESC, queued_at, q
 type Database = import("better-sqlite3").Database;
 
 /**
- * Every place in the queue, by job id: the search running now is 1st, the waiting jobs that may run follow in the
+ * Every place in the queue, by job id: the running searches count first, then the waiting jobs that may run in the
  * queue's order (as Activity counts them); a job waiting to try its source again has none until its time.
  */
 export function searchQueuePlaces(database: Database, now: number) {

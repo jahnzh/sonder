@@ -598,7 +598,7 @@ let loopRuns = false;
 
 /**
  * Starts the queue at once, so a search does not wait for the loop's next tick (at most 30 s away), in the process
- * that works through the queue. A paused queue starts nothing: the run reads the switch before every job.
+ * that works through the queue. A paused queue starts nothing: the run reads the switch before each search or pair.
  */
 function kickQueue(onQueueError: (error: unknown) => void = () => {}) {
   if (loopRuns) tickSeriesAcquisition().catch(onQueueError);
@@ -723,7 +723,7 @@ export function seriesWorkAcquisitions(
 }
 
 /**
- * The queue's order (ADR 0010): the pending jobs one at a time, a job the owner moved to the front first, then the
+ * The queue's order (ADR 0010): a job the owner moved to the front first, then the
  * oldest row first (`seriesQueueOrder`); a job put back by itself after a source could not be reached waits until its
  * `retry_at`. Activity's places in line read the same order.
  */
@@ -733,22 +733,27 @@ type SeriesJob = typeof s.seriesAcquisitionJobs.$inferSelect;
 /** A job of the search queue (#965): a saved series' search, or one Add to library queued for a book on its own. */
 type QueueJob = { queue: "series"; job: SeriesJob } | { queue: "work"; job: WorkSearchJob };
 
-/** The next job of the one queue: the series' searches and those of books added on their own, in one order (`SEARCH_QUEUE_ORDER`). */
-function nextPendingJob(now: number): QueueJob | undefined {
-  const row = sqlite
+/** Only adjacent, eligible Add to library searches of the same account and book may start together (#1050). */
+function nextPendingJobs(now: number): QueueJob[] {
+  const [first, second] = sqlite
     .prepare(
       `SELECT queue, id FROM (${searchQueueRows()})
        WHERE status='pending' AND (retry_at IS NULL OR retry_at <= ?)
-       ORDER BY ${SEARCH_QUEUE_ORDER} LIMIT 1`,
+       ORDER BY ${SEARCH_QUEUE_ORDER} LIMIT 2`,
     )
-    .get(now) as { queue: SearchQueueName; id: string } | undefined;
-  if (!row) return undefined;
-  if (row.queue === "work") {
-    const job = workSearchJob(row.id);
-    return job && { queue: "work", job };
+    .all(now) as { queue: SearchQueueName; id: string }[];
+  if (!first) return [];
+  if (first.queue === "series") {
+    const job = db.select().from(s.seriesAcquisitionJobs).where(eq(s.seriesAcquisitionJobs.id, first.id)).get();
+    return job ? [{ queue: "series", job }] : [];
   }
-  const job = db.select().from(s.seriesAcquisitionJobs).where(eq(s.seriesAcquisitionJobs.id, row.id)).get();
-  return job && { queue: "series", job };
+  const job = workSearchJob(first.id);
+  if (!job) return [];
+  const jobs: QueueJob[] = [{ queue: "work", job }];
+  const other = second?.queue === "work" && workSearchJob(second.id);
+  if (other && other.userId === job.userId && other.workId === job.workId && other.kind !== job.kind)
+    jobs.push({ queue: "work", job: other });
+  return jobs;
 }
 
 let tickQueue: Promise<void> | null = null;
@@ -768,19 +773,22 @@ export async function tickSeriesAcquisition(
   if (tickQueue) return tickQueue;
   const run = async () => {
     resetStaleSeriesAcquisitionJobs();
-    // Activity's switch is read before every job, whoever started the run (the loop, an add, a Retry): switched off,
-    // the search that runs finishes and every job behind it waits (#965). The environment flag stops only the loop's
-    // own ticks, as before.
+    // Pause leaves the search or pair in progress to finish, whoever started the run (#965).
     const paused = () => isPaused("series-acquisition");
-    for (;;) {
+    while (!paused()) {
       const now = deps.now ?? Date.now;
-      if (paused() || !nextPendingJob(now())) break;
+      let pending = nextPendingJobs(now());
+      if (!pending.length) break;
       const delay = Math.max(0, nextAcquisitionAt - now());
-      if (delay) await (deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))(delay);
-      // Read after the wait: Pause, Search now, Skip or Stop may have changed what comes next meanwhile (#898).
-      const pending = paused() ? undefined : nextPendingJob(now());
-      if (!pending) break;
-      await processJob(pending, acquire).catch(() => {});
+      if (delay) {
+        await (deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))(delay);
+        // Pause, Search now, Skip or Stop may have changed what comes next meanwhile (#898).
+        if (paused()) break;
+        pending = nextPendingJobs(now());
+        if (!pending.length) break;
+      }
+      // Each job claims and settles its own row. Pace the next turn from the last completion, even on failure.
+      await Promise.allSettled(pending.map((job) => processJob(job, acquire)));
       nextAcquisitionAt = now() + (deps.intervalMs ?? (process.env.NODE_ENV === "test" ? 0 : SERIES_ACQUISITION_TICK_MS));
     }
   };
@@ -1106,6 +1114,10 @@ async function runEbookJob(
   const result = await fetch(job.workId, "libgen", {
     sources: seriesEbookSources({ year: work?.year ?? null }, { annas: annasConfigured(), zlib: zlibConfigured(), prowlarr: !!prowlarrConfig(), mam: mamUsable() }),
     userId: job.userId,
+    // Removal drops this row. A later add, even by the same account, gets a different id.
+    assertSearching: () => {
+      if (queueJobNow(queue, job.id)?.status !== "searching") throw new Error("cancelled");
+    },
   });
   const failures = "failures" in result ? result.failures ?? [] : [];
   // A Prowlarr download was started: its EPUB joins the book when it is complete.
@@ -1217,7 +1229,7 @@ export async function retrySeriesWorkAcquisition(
  * Activity's Retry on a failed search of the queue (#717, #965): a series' job goes back in the queue, as the Series
  * page's Retry does (`retrySeriesWorkAcquisition`), and so does the search of a book added on its own, whichever
  * user's it is; the administrator asks. The answer does not
- * wait for the queue, which spaces its searches 30 s apart. A job that has not failed is refused (409), so an
+ * wait for the queue, which spaces searches or pairs 30 s apart. A job that has not failed is refused (409), so an
  * Activity page older than the row cannot set a running search again.
  */
 export function retrySearchJob(jobId: string, onQueueError: (error: unknown) => void) {

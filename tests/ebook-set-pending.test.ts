@@ -23,12 +23,13 @@ mkdirSync(process.env.MEDIA_ROOT, { recursive: true });
 const { db, sqlite } = await import("../server/db.ts");
 const schema = await import("../server/schema.ts");
 const { CTC_ENGINE, resetAlignmentPoolCoordinator, setAlignmentPoolDepsForTests } = await import("../server/alignment-pool.ts");
-const { forgetEbookSetRunsForTests, listEbookSetMembers, resetEbookSetDeps, setEbookSetDeps } = await import("../server/ebook-set.ts");
+const { fetchTopKIntoEbookSet, forgetEbookSetRunsForTests, listEbookSetMembers, resetEbookSetDeps, setEbookSetDeps } = await import("../server/ebook-set.ts");
 const { AWAITING_WORKER_RETRY_MS, ebookSetEvaluationsSettled, forgetEbookSetRoundForTests } =
   await import("../server/ebook-set-evaluation.ts");
 const { backgroundRunner } = await import("../server/background-runner.ts");
 const { setPaused } = await import("../server/activity-pause.ts");
-const { stopAlignments } = await import("../server/alignment.ts");
+const { consensusEbookId } = await import("../server/ebook-set-consensus.ts");
+const { backfillEligibility, stopAlignments } = await import("../server/alignment.ts");
 const { createApp } = await import("../server/app.ts");
 
 const originalFetch = globalThis.fetch;
@@ -859,6 +860,40 @@ function streamOnly(workId: string) {
 /** A track's copy on the server, as Save to server and a Prepare's copy write it. */
 const copied = (trackId: string) =>
   sqlite.prepare("INSERT INTO media_copies(track_id,path,size,mime) VALUES(?,?,?,?)").run(trackId, audio, readFileSync(audio).length, "audio/mpeg");
+
+for (const first of ["audio", "ebook"]) {
+  heldTest(`#1050: Add to library queues reading sync when ${first} arrives first`, async () => {
+    const workId = seedWork();
+    const { tracks, recordingId } = streamOnly(workId);
+    if (first === "audio") tracks.forEach(copied);
+    const { md5, ebookId } = await seedLibgenEpub(workId, "Together");
+    behaviours = { Together: "forward" };
+    // Use the queue's direct ebook search path, with a local EPUB and a fake pool for the narration check.
+    setEbookSetDeps({
+      search: async () => ({
+        website: "https://example.test",
+        files: [{
+          source: "libgen", md5, title: "Pending Book", authors: ["Ada Author"], extension: "epub",
+          language: "English", size: "1 MB", year: "2026", coverUrl: null, url: "https://example.test/book",
+        }],
+      }),
+      save: async () => ({ id: ebookId, alreadySaved: true }),
+    });
+    const result = await fetchTopKIntoEbookSet(workId, "libgen");
+    assert.deepEqual(result.downloaded, [{ id: ebookId, status: first === "audio" ? "accepted" : "held" }]);
+    if (first === "ebook") {
+      assert.equal(member(workId, ebookId)?.holdReason, "awaiting_audio");
+      assert.equal(backfillJobs(consensusEbookId(workId)).length, 0);
+      tracks.forEach(copied);
+      await backgroundRunner(app).tick("ebook-set");
+    }
+    assert.equal(member(workId, ebookId)?.status, "accepted");
+    assert.deepEqual(await backfillEligibility(ebookId, recordingId), { eligible: true });
+    assert.equal(backfillJobs(consensusEbookId(workId)).length, 1);
+    await backgroundRunner(app).tick("ebook-set");
+    assert.equal(backfillJobs(consensusEbookId(workId)).length, 1);
+  });
+}
 
 heldTest("#978: a member held for want of audio is checked once the whole audio is on the server, and its sync is queued", async () => {
   const workId = seedWork();
