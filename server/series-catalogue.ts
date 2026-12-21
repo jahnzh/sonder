@@ -4,8 +4,7 @@
 //
 // - Membership and position come from `GET /api/series/{id}`: each member's structured `position` (label and
 //   `sortKey`; novellas at 0.1 or 1.5 are numbers of their own). The members are read in `sortKey` order.
-// - English only (the owner, 19 Nov): a member whose releases AudiobookDB names in other languages only is left out;
-//   a member whose language is not known stays.
+// - Keep every language in the shared catalogue. The account's preference applies when choosing books.
 // - A book of the series with no audiobook is not in AudiobookDB. Open Library lists it (`series:"<name>"`) as
 //   "No audiobook yet": a row with `audiobook: false` and the book id `openlibrary:<work>`. Added, its work links to
 //   Open Library and only its ebook is searched for. Once AudiobookDB lists the book (a refresh), the row becomes
@@ -20,16 +19,18 @@ import {
   audiobookDbBook,
   audiobookDbReleases,
   audiobookDbSeries,
-  isEnglish,
   releasedLater,
   searchAudiobookDbSeries,
   type CatalogueSeries,
 } from "./audiobookdb.ts";
 import { searchOpenLibrarySeries } from "./openlibrary.ts";
 import { CatalogueError, type Priority } from "./catalogue-provider.ts";
-import { languageCode } from "./release-language.ts";
-import { LINKED_ENTRIES, authorMatches, englishRelease, linkWork, normaliseTitle, titleMatches } from "./catalogue-links.ts";
+import { discoverSearch } from "./discover-search.ts";
+import { languageCode, languagesNamed } from "./release-language.ts";
+import { discoverAuthorMatches, discoverTitleMatches } from "./discover-catalogue.ts";
+import { LINKED_ENTRIES, englishRelease, linkWork } from "./catalogue-links.ts";
 import { applyTitleEdits, handSeriesMembers, isLocalSeriesId, localSeriesHead, localSeriesIds } from "./work-metadata.ts";
+import { hiddenHardcoverPlaceholders } from "./hardcover.ts";
 import { savedSeriesIds, workVisibleTo } from "./work-library.ts";
 import { ensurePlaceholder, isPlaceholderEdition } from "./placeholder-edition.ts";
 import { shareWork } from "./one-library.ts";
@@ -72,45 +73,43 @@ export type SeriesCatalogueEntry = { id: string; name: string; author: string | 
 
 const isAdminUser = (userId: number) =>
   userId === ADMIN_USER_ID || (sqlite.prepare("SELECT role FROM users WHERE id=?").pluck().get(userId) as string | undefined) === "admin";
-const sameTitle = (a: string, b: string) => normaliseTitle(a) === normaliseTitle(b);
 
 // ---- Reading a series from AudiobookDB (and its gaps from Open Library) ----
-/**
- * Whether a member is in English: the languages the series answer names, else the book's own detail, else its
- * releases (each a detail, cached a week). Unknown is English, as for a work's releases (`englishRelease`).
- */
-async function memberLanguage(member: CatalogueSeries["members"][number], priority: Priority): Promise<{ english: boolean; language: string | null; narrators: string[]; lengthMs: number | null }> {
+/** A single catalogue language for the existing picker. Keep the English default
+ * when available. Multiple other languages give no single safe default. */
+function memberCode(fields: (string | null)[]) {
+  const codes = [...new Set(fields.flatMap(languagesNamed))];
+  return codes.includes("en") ? "en" : codes.length === 1 ? codes[0] : null;
+}
+
+/** Read the series answer first, then book detail and finally its cached releases.
+ * Keep the existing English-only release evidence for automatic acquisition. */
+async function memberLanguage(member: CatalogueSeries["members"][number], priority: Priority) {
   const fallback = { narrators: member.book.narrators, lengthMs: member.lengthMs };
-  const named = member.book.languages;
-  if (named.length) return { english: named.some(isEnglish), language: named.find(isEnglish) ? "en" : named[0], ...fallback };
+  if (member.book.languages.length) return { language: memberCode(member.book.languages), ...fallback };
   try {
     const book = await audiobookDbBook(member.book.id, { priority });
-    if (book.languages.length) return { english: book.languages.some(isEnglish), language: book.languages.find(isEnglish) ? "en" : book.languages[0], ...fallback };
-    if (!book.releaseIds.length) return { english: true, language: null, ...fallback };
+    if (book.languages.length || !book.releaseIds.length) return { language: memberCode(book.languages), ...fallback };
     const releases = await audiobookDbReleases(book.id, { priority });
     const english = releases.filter(englishRelease);
-    if (releases.length && !english.length) return { english: false, language: releases[0].language, ...fallback };
     return {
-      english: true,
-      language: english.some((release) => release.language) ? "en" : null,
+      language: memberCode((english.length ? english : releases).map((release) => release.language)),
       narrators: fallback.narrators.length ? fallback.narrators : [...new Set(english.flatMap((release) => release.narrators))],
       lengthMs: fallback.lengthMs ?? english.find((release) => release.lengthMs !== null)?.lengthMs ?? null,
     };
   } catch (error) {
-    // A member AudiobookDB no longer has in detail stays as the series lists it.
-    if (error instanceof CatalogueError && error.kind === "not_found") return { english: true, language: null, ...fallback };
+    if (error instanceof CatalogueError && error.kind === "not_found") return { language: null, ...fallback };
     throw error;
   }
 }
 
-/** The series from AudiobookDB, English members only, with Open Library's books that have no audiobook yet. */
+/** The series from AudiobookDB, with Open Library's books that have no audiobook yet. */
 export async function readCatalogueSeries(id: string, options: { priority?: Priority; fresh?: boolean } = {}): Promise<SeriesCatalogueEntry> {
   const priority = options.priority ?? "interactive";
   const series = await audiobookDbSeries(id, { priority, fresh: options.fresh });
   const members: SeriesMember[] = [];
   for (const member of series.members) {
     const language = await memberLanguage(member, priority);
-    if (!language.english) continue;
     members.push({
       id: member.book.id,
       provider: "audiobookdb",
@@ -144,9 +143,9 @@ async function openLibraryGaps(name: string, author: string | null, members: Ser
   const held = new Set(members.map((member) => member.position).filter((position) => position !== null));
   const gaps = new Map<number, SeriesMember>();
   for (const entry of found) {
-    if (author && entry.book.authors.length && !authorMatches(author, entry.book.authors)) continue;
+    if (author && entry.book.authors.length && !discoverAuthorMatches(author, entry.book.authors)) continue;
     if (held.has(entry.sort) || gaps.has(entry.sort)) continue;
-    if (members.some((member) => titleMatches(member.title, entry.book.title))) continue;
+    if (members.some((member) => discoverTitleMatches(member.title, entry.book.title))) continue;
     gaps.set(entry.sort, {
       id: `${OPEN_LIBRARY_BOOK_PREFIX}${entry.book.id}`,
       provider: "openlibrary",
@@ -156,7 +155,7 @@ async function openLibraryGaps(name: string, author: string | null, members: Ser
       positionLabel: entry.position,
       cover: entry.book.cover,
       unreleased: false,
-      language: entry.book.languages.includes("eng") ? "en" : null,
+      language: memberCode(entry.book.languages),
       narrators: [],
       lengthMs: null,
       releaseDate: entry.book.year === null ? null : String(entry.book.year),
@@ -168,7 +167,9 @@ async function openLibraryGaps(name: string, author: string | null, members: Ser
 // ---- Discover ----
 /** `GET /api/discover/series`: AudiobookDB's series for the words; `saved` is this user's own. */
 export async function searchCatalogueSeries(userId: number, query: string) {
-  const found = await searchAudiobookDbSeries(query);
+  const found = await discoverSearch(query, searchAudiobookDbSeries, (series) => ({
+    names: [series.name, series.author ?? ""], languages: series.languages ?? [],
+  }));
   const saved = savedSeriesIds(userId);
   return found.map((series) => ({ id: series.id, name: series.name, author: series.author, count: series.count, cover: series.cover, saved: saved.has(series.id) }));
 }
@@ -194,7 +195,7 @@ function seriesWorkMatch(userId: number, member: Pick<SeriesMember, "id" | "titl
     .get(userId, provider, externalId) as { workId: string; owned: number } | undefined;
   let needsAdmin = false;
   if (!link?.owned) {
-    const matches = candidates().filter((work) => member.author !== "Unknown author" && sameTitle(work.title, member.title) && authorMatches(work.author, [member.author]));
+    const matches = candidates().filter((work) => member.author !== "Unknown author" && discoverTitleMatches(work.title, member.title, true) && discoverAuthorMatches(work.author, [member.author]));
     const owned = matches.filter((work) => ownsWork(userId, work.id));
     const admin = isAdminUser(userId);
     needsAdmin = admin ? matches.length > 1 : owned.length > 0;
@@ -233,11 +234,14 @@ function markSeen(userId: number, seriesId: string, bookIds: string[]) {
  */
 async function adoptAudiobooks(entry: SeriesCatalogueEntry, priority: Priority): Promise<void> {
   const gaps = sqlite
-    .prepare("SELECT book_id AS bookId,title,work_id AS workId FROM series_catalogue_works WHERE series_id=? AND provider='openlibrary'")
-    .all(entry.id) as { bookId: string; title: string; workId: string | null }[];
+    .prepare("SELECT book_id AS bookId,title,language,work_id AS workId FROM series_catalogue_works WHERE series_id=? AND provider='openlibrary'")
+    .all(entry.id) as { bookId: string; title: string; language: string | null; workId: string | null }[];
   for (const gap of gaps) {
-    const member = entry.members.find((candidate) => candidate.provider === "audiobookdb" && titleMatches(candidate.title, gap.title));
-    if (!member) continue;
+    // A translation with the same title must never take over the user's choice and queue a download.
+    const matches = entry.members.filter((candidate) => candidate.provider === "audiobookdb" &&
+      (candidate.language ?? "en") === (gap.language ?? "en") && discoverTitleMatches(candidate.title, gap.title));
+    if (matches.length !== 1) continue;
+    const [member] = matches;
     const users = sqlite.prepare("SELECT user_id AS userId,work_id AS workId FROM user_saved_series_works WHERE series_id=? AND book_id=?").all(entry.id, gap.bookId) as { userId: number; workId: string }[];
     sqlite.transaction(() => {
       sqlite.prepare("UPDATE series_catalogue_works SET work_id=COALESCE(work_id,?) WHERE series_id=? AND book_id=?").run(gap.workId, entry.id, member.id);
@@ -263,7 +267,10 @@ async function adoptAudiobooks(entry: SeriesCatalogueEntry, priority: Priority):
 
 // ---- Not saved: the preview ----
 type PreviewWork = ReturnType<typeof previewWorks>[number];
-function previewWorks(userId: number, entry: SeriesCatalogueEntry, language: string) {
+function previewWorks(userId: number, entry: SeriesCatalogueEntry, language: string, forSave = false) {
+  // An explicit add may join an existing placeholder. A preview must not disclose
+  // another account's private work or let it influence the selected edition.
+  const hidden = forSave ? null : hiddenHardcoverPlaceholders(userId);
   let candidates: LocalWork[] | null = null;
   const lazy = () => (candidates ??= unlinkedWorks());
   const works = entry.members.map((member) => {
@@ -274,7 +281,7 @@ function previewWorks(userId: number, entry: SeriesCatalogueEntry, language: str
       position: member.position,
       positionLabel: member.positionLabel,
       cover: member.cover,
-      workId: link?.workId ?? null,
+      workId: link && (!hidden || link.owned || workVisibleTo(userId, link.workId, hidden)) ? link.workId : null,
       owned: !!link?.owned,
       unreleased: member.unreleased,
       needsAdmin,
@@ -286,7 +293,7 @@ function previewWorks(userId: number, entry: SeriesCatalogueEntry, language: str
       releaseDate: member.releaseDate,
     };
   });
-  const defaults = selectSeriesDefaults(works, language);
+  const defaults = selectSeriesDefaults(works, languageCode(language) ?? "en");
   return works.map((work) => ({ ...work, selected: defaults.has(work.id) }));
 }
 /** `GET /api/discover/series/<id>`: a series as the page of one that is not saved shows it, and the Add sheet's choice. */
@@ -358,7 +365,7 @@ export async function saveCatalogueSeries(
 ) {
   const entry = await readCatalogueSeries(id, { priority: options?.priority });
   const restore = options?.restore ?? new Map<string, { workId: string; introduced: boolean }>();
-  const preview = previewWorks(userId, entry, "en").map((work) =>
+  const preview = previewWorks(userId, entry, options?.language ?? "en", true).map((work) =>
     restore.has(work.id) ? { ...work, workId: restore.get(work.id)!.workId, needsAdmin: false } : work,
   );
   const requested = new Set(bookIds);
@@ -483,11 +490,13 @@ function uniqueSeriesWorks<T extends { id: string; position: number | null; work
 
 /** A title may have joined this account separately since the last catalogue refresh. */
 function currentSeriesRows(userId: number, id: string, author: string) {
+  const hidden = hiddenHardcoverPlaceholders(userId);
   let candidates: LocalWork[] | null = null;
   const lazy = () => (candidates ??= unlinkedWorks());
   return savedRows(userId, id).map((row) => {
     const match = row.added ? null : seriesWorkMatch(userId, { id: row.id, title: row.title, author: row.author || author }, lazy);
-    const workId = match?.link?.owned ? match.link.workId : row.workId;
+    const linked = match?.link?.owned ? match.link.workId : row.workId;
+    const workId = linked && (row.added || workVisibleTo(userId, linked, hidden)) ? linked : null;
     return {
       ...row, workId, added: !!row.added, unreleased: !!row.unreleased,
       owned: !!match?.link?.owned || ownsWork(userId, workId),
@@ -657,16 +666,18 @@ export async function refreshSavedCatalogueSeries(userId: number, id: string, op
   savedHead(userId, id);
   // A local series (#719) has no provider to read again.
   if (isLocalSeriesId(id)) return withDefaults(userId, id, options?.language || "en");
-  const refreshedAt = sqlite.prepare("SELECT refreshed_at FROM user_saved_series WHERE user_id=? AND series_id=?").pluck().get(userId, id) as number | null;
+  const saved = sqlite.prepare("SELECT refreshed_at,language FROM user_saved_series WHERE user_id=? AND series_id=?").get(userId, id) as { refreshed_at: number | null; language: string | null };
+  const refreshedAt = saved.refreshed_at;
+  const language = languageCode(options?.language) ?? saved.language ?? "en";
   // The page reads the series again while its books are fetched: a read of the last minute stands.
-  if (!options?.force && refreshedAt && Date.now() - refreshedAt < SERIES_REFRESH_MAX_AGE_MS) return withDefaults(userId, id, options?.language || "en");
+  if (!options?.force && refreshedAt && Date.now() - refreshedAt < SERIES_REFRESH_MAX_AGE_MS) return withDefaults(userId, id, language);
   try {
     await refreshCatalogueSeries(id, { priority: "interactive", fresh: !!options?.force });
   } catch (error) {
     if (!(error instanceof CatalogueError)) throw error;
     return savedCatalogueSeries(userId, id, { refreshError: refreshErrorMessage(error) });
   }
-  return withDefaults(userId, id, options?.language || "en");
+  return withDefaults(userId, id, language);
 }
 /** The saved series with the Add sheet's choice for the new books: one per number the user has no book at. */
 function withDefaults(userId: number, id: string, language: string) {

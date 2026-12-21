@@ -1,5 +1,5 @@
 // Series on AudiobookDB ids (#721 part b), against recorded answers (tests/audiobookdb-fixture.ts): Discover's series
-// search, the page of a series that is not saved, Save series with its books (English only, structured positions,
+// search, the page of a series that is not saved, Save series with its books (all languages, structured positions,
 // Open Library's books with no audiobook yet), the saved series, refresh and the new-book notice, the audiobook picked
 // up once AudiobookDB lists a book, older clients' request shapes, and what a second account sees.
 import { test, after, beforeEach } from "node:test";
@@ -95,16 +95,17 @@ test("Discover's series search is AudiobookDB's; `saved` is the asking account's
   assert.equal(control.calls.length, 0);
 });
 
-test("a series that is not saved: English members only, AudiobookDB's labels, Open Library's books with no audiobook yet", async () => {
+test("a series that is not saved: all languages, AudiobookDB's labels, Open Library's books with no audiobook yet", async () => {
   const r = await call(admin, "GET", "/api/discover/series/sr-expanse?language=en");
   assert.equal(r.statusCode, 200, r.body);
   const series = r.json() as { saved: boolean; works: Work[] };
   assert.equal(series.saved, false);
   const rows = series.works.map((work) => [work.id, work.positionLabel, work.audiobook]);
-  // The German translation is left out; Cibola Burn (4), Nemesis Games (5) and Persepolis Rising (7) come from Open Library.
+  // The German translation remains available; Cibola Burn (4), Nemesis Games (5) and Persepolis Rising (7) come from Open Library.
   assert.deepEqual(rows, [
     ["bk-drive", "0.1", true],
     ["bk-leviathan", "1", true],
+    ["bk-leviathan-de", "1", true],
     ["bk-butcher", "1.5", true],
     ["bk-calibans-war", "2", true],
     ["bk-abaddons-gate", "3", true],
@@ -211,7 +212,7 @@ test("the saved series: the list, the page, and nothing of it for another accoun
   // The guest's preview shows no book as the reader's: not added, not theirs.
   const preview = (await call(guest, "GET", "/api/discover/series/sr-expanse")).json() as { works: (Work & { owned: boolean })[] };
   const butcherRow = preview.works.find((work) => work.id === "bk-butcher")!;
-  assert.deepEqual([butcherRow.added, butcherRow.owned], [undefined, false]);
+  assert.deepEqual([butcherRow.added, butcherRow.owned, butcherRow.workId], [undefined, false, null]);
   // The reader's Library lists the work's series.
   const works = (await call(reader, "GET", "/api/works/work-abdb-bk-butcher")).json() as { series: unknown[] };
   assert.deepEqual(works.series, [{ id: "sr-expanse", name: "The Expanse", position: 1.5, positionLabel: "1.5", saved: true }]);
@@ -315,4 +316,26 @@ test("the audio search ranks a candidate read by the release's narrator, or as l
   // Without what AudiobookDB says, no narrator is preferred (the old Jeff Hays rule is gone).
   assert.equal(audio.pickAutoAcquireCandidate([candidate("a", "Someone Else"), candidate("b", "Jeff Hays")])?.id, "a");
   assert.equal(audio.narratorMatches("Jefferson Mays & Someone", ["Jefferson Mays"]), true);
+});
+
+test("a misspelled series opens in Chinese with its Open Library gap and keeps the chosen edition on refresh", async () => {
+  const series = { id: "sr-stars", name: "Distant Stars", books: [
+    seriesMember("stars-1", "星际", "张三", "1", 1, { language: "zho" }),
+  ] };
+  control.series.set(series.id, series);
+  control.openLibrarySeries.set("distant stars", [
+    { key: "/works/OL8701W", title: "另一部", author_name: ["李四"], language: ["chi"], series_name: [series.name], series_position: ["2"] },
+    { key: "/works/OL8700W", title: "Orbit", author_name: ["张三"], language: ["chi"], series_name: [series.name], series_position: ["2"] },
+  ]);
+  const found = await call(reader, "GET", "/api/discover/series?q=Distant%20Satrs");
+  assert.deepEqual(found.json().map((hit: { id: string }) => hit.id), [series.id]);
+  assert.deepEqual(control.calls.map((call) => call.body), [{ q: "Distant Satrs", type: "series" }, { q: "distant", type: "series" }]);
+  const preview = await call(reader, "GET", "/api/discover/series/sr-stars");
+  assert.deepEqual(preview.json().works.map((work: Work & { language: string }) => [work.id, work.language]), [["stars-1", "zh"], ["openlibrary:OL8700W", "zh"]]);
+  const save = await call(reader, "POST", "/api/series", { id: series.id, language: "zh", bookIds: ["openlibrary:OL8700W"] });
+  assert.equal(save.statusCode, 200, save.body);
+  series.books.push(seriesMember("stars-de", "Orbit", "张三", "2", 2, { language: "de" }));
+  const refreshed = await call(reader, "GET", "/api/series/sr-stars?refresh=1");
+  assert.deepEqual(refreshed.json().works.filter((work: Work) => work.added).map((work: Work) => work.id), ["openlibrary:OL8700W"]);
+  assert.equal(sqlite.prepare("SELECT count(*) FROM series_acquisition_jobs WHERE series_id='sr-stars'").pluck().get(), 0);
 });

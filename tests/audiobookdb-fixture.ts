@@ -134,7 +134,7 @@ export const FIXTURE = {
   // The match page's own book (browser spec).
   feral: book("bk-feral", "Quiet Harbour", "Mira Sand", { releases: [{ id: "rl-feral" }] }),
   // Discover's "banks" (#721 part c2): two English audiobooks, one the server has (The Wasp Factory), and one in
-  // German only, which the search answer marks as German and Discover leaves out.
+  // German only, which the search answer marks as German.
   excession: book("bk-excession", "Excession", "Iain M. Banks", { releaseDate: "1996-08-01", releases: [{ id: "rl-excession" }] }),
   wasp: book("bk-wasp", "The Wasp Factory", "Iain Banks", { releaseDate: "1984-02-16", releases: [{ id: "rl-wasp" }] }),
   wespen: book("bk-wespen", "Die Wespenfabrik", "Iain Banks", { language: { code: "de", name: "German" }, releases: [{ id: "rl-wespen" }] }),

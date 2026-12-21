@@ -1,5 +1,5 @@
 // Discover's book search on the catalogue (#721 part c2), against recorded AudiobookDB and Open Library answers
-// (tests/audiobookdb-fixture.ts): the search routes for every account, English audiobooks only, the work each result
+// (tests/audiobookdb-fixture.ts): the search routes for every account, all languages, the work each result
 // opens, the look at a provider book that writes no work (ADR 0022's rule by the provider's id), Add to library making
 // the work, its link and its placeholder, the administrator's add linking a work already on the server, the reasons of
 // a failure, and what a second account learns of it all.
@@ -83,12 +83,13 @@ test("the ids a provider book's work gets, and what an id names", () => {
   for (const id of ["work-ol-OL3000", "work-abdb-", "work-hc-1002", "w-wasp", "my-work-abdb-x"]) assert.equal(discover.catalogueBookOf(id), null, id);
 });
 
-test("Discover's search for every account: AudiobookDB's English audiobooks and Open Library's books, each with the work it opens", async () => {
+test("Discover's search for every account: AudiobookDB's audiobooks and Open Library's books, each with the work it opens", async () => {
   const audiobooks = await search(reader, "audiobookdb");
-  // The German-only Die Wespenfabrik is left out; nothing is linked yet, so each opens its own id.
+  // The German-only Die Wespenfabrik stays; nothing is linked yet, so each opens its own id.
   assert.deepEqual(audiobooks.map((hit) => [hit.id, hit.title, hit.authors, hit.year, hit.workId, hit.onServer]), [
     ["bk-excession", "Excession", ["Iain M. Banks"], 1996, "work-abdb-bk-excession", false],
     ["bk-wasp", "The Wasp Factory", ["Iain Banks"], 1984, "work-abdb-bk-wasp", false],
+    ["bk-wespen", "Die Wespenfabrik", ["Iain Banks"], 2011, "work-abdb-bk-wespen", false],
   ]);
   // The cover is the provider's address.
   assert.equal(audiobooks[0].cover, "https://images.audiobookdb.org/bk-excession.jpg");
@@ -361,4 +362,66 @@ test("saving the series first, then adding one title keeps the link in both dire
   assert.deepEqual([held.workId, held.owned, held.added], ["work-abdb-bk-leviathan", true, false]);
   const preview = (await call(other, "GET", url)).json();
   assert.equal(preview.series[0].saved, false);
+});
+
+test("a provider miss gets one cached fallback, filtered by the original spelling and number", async () => {
+  assert.deepEqual((await search(reader, "audiobookdb", "Frank Herbetr")).map((hit) => hit.id), ["bk-dune-a", "bk-dune-b"]);
+  assert.deepEqual(control.calls.map((call) => call.body), [{ q: "Frank Herbetr", type: "books" }, { q: "frank", type: "books" }]);
+  await search(other, "audiobookdb", "  frank   HERBETR  ");
+  assert.equal(control.calls.length, 2);
+  assert.deepEqual(await search(reader, "audiobookdb", "Frank Herbetr 2"), []);
+  assert.deepEqual(control.calls.slice(2).map((call) => call.body), [{ q: "Frank Herbetr 2", type: "books" }, { q: "frank 2", type: "books" }]);
+  assert.deepEqual(await search(reader, "audiobookdb", "Duen"), []);
+  assert.equal(control.calls.length, 5);
+  assert.deepEqual((await search(reader, "openlibrary", "Wilde Gotetr")).map((hit) => hit.id), ["OL2000W"]);
+  assert.deepEqual(control.calls.slice(5).map((call) => new URL(call.url).searchParams.get("q")), ["Wilde Gotetr", "wilde"]);
+  assert.deepEqual(await ol.searchOpenLibrary("wilde"), [], "the match page keeps its own filter on the same cached response");
+  assert.equal(control.calls.length, 7);
+});
+
+test("Chinese and German metadata break ties without hiding multilingual, unknown or ambiguous editions", async () => {
+  const titles = ["三体", "Der Schwarm", "Solaris"];
+  const docs = titles.flatMap((title, i) => [["eng"], [], ["chi", "ger"], ["zho"], ["deu"]].map((language, j) =>
+    ({ key: `/works/OL${i + 1}${j}W`, title, language })));
+  ol.configureOpenLibraryForTests({ clock, fetch: async (input) => {
+    const q = new URL(String(input)).searchParams.get("q");
+    return Response.json({ docs: docs.filter((doc) => doc.title === q) });
+  } });
+  try {
+    assert.deepEqual((await search(reader, "openlibrary", "三体")).map((hit) => hit.id), ["OL12W", "OL13W", "OL10W", "OL11W", "OL14W"]);
+    assert.deepEqual((await search(reader, "openlibrary", "Der Schwarm")).map((hit) => hit.id), ["OL22W", "OL24W", "OL20W", "OL21W", "OL23W"]);
+    assert.deepEqual((await search(reader, "openlibrary", "Solaris")).map((hit) => hit.id), ["OL30W", "OL31W", "OL32W", "OL33W", "OL34W"]);
+  } finally {
+    ol.configureOpenLibraryForTests({ clock, fetch: fixtureFetch(control) });
+  }
+});
+
+test("exact provider relevance precedes language and typo suggestions, with no extra search", async () => {
+  const { fixtureBook } = await import("./audiobookdb-fixture.ts");
+  const calls: unknown[] = [];
+  abdb.configureAudiobookDbForTests({ clock, fetch: async (_input, init) => {
+    calls.push(JSON.parse(String(init?.body)));
+    return Response.json({ results: { books: [
+      fixtureBook("close", "Der Hobibt", "Ada", { language: "ger" }),
+      fixtureBook("long", "Der Hobbit Roman", "Ada", { language: "de" }),
+      fixtureBook("alias", "Another name", "Ada"),
+      fixtureBook("exact", "Der Hobbit", "Ada", { language: "en" }),
+      fixtureBook("de", "Der Hobbit", "Ada", { releases: [{ language: "Deutsch" }] }),
+    ] } });
+  } });
+  try {
+    const books = await search(reader, "audiobookdb", "Der Hobbit");
+    assert.deepEqual(books.map((hit) => hit.id), ["de", "exact", "long", "close", "alias"]);
+    assert.deepEqual(calls, [{ q: "Der Hobbit", type: "books" }]);
+  } finally {
+    abdb.configureAudiobookDbForTests({ clock, fetch: fixtureFetch(control) });
+  }
+});
+
+test("a relaxed search cannot spend AudiobookDB's detail reserve", async () => {
+  const { usageDay } = await import("../server/catalogue-provider.ts");
+  const left = abdb.AUDIOBOOKDB_DAILY_UNITS - abdb.AUDIOBOOKDB_SEARCH_RESERVE - abdb.UNITS.search;
+  sqlite.prepare("INSERT OR REPLACE INTO catalogue_usage(provider,day,units) VALUES('audiobookdb',?,?)").run(usageDay(now), left);
+  await assert.rejects(discover.discoverAudiobookDb(1, "Leviathan Wakess"), { kind: "daily_limit" });
+  assert.deepEqual(control.calls.map((call) => call.body), [{ q: "Leviathan Wakess", type: "books" }]);
 });

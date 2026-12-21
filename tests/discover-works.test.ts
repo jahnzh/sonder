@@ -347,3 +347,28 @@ test("series search says which series the user saved", async () => {
     ["sr-culture-other", false],
   ], "Sam's saved series are not Kim's");
 });
+
+test("a typo in a title, author or series still needs every word, the right number and a visible work", async () => {
+  assert.deepEqual(ids(await works(SAM, "Excesison")), ["w-sam-shelf"]);
+  assert.deepEqual(ids(await works(KIM, "Excesison")), []);
+  assert.deepEqual(ids(await works(SAM, "BnakS Matter")), ["w-matter"]);
+  assert.deepEqual(ids(await works(SAM, "Bjorns-Cafe")), ["w-cafe"]);
+  assert.deepEqual(ids(await works(SAM, "Limti Book 1")), ["w-limit-1"]);
+  assert.deepEqual(ids(await works(SAM, "Limti Book 40")), []);
+  assert.deepEqual(ids(await works(SAM, "Limti Bokk 1")), []);
+  assert.deepEqual(ids(await works(SAM, "it")), []);
+  sqlite.prepare("INSERT INTO series_catalogue_works(series_id,book_id,work_id,title) VALUES('sr-culture','b1','w-sam-shelf','Excession')").run();
+  assert.deepEqual(ids(await works(SAM, "Cultuer")), ["w-sam-shelf"]);
+  assert.deepEqual(ids(await works(KIM, "Cultuer")), []);
+});
+
+test("local edition metadata breaks ties after exact spelling and before title order", async () => {
+  for (const [id, title, language] of [
+    ["a", "Der Zauberberg", "en"], ["b", "Der Zauberberg", "German"], ["c", "Der Zauberbreg", "de"],
+  ]) {
+    sqlite.prepare("INSERT INTO works(id,title,author,description,genre,year) VALUES(?,?,'Thomas Mann','','',1924)").run(id, title);
+    sqlite.prepare("INSERT INTO audio_editions(id,work_id,language,cover,narrator,rating,source_label) VALUES(?,?,?,'','',0,'Test')").run(id, id, language);
+  }
+  assert.deepEqual(ids(await works(OWNER, "Der Zauberberg")), ["b", "a", "c"]);
+  assert.deepEqual(ids(await works(OWNER, "Zauberberg")), ["a", "b", "c"]);
+});

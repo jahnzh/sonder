@@ -1,5 +1,5 @@
 // Discover's merge of its answers (#575, spec #572 "Discover"; #721 part c2: the server, AudiobookDB and Open
-// Library), with plain data: library works first, a provider book on the server or already listed shown once, an
+// Library), with plain data: server order preserved, a provider book on the server or already listed shown once, an
 // Open Library book AudiobookDB listed left out, the recording row for an account that may Get, nothing found, a failed
 // group with its reason beside the others, no key, the start list, the series line and what the history entry keeps.
 import { test } from "node:test";
@@ -71,12 +71,12 @@ const audiobooks = [abdb("bk-wasp", "The Wasp Factory", { authors: ["Iain Banks"
 const books = [ol("OL1W", "The Bridge"), ol("OL2W", "Excession", { authors: ["Iain M. Banks"], year: 1996 }), ol("OL3W", "Matter", { workId: "w-matter", onServer: true })];
 const all = { server: done(server), audiobookdb: done(audiobooks), openlibrary: done(books) };
 
-test("a book search: the server's group with the library first, then AudiobookDB's and Open Library's books not on the server", () => {
+test("a book search: the server's relevance order even for books outside the library, then AudiobookDB's and Open Library's books not on the server", () => {
   const results = bookResults({ ...all, mayGet: true });
   assert.deepEqual(results.server?.map((row) => [row.title, row.status]), [
+    ["The Wasp Factory", "Iain Banks · Audiobook"],
     ["Matter", "Iain M. Banks · In your library"],
     ["Look to Windward", "Iain M. Banks · In your library"],
-    ["The Wasp Factory", "Iain Banks · Audiobook"],
   ]);
   assert.deepEqual(results.audiobookdb?.map((row) => [row.workId, row.title, row.status, row.cover]), [
     ["work-abdb-bk-excession", "Excession", "Iain M. Banks · 1996", "https://images.audiobookdb.org/bk-excession.jpg"],

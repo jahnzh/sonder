@@ -1,4 +1,4 @@
-// Discover's book search on the catalogue (#721 part c2): AudiobookDB for English audiobooks, Open Library for books
+// Discover's book search on the catalogue (#721 part c2): AudiobookDB for audiobooks, Open Library for books
 // without an audiobook. Every account searches with the server's key; matching stays the administrator's.
 //
 // A provider book opens its Book page before it is a work on the server (ADR 0022's rule, by the provider's id now):
@@ -11,15 +11,31 @@
 //   The administrator's add links a work already on the server with the same title and author instead.
 // Covers are the provider's addresses, shown by URL; the provider's description is read live for the look and kept
 // only on the work the add makes (as a match fills an empty one).
+import { discoverSearch } from "./discover-search.ts";
 import { sqlite } from "./db.ts";
-import { audiobookDbBook, isEnglish, searchAudiobookDbBooks, type CatalogueBook } from "./audiobookdb.ts";
+import { audiobookDbBook, searchAudiobookDbBooks, type CatalogueBook } from "./audiobookdb.ts";
 import { openLibraryAuthor, openLibraryWork, searchOpenLibrary } from "./openlibrary.ts";
 import { CatalogueError, type CatalogueProviderName } from "./catalogue-provider.ts";
-import { LINKED_ENTRIES, authorMatches, linkWork, titleMatches } from "./catalogue-links.ts";
+import { LINKED_ENTRIES, authorMatches, linkWork, normaliseTitle, titleMatches } from "./catalogue-links.ts";
 import { ensurePlaceholder } from "./placeholder-edition.ts";
 import { savedSeriesIds, workVisibleTo } from "./work-library.ts";
 import { userIsAdmin } from "./users.ts";
 import type { LibraryWork } from "../src/types.ts";
+
+// The catalogue matcher folds to ASCII. Where that would drop letters entirely,
+// require the same written name. Never use Discover's typo tolerance to link works.
+const losesLetters = (text: string) => /[^\x00-\x7f]/.test(text.normalize("NFKD").replace(/[\p{M}\p{P}\p{Z}]/gu, ""));
+
+export function discoverAuthorMatches(author: string, names: string[]) {
+  return names.some((name) => losesLetters(author) || losesLetters(name)
+    ? author.normalize() === name.normalize()
+    : authorMatches(author, [name]));
+}
+
+export function discoverTitleMatches(title: string, candidate: string, whole = false) {
+  if (losesLetters(title) || losesLetters(candidate)) return title.normalize() === candidate.normalize();
+  return whole ? !!normaliseTitle(title) && normaliseTitle(title) === normaliseTitle(candidate) : titleMatches(title, candidate);
+}
 
 /** Discover's providers: Google Books and iTunes (#721 part e) serve the match page only. */
 type DiscoverProvider = Extract<CatalogueProviderName, "audiobookdb" | "openlibrary">;
@@ -91,17 +107,16 @@ function hits(userId: number, provider: CatalogueProviderName, books: CatalogueB
   });
 }
 
-/**
- * English audiobooks: a result whose languages AudiobookDB names (the book's or its releases') and none of them
- * English is left out; one that names none stays.
- */
-export const englishBook = (book: CatalogueBook) => !book.languages.length || book.languages.some((language) => isEnglish(language));
+function bookFields(book: CatalogueBook) {
+  return { names: [book.title, book.subtitle ?? "", ...book.authors, ...book.series.map((series) => series.name)], languages: book.languages };
+}
 
 export async function discoverAudiobookDb(userId: number, query: string): Promise<CatalogueHit[]> {
-  return hits(userId, "audiobookdb", (await searchAudiobookDbBooks(query)).filter(englishBook));
+  return hits(userId, "audiobookdb", await discoverSearch(query, searchAudiobookDbBooks, bookFields));
 }
 export async function discoverOpenLibrary(userId: number, query: string): Promise<CatalogueHit[]> {
-  return hits(userId, "openlibrary", await searchOpenLibrary(query));
+  const books = await discoverSearch(query, (q) => searchOpenLibrary(q, { allLanguages: true }), bookFields);
+  return hits(userId, "openlibrary", books);
 }
 
 /** What the look and the add read of a provider book: null when the provider does not have it. */
@@ -215,7 +230,7 @@ export async function catalogueWorkToAdd(userId: number, workId: string): Promis
     const unlinked = sqlite
       .prepare("SELECT w.id,w.title,w.author FROM works w WHERE NOT EXISTS(SELECT 1 FROM work_catalogue_links l WHERE l.work_id=w.id)")
       .all() as { id: string; title: string; author: string }[];
-    const same = unlinked.filter((work) => titleMatches(work.title, found.title) && authorMatches(work.author, author.split(/\s*,\s*/)));
+    const same = unlinked.filter((work) => discoverTitleMatches(work.title, found.title) && discoverAuthorMatches(work.author, author.split(/\s*,\s*/)));
     if (same.length === 1) {
       try {
         await linkWork(same[0].id, { provider: book.provider, id: book.id, author }, "manual");
