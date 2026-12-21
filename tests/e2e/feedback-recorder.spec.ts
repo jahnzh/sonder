@@ -316,3 +316,28 @@ test("the recorder remains inside the Read dialog in browser fullscreen", async 
     await page.request.delete(`/api/works/${encodeURIComponent(workId)}/library`).catch(() => {});
   }
 });
+
+test("an interrupted voice upload survives reload and retries with the original key @smoke", async ({ page }) => {
+  await recorder(page);
+  const keys: string[] = [];
+  await page.route("**/api/feedback/voice", async (route) => {
+    keys.push(route.request().headers()["x-sonder-feedback-id"]);
+    if (keys.length === 1) return; // Leave the first request pending until the tab reloads.
+    expect(route.request().postDataBuffer()?.toString("latin1")).toContain('name="audio"');
+    await route.fulfill({ json: { report: { id: 44 } } });
+  });
+  await page.goto("/");
+  await start(page, 1);
+  await finish(page, 0, 7);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => keys.length).toBe(1);
+  await expect(page.getByRole("button", { name: "Stop waiting" })).toBeVisible();
+  await page.reload();
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await expect(retry).toBeVisible();
+  expect(keys).toHaveLength(1);
+  await retry.click();
+  await expect(page.getByText("Audio saved. Transcribing…")).toBeVisible();
+  expect(keys[0]).toBeTruthy();
+  expect(keys).toEqual([keys[0], keys[0]]);
+});
