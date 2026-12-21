@@ -157,7 +157,7 @@ export const seriesAcquisitionSource = defineSource<SeriesJobRow[]>({
       .map(({ owner_id, queue, ...row }) => ({ ...(owner_id === userId ? row : { ...row, series_id: null, book_id: null }), ...(queue === "work" ? { work_search: true as const } : {}) })).filter((row) => !failedButHasFile(sqlite, row)).map((row): SeriesJobRow => row).concat(resaveRows(sqlite), metadataMatchRows(sqlite, userId)),
   report(rows, _probe, context) {
     const now = context?.now ?? Date.now();
-    // The search running now is first in line; the waiting jobs that may run follow in the queue's order.
+    // Running searches count first in line; the waiting jobs that may run follow in the queue's order.
     const places = queuePlacesOf(rows.map((row) => ({ id: row.id, status: row.status, retryAt: row.retry_at })), now);
     const drafts = rows.map((row) => {
       if (row.resave) return resaveDraft(row);
