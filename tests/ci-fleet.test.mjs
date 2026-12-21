@@ -8,7 +8,7 @@ import { tempDir } from "./temp-dir.ts";
 function fixture() {
   const cwd = tempDir("sonder-fleet-");
   mkdirSync(join(cwd, "scripts/lib"), { recursive: true });
-  for (const name of ["ci-run.sh", "ci-ssh.sh", "ci-hosts.json", "ci-dispatch.mjs", "lib/ci-disk.sh", "lib/ci-history.sh", "lib/fleet.sh"]) {
+  for (const name of ["ci-run.sh", "ci-ssh.sh", "ci-hosts.json", "ci-dispatch.mjs", "lib/ci-disk.sh", "lib/ci-history.sh", "lib/fleet.sh", "lib/ci-native.sh"]) {
     copyFileSync(new URL("../scripts/" + name, import.meta.url), join(cwd, "scripts", name));
   }
   writeFileSync(join(cwd, "scripts/ci-targets.mjs"), `
@@ -63,13 +63,16 @@ test("an unexpected host for a pinned job releases only its own unused lease", (
   assert.doesNotMatch(f.calls(), /ssh |npm /);
 });
 
-test("a selected Android stage needs exclusive lisa, even with ao first", () => {
+test("Android requires lisa, splitting the default land check and keeping pinned and full runs on lisa", () => {
   const f = fixture();
   const pinned = f.ci(["HEAD"], { ANDROID: "1", SONDER_CI_HOSTS: "ao" });
   assert.equal(pinned.status, 2);
   assert.match(pinned.stderr, /Android checks require lisa/);
-  assert.equal(f.ci(["HEAD"], { ANDROID: "1", BUSY: "1" }).status, 75);
-  assert.match(f.calls(), /^fleet reserve .*--host lisa --arch x86_64 --cpu 3 --mib 3584 --exclusive .*\n$/);
+  for (const args of [["HEAD"], ["--level", "full", "HEAD"]]) {
+    assert.equal(f.ci(args, { ANDROID: "1", BUSY: "1" }).status, 75);
+  }
+  assert.match(f.calls(), /^fleet reserve .*--host ao --arch aarch64 --cpu 3 --mib 3584 /);
+  assert.match(f.calls(), /\nfleet reserve .*--host lisa --arch x86_64 --cpu 3 --mib 3584 --exclusive .*\n$/);
 });
 
 test("the check service enforces its allocation and stops before expiry", () => {

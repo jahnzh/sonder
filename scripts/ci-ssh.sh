@@ -69,6 +69,7 @@ if [[ $(hostname -s) == andi && -z ${SONDER_FLEET_TARGET:-} ]]; then
 fi
 if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
   source "$ROOT/scripts/lib/fleet.sh" || exit 2
+  source "$ROOT/scripts/lib/ci-native.sh" || exit 2
   # 3584 MiB plus the scheduler's 6144 MiB spare fits below 10 GiB.
   fleet_reserve "sonder-check-${REQUESTED_REF:0:12}" "$SONDER_FLEET_TARGET" 3 3584 7100 || exit $?
   SONDER_CI_HOST=$FLEET_HOST
@@ -723,6 +724,10 @@ REMOTE
   local limits=""
   if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
     limits=$(fleet_command detached)
+    if [[ ${SONDER_SPLIT_ANDROID:-} == 1 ]]; then
+      [[ $FLEET_HOST == ao ]] || return 2
+      limits+=" --setenv=SONDER_SPLIT_ANDROID=1"
+    fi
     # The system check interpreters lack our pinned CPU torch wheel.
     SONDER_WORKER_PYTHON="$REMOTE_RUN_DIR/python/bin/python3"
     SONDER_WORKER_TORCH=1
@@ -805,6 +810,23 @@ REMOTE
       ;;
   esac
 
+  if [[ ${SONDER_SPLIT_ANDROID:-} == 1 && $exit_code == 76 ]]; then
+    # Never hold ao while waiting for an exclusive native slot.
+    if cleanup_remote && fleet_cli release "$FLEET_ID" >&2; then
+      trap - EXIT
+      run_native_stage
+      exit_code=$?
+      case $exit_code in
+        0) result=passed ;;
+        75) result=host_admission_timeout ;;
+        4) result=remote_setup_failed ;;
+        *) result=remote_check_failed ;;
+      esac
+    else
+      result=host_connectivity_lost
+      exit_code=5
+    fi
+  fi
   if [[ $exit_code == 0 ]] && ! verify_plan; then
     result=remote_check_failed
     exit_code=1

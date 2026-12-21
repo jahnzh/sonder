@@ -276,6 +276,7 @@ if git cat-file -e "$FULL_SHA:scripts/ci-targets.mjs" 2>/dev/null; then
   echo "plan $SONDER_CI_PLAN"
 fi
 CI_OVER_BAR_EXIT=9
+unset SONDER_SPLIT_ANDROID
 ESTIMATE_HOSTS=${SONDER_CI_HOSTS:-}
 if (( fleet_mode )); then
   case "$ESTIMATE_HOSTS" in
@@ -291,7 +292,12 @@ if (( fleet_mode )); then
   fi
   if [[ $android == true ]]; then
     [[ $ESTIMATE_HOSTS != ao ]] || { echo "Android checks require lisa" >&2; exit 2; }
-    ESTIMATE_HOSTS=lisa
+    if [[ $LEVEL == land && $ESTIMATE_HOSTS == ao,lisa ]]; then
+      export SONDER_SPLIT_ANDROID=1
+      ESTIMATE_HOSTS=ao
+    else
+      ESTIMATE_HOSTS=lisa
+    fi
   fi
 fi
 if ESTIMATE=$(cd "$ROOT" && node "$ROOT/scripts/check-estimate.mjs" "$FULL_SHA" "$ESTIMATE_HOSTS" --level "$LEVEL" 2>/dev/null) && [[ -n $ESTIMATE ]]; then

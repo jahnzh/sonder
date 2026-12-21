@@ -29,7 +29,7 @@
     "tmpdir": "/home/jahn/sonder-ci-tmp",
     "maxWait": 5400,
     "workerTorch": false,
-    "estimate": { "fixedSeconds": 420, "speed": 1.5, "shards": 2, "startSeconds": 80 }
+    "estimate": { "fixedSeconds": 420, "androidSeconds": 180, "speed": 1.5, "shards": 2, "startSeconds": 80 }
   },
   "lisa": {
     "host": "lisa",

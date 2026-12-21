@@ -1913,3 +1913,41 @@ test("rerun: nothing is rerun after an earlier stage failed, or with --max-rerun
         fixture.cleanup();
     }
 });
+
+test("split land keeps its exact build pending until matching native evidence arrives", async () => {
+  const { complete, validateInput } = await import("../scripts/ci-native.mjs");
+  const { verify } = await import("../scripts/ci-targets.mjs");
+  const fixture = setupGitFixture();
+  try {
+    writeFixtureFile(fixture, "dist/index.html", "this build");
+    const sha = commitFixture(fixture, "include fixture build");
+    execFileSync("git", ["update-ref", "refs/remotes/origin/main", sha], { cwd: fixture.repoDir });
+    writeFixtureFile(fixture, "src/pages/example.ts", "export {}");
+    const head = commitFixture(fixture, "select web and Android");
+    const { report, exitCode, outputDir } = await runCheckLocal(["--silent"], {
+      cwd: fixture.repoDir,
+      env: { PATH: fixture.binDir + ":" + process.env.PATH, SONDER_SPLIT_ANDROID: "1" },
+    });
+    assert.equal(exitCode, 76);
+    assert.equal(report.ok, false);
+    const plan = { ...report.selection, sha: head, level: "land" };
+    const digest = execFileSync("sha256sum", [path.join(outputDir, "dist.tar")], { encoding: "utf8" }).split(" ")[0];
+    assert.equal(verify(plan, report), false);
+    assert.throws(() => validateInput(plan, report, "different build"));
+    assert.throws(() => validateInput({ ...plan, baseSha: "different base" }, report, digest));
+    const receipt = { runId: report.runId, host: "lisa", sha: head, distSha256: digest, exitCode: 0,
+      startedAt: report.startedAt, completedAt: report.completedAt };
+    for (const key of ["sha", "runId", "distSha256", "host"]) {
+      assert.throws(() => complete(plan, report, digest, { ...receipt, [key]: "wrong" }));
+    }
+    const failed = complete(plan, report, digest, { ...receipt, exitCode: 1 });
+    assert.equal(failed.failedStage, "android");
+    assert.equal(verify(plan, failed), false);
+    const aggregate = complete(plan, report, digest, receipt);
+    assert.equal(verify(plan, aggregate), true);
+    aggregate.stages.at(-1).distSha256 = "stale";
+    assert.equal(verify(plan, aggregate), false);
+  } finally {
+    fixture.cleanup();
+  }
+});
