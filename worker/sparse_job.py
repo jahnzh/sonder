@@ -8,12 +8,20 @@ class SparseInferenceFailed(RuntimeError):
     """Recognition failed after a model loaded; no partial map may be published."""
 
 
-def refinement_clips(anchors, timeline, language, clock, limit, check, sampled=None):
+MAX_REFINEMENT_CLIPS = 2048
+
+
+def refinement_budget(anchor_count):
+    """One extra clip per pair of reliable anchors, at most 3h25m of speech."""
+    return min(MAX_REFINEMENT_CLIPS, anchor_count // 2)
+
+
+def refinement_clips(anchors, timeline, language, clock, limit, check, sampled=None, ranges=()):
     """Choose a bounded, distributed set of six-second clips inside unsafe bridges."""
     from sparse_text import bridge_plausible
 
     offsets = [track["offset"] for track in timeline]
-    candidates = []
+    priorities = {}
     for i, (left, right) in enumerate(zip(anchors, anchors[1:])):
         check()
         start, end = left[-1][1], right[0][1]
@@ -38,10 +46,22 @@ def refinement_clips(anchors, timeline, language, clock, limit, check, sampled=N
                         options.append((abs(at + 3. - midpoint), t, local))
         if options:
             _, t, at = min(options)
-            candidates.append((i, t, at))
-    if len(candidates) <= limit:
-        return candidates
-    return [candidates[(2 * i + 1) * len(candidates) // (2 * limit)] for i in range(limit)]
+            # Prefer short gaps with several sentence starts. Cap the reward
+            # so a missing chapter cannot crowd out ordinary narration.
+            first = bisect_left(ranges, (left[-1][0],))
+            last = bisect_left(ranges, (right[0][0],))
+            priority = (end - start <= 60, min(6, last - first))
+            priorities.setdefault(priority, []).append((i, t, at))
+
+    chosen = []
+    for priority in sorted(priorities, reverse=True):
+        candidates = priorities[priority]
+        count = min(limit - len(chosen), len(candidates))
+        # Spread ties over the book, then restore audio order for batching.
+        chosen.extend(candidates[(2 * i + 1) * len(candidates) // (2 * count)] for i in range(count))
+        if len(chosen) == limit:
+            break
+    return sorted(chosen)
 
 
 def run(stages, job, session, language, should_stop):
@@ -197,15 +217,15 @@ def run(stages, job, session, language, should_stop):
                     job.progress(audioSecondsEncoded=min(int(total), int(track["offset"] + min(cursor, duration))),
                                  sparseClips=attempted, sparseLocated=located, sparseRetries=retries)
                 job.progress(tracksEncoded=t + 1)
-            # Only rejected bridges get a midpoint probe. At most one eighth
-            # as many clips as the initial pass (and at most 64) are added.
+            # Plan once from the original chain. Failed clips and new
+            # midpoints never add budget or trigger another round.
             candidates = located
             with stages.cpu.claim(1):
                 anchors = sparse_text.increasing_anchors(anchors)
                 for starts in sampled:
                     starts.sort()
                 probes = refinement_clips(anchors, timeline, language, clock,
-                                          min(64, max(1, (attempted + 7) // 8)), stopped, sampled)
+                                          refinement_budget(len(anchors)), stopped, sampled, index.ranges)
             inserted = {}
             cursor = 0
             while cursor < len(probes):
