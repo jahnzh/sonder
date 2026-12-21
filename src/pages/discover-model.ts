@@ -142,11 +142,6 @@ export function wantToReadActionName(row: Pick<DiscoverRow, "title" | "wantToRea
   return row.wantToRead ? `Remove ${row.title} from Want to read` : `Add ${row.title} to Want to read`;
 }
 
-/** The server's works with the ones in the user's library first, each order kept otherwise. */
-export function libraryFirst(works: readonly WorkResult[]): WorkResult[] {
-  return [...works.filter((work) => work.inLibrary), ...works.filter((work) => !work.inLibrary)];
-}
-
 /**
  * The three groups of a book search. "From AudiobookDB" leaves out a book on the server, a work already listed above
  * it and a book with the title and author of a work the server listed (one not matched to the catalogue yet); "From Open Library" leaves those out too, and a book AudiobookDB listed (it has an audiobook): every book
@@ -163,7 +158,8 @@ export function bookResults({
   openlibrary: Answer<readonly CatalogueHit[]>;
   mayGet: boolean;
 }): BookResults {
-  const serverRows = server.state === "done" ? libraryFirst(server.value).map(serverRow) : null;
+  // The server breaks ties by library membership after spelling and language.
+  const serverRows = server.state === "done" ? server.value.map(serverRow) : null;
   const listed = new Set(serverRows?.map((row) => row.workId) ?? []);
   // A work on the server not matched to the catalogue yet: the provider's book of the same title and author is it.
   const serverBooks = server.state === "done" ? server.value.map((work) => ({ title: work.title, authors: work.author.split(/\s*[,;&]\s*/) })) : [];
