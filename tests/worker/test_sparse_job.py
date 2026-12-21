@@ -295,6 +295,8 @@ class SparseJobTests(unittest.TestCase):
             return result
 
         missing = attempt("")
+        mismatch = attempt("unrelated narration from a completely different edition")
+        self.assertEqual(mismatch["intervals"], missing["intervals"])
         crossed = attempt(text[320:380])  # real text outside the two endpoints is unsafe
         out_of_clip = attempt(text[104:210], timing=(-1., 6.))
         supported = attempt(text[104:210])
@@ -330,6 +332,29 @@ class SparseJobTests(unittest.TestCase):
         ids = {row["paragraphId"] for row in result["intervals"]}
         self.assertTrue({"p1", "p2", "p69", "p70"}.issubset(ids))
         self.assertFalse(ids & {f"p{i}" for i in range(10, 55)})
+
+    def test_refinement_scales_only_with_reliable_pairs_and_has_a_hard_cap(self):
+        import sparse_job
+        self.assertEqual([sparse_job.refinement_budget(n) for n in (0, 1, 2, 3, 2406, 100000)],
+                         [0, 0, 1, 1, 1203, 2048])
+        axis = np.arange(0, 6000, .02)
+        anchors = [[(i * 300, i * 30.), (i * 300 + 20, i * 30. + 4.)] for i in range(180)]
+        timeline = [{"offset": 0., "duration": 6000.}]
+        probes = sparse_job.refinement_clips(anchors, timeline, "en", (axis, axis),
+                                             sparse_job.refinement_budget(len(anchors)), lambda: None)
+        self.assertEqual(len(probes), 90)
+        self.assertEqual(len({gap for gap, _, _ in probes}), 90)
+        self.assertEqual(probes, sorted(probes))
+
+    def test_prioritize_sentence_gaps_before_long_edition_discontinuities(self):
+        import sparse_job
+        axis = np.arange(0, 160, .02)
+        anchors = [[(p, t), (p + 20, t + 4.)] for p, t in [(0, 0.), (300, 30.), (600, 60.), (6000, 150.)]]
+        ranges = [(p, p + 40) for p in [0, 100, *range(320, 6000, 40)]]
+        timeline = [{"offset": 0., "duration": 160.}]
+        probes = sparse_job.refinement_clips(anchors, timeline, "en", (axis, axis), 1, lambda: None,
+                                             ranges=ranges)
+        self.assertEqual([gap for gap, _, _ in probes], [1])
 
     def test_midpoint_selection_is_bounded_and_skips_supported_bridges(self):
         import sparse_job
