@@ -1114,6 +1114,10 @@ async function runEbookJob(
   const result = await fetch(job.workId, "libgen", {
     sources: seriesEbookSources({ year: work?.year ?? null }, { annas: annasConfigured(), zlib: zlibConfigured(), prowlarr: !!prowlarrConfig(), mam: mamUsable() }),
     userId: job.userId,
+    // Removal drops this row. A later add, even by the same account, gets a different id.
+    assertSearching: () => {
+      if (queueJobNow(queue, job.id)?.status !== "searching") throw new Error("cancelled");
+    },
   });
   const failures = "failures" in result ? result.failures ?? [] : [];
   // A Prowlarr download was started: its EPUB joins the book when it is complete.

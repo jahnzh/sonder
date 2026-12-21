@@ -23,6 +23,8 @@ const { parseSearchPage, parseMirrorPage } = await import("../server/sources/lib
 const { parseStandardEbooks, publicDomainDownload, publicDomainAge, publicDomainKey } = await import("../server/sources/public-domain.ts");
 const { parseProwlarrEbooks, ebookReleaseFormat } = await import("../server/sources/prowlarr.ts");
 const { LIBGEN_LIMITED } = await import("../server/sources/libgen-client.ts");
+const { saveEbook } = await import("../server/ebooks.ts");
+const { ebookDir } = await import("../server/storage.ts");
 const { createApp } = await import("../server/app.ts");
 const { db, sqlite } = await import("../server/db.ts");
 const s = await import("../server/schema.ts");
@@ -202,6 +204,27 @@ test("Library Genesis limiting every try: the route answers 503 with its code, t
   assert.deepEqual([...new Set(asked.map((href) => new URL(href).host))], ["libgen.li", "libgen.la"]);
   assert.equal(asked.length, 6);
   assert.ok(isSourceReachFailure(LIBGEN_LIMITED));
+});
+
+test("a queue search dropped during transfer leaves no saved ebook or partial file", async () => {
+  const workId = "work-dropped";
+  addWork(workId, "The Power of Darkness", "Leo Tolstoy", 1886);
+  const [file] = parseStandardEbooks(STANDARD_EBOOKS);
+  const id = `standardebooks-${file.md5}`;
+  const path = join(ebookDir, `${id}.epub`);
+  const epub = await readerFixture();
+  let searching = true;
+  handler = () => {
+    searching = false;
+    return new Response(new Uint8Array(epub));
+  };
+  await assert.rejects(saveEbook({ ...file, workId }, {
+    assertSearching: () => { if (!searching) throw new Error("cancelled"); },
+  }), /cancelled/);
+  assert.equal(asked.length, 1);
+  assert.equal(existsSync(path), false);
+  assert.equal(existsSync(path + ".part"), false);
+  assert.equal(db.select().from(s.ebookEditions).where(eq(s.ebookEditions.id, id)).get(), undefined);
 });
 
 test("Get this edition of Standard Ebooks: the EPUB derived from its page is saved into the book, no checksum asked", async () => {

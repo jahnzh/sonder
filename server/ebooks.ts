@@ -195,6 +195,7 @@ import { ebookTimeouts, publicFetch } from "./public-fetch.ts";
  * from the book that has it: the administrator's alone (#966). With `move: false` it stays, and the request is refused.
  */
 export type EditionMove = { move?: boolean };
+type SaveOptions = EditionMove & { assertSearching?: () => void };
 export const EDITION_WITH_ANOTHER_BOOK = "This edition is already on your server, with another book.";
 function keepWithItsBook(row: { workId: string } | undefined, workId: string | undefined, options: EditionMove) {
   if (options.move === false && row && workId && row.workId !== workId) throw new Error(EDITION_WITH_ANOTHER_BOOK);
@@ -234,10 +235,11 @@ async function resolveLibgenDownload(md5: string) {
   return { url: new URL(page.download, mirror).href.replace(/^http:/i, "https:"), mirror };
 }
 /** The file's response: through the Library Genesis client for its keyed link, straight from a public-domain source. */
-async function fetchEbookFile(input: EbookResult, signal: AbortSignal) {
+async function fetchEbookFile(input: EbookResult, signal: AbortSignal, assertSearching?: () => void) {
   const headers = { "User-Agent": userAgent, "Accept-Encoding": "identity" };
   if (input.source === "libgen") {
     const { url, mirror } = await resolveLibgenDownload(input.md5);
+    assertSearching?.();
     const { response } = await libgen.request("download", url, {
       headers: { ...headers, Referer: `${mirror}/` },
       read: false,
@@ -247,9 +249,12 @@ async function fetchEbookFile(input: EbookResult, signal: AbortSignal) {
   }
   if (input.source === "standardebooks" || input.source === "gutenberg")
     return publicFetch(publicDomainDownload(input.source, input.url), { headers, signal });
-  if (input.source === "annas") return publicFetch(await annasDownload(input.md5.toLowerCase()), { headers, signal });
-  // The page names the book; the address fetched is the one Z-Library's API gives for it, never the client's.
-  if (input.source === "zlib") return publicFetch(await zlibDownload(input.url), { headers, signal });
+  if (input.source === "annas" || input.source === "zlib") {
+    // The address comes from the source's API, never directly from the client.
+    const url = input.source === "annas" ? await annasDownload(input.md5.toLowerCase()) : await zlibDownload(input.url);
+    assertSearching?.();
+    return publicFetch(url, { headers, signal });
+  }
   throw new Error("This source's editions are fetched as a download.");
 }
 /**
@@ -264,7 +269,7 @@ function prepareAhead(id: string, format: string | undefined) {
     (error) => console.warn(`prepared text: could not start preparing ${id} ahead: ${error instanceof Error ? error.message : String(error)}`),
   );
 }
-async function downloadEbook(input: EbookResult & { workId?: string }, options: EditionMove = {}) {
+async function downloadEbook(input: EbookResult & { workId?: string }, options: SaveOptions = {}) {
   ensureMediaStorage();
   const id = ebookEditionId(input);
   const saved = db
@@ -281,7 +286,7 @@ async function downloadEbook(input: EbookResult & { workId?: string }, options: 
   if (!["epub", "pdf"].includes(ext || ""))
     throw new Error("Choose an EPUB or PDF ebook.");
   const stalled = new AbortController();
-  const response = await fetchEbookFile(input, stalled.signal);
+  const response = await fetchEbookFile(input, stalled.signal, options.assertSearching);
   if (!response.ok || !response.body)
     throw new Error(
       "The ebook could not be downloaded. Open the source website to check availability.",
@@ -332,6 +337,8 @@ async function downloadEbook(input: EbookResult & { workId?: string }, options: 
       { signal: stalled.signal },
     );
     clearTimeout(idle);
+    // A dropped search leaves no edition behind, even if its transfer was already underway.
+    options.assertSearching?.();
     if (!size || (expected && expected !== size))
       throw new Error("The ebook download was interrupted.");
     const digest = hash.digest("hex");
@@ -541,7 +548,7 @@ export async function importEbook(
 }
 
 const ebookDownloads = new Set<string>();
-export async function saveEbook(given: EbookResult & { workId?: string }, options: EditionMove = {}) {
+export async function saveEbook(given: EbookResult & { workId?: string }, options: SaveOptions = {}) {
   // The libgen.rs family's file is the libgen.li family's, by its md5: fetched and kept as that one.
   const input = given.source === "libgenrs" ? { ...given, source: "libgen" as const } : given;
   const key = ebookEditionId(input);

@@ -109,6 +109,7 @@ type SeriesMamResult = import("../server/series-audio.ts").SeriesMamResult;
 const { classifySeriesAudioKind } = await import("../server/series-audio.ts");
 const { parseAbbListings } = await import("../server/services.ts");
 type SeriesAcquisitionDeps = import("../server/series-acquisition.ts").SeriesAcquisitionDeps;
+const { fetchTopKIntoEbookSet, setEbookSetDeps, resetEbookSetDeps } = await import("../server/ebook-set.ts");
 const { setPaused } = await import("../server/activity-pause.ts");
 const { magnetHash, RELEASE_TAKEN } = await import("../server/acquisitions.ts");
 const { getWorkMediaState } = await import("../server/work-media-state.ts");
@@ -245,6 +246,7 @@ afterEach(async () => {
   hold?.open();
   hold = null;
   await tickSeriesAcquisition();
+  resetEbookSetDeps();
   assert.equal(externalRequests, 0, "no request left the process");
 });
 
@@ -545,6 +547,63 @@ test("Remove from library drops the account's waiting searches; a search running
   assert.deepEqual(jobs(), []);
   assert.deepEqual(asked("ebook"), ["Excession"], "the ebook search had already started alongside audio");
 });
+
+for (const kind of ["direct file", "cached torrent", "torrent"]) {
+  test(`Remove during the paired ebook lookup prevents a stale ${kind} even after re-adding`, async () => {
+    const held = holdSearch();
+    const calls: string[] = [];
+    const effects: string[] = [];
+    // Exercise the queue's actual fetch with only the source list and provider answers replaced.
+    setSeriesAcquisitionDeps({
+      fetchEbooks: (workId, source, options) => fetchTopKIntoEbookSet(workId, source, {
+        ...options,
+        sources: kind === "direct file" ? ["libgen", "libgenrs"] : kind === "cached torrent" ? ["libgen", "prowlarr"] : ["prowlarr"],
+      }),
+    });
+    setEbookSetDeps({
+      search: async (source) => {
+        calls.push(source);
+        await held.opened;
+        return { website: "", files: [{
+          source, md5: "a".repeat(32), title: "Excession", authors: ["Iain M. Banks"], extension: "epub",
+          language: "English", size: null, year: null, coverUrl: null, url: "https://example.test/book", cached: true,
+        }] };
+      },
+      save: async () => {
+        effects.push("save");
+        throw new Error("Bad EPUB");
+      },
+      startTorrent: async (_file, _work, userId) => {
+        effects.push(`torrent:${userId}`);
+        return { id: "fake" };
+      },
+    });
+    await add(admin, EXCESSION);
+    await held.asked;
+    assert.equal(calls.length, 1);
+    assert.deepEqual(jobs().map((job) => job.status), ["searching", "searching"]);
+    pause();
+    assert.equal((await call(admin, "DELETE", `/api/works/${EXCESSION}/library`)).statusCode, 200);
+    await add(reader, EXCESSION);
+    await add(admin, EXCESSION);
+    held.open();
+    await tickSeriesAcquisition();
+    assert.deepEqual(effects, []);
+    assert.equal(calls.length, 1, "the removed job asked no further source");
+    assert.deepEqual(jobs().map((job) => job.status), ["pending", "pending", "pending", "pending"]);
+
+    resume();
+    await tickSeriesAcquisition();
+    if (kind === "direct file") {
+      assert.deepEqual(effects, ["save", "save", "save", "save"]);
+      assert.equal((await call(reader, "POST", `/api/works/${EXCESSION}/searches/ebook/retry`)).statusCode, 200);
+      await tickSeriesAcquisition();
+      assert.equal(effects.length, 6, "a real retry still reaches both sources");
+    } else {
+      assert.deepEqual(effects, [`torrent:${READER_ID}`, `torrent:${ADMIN_ID}`]);
+    }
+  });
+}
 
 test("every account that may get media queues its own searches, and its pick is downloaded for it", async () => {
   releases = [english("exc-en", "Excession - Iain M. Banks")];
