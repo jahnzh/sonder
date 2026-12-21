@@ -990,9 +990,13 @@ async function runAudioJob(
   ) => {
     if (!enterSeriesWorkAcquire(job.userId, job.workId))
       throw new Error("cancelled");
-    sent = true;
+    // Pack choices are recorded by the pack step. A refused individual release is no choice either.
+    sent = !metadata?.pack;
     try {
       return await acquire(magnet, metadata);
+    } catch (error) {
+      if ((error as { statusCode?: number } | undefined)?.statusCode === 409) sent = false;
+      throw error;
     } finally {
       leaveSeriesWorkAcquire(job.userId, job.workId);
     }
@@ -1032,8 +1036,6 @@ async function runAudioJob(
     () => seriesAudioJobStillSearching(job.id),
   );
   if (packed || !seriesAudioJobStillSearching(job.id)) return;
-  // An attempted pack may have served only other books, or been refused before claiming anything.
-  sent = false;
   let found: SeriesAudioCandidate[] = [];
   let searched = false;
   try {

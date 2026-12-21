@@ -587,7 +587,7 @@ export async function searchVolumeAudioCandidates(
     // Identical translations remain candidates. Their language and ASIN decide the automatic pick.
     return matches.length > 0 && matches.every((entry) => entry.key === volume.key);
   };
-  return searchAudioCandidates(
+  const candidates = await searchAudioCandidates(
     queries,
     {
       // MAM's rows name their series and place in it (#911).
@@ -596,6 +596,11 @@ export async function searchVolumeAudioCandidates(
     },
     deps,
   );
+  // A pack returned again for a single book stays visible, but its first number cannot win the automatic pick.
+  for (const candidate of candidates) {
+    if (packRange(candidate.title, seriesName)) candidate.kind = "compilation";
+  }
+  return candidates;
 }
 
 /**

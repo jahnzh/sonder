@@ -446,6 +446,8 @@ test("a refused rediscovered pack falls back to both individual searches while a
     ["Unknown", "en", "", null, "f", false],
     ["Tagged", "de", " [DE]", null, "2", true],
     ["Conflict", "de", " [DE]", "English", "3", false],
+    ["Alternative", "de", " [DE]", "English", "4", false],
+    ["Refused", "de", " [DE]", "English", "5", false],
   ] as const) {
     const seriesId = `sr-${name}`;
     const seriesName = `${name} Saga`;
@@ -456,6 +458,9 @@ test("a refused rediscovered pack falls back to both individual searches while a
     sqlite.prepare("UPDATE user_saved_series SET language=? WHERE series_id=?").run(language, seriesId);
     const hash = digit.repeat(40);
     const link = magnet(hash, name);
+    const singleHash = "1".repeat(40);
+    const single = magnet(singleHash, "Beta");
+    const hasSingle = name === "Alternative" || name === "Refused";
     const id = `held-${name}`;
     db.insert(s.acquisitions).values({
       id, hash, magnet: link, backend: "local", title, author: "Ada Author", cover: "", workId: workId(1), language: stored,
@@ -473,27 +478,35 @@ test("a refused rediscovered pack falls back to both individual searches while a
       canAcquireMedia: () => true,
       acquire: async (magnet, metadata) => {
         claims.push(magnet);
+        if (magnet === single) {
+          if (name === "Refused") throw Object.assign(new Error("Already in use"), { statusCode: 409 });
+          return { ...acquisitionOf(hash)!, id: "single", hash: singleHash, workId: workId(2), magnet };
+        }
         return acquire(magnet, metadata);
       },
       seriesAudioDeps: {
         ...seriesAudioDeps,
         abbSearch: async (q) => {
           queries.push(q);
-          return { results: q === seriesName ? [{ id, title: title + tag }] : [], page: 1, nextPage: null };
+          // The same range is returned for the pack and individual queries. It cannot serve as book 2.
+          const results = [{ id, title: `${seriesName} #2-3${tag}` }];
+          if (hasSingle && q === "Beta") results.push({ id: "single", title: "Beta [DE]" });
+          return { results, page: 1, nextPage: null };
         },
-        abbMagnetLink: async () => link,
+        abbMagnetLink: async (source) => source === "single" ? single : link,
       },
     });
     const before = db.select().from(s.acquisitions).all();
     enqueueSeriesAcquisition(1, seriesId, [2, 3].map((n) => ({ bookId: `${seriesId}-bk-${n}`, workId: workId(n), unreleased: false })), { searchAudio: true });
     await tickSeriesAcquisition();
-    assert.equal(claims.length, 1, name);
+    assert.deepEqual(claims, hasSingle ? [link, single] : [link], name);
     assert.deepEqual(db.select().from(s.acquisitions).all(), before);
     for (const n of [2, 3]) {
       assert.equal(queries.includes(TITLES[n - 1]), !served, name);
       assert.equal(!!packRow(id, workId(n)), served, name);
       const job = jobOf(workId(n))!;
-      assert.equal(readSeriesChoice(job.id)?.chosen, served ? hash : null, name);
+      const chosen = served ? hash : name === "Alternative" && n === 2 ? singleHash : null;
+      assert.equal(readSeriesChoice(job.id)?.chosen, chosen, name);
     }
   }
 });
