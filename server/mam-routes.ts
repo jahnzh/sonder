@@ -93,7 +93,7 @@ export function registerMamRoutes(app: FastifyInstance) {
     if (input.makeWork && !input.workId)
       return acquisitionFor(currentUser(req), await acquireForNewBook(link, { title: row.title, author: row.author || null, language: row.language, narrator: row.narrator }, userId));
     const work = input.workId ? db.select().from(s.works).where(eq(s.works.id, input.workId)).get() : undefined;
-    const pack = input.pack ? packRequestFor(userId, input.workId, row.title) : undefined;
+    const pack = input.pack ? packRequestFor(userId, input.workId, row.title, row.language) : undefined;
     return acquisitionFor(currentUser(req), await acquireReplacing(link, {
       workId: input.workId,
       replaceActive: input.replaceActive,

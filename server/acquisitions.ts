@@ -23,7 +23,7 @@ import { torrentFacts } from "./sources/torrent.ts";
 import { accountTorrentHealth, getTorrentHealth } from "./torrent-health.ts";
 import { audioPattern } from "./preview-file.ts";
 import { getWorkMediaState, trackWorkMediaState } from "./work-media-state.ts";
-import { assignWaitingPackWorks, importPack, isPackAcquisition, leavePack, packOf, packWorks, recordPack, settleJoinedBooks, type PackRequest } from "./acquisition-packs.ts";
+import { assignWaitingPackWorks, importPack, isPackAcquisition, leavePack, mergedPackVolumes, packOf, packWorks, recordPack, settleJoinedBooks, type PackRequest } from "./acquisition-packs.ts";
 import { checkDownloadedLanguage } from "./series-language-check.ts";
 import { autoLinkWorkRecordings } from "./catalogue-links.ts";
 import {
@@ -151,6 +151,7 @@ export async function acquire(
   // starts again too (#901): its file is imported into the book asked for now, which joining would not do.
   const startsAgain = (job: Acquisition) => job.status === "error" || job.status === "cancelled" || (kind === "ebook" && job.status === "ready");
   if (existing) refuseAudiobookAsEbook(existing);
+  if (existing && metadata.pack) mergedPackVolumes(existing.id, metadata.pack);
   if (existing && !startsAgain(existing)) {
     // A pack another book has got already serves this one too (ADR 0027): no second download. A torrent imported
     // whole before (not a pack) stays as it is.
@@ -160,7 +161,7 @@ export async function acquire(
     // learns that the release is taken, nothing of the book or of its progress.
     if (!asPack && existing.status !== "ready" && forAnotherBook(existing) && !hasPartInDownload(caller, existing))
       throw Object.assign(new Error(RELEASE_TAKEN), { statusCode: 409 });
-    db.insert(s.userAcquisitions).values({ userId: caller, acquisitionId: existing.id }).onConflictDoNothing().run();
+    const attach = () => db.insert(s.userAcquisitions).values({ userId: caller, acquisitionId: existing.id }).onConflictDoNothing().run();
     if (asPack) {
       const book = (workId: string) => {
         const work = db.select().from(s.works).where(eq(s.works.id, workId)).get()!;
@@ -171,10 +172,14 @@ export async function acquire(
       // A download on its way for one book that becomes a pack keeps serving that book.
       if (!wasPack && existing.workId && !request.works.some((entry) => entry.workId === existing.workId))
         request.works = [...request.works, book(existing.workId)];
-      recordPack(existing.id, request);
+      sqlite.transaction(() => {
+        recordPack(existing.id, request);
+        attach();
+      })();
       await settleJoinedBooks(existing.id, caller, request.works.map((entry) => entry.workId));
       return db.select().from(s.acquisitions).where(eq(s.acquisitions.id, existing.id)).get()!;
     }
+    attach();
     // A book the account removed stays removed (#968): a Get by hand has put it back before it came here.
     if (existing.bookId && !removedBookOf(caller, existing.bookId)) {
       db.delete(s.userHiddenLibrary).where(and(eq(s.userHiddenLibrary.userId, caller), eq(s.userHiddenLibrary.bookId, existing.bookId))).run();
@@ -206,7 +211,6 @@ export async function acquire(
       if (prior) refuseAudiobookAsEbook(prior);
       if (prior && !startsAgain(prior) && forAnotherBook(prior) && !hasPartInDownload(caller, prior)) throw Object.assign(new Error(RELEASE_TAKEN), { statusCode: 409 });
     }
-    if (prior && prior.hash !== hash) db.update(s.acquisitions).set({ hash, magnet }).where(eq(s.acquisitions.id, prior.id)).run();
   } else hash = magnetHash(magnet);
   const id = prior?.id || randomUUID();
   const title =
@@ -235,20 +239,26 @@ export async function acquire(
     createdAt: prior?.createdAt || Date.now(),
     updatedAt: Date.now(),
   };
-  // A download that starts again for another book (#966) is the caller's now: the accounts whose download it was
-  // leave it, so none of them reads a download of a book that is not its own.
-  if (prior && startsAgain(prior) && forAnotherBook(prior))
-    for (const row of db.select().from(s.userAcquisitions).where(eq(s.userAcquisitions.acquisitionId, prior.id)).all())
-      if (row.userId !== caller) leaveAcquisition(row.userId, prior);
-  startAcquisitionRecord(entry);
-  if (metadata.pack) recordPack(id, metadata.pack);
-  else if (metadata.workId && isPackAcquisition(id)) {
-    // A failed pack got again for one book: that book is one of the pack's too.
-    const known = packOf(id)!;
-    const work = db.select().from(s.works).where(eq(s.works.id, metadata.workId)).get()!;
-    recordPack(id, { seriesId: known.seriesId, seriesName: known.seriesName, volumes: [], works: [{ workId: work.id, position: null, title: work.title }] });
-  }
-  db.insert(s.userAcquisitions).values({userId: caller, acquisitionId: id}).onConflictDoNothing().run();
+  // MAM can reveal an existing pack only after fetching its torrent. Reject incompatible editions before
+  // resetting that download, and commit the account, acquisition and pack rows together.
+  sqlite.transaction(() => {
+    if (prior && metadata.pack) mergedPackVolumes(prior.id, metadata.pack);
+    if (prior && prior.hash !== hash) db.update(s.acquisitions).set({ hash, magnet }).where(eq(s.acquisitions.id, prior.id)).run();
+    // A download that starts again for another book (#966) is the caller's now: the accounts whose download it was
+    // leave it, so none of them reads a download of a book that is not its own.
+    if (prior && startsAgain(prior) && forAnotherBook(prior))
+      for (const row of db.select().from(s.userAcquisitions).where(eq(s.userAcquisitions.acquisitionId, prior.id)).all())
+        if (row.userId !== caller) leaveAcquisition(row.userId, prior);
+    startAcquisitionRecord(entry);
+    if (metadata.pack) recordPack(id, metadata.pack);
+    else if (metadata.workId && isPackAcquisition(id)) {
+      // A failed pack got again for one book: that book is one of the pack's too.
+      const known = packOf(id)!;
+      const work = db.select().from(s.works).where(eq(s.works.id, metadata.workId)).get()!;
+      recordPack(id, { seriesId: known.seriesId, seriesName: known.seriesName, volumes: [], works: [{ workId: work.id, position: null, title: work.title }] });
+    }
+    db.insert(s.userAcquisitions).values({userId: caller, acquisitionId: id}).onConflictDoNothing().run();
+  })();
   try {
     // A private tracker's torrent is never shared into TorBox's cache (#911): the local client only.
     const route = mamId
@@ -1014,6 +1024,8 @@ export async function acquireReplacing(
 ): Promise<Acquisition & { replaced?: Exclude<ReplacePreviousResult["action"], "skipped_same_hash"> }> {
   const { replaceActive, ...rest } = metadata;
   const userId = rest.userId ?? 1;
+  const held = rest.pack && acquisitionOfLink(magnet);
+  if (held && rest.pack) mergedPackVolumes(held.id, rest.pack);
   if (rest.workId && db.select({ id: s.works.id }).from(s.works).where(eq(s.works.id, rest.workId)).get()) {
     if (accountRemovedWork(userId, rest.workId)) addWorkToLibrary(userId, rest.workId);
     const joined = rest.kind === "ebook" ? null : joinWorkDownload(userId, rest.workId);

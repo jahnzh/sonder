@@ -102,7 +102,7 @@ export function stripApostrophes(text: string) {
 export function normalizeSeriesAudioTitle(text: string) {
   return stripApostrophes(text)
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 }
 
@@ -584,7 +584,8 @@ export async function searchVolumeAudioCandidates(
     if (atPosition.length < 2) return true;
     const normalized = normalizeSeriesAudioTitle(title);
     const matches = atPosition.filter((entry) => entry.key && normalized.includes(entry.key));
-    return matches.length === 1 && matches[0].bookId === volume.bookId && matches[0].key === volume.key;
+    // Identical translations remain candidates. Their language and ASIN decide the automatic pick.
+    return matches.length > 0 && matches.every((entry) => entry.key === volume.key);
   };
   return searchAudioCandidates(
     queries,
@@ -750,14 +751,16 @@ export async function autoAcquireSeriesVolume(
   );
   const languages = languagesNamed(input.volume.language);
   const pickLanguage = input.seriesLanguage ?? DEFAULT_SERIES_LANGUAGE;
-  const shared = input.allVolumes.some((entry) => entry.position === input.volume.position && entry.bookId !== input.volume.bookId);
+  const alternatives = input.allVolumes.filter((entry) => entry.position === input.volume.position && entry.bookId !== input.volume.bookId);
+  const indistinguishable = alternatives.some((entry) => entry.key === input.volume.key &&
+    (!languagesNamed(entry.language).length || namesLanguage(entry.language, pickLanguage)));
   const compatible = !languages.length || languages.includes(pickLanguage);
   return acquireAutoPick(
     userId,
     {
       ...input, pickLanguage, ownTitles: [input.title, input.volume.title, input.seriesName],
       // A narrator/length alone cannot disambiguate translations of a catalogue book.
-      editionFits: (candidate) => compatible && (!(shared || languages.length > 1) ||
+      editionFits: (candidate, asinOfBook) => compatible && (!indistinguishable || asinOfBook) && (!(alternatives.length || languages.length > 1) ||
         candidateLanguageFits(candidate, pickLanguage, [input.title, input.seriesName]) === "fits"),
     },
     candidates,
@@ -785,7 +788,7 @@ export async function acquireAutoPick(
     expected?: SeriesAudioExpectation | null;
     /** The language the pick takes; English when absent. */
     pickLanguage?: string | null;
-    editionFits?: (candidate: SeriesAudioCandidate) => boolean;
+    editionFits?: (candidate: SeriesAudioCandidate, asinOfBook: boolean) => boolean;
     bookId?: string | null;
     /** The book's and its series' own titles: a language word in one of them is no mark of a language. */
     ownTitles: readonly string[];
@@ -800,7 +803,7 @@ export async function acquireAutoPick(
   const pickLanguage = input.pickLanguage || DEFAULT_SERIES_LANGUAGE;
   const asinOfBook = await resolveCandidateAsins(candidates, { language: pickLanguage, bookId: input.bookId, ownTitles }, deps);
   const chosen = pickAutoAcquireCandidate(
-    candidates.filter((candidate) => (input.editionFits?.(candidate) ?? true) && mayBePicked(candidate, input.expected, asinOfBook.has(candidate))),
+    candidates.filter((candidate) => (input.editionFits?.(candidate, asinOfBook.has(candidate)) ?? true) && mayBePicked(candidate, input.expected, asinOfBook.has(candidate))),
     input.expected,
     pickLanguage,
     ownTitles,

@@ -6,7 +6,7 @@
 // local pack's files are real WAV files under MEDIA_ROOT. No live request is made.
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./temp-dir.ts";
 
@@ -405,6 +405,9 @@ test("the queue skips a shared English pack and searches the selected German boo
   const sameTitle = { position: 1, title: "Leviathan Wakes", bookId: "bk-leviathan-de", language: "de" };
   assert.equal(packCovering(id, sameTitle, true), null, "even an identical title cannot override the pack language");
   assert.equal(packCovering(id, { ...sameTitle, language: "en" }, false), null, "the legacy pack cannot resolve duplicate numbers");
+  db.update(s.acquisitions).set({ language: null }).where(eq(s.acquisitions.id, pack)).run();
+  assert.equal(packCovering(id, { ...sameTitle, language: "en" }, true), null, "an unnamed pack cannot prove its language");
+  db.update(s.acquisitions).set({ language: "English" }).where(eq(s.acquisitions.id, pack)).run();
   const queries: string[] = [];
   const got: string[] = [];
   setSeriesAcquisitionDeps({
@@ -512,4 +515,83 @@ test("Get on a pack for a book it made already puts that book back in the librar
   await acquireReplacing(magnet(PACK_HASH, "Pack"), { workId: work(1), title: "Pack Saga Books 1-4 [M4B]", pack: pack1, userId: 1 });
   assert.ok(db.select().from(s.userLibrary).where(eq(s.userLibrary.bookId, edition)).get());
   assert.equal(db.select().from(s.userHiddenLibrary).where(eq(s.userHiddenLibrary.bookId, edition)).get(), undefined);
+});
+
+test("manual Get uses release language, never the preference as evidence, and rejects incompatible metadata", () => {
+  const id = "sr-manual";
+  seedSeries(id, "Manual Saga", 2, (n) => `manual-${n}`);
+  sqlite.prepare("UPDATE user_saved_series SET language='en' WHERE series_id=?").run(id);
+  const title = "Manual Saga Books 1-2";
+  assert.throws(() => packRequestFor(1, "manual-1", title, "German"), { statusCode: 409 });
+  assert.throws(() => packRequestFor(1, "manual-1", title, "German, English"), { statusCode: 409 });
+  assert.throws(() => packRequestFor(1, "manual-1", title + " [DE]"), { statusCode: 409 });
+  assert.deepEqual(packRequestFor(1, "manual-1", title).volumes.map((row) => row.language), [undefined, undefined]);
+  assert.deepEqual(packRequestFor(1, "manual-1", title, "English").volumes.map((row) => row.language), ["en", "en"]);
+});
+
+test("a conflicting pack join or retry changes no download, account or pack rows", async () => {
+  const id = "sr-atomic";
+  seedSeries(id, "Atomic Saga", 2, (n) => `atomic-${n}`);
+  db.insert(s.users).values({ id: 82, username: "other-reader", role: "user", createdAt: Date.now() }).run();
+  const hash = "0".repeat(40);
+  const title = "Atomic Saga Books 1-2";
+  const link = magnet(hash, title);
+  const pack = packRequestFor(1, "atomic-1", title, "English");
+  db.insert(s.acquisitions).values({
+    id, hash, magnet: link, backend: "local", title, author: "Ada Author", cover: "", workId: "atomic-1", language: "English",
+    status: "downloading", progress: 0.6, createdAt: Date.now(), updatedAt: Date.now(),
+  }).run();
+  db.insert(s.userAcquisitions).values({ userId: 1, acquisitionId: id }).run();
+  recordPack(id, pack);
+  const wrong = { ...pack, volumes: pack.volumes.map((volume) => ({ ...volume, bookId: volume.bookId + "-other" })) };
+  const snapshot = () => [
+    acquisitionOf(hash),
+    sqlite.prepare("SELECT * FROM user_acquisitions WHERE acquisition_id=?").all(id),
+    sqlite.prepare("SELECT * FROM acquisition_packs WHERE acquisition_id=?").all(id),
+    sqlite.prepare("SELECT * FROM acquisition_works WHERE acquisition_id=?").all(id),
+  ];
+  const { acquire } = await import("../server/acquisitions.ts");
+  for (const status of ["downloading", "error", "cancelled"] as const) {
+    db.update(s.acquisitions).set({ status }).where(eq(s.acquisitions.id, id)).run();
+    const before = snapshot();
+    const request = { userId: 82, title, workId: "atomic-2", pack: wrong };
+    await assert.rejects(acquire(link, request), { statusCode: 409 });
+    await assert.rejects(acquireReplacing(link, request), { statusCode: 409 });
+    assert.deepEqual(snapshot(), before);
+  }
+});
+
+test("the ABB and MAM add routes reject English pack metadata for a German series before fetching files", async () => {
+  const id = "sr-routes";
+  seedSeries(id, "Route Saga", 2, (n) => `route-${n}`);
+  sqlite.prepare("UPDATE user_saved_series SET language='de' WHERE series_id=?").run(id);
+  sqlite.prepare("UPDATE series_catalogue_works SET language='de' WHERE series_id=?").run(id);
+  const { setMamClient, createMamClient } = await import("../server/sources/myanonamouse.ts");
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/myanonamouse/audio-search.json", import.meta.url), "utf8"));
+  fixture.data[0].title = "Route Saga Books 1-2";
+  const previous = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async () => {
+    requests++;
+    return new Response('<div class="postTitle"><h1>Route Saga Books 1-2</h1></div><div class="postInfo">Language: English</div><div class="postContent">An audiobook</div>');
+  };
+  db.insert(s.settings).values({ key: "mam", value: encrypt("a-session-of-twenty-chars") }).run();
+  setMamClient(createMamClient({ fetch: async () => {
+    requests++;
+    return Response.json(fixture);
+  }, session: () => "a-session-of-twenty-chars" }));
+  try {
+    const before = db.select().from(s.acquisitions).all();
+    for (const [source, fields] of [["abb", { slug: "route-saga" }], ["mam", { id: "mam-1097985" }]] as const) {
+      const result = await app.inject({ method: "POST", url: `/api/discover/${source}/add`, payload: { ...fields, workId: "route-1", pack: true } });
+      assert.equal(result.statusCode, 409, result.body);
+      assert.match(result.json().error, /selected editions/);
+    }
+    assert.equal(requests, 2);
+    assert.deepEqual(db.select().from(s.acquisitions).all(), before);
+  } finally {
+    globalThis.fetch = previous;
+    setMamClient(null);
+    db.delete(s.settings).where(eq(s.settings.key, "mam")).run();
+  }
 });

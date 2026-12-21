@@ -362,3 +362,25 @@ test("same-number Open Library editions remain selectable and mixed German and C
   assert.deepEqual(refreshed.works.find((work: Work) => work.added).editionLanguages, ["de", "zh"]);
   assert.equal(sqlite.prepare("SELECT count(*) FROM series_acquisition_jobs WHERE series_id='sr-suns'").pluck().get(), 0);
 });
+
+test("two saved Open Library editions cannot collapse into one audiobook on refresh", async () => {
+  const series = { id: "sr-twins", name: "Twin Worlds", books: [
+    seriesMember("twins-first", "One", "Ada Writer", "1", 1),
+  ] };
+  control.series.set(series.id, series);
+  const ids = ["OL8720W", "OL8721W"];
+  control.openLibrarySeries.set("twin worlds", ids.map((id) => ({
+    key: `/works/${id}`, title: "Two", author_name: ["Ada Writer"], language: ["eng"], series_name: [series.name], series_position: ["2"],
+  })));
+  const chosen = ids.map((id) => `openlibrary:${id}`);
+  const saved = await call(reader, "POST", "/api/series", { id: series.id, language: "en", bookIds: chosen });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const rows = () => sqlite.prepare("SELECT book_id,work_id FROM user_saved_series_works WHERE series_id=? ORDER BY book_id").all(series.id) as { book_id: string }[];
+  const before = rows();
+  assert.deepEqual(before.map((row) => row.book_id), chosen);
+  series.books.push(seriesMember("twins-second", "Two", "Ada Writer", "2", 2));
+  const refreshed = await call(reader, "GET", "/api/series/sr-twins?refresh=1");
+  assert.equal(refreshed.statusCode, 200, refreshed.body);
+  assert.deepEqual(rows(), before);
+  assert.equal(sqlite.prepare("SELECT count(*) FROM series_acquisition_jobs WHERE series_id=?").pluck().get(series.id), 0);
+});

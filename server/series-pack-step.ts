@@ -4,9 +4,9 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { sqlite } from "./db.ts";
-import { languagesNamed, releaseLanguageFits } from "./release-language.ts";
+import { languagesNamed } from "./release-language.ts";
 import type { acquire as acquireFn } from "./acquisitions.ts";
-import { choosePackFiles, joinPack, packChoicesForWork, packCovering, packWorks, type PackBook, type PackRequest } from "./acquisition-packs.ts";
+import { choosePackFiles, joinPack, packChoicesForWork, packCovering, packLanguages, packWorks, type PackBook, type PackRequest } from "./acquisition-packs.ts";
 import {
   packCandidateMagnet,
   packCoverage,
@@ -122,12 +122,14 @@ export async function seriesPackStep(
   if (last !== undefined && now() - last < PACK_SEARCH_EVERY_MS) return false;
   packSearchedAt.set(key, now());
   const candidates = await searchSeriesPackCandidates(input.seriesName, input.author, volumes, deps);
+  const ownTitles = [input.seriesName, ...volumes.map((volume) => volume.title)];
   const safe = candidates.filter((candidate) => {
     const covered = packCoverage(candidate.title, catalogue, input.seriesName);
     if (!covered || covered.some((position) => !volumes.some((volume) => volume.position === position))) return false;
-    const ambiguous = catalogue.filter((volume) => covered.includes(volume.position)).length > covered.length;
-    return (language === "en" && !ambiguous) ||
-      releaseLanguageFits(candidate, language, [input.seriesName, ...volumes.map((volume) => volume.title)]) === "fits";
+    const included = catalogue.filter((volume) => covered.includes(volume.position));
+    const ambiguous = included.length > covered.length || included.some((volume) => languagesNamed(volume.language).length > 1);
+    const named = packLanguages(candidate, ownTitles);
+    return named.length ? named.length === 1 && named[0] === language : language === "en" && !ambiguous;
   });
   const choice = pickSeriesPack(safe, volumes, input.seriesName, new Set(waiting.map((row) => row.position)), language);
   if (!choice) return false;
@@ -135,10 +137,11 @@ export async function seriesPackStep(
   if (!magnet) return false;
   const books = waiting.filter((row) => choice.wanted.includes(row.position));
   const primary = books.find((row) => row.workId === input.workId) ?? books[0];
+  const [sourceLanguage] = packLanguages(choice.candidate, ownTitles);
   const pack: PackRequest = {
     seriesId: input.seriesId,
     seriesName: input.seriesName,
-    volumes: volumes.filter((volume) => choice.covered.includes(volume.position)).map(({ position, title, bookId }) => ({ position, title, bookId, language })),
+    volumes: volumes.filter((volume) => choice.covered.includes(volume.position)).map(({ position, title, bookId }) => ({ position, title, bookId, language: sourceLanguage })),
     works: books.map((row) => ({ workId: row.workId, position: row.position, title: row.title, cover: row.cover })),
   };
   if (!mayAcquire()) throw new Error("cancelled");
@@ -232,14 +235,15 @@ export function packSeriesOf(userId: number, workId: string) {
  * which of them it gets (the work itself, and the user's other books of the series in it without audio that are
  * out). Null for any other release.
  */
-export function describePack(userId: number, workId: string, title: string, seriesList = packSeriesOf(userId, workId)) {
+export function describePack(userId: number, workId: string, title: string, seriesList = packSeriesOf(userId, workId), sourceLanguage?: string | null) {
   for (const series of seriesList) {
     const covered = packCoverage(title, series.volumes, series.name);
     const own = series.volumes.find((volume) => volume.workId === workId);
     if (!covered || !own || !covered.includes(own.position)) continue;
     const language = seriesAudioLanguage(userId, series.id, own.language);
     const editions = packEditions(series.volumes, language);
-    if (!editions.includes(own) || releaseLanguageFits({ title }, language, [series.name, own.title]) === "other") continue;
+    const named = packLanguages({ title, language: sourceLanguage }, [series.name, ...series.volumes.map((volume) => volume.title)]);
+    if (!editions.includes(own) || named.length > 1 || (named.length && named[0] !== language)) continue;
     const books = editions
       .filter((volume) => covered.includes(volume.position))
       .map((volume) => {
@@ -261,7 +265,7 @@ export function describePack(userId: number, workId: string, title: string, seri
     const request: PackRequest = {
       seriesId: series.id,
       seriesName: series.name,
-      volumes: books.map(({ view, bookId }) => ({ position: view.position, title: view.title, bookId, language })),
+      volumes: books.map(({ view, bookId }) => ({ position: view.position, title: view.title, bookId, language: named[0] })),
       works: books
         .filter(({ view }) => view.gets && view.workId)
         .map(({ view, cover }) => ({ workId: view.workId!, position: view.position, title: view.title, cover })),
@@ -271,9 +275,15 @@ export function describePack(userId: number, workId: string, title: string, seri
   return null;
 }
 
-/** The pack request for the add routes' `pack: true`, or undefined when the release is not a pack of the work's series. */
-export function packRequestFor(userId: number, workId: string | undefined, title: string) {
-  return workId ? describePack(userId, workId, title)?.request : undefined;
+/** Refuse a mismatched Get instead of silently importing the pack as one book. */
+export function packRequestFor(userId: number, workId: string | undefined, title: string, sourceLanguage?: string | null) {
+  const series = workId ? packSeriesOf(userId, workId) : [];
+  const request = workId && describePack(userId, workId, title, series, sourceLanguage)?.request;
+  const catalogue = series.find((entry) => request && entry.id === request.seriesId);
+  if (!request || !catalogue || request.volumes.some((volume) => !volume.language &&
+    catalogue.volumes.filter((entry) => entry.position === volume.position).length > 1))
+    throw Object.assign(new Error("This pack does not match the selected editions."), { statusCode: 409 });
+  return request;
 }
 
 const workParams = z.object({ id: z.string().min(1).max(100) });

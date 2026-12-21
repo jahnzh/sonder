@@ -377,3 +377,24 @@ test("a book is not marked when its ASIN is of the series' language, of no known
   const loose = downloaded("w-dl-loose", "Dungeon Crawler Carl [B0DM67WR2V].m4b");
   assert.deepEqual(await check.checkDownloadedLanguage(loose), []);
 });
+
+test("identical Han titles stay available for manual selection and need language or the selected book's ASIN", async () => {
+  const refs = audio.seriesVolumeRefs([
+    { bookId: "han-ja", title: "三体", position: 1, language: "ja" },
+    { bookId: "han-zh", title: "三体", position: 1, language: "zh" },
+  ], "地球往事");
+  const deps = searchDeps({
+    abb: [{ id: "other", title: "三体", language: "Japanese" }, { id: "unrelated", title: "世界", language: "Chinese" }],
+    prowlarr: [{ id: "wanted", title: "三体 [B0DCCENG01]", infoHash: FRENCH_HASH }],
+  }, { asinRelease: lookup({ B0DCCENG01: { bookId: "han-zh", language: "Chinese" } }) });
+  const found = await audio.searchVolumeAudioCandidates(refs[1], "地球往事", "刘慈欣", refs, deps);
+  assert.deepEqual(found.map((candidate) => candidate.id).sort(), ["other", "wanted"]);
+  const workId = "han-work";
+  workRow(workId, "三体");
+  const magnets: string[] = [];
+  await audio.autoAcquireSeriesVolume(1, {
+    seriesName: "地球往事", author: "刘慈欣", workId, volume: refs[1], allVolumes: refs, title: "三体", bookId: "han-zh", seriesLanguage: "zh",
+  }, async (link) => void magnets.push(link), deps);
+  assert.equal(magnets.length, 1);
+  assert.ok(magnets[0].includes(FRENCH_HASH));
+});

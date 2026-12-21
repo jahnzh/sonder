@@ -1190,9 +1190,10 @@ export async function createApp(options?: {
         currentUserId(req),
       ));
     const { pack, ...rest } = input;
+    const request = pack ? packRequestFor(currentUserId(req), input.workId, release.title, release.language) : undefined;
     return acquisitionFor(currentUser(req), await acquireReplacing(await abbMagnet(input.slug), {
       ...rest,
-      pack: pack ? packRequestFor(currentUserId(req), input.workId, release.title) : undefined,
+      pack: request,
       title: release.title,
       author: release.author,
       cover: release.cover,

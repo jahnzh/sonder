@@ -11,7 +11,7 @@ import * as s from "./schema.ts";
 import { ownCover } from "../src/types.ts";
 import { claimWorkAudio } from "./work-library.ts";
 import { accountRemovedWork, shareWork } from "./one-library.ts";
-import { releaseLanguageFits } from "./release-language.ts";
+import { languagesNamed, titleLanguages } from "./release-language.ts";
 import { bareVolumeTitle } from "./series-audio.ts";
 import { packUnits, splitPack, type PackFile, type PackUnit, type PackVolume } from "./series-pack.ts";
 import { autoLinkWorkRecordings } from "./catalogue-links.ts";
@@ -60,7 +60,35 @@ export function packFiles(acquisitionId: string): StoredPackFile[] | null {
 /** The volume of a pack a book is, by its title, for a book asked for without its position (an older client's add). */
 function positionByTitle(volumes: PackVolume[], title: string, seriesName: string) {
   const key = bareVolumeTitle(title, seriesName);
-  return volumes.find((volume) => bareVolumeTitle(volume.title, seriesName) === key)?.position ?? null;
+  const matches = volumes.filter((volume) => key && bareVolumeTitle(volume.title, seriesName) === key);
+  return matches.length === 1 ? matches[0].position : null;
+}
+
+/** Source evidence only. The account's preferred language is never evidence about the files. */
+export function packLanguages(release: { title: string; language?: string | null }, ownTitles: string[]) {
+  const named = languagesNamed(release.language);
+  return named.length ? named : titleLanguages(release.title, { ownTitles });
+}
+
+function wrongEdition(): never {
+  throw Object.assign(new Error("This pack covers another edition."), { statusCode: 409 });
+}
+
+/** Validate an entire merge before changing the download or its accounts, including retries by hash. */
+export function mergedPackVolumes(acquisitionId: string, pack: PackRequest) {
+  const existing = packOf(acquisitionId);
+  if (existing && existing.seriesId !== pack.seriesId) wrongEdition();
+  const volumes = existing ? parseJson<PackVolume[]>(existing.volumes, []) : [];
+  const release = existing && db.select().from(s.acquisitions).where(eq(s.acquisitions.id, acquisitionId)).get();
+  const named = release ? packLanguages(release, [pack.seriesName, ...volumes.map((row) => row.title)]) : [];
+  for (const volume of pack.volumes) {
+    if (volume.language && named.length && (named.length > 1 || named[0] !== volume.language)) wrongEdition();
+    const known = volumes.find((row) => row.position === volume.position);
+    if (!known) volumes.push(volume);
+    else if (known.title !== volume.title || (known.bookId && volume.bookId && known.bookId !== volume.bookId) ||
+      (known.language && volume.language && known.language !== volume.language)) wrongEdition();
+  }
+  return volumes.sort((a, b) => a.position - b.position);
 }
 
 /**
@@ -71,15 +99,7 @@ export function recordPack(acquisitionId: string, pack: PackRequest) {
   const now = Date.now();
   return sqlite.transaction(() => {
     const existing = packOf(acquisitionId);
-    const volumes = existing ? parseJson<PackVolume[]>(existing.volumes, []) : [];
-    for (const volume of pack.volumes) {
-      const known = volumes.find((row) => row.position === volume.position);
-      if (!known) volumes.push(volume);
-      else if (volume.bookId && (known.title !== volume.title || (known.bookId && known.bookId !== volume.bookId) ||
-        (known.language && known.language !== volume.language) || (!known.bookId && volume.language !== "en")))
-        throw new Error("This pack covers another edition.");
-    }
-    volumes.sort((a, b) => a.position - b.position);
+    const volumes = mergedPackVolumes(acquisitionId, pack);
     if (existing)
       db.update(s.acquisitionPacks).set({ volumes: JSON.stringify(volumes) }).where(eq(s.acquisitionPacks.acquisitionId, acquisitionId)).run();
     else
@@ -324,11 +344,9 @@ export function packCovering(seriesId: string, book: Required<PackVolume>, uniqu
     const [held] = matches;
     if (held.title !== book.title || (held.bookId && held.bookId !== book.bookId)) return false;
     if (held.language && held.language !== book.language) return false;
-    const verdict = releaseLanguageFits(row, book.language, [row.seriesName, book.title]);
-    if (verdict === "other") return false;
-    // Legacy packs have no edition id. A shared number or an unnamed foreign release cannot identify one.
-    if (!held.bookId && !uniquePosition) return false;
-    return verdict === "fits" || !!held.language || (uniquePosition && book.language === "en");
+    const named = packLanguages(row, [row.seriesName, book.title]);
+    // A stored preference cannot prove a pack's language. Legacy packs also need a unique number.
+    return named.length === 1 && named[0] === book.language && (!!held.bookId || uniquePosition);
   }) ?? null;
 }
 

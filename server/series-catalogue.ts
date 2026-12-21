@@ -239,10 +239,13 @@ async function adoptAudiobooks(entry: SeriesCatalogueEntry, priority: Priority):
   const gaps = sqlite
     .prepare("SELECT book_id AS bookId,title,position,language,work_id AS workId FROM series_catalogue_works WHERE series_id=? AND provider='openlibrary'")
     .all(entry.id) as { bookId: string; title: string; position: number; language: string | null; workId: string | null }[];
-  for (const gap of gaps) {
+  // Resolve the complete graph before moving any rows. Two gaps pointing at the same audiobook
+  // would otherwise collide in the saved choices and silently discard one of them.
+  const claims = new Map<string, number>();
+  const proposals = gaps.map((gap) => {
     // A translation with the same title must never take over the user's choice and queue a download.
     const codes = languagesNamed(gap.language);
-    if (!codes.length) continue;
+    if (!codes.length) return null;
     const users = sqlite.prepare(`SELECT w.user_id AS userId,w.work_id AS workId,u.language FROM user_saved_series_works w
       JOIN user_saved_series u ON u.user_id=w.user_id AND u.series_id=w.series_id WHERE w.series_id=? AND w.book_id=?`)
       .all(entry.id, gap.bookId) as { userId: number; workId: string; language: string | null }[];
@@ -252,8 +255,13 @@ async function adoptAudiobooks(entry: SeriesCatalogueEntry, priority: Priority):
     const matches = entry.members.filter((candidate) => candidate.provider === "audiobookdb" && candidate.position === gap.position &&
       wanted.every((code) => code && codes.includes(code) && languagesNamed(candidate.language).includes(code)) &&
       discoverTitleMatches(candidate.title, gap.title));
-    if (matches.length !== 1) continue;
-    const [member] = matches;
+    for (const member of matches) claims.set(member.id, (claims.get(member.id) ?? 0) + 1);
+    return matches.length === 1 ? { gap, users, member: matches[0] } : null;
+  });
+  for (const proposal of proposals) {
+    if (!proposal || claims.get(proposal.member.id) !== 1) continue;
+    const { gap, users, member } = proposal;
+    if (sqlite.prepare("SELECT 1 FROM user_saved_series_works WHERE series_id=? AND book_id=? AND work_id IS NOT ?").get(entry.id, member.id, gap.workId)) continue;
     sqlite.transaction(() => {
       sqlite.prepare("UPDATE series_catalogue_works SET work_id=COALESCE(work_id,?) WHERE series_id=? AND book_id=?").run(gap.workId, entry.id, member.id);
       for (const table of ["user_saved_series_works", "user_series_seen_works", "series_acquisition_jobs"])
