@@ -24,7 +24,7 @@ import { chosenRecording } from "./book-model";
 import { openAddSheet, openSeriesPicker, SeriesAddSheet } from "./series-add-sheet";
 import { SeriesRemoveDialog } from "./series-remove-dialog";
 import { SeriesBookSheet } from "./series-book-sheet";
-import type { SeriesAddResult, SeriesAddSeries } from "./series-add-model";
+import { preferredSeriesLanguage, type SeriesAddResult, type SeriesAddSeries } from "./series-add-model";
 import { DISMISS_LABEL, NEW_CARD_LINE, NEW_MARK, seriesPageModel, withoutNew, type SeriesPageSeries, type SeriesRow } from "./series-model";
 import { MATCH_SERIES_AUTOMATICALLY, seriesMatchLine, type SeriesMatchStatus } from "./metadata-compare-model";
 import "./series-page.css";
@@ -123,9 +123,11 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
   }, []);
   const [removeOpen, setRemoveOpen] = useState(false);
   // The preferred language: the Add sheet changes it, for the page under it too.
-  const [language, setLanguage] = useState(seriesLanguage);
+  const [choice, setChoice] = useState<{ key: string; language: string } | null>(null);
+  const languageOverride = choice?.key === key ? choice.language : undefined;
+  const language = preferredSeriesLanguage(series, seriesLanguage(), languageOverride);
   const changeLanguage = (next: string) => {
-    setLanguage(next);
+    setChoice({ key, language: next });
     try {
       localStorage.setItem(SERIES_LANGUAGE_KEY, next);
     } catch {
@@ -164,7 +166,7 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
         const list = await api<{ id: string }[]>("/series", fresh);
         if (gone.current) return;
         if (list.some((item) => item.id === seriesId)) {
-          const value = await api<SavedSeries>(`/series/${encodeURIComponent(seriesId)}?language=${language}${refresh ? "&refresh=1" : ""}`, fresh);
+          const value = await api<SavedSeries>(`/series/${encodeURIComponent(seriesId)}${refresh ? "?refresh=1" : ""}`, fresh);
           if (gone.current) return;
           show(value, true);
           // The last answer of a saved series opened on this device: shown without a connection (#568).
@@ -348,6 +350,7 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
       mayGet={mayGet}
       online={!offline && online}
       language={language}
+      languageOverride={languageOverride}
       onLanguage={changeLanguage}
       loadError={error}
       onRetry={() => void retryRefresh()}
