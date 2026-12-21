@@ -146,7 +146,8 @@ def run(stages, job, session, language, should_stop):
                 clips = [np.asarray(pcm[round(a * 16000):round((a + length) * 16000)], dtype=np.float32) / 32768
                          for a in starts]
                 device = model_device(active)
-                cpu = stages.cpu.claim(2) if device.startswith("cpu") else nullcontext()
+                cpu = (stages.cpu.claim(getattr(active, "cpu_threads", 2))
+                       if device.startswith("cpu") else nullcontext())
                 try:
                     with encode_queue(device).hold(job.key, should_stop), gate(), cpu:
                         rows = active.recognize(clips, language)
