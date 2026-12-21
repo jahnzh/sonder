@@ -188,6 +188,48 @@ test("banks: the server's group with the library first, AudiobookDB's and Open L
   await expect.poll(() => asked).toEqual(expect.arrayContaining(searches));
 });
 
+test("a newer search keeps its ranked results when the previous four answers arrive late", async ({ page }) => {
+  const paths = ["/api/works", "/api/discover/audiobookdb", "/api/discover/openlibrary", "/api/discover/series"];
+  const held = new Set<string>();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route((url) => paths.includes(url.pathname) && url.searchParams.get("q") === "Crossing", async (route) => {
+    held.add(new URL(route.request().url()).pathname);
+    await gate;
+    await route.continue();
+  });
+  // The exact title is outside the library. Moving library works first would put a typo above it.
+  await page.route("**/api/works?q=banks", (route) => route.fulfill({ json: { works: [
+    { workId: "exact", title: "Banks", author: "Ada North", inLibrary: false, hasEbook: true },
+    { workId: "near", title: "Bnaks", author: "Bea South", inLibrary: true },
+  ] } }));
+  await page.route("**/api/discover/openlibrary?q=banks", (route) => route.fulfill({ json: { books: [
+    { provider: "openlibrary", id: "OL8801W", workId: "work-ol-OL8801W", title: "河岸", authors: ["A. Banks"] },
+  ] } }));
+  await page.goto("/#discover");
+  await search(page, "Crossing");
+  await expect.poll(() => held.size).toBe(paths.length);
+  await search(page, "banks");
+  await expect(discover(page).getByText("Die Wespenfabrik", { exact: true })).toBeVisible();
+  await expect(discover(page).getByText(/^Searching for /)).toHaveCount(0);
+
+  const late = paths.map((path) => page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === path && url.searchParams.get("q") === "Crossing";
+  }).then((response) => response.finished()));
+  release();
+  await Promise.all(late);
+  await discover(page).getByRole("radio", { name: "Series", exact: true }).click();
+  await expect(discover(page).getByText("No series found.", { exact: true })).toBeVisible();
+  await discover(page).getByRole("radio", { name: "Books", exact: true }).click();
+  await expect(field(page)).toHaveValue("banks");
+  const rows = rowsOf(page, "On the server");
+  await expect(rows.first()).toHaveAccessibleName("Banks Ada North · Ebook");
+  await expect(rows.nth(1)).toHaveAccessibleName("Bnaks Bea South · In your library");
+  await expect(rowsOf(page, "From AudiobookDB").filter({ hasText: "Die Wespenfabrik" })).toHaveCount(1);
+  await onlyRow(rowsOf(page, "From Open Library"), "河岸 A. Banks");
+});
+
 test("an Open Library book without an audiobook: its Book page, Add to library through its placeholder, listed under the server after", async ({ page }) => {
   await page.goto("/#discover");
   await search(page, "the bridge");
