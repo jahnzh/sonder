@@ -10,7 +10,6 @@ fleet_reserve() {
   case $host in
     lisa) arch=x86_64; flags+=(--exclusive) ;;
     ao) arch=aarch64 ;;
-    auto) ;;
     *) echo "unsupported fleet host: $host" >&2; return 2 ;;
   esac
   echo "queued $label host=$host cpu=$cpu mib=$mib" >&2
@@ -20,8 +19,8 @@ fleet_reserve() {
     const [raw, host, cpu, mib, label] = process.argv.slice(1);
     const a = JSON.parse(raw);
     if (!/^[a-f0-9]{32}$/.test(a.id) || !["ao","lisa"].includes(a.host) ||
-        (host !== "auto" && a.host !== host) ||
-        (a.arch !== (a.host === "ao" ? "aarch64" : "x86_64") && !(host === "auto" && a.arch === "any")) ||
+        a.host !== host || a.exclusive !== (host === "lisa") ||
+        a.arch !== (host === "ao" ? "aarch64" : "x86_64") ||
         a.cpu !== +cpu || a.mib !== +mib || a.label !== "manual:" + label ||
         !Number.isSafeInteger(a.end) || a.end < Date.now()/1000 + 120) process.exit(75);
     console.log(a.id, a.host, a.end);

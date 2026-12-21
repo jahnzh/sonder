@@ -4,6 +4,8 @@
 # Usage: scripts/ci-run.sh [--level land|full] [--dispatch <id>] <commit-sha>
 #        scripts/ci-run.sh --status
 #
+# On andi use the shared fleet queue for ao and lisa. The dispatcher
+# described below remains available on other machines.
 # Every committed check starts here (npm run ci:run, scripts/ci-push.sh, and the
 # pre-push hook for a plain `git push`, #504);
 # scripts/ci-ssh.sh and scripts/ci-deck.sh are the low-level runners this
@@ -86,8 +88,8 @@ Options:
   -h, --help        show this help
 
 Environment:
-  SONDER_CI_HOSTS          host ids in priority order (default wsl,lisa; the
-                           Deck only as fallback when both have no room)
+  SONDER_CI_HOSTS          on andi, ao or lisa (Android requires lisa).
+                           Elsewhere wsl,lisa with Deck fallback.
   SONDER_CI_STATE_DIR      shared queue/state dir
   SONDER_CI_POLL_INTERVAL  queue poll in seconds (default 5)
   SONDER_CI_QUEUE_TIMEOUT  queue wait cap in seconds (default 3600)
@@ -281,7 +283,13 @@ if (( fleet_mode )); then
     ao|lisa|ao,lisa|lisa,ao) ;;
     *) echo "Fleet checks require ao or lisa" >&2; exit 2 ;;
   esac
-  if [[ ${SONDER_CI_PLAN:-} == *'"android"'* ]]; then
+  # The skipped list also contains target names. Only selected targets constrain placement.
+  if [[ -n ${SONDER_CI_PLAN:-} ]]; then
+    android=$(node -e 'console.log(JSON.parse(process.env.SONDER_CI_PLAN).targets.includes("android"))') || exit 2
+  else
+    android=false
+  fi
+  if [[ $android == true ]]; then
     [[ $ESTIMATE_HOSTS != ao ]] || { echo "Android checks require lisa" >&2; exit 2; }
     ESTIMATE_HOSTS=lisa
   fi

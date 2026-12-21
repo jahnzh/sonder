@@ -10,7 +10,7 @@
 # checkout's filesystem is fuller than SONDER_CI_DISK_MAX_PERCENT (default 90),
 # recorded as disk_full before the bundle is made (#791); 124 the wait cap was
 # reached.
-# Only an unreachable host at the start falls back to a local run. A failure on
+# Only legacy checks with an unreachable host fall back to a local run. A failure on
 # the host is a failure and is never rerun locally. A local run that ends before
 # it starts a stage (no stage-started file in its report directory) is recorded
 # as result=local_setup_failed, which is no verdict on the commit (#887).
@@ -69,11 +69,8 @@ if [[ $(hostname -s) == andi && -z ${SONDER_FLEET_TARGET:-} ]]; then
 fi
 if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
   source "$ROOT/scripts/lib/fleet.sh" || exit 2
-  # Keep lisa single-tenant for Android. Web checks fit below 10 GiB
-  # available even with the fleet scheduler's 6144 MiB spare.
-  mib=3584
-  [[ $SONDER_FLEET_TARGET != lisa ]] || mib=4096
-  fleet_reserve "sonder-check-${REQUESTED_REF:0:12}" "$SONDER_FLEET_TARGET" 3 "$mib" 7100 || exit $?
+  # 3584 MiB plus the scheduler's 6144 MiB spare fits below 10 GiB.
+  fleet_reserve "sonder-check-${REQUESTED_REF:0:12}" "$SONDER_FLEET_TARGET" 3 3584 7100 || exit $?
   SONDER_CI_HOST=$FLEET_HOST
   SSH_OPTS=("${FLEET_SSH[@]}" -o ClearAllForwardings=yes)
   SONDER_CI_HOST_CONFIG="$ROOT/scripts/ci-hosts.json"
@@ -748,6 +745,8 @@ setsid nohup "${prefix[@]}" bash -c '
   if [ -n "$9" ]; then export SONDER_BROWSER_ESTIMATE_SECONDS="$9"; fi
   if [ -n "${10}" ]; then export SONDER_CHECK_LEVEL="${10}"; fi
   if [[ $7 == "${PWD%/*}/python/bin/python3" ]]; then
+    cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+    echo "cpu.max=$(cat "$cg/cpu.max") memory.max=$(cat "$cg/memory.max") memory.swap.max=$(cat "$cg/memory.swap.max")"
     bash scripts/setup-fleet-python.sh "${7%/bin/python3}" || {
       echo 4 >"$3.tmp" && mv "$3.tmp" "$3"
       exit 4
@@ -755,6 +754,9 @@ setsid nohup "${prefix[@]}" bash -c '
   fi
   nice -n 10 npm run check -- --ref "$1" --known-failures "$4" --output-dir "$2"
   rc=$?
+  if [[ -n ${cg:-} ]]; then
+    echo "elapsed=${SECONDS}s memory.peak=$(cat "$cg/memory.peak") memory.swap.peak=$(cat "$cg/memory.swap.peak")"
+  fi
   echo "$rc" >"$3.tmp" && mv "$3.tmp" "$3"
 ' _ "$sha" "$run_dir/report" "$run_dir/check.exit" "$known_failures" "$remote_tmpdir" "$shards" "$worker_python" "$worker_torch" "$browser_estimate" "$level" >"$run_dir/check.log" 2>&1 </dev/null &
 echo $! >"$run_dir/check.pid"

@@ -159,6 +159,7 @@ function fixture(t?: TestContext) {
   git("add", ".");
   git("commit", "-qm", "second");
   for (const [name, body] of Object.entries({
+    hostname: "#!/bin/sh\necho fixture\n",
     ssh: sshStub,
     scp: scpStub,
     npm: npmStub,

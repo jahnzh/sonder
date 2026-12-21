@@ -142,8 +142,6 @@ function fixture() {
   // host's probe between polls.
   const config = JSON.parse(fs.readFileSync(trackedConfig, "utf8"));
   config.dispatch.probeTtlSeconds = 0;
-  // Synthetic capacity fixture exercises multiple slots independent of production costs.
-  config.dispatch.cost.memGB = 4;
   // lisa's own ceiling is an operating setting (one check beside the alignment worker); these tests exercise the
   // dispatcher with the shared ceiling on every host.
   delete config.lisa.ceiling;
@@ -151,6 +149,7 @@ function fixture() {
   fs.writeFileSync(path.join(repo, "scripts", "ci-deck.sh"), runnerStubFor("deck"), { mode: 0o755 });
   fs.writeFileSync(path.join(repo, "scripts", "ci-ssh.sh"), runnerStubFor("ssh"), { mode: 0o755 });
   fs.writeFileSync(path.join(repo, "package.json"), '{"name":"fixture"}\n');
+  fs.writeFileSync(path.join(bin, "hostname"), "#!/bin/sh\necho fixture\n", { mode: 0o755 });
   fs.writeFileSync(path.join(bin, "ssh"), sshStub, { mode: 0o755 });
   // The disk guard (#791) reads this df stub, never the machine's own disk:
   // $STUB_DF_USE percent used (default 42).

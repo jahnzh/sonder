@@ -185,7 +185,7 @@ export function browserShardCount(env = process.env, cpus = os.availableParallel
     const value = Number(raw);
     return Number.isInteger(value) && value >= 1 && value <= 16 ? value : 1;
   }
-  return cpus >= 8 ? Math.min(6, Math.floor(cpus / 3)) : 1;
+  return cpus >= 8 ? 2 : 1;
 }
 
 /**

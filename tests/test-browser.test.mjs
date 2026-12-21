@@ -216,9 +216,9 @@ test("browserShardCount follows SONDER_BROWSER_SHARDS, then the CPU count, and i
   assert.equal(browserShardCount({}, 4), 1, "a 4-core host (production) stays serial");
   assert.equal(browserShardCount({}, 7), 1);
   assert.equal(browserShardCount({}, 8), 2);
-  assert.equal(browserShardCount({}, 16), 5);
-  assert.equal(browserShardCount({}, 20), 6);
-  assert.equal(browserShardCount({}, 64), 6, "capped at six shards");
+  assert.equal(browserShardCount({}, 16), 2);
+  assert.equal(browserShardCount({}, 20), 2);
+  assert.equal(browserShardCount({}, 64), 2);
 });
 
 test("canShardArgs shards only an unfiltered full run", () => {

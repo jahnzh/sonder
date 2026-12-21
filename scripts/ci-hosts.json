@@ -82,6 +82,7 @@
   "deck": {
     "host": "deck@steamdeck",
     "runner": "ci-deck.sh",
+    "cost": { "memGB": 8 },
     "remoteBase": "",
     "tmpdir": "",
     "factor": 1.5,
