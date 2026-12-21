@@ -225,3 +225,18 @@ class ReleaseTests(unittest.TestCase):
             for tag in ("latest", "candidate", "b"*40):
                 with self.assertRaises(SystemExit):
                     modal_image.main(["--release", "a"*40, "--image", "sonder-alignment-worker:"+tag])
+
+    def test_invalid_json_objects_time_out_without_swapping_or_reopening(self):
+        for payload in ({}, {"nonce": 42}, {"sshTarget": "lisa", "workerUrl": "https://example.org"},
+                        {"nonce": "a"*32, "workerUrl": "bad", "sshTarget": None}):
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(release.time, "sleep") as sleep, patch.object(release, "proxy") as proxy, \
+                    patch.object(release.subprocess, "Popen") as ssh:
+                root = Path(tmp)
+                (root/"lisa.drain.ack").write_text(json.dumps(payload))
+                with self.assertRaises(TimeoutError):
+                    release.release_pool(root, "lisa", "b"*40, "", b"")
+                self.assertEqual(sleep.call_count, 30)
+                self.assertTrue((root/"lisa.drain").exists())
+                proxy.assert_not_called()
+                ssh.assert_not_called()

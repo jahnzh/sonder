@@ -188,7 +188,7 @@ host_reachable() {
 run_local_check() {
   local exit_code
   log "Running npm run check locally for ${FULL_SHA}"
-  npm run check -- --ref "$FULL_SHA" --output-dir "$LOCAL_REPORT_DIR"
+  SONDER_CHECK_LOCAL_FALLBACK=1 npm run check -- --ref "$FULL_SHA" --output-dir "$LOCAL_REPORT_DIR"
   exit_code=$?
   if [[ $exit_code == 0 ]] && ! verify_plan; then exit_code=1; fi
   if [[ $exit_code -eq 0 ]]; then

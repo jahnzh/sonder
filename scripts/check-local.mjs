@@ -78,6 +78,24 @@ export function changedBrowserStages(files, parts = [{ files, projects: null }])
   return [{ name: "browser-changed-repeat", command: "npm", args, env, fullCommand: `npm ${args.map((arg) => JSON.stringify(arg)).join(" ")}${note}` }];
 }
 
+// An SSH fallback cannot use the remote host's interpreter or torch setting.
+// Qualify the local PATH (or an explicit local interpreter) before stage-started.
+function localWorkerPython(env) {
+  const python = env.SONDER_WORKER_PYTHON || "python3";
+  const modules = "numpy, fastapi, uvicorn, httpx, rapidfuzz, pypinyin, opencc" +
+    (env.SONDER_WORKER_TORCH === "1" ? ", torch" : "");
+  const options = { env: sanitizeEnvironment(env, { CUDA_VISIBLE_DEVICES: "" }),
+    stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 30000 };
+  try {
+    const executable = execFileSync(python, ["-IB", "-c", `import sys, ${modules}; print(sys.executable)`], options).trim();
+    if (!path.isAbsolute(executable)) throw new Error("missing Python executable");
+    execFileSync("ffmpeg", ["-version"], options);
+    return executable;
+  } catch {
+    throw new Error("Local worker checks need ffmpeg and a qualified Python. Set SONDER_WORKER_PYTHON or run scripts/setup-check-python.sh.");
+  }
+}
+
 /**
  * One line for the summary on what the unit stage's worker tests ran with on this host, or "" on a machine that
  * names no interpreter. A host without torch says so here, so its 33 skipped tests are never a silent gap (#878).
@@ -551,6 +569,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
   // Run everything inside try/finally to guarantee resource cleanup
   try {
     // 4. Extract git snapshot
+    const baseEnv = { ...process.env, ...overrides.env };
     let changedBrowserSpecs;
     let changedFiles;
     let setupAction = "git archive extraction";
@@ -559,6 +578,11 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       setupAction = "changed browser spec discovery";
       changedBrowserSpecs = findChangedE2eSpecs(callerDir, resolvedSha);
       changedFiles = findChangedFiles(callerDir, resolvedSha);
+      if (baseEnv.SONDER_CHECK_LOCAL_FALLBACK === "1" && baseEnv.SONDER_CI_PLAN &&
+          targetPlan(changedFiles, checkLevel(options, baseEnv)).targets.includes("contract")) {
+        setupAction = "local worker prerequisites";
+        baseEnv.SONDER_WORKER_PYTHON = localWorkerPython(baseEnv);
+      }
     } catch (err) {
       unbindSignals();
       cleanup();
@@ -669,10 +693,6 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     let browserReruns = null;
     const maxReruns = options.maxReruns ?? DEFAULT_MAX_RERUNS;
 
-    const baseEnv = {
-      ...process.env,
-      ...overrides.env,
-    };
     // The stages get no SONDER_ setting of the caller's, with one exception: the number of browser shards, which a
     // runner sets for its host (ci-ssh.sh, from the host's figures). It goes to the browser stages only: the unit
     // stage runs the runners' own tests, which must not inherit it.

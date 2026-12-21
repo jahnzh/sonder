@@ -60,7 +60,7 @@ def drain(state, target):
         time.sleep(1)
         try:
             route = acknowledged_route(json.loads(ack.read_text()), nonce)
-        except (FileNotFoundError, json.JSONDecodeError):
+        except (FileNotFoundError, ValueError):
             continue
         if route and marker.read_text() == nonce:
             return marker, nonce, *route
