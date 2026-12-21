@@ -27,13 +27,27 @@ after(async () => {
   sqlite.close();
   rmSync(temp, { recursive: true, force: true });
 });
-test("Anna’s Archive without a key in Settings is refused plainly, without any upstream request (#901)", async () => {
+test("removed ebook source is rejected without contacting any provider or changing saved settings", async () => {
+  const stored = sqlite.prepare("INSERT INTO settings (key, value) VALUES (?, ?)");
+  stored.run("annas", "obsolete");
+  stored.run("annasUrl", "https://obsolete.example");
+  let calls = 0;
   globalThis.fetch = async () => {
+    calls++;
     throw new Error("No upstream request expected");
   };
+  const settings = await app.inject("/api/settings");
+  assert.equal(settings.statusCode, 200);
+  assert.doesNotMatch(settings.body, /annas|obsolete/i);
+  for (const payload of [{ annas: "replacement", zlibToken: "123:abc" }, { annasUrl: "" }]) {
+    const patch = await app.inject({ method: "PATCH", url: "/api/settings", payload });
+    assert.equal(patch.statusCode, 400);
+  }
+  assert.deepEqual(sqlite.prepare("SELECT value FROM settings WHERE key IN ('annas','annasUrl','zlibToken') ORDER BY key").all(),
+    [{ value: "obsolete" }, { value: "https://obsolete.example" }]);
+  assert.equal((await app.inject({ method: "POST", url: "/api/annas/test" })).statusCode, 404);
   const search = await app.inject("/api/discover/ebooks?source=annas&q=Alice");
   assert.equal(search.statusCode, 400);
-  assert.equal(search.json().error, "Add your Anna’s Archive key in Settings first.");
   const save = await app.inject({
     method: "POST",
     url: "/api/ebooks",
@@ -47,11 +61,13 @@ test("Anna’s Archive without a key in Settings is refused plainly, without any
       size: null,
       year: null,
       coverUrl: null,
-      url: `https://annas-archive.gl/md5/${"a".repeat(32)}`,
+      url: "https://obsolete.example/book",
     },
   });
   assert.equal(save.statusCode, 400);
-  assert.equal(save.json().error, "Add your Anna’s Archive key in Settings first.");
+  const automatic = await app.inject({ method: "POST", url: "/api/works/alice/ebook-set/fetch", payload: { source: "annas" } });
+  assert.equal(automatic.statusCode, 400);
+  assert.equal(calls, 0);
 });
 function upload(filename: string, bytes: Buffer, workId?: string) {
   const boundary = "sonder-ebook-test";

@@ -22,7 +22,7 @@ test("the module holds the design's names and texts, word for word", () => {
   }
 });
 
-test("the seven pause sentences equal the ones the server sends", () => {
+test("the six pause sentences equal the ones the server sends", () => {
   const nameOf: Record<(typeof PAUSABLE_PROCESSES)[number], keyof typeof TIPS> = {
     acquisitions: "downloadQueue",
     "server-copies": "copies",
@@ -30,9 +30,8 @@ test("the seven pause sentences equal the ones the server sends", () => {
     alignment: "syncQueue",
     "ebook-set": "ebookChecks",
     backups: "backups",
-    guide: "guideQueue",
   };
-  assert.equal(PAUSABLE_PROCESSES.length, 7);
+  assert.equal(PAUSABLE_PROCESSES.length, 6);
   for (const id of PAUSABLE_PROCESSES) assert.equal(TIPS[nameOf[id]], PAUSE_EFFECT[id], id);
 });
 

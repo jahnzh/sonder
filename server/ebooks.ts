@@ -30,7 +30,7 @@ import {
   LIBGEN_USER_AGENT,
   sourceTiming,
 } from "./sources/libgen-client.ts";
-import { annasDownload, searchAnnas, searchLibgenRs, searchZlib, zlibDownload } from "./sources/shadow-libraries.ts";
+import { searchLibgenRs, searchZlib, zlibDownload } from "./sources/shadow-libraries.ts";
 import {
   gutenbergSearchUrl,
   GUTENBERG,
@@ -41,29 +41,25 @@ import {
   standardEbooksSearchUrl,
   type PublicDomainSource,
 } from "./sources/public-domain.ts";
-// The sources (#901): Library Genesis (the libgen.li family), Anna’s Archive with the member key in Settings,
-// Z-Library with the account in Settings, the other Library Genesis family (libgen.rs), Prowlarr's book indexers and
-// the public-domain Standard Ebooks and Project Gutenberg.
-export type EbookSource = "libgen" | "annas" | "zlib" | "libgenrs" | "prowlarr" | "standardebooks" | "gutenberg" | "mam";
 /** The sources (#901), and MyAnonamouse's ebooks with the session in Settings (#911), a private torrent's. */
 export const EBOOK_SOURCES = [
   "mam",
   "libgen",
-  "annas",
   "zlib",
   "libgenrs",
   "prowlarr",
   "standardebooks",
   "gutenberg",
-] as const satisfies readonly EbookSource[];
+] as const;
+export type EbookSource = (typeof EBOOK_SOURCES)[number];
 /**
- * The edition id a source's file is kept under (#901). Library Genesis, the libgen.rs family and Anna’s Archive name a
+ * The edition id a source's file is kept under (#901). Library Genesis and the libgen.rs family name a
  * file by its own md5 (checked when it is saved), so the same file from any of them is one edition, `libgen-<md5>`; a
  * file the book has from one is "Already added" from the others. Another source's key is its own edition's.
  */
 export function ebookEditionId(result: { source: string; md5: string }) {
   const md5 = result.md5.toLowerCase();
-  return ["libgen", "libgenrs", "annas"].includes(result.source) ? `libgen-${md5}` : `${result.source}-${result.md5}`;
+  return ["libgen", "libgenrs"].includes(result.source) ? `libgen-${md5}` : `${result.source}-${result.md5}`;
 }
 export type EbookResult = {
   /** The file's md5 on Library Genesis; for another source a 32-hex key of the edition there. */
@@ -178,14 +174,14 @@ export async function searchEbooks(
     const answer = await mam().search(q, "ebook");
     return { files: answer.results.flatMap((release) => mamEbookResult(release) ?? []), website: "" };
   }
-  if (source === "annas") return searchAnnas(q);
   if (source === "zlib") return searchZlib(q);
   if (source === "libgenrs") return searchLibgenRs(q);
   if (source === "prowlarr") {
     const { prowlarrEbookSearch } = await import("./services.ts");
     return { files: await prowlarrEbookSearch(q), website: "" };
   }
-  return searchPublicDomain(source, q);
+  if (source === "standardebooks" || source === "gutenberg") return searchPublicDomain(source, q);
+  throw new Error("Unsupported ebook source.");
 }
 export { ebookTimeouts, privateAddress, publicFetch } from "./public-fetch.ts";
 import { ebookTimeouts, publicFetch } from "./public-fetch.ts";
@@ -247,7 +243,6 @@ async function fetchEbookFile(input: EbookResult, signal: AbortSignal) {
   }
   if (input.source === "standardebooks" || input.source === "gutenberg")
     return publicFetch(publicDomainDownload(input.source, input.url), { headers, signal });
-  if (input.source === "annas") return publicFetch(await annasDownload(input.md5.toLowerCase()), { headers, signal });
   // The page names the book; the address fetched is the one Z-Library's API gives for it, never the client's.
   if (input.source === "zlib") return publicFetch(await zlibDownload(input.url), { headers, signal });
   throw new Error("This source's editions are fetched as a download.");
@@ -336,7 +331,7 @@ async function downloadEbook(input: EbookResult & { workId?: string }, options: 
       throw new Error("The ebook download was interrupted.");
     const digest = hash.digest("hex");
     // Only Library Genesis names a file by its md5; another source's key is its edition's.
-    if ((input.source === "libgen" || input.source === "annas") && digest !== input.md5.toLowerCase())
+    if (input.source === "libgen" && digest !== input.md5.toLowerCase())
       throw new Error(
         "The ebook checksum did not match. The incomplete download was discarded.",
       );
@@ -542,6 +537,7 @@ export async function importEbook(
 
 const ebookDownloads = new Set<string>();
 export async function saveEbook(given: EbookResult & { workId?: string }, options: EditionMove = {}) {
+  if (!EBOOK_SOURCES.includes(given.source)) throw new Error("Unsupported ebook source.");
   // The libgen.rs family's file is the libgen.li family's, by its md5: fetched and kept as that one.
   const input = given.source === "libgenrs" ? { ...given, source: "libgen" as const } : given;
   const key = ebookEditionId(input);

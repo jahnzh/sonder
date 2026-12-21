@@ -62,7 +62,7 @@ test("each account's library rows and progress are its own, and a user cannot ac
 });
 
 // The list of what stays the administrator's (spec #964, decision 3): settings writes and connection tests, Match and
-// Edit, Save to server and fault marks, starting Reading sync, preparing the Guide, accounts, Activity and its switches.
+// Edit, Save to server and fault marks, starting Reading sync, accounts, Activity and its switches.
 test("verify-multi-user forbidden routes return 403 for a regular user", async () => {
  const admin=(await app.inject({method:"POST",url:"/api/auth/login",payload:{password:"admin-password"}})).cookies[0].value;
  await app.inject({method:"POST",url:"/api/users",cookies:{sonder_session:admin},payload:{username:"forbidden",password:"password1"}});
@@ -86,7 +86,7 @@ test("verify-multi-user forbidden routes return 403 for a regular user", async (
 });
 
 // What every signed-in account may call that is not a GET (and the sign-in's own routes), each by its own rule: its
-// own library, progress, reader and appearance; Get, by `mayGetMedia`, with the series queue; the Guide's questions;
+// own library, progress, reader and appearance; Get, by `mayGetMedia`, with the series queue;
 // the removed Hardcover routes (410). A route added later joins this list or the administrator's, or the test fails.
 const EVERY_ACCOUNT = [
  "POST /api/auth/login", "POST /api/auth/logout", "POST /api/auth/password", "POST /api/account-requests", "POST /api/invites/claim", "POST /api/csp-report",
@@ -95,7 +95,6 @@ const EVERY_ACCOUNT = [
  "PUT /api/works/:id/want-to-read", "DELETE /api/works/:id/want-to-read", "PATCH /api/works/:id/completion", "PUT /api/works/:id/recording",
  "PUT /api/works/:id/keep", "DELETE /api/works/:id/keep", "POST /api/progress", "PUT /api/appearance",
  "PUT /api/reader/:id/progress", "POST /api/reader/:id/bookmarks", "DELETE /api/reader/:id/bookmarks/:id", "POST /api/reader/:id/prepared-refused",
- "POST /api/ebooks/:id/guide/ask", "POST /api/ebooks/:id/guide/lookup", "PUT /api/ebooks/:id/guide/state",
  // Get.
  "POST /api/acquire", "POST /api/import", "POST /api/ebooks", "POST /api/ebooks/import", "POST /api/works/:id/ebook-set/fetch", "POST /api/works/:id/media/retry",
  "POST /api/works/:id/searches/:id/retry",
@@ -132,19 +131,19 @@ test("an account's settings say which sources are connected and name no key, acc
  const admin=(await app.inject({method:"POST",url:"/api/auth/login",payload:{password:"admin-password"}})).cookies[0].value;
  await app.inject({method:"POST",url:"/api/users",cookies:{sonder_session:admin},payload:{username:"sources",password:"password1"}});
  const user=(await app.inject({method:"POST",url:"/api/auth/login",payload:{username:"sources",password:"password1"}})).cookies[0].value;
- const saved=await app.inject({method:"PATCH",url:"/api/settings",cookies:{sonder_session:admin},payload:{torbox:"tb-secret-key",prowlarrUrl:"http://prowlarr.internal:9696",prowlarr:"pr-secret-key",annas:"aa-secret-key",zlibEmail:"owner@example.org",zlibPassword:"zl-secret",mam:"m".repeat(40),libgenUrl:"https://libgen.gs"}});
+ const saved=await app.inject({method:"PATCH",url:"/api/settings",cookies:{sonder_session:admin},payload:{torbox:"tb-secret-key",prowlarrUrl:"http://prowlarr.internal:9696",prowlarr:"pr-secret-key",zlibEmail:"owner@example.org",zlibPassword:"zl-secret",mam:"m".repeat(40),libgenUrl:"https://libgen.gs"}});
  assert.equal(saved.statusCode,200,saved.body);
  try {
   const answer=await app.inject({method:"GET",url:"/api/settings",cookies:{sonder_session:user}});
   const settings=answer.json();
   assert.deepEqual(Object.keys(settings).sort(),[...ACCOUNT_SETTINGS_FIELDS].sort());
-  assert.deepEqual({torbox:settings.torboxConfigured,prowlarr:settings.prowlarrConfigured,mam:settings.mamConfigured,annas:settings.annasConfigured,zlib:settings.zlibConfigured,libgen:settings.libgenUrl},{torbox:true,prowlarr:true,mam:true,annas:true,zlib:true,libgen:"https://libgen.gs"});
+  assert.deepEqual({torbox:settings.torboxConfigured,prowlarr:settings.prowlarrConfigured,mam:settings.mamConfigured,zlib:settings.zlibConfigured,libgen:settings.libgenUrl},{torbox:true,prowlarr:true,mam:true,zlib:true,libgen:"https://libgen.gs"});
   assert.doesNotMatch(answer.body,/secret|prowlarr\.internal|9696|example\.org|mmmm/);
  } finally {
-  sqlite.prepare("DELETE FROM settings WHERE key IN ('torbox','prowlarrUrl','prowlarr','annas','zlibEmail','zlibPassword','mam','libgenUrl')").run();
+  sqlite.prepare("DELETE FROM settings WHERE key IN ('torbox','prowlarrUrl','prowlarr','zlibEmail','zlibPassword','mam','libgenUrl')").run();
  }
  const cleared=(await app.inject({method:"GET",url:"/api/settings",cookies:{sonder_session:user}})).json();
- assert.deepEqual({torbox:cleared.torboxConfigured,prowlarr:cleared.prowlarrConfigured,mam:cleared.mamConfigured,annas:cleared.annasConfigured,zlib:cleared.zlibConfigured,libgen:cleared.libgenUrl},{torbox:false,prowlarr:false,mam:false,annas:false,zlib:false,libgen:"https://libgen.li"});
+ assert.deepEqual({torbox:cleared.torboxConfigured,prowlarr:cleared.prowlarrConfigured,mam:cleared.mamConfigured,zlib:cleared.zlibConfigured,libgen:cleared.libgenUrl},{torbox:false,prowlarr:false,mam:false,zlib:false,libgen:"https://libgen.li"});
 });
 
 test("migration copies legacy rows once without changing them", async () => {
@@ -223,4 +222,24 @@ test("on first upgrade the next user id starts above every id left in sessions a
  const first=await create("afterupgrade1"); assert.equal(first,max+6);
  upgrade(()=>sqlite.prepare("INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)").run("stale-session",first+3,0));
  assert.equal(await create("afterupgrade2"),first+4);
+});
+
+test("retired Guide routes are absent and stale clients cannot restore its settings or queue", async () => {
+  const login = await app.inject({ method: "POST", url: "/api/auth/login", headers: { "x-forwarded-for": "192.0.2.115" }, payload: { password: "admin-password" } });
+  const cookies = { sonder_session: login.cookies[0]!.value };
+  const payload = { guideKey: "obsolete", jevKey: "obsolete", guideBaseUrl: "https://example.org", guideModel: "old",
+    guideProvider: "gemini", guideMonthlySpendCap: 3, guideLiveAiEnabled: true };
+  const save = await app.inject({ method: "PATCH", url: "/api/settings", cookies, payload });
+  assert.equal(save.statusCode, 200);
+  const settings = (await app.inject({ method: "GET", url: "/api/settings", cookies })).json();
+  assert.deepEqual(Object.keys(settings).filter((key) => /^(guide|jev)/i.test(key)), []);
+  const pause = await app.inject({ method: "POST", url: "/api/activity/processes/guide/pause", cookies, payload: { paused: true } });
+  assert.equal(pause.statusCode, 404);
+  for (const key of [...Object.keys(payload), "activityPaused:guide"]) {
+    assert.equal(sqlite.prepare("SELECT key FROM settings WHERE key=?").get(key), undefined);
+  }
+  for (const url of ["/api/settings/guide/test", "/api/settings/jev/test", "/api/ebooks/one/guide/prepare", "/api/ebooks/one/guide/lookup", "/api/ebooks/one/guide/ask"]) {
+    assert.equal((await app.inject({ method: "POST", url, cookies, payload: {} })).statusCode, 404, url);
+  }
+  assert.doesNotMatch(app.printRoutes({ commonPrefix: false }), /guide|jev/i);
 });
