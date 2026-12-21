@@ -60,7 +60,7 @@ test("a stalled JSON body times out and a same-tab retry sends identical multipa
 
   const afterReload = voiceRecovery(sender, rows, () => session);
   const restored = await afterReload.load();
-  assert.ok(restored?.submitted);
+  assert.ok(restored && "draft" in restored && restored.submitted);
   assert.equal(requests.length, 1);
   const id = await uploadVoiceNote(restored, new AbortController(), async (path, init) => {
     requests.push(new Request("https://one.example/api" + path, init));
@@ -120,7 +120,7 @@ test("recovery isolates accounts, servers and tabs, omits excluded images and ex
   assert.equal(await voiceRecovery(sender, rows, tab).load(), undefined);
   t.mock.timers.tick(draftLifetime - 1);
   const restored = await recovery.load();
-  assert.ok(restored);
+  assert.ok(restored && "draft" in restored);
   assert.equal(restored.draft.screenshot, null);
   await uploadVoiceNote(restored, new AbortController(), async (_, init) => {
     assert.equal((init.body as FormData).has("screenshot"), false);
@@ -147,7 +147,8 @@ test("discard during a pending write cannot revive an old draft or remove its re
   await recovery.save(next);
   proceed();
   assert.equal(await pending, false);
-  assert.equal((await recovery.load())?.draft.id, next.draft.id);
+  const replacement = await recovery.load();
+  assert.ok(replacement && "draft" in replacement && replacement.draft.id === next.draft.id);
   assert.equal(rows.items.size, 1);
   recovery.remove(next.draft.id);
   assert.equal(await recovery.load(), undefined);
@@ -169,4 +170,30 @@ test("blocked, full or unavailable storage leaves the in-memory upload usable", 
   t.mock.timers.tick(2500);
   assert.equal(await pending, false);
   assert.equal(await uploadVoiceNote(note, new AbortController(), async () => ({ report: { id: 8 } })), 8);
+});
+
+test("a slow recovery read protects the original pointer until retry or explicit discard", async (t) => {
+  const rows = database();
+  const session = tab();
+  const original = syntheticNote();
+  const recovery = voiceRecovery(sender, rows, () => session);
+  assert.ok(await recovery.save(original));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let finish!: () => void;
+  const slow = voiceRecovery(sender, { ...rows, get: async () => {
+    await new Promise<void>((resolve) => { finish = resolve; });
+    return undefined;
+  } }, () => session);
+  const loading = slow.load();
+  t.mock.timers.tick(2501);
+  assert.deepEqual(await loading, { pendingId: original.draft.id });
+  assert.equal(await recovery.save(syntheticNote()), false);
+  finish();
+  const retry = await recovery.load();
+  assert.ok(retry && "draft" in retry && retry.draft.id === original.draft.id);
+  const denied = voiceRecovery(sender, { ...rows, get: async () => { throw new Error("blocked"); } }, () => session);
+  assert.deepEqual(await denied.load(), { pendingId: original.draft.id });
+  denied.remove(original.draft.id);
+  assert.equal(await recovery.load(), undefined);
+  assert.ok(await recovery.save(syntheticNote()));
 });

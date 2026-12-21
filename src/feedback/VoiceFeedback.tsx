@@ -87,6 +87,8 @@ function ScopedRecorder({ route, draftKey }: { route: Route["name"]; draftKey: s
   const player = usePlayer();
   const [recovery] = useState(() => voiceRecovery(draftKey));
   const [recovering, setRecovering] = useState(true);
+  const [pendingId, setPendingId] = useState("");
+  const [recoveryAttempt, setRecoveryAttempt] = useState(0);
   const [backup, setBackup] = useState<"saving" | "saved" | "unavailable">("unavailable");
   const upload = useRef<AbortController | null>(null);
   const [enabled, setEnabled] = useState(false);
@@ -136,6 +138,11 @@ function ScopedRecorder({ route, draftKey }: { route: Route["name"]; draftKey: s
       const saved = memory ?? await recovery.load();
       if (!active) return;
       setRecovering(false);
+      if (saved && "pendingId" in saved) {
+        setPendingId(saved.pendingId);
+        return;
+      }
+      setPendingId("");
       if (!saved) return;
       if (Date.now() - saved.savedAt >= draftLifetime) {
         drafts.delete(draftKey);
@@ -149,7 +156,7 @@ function ScopedRecorder({ route, draftKey }: { route: Route["name"]; draftKey: s
       go("review");
     })();
     return () => { active = false; };
-  }, [draftKey, go, recovery]);
+  }, [draftKey, go, recovery, recoveryAttempt]);
 
   useEffect(() => {
     let active = true;
@@ -369,7 +376,7 @@ function ScopedRecorder({ route, draftKey }: { route: Route["name"]; draftKey: s
   };
 
   const onPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
-    if (event.button !== 0) return;
+    if (pendingId || event.button !== 0) return;
     const current = phaseRef.current;
     const started = current === "idle" || current === "sent" || current === "error";
     gesture.current = { x: event.clientX, y: event.clientY, time: performance.now(), started, stop: current === "recording", dragging: false };
@@ -462,11 +469,20 @@ function ScopedRecorder({ route, draftKey }: { route: Route["name"]; draftKey: s
   if (!enabled || recovering) return null;
   const busy = phase === "starting" || phase === "recording";
   const waiting = phase === "preparing" || phase === "uploading";
-  const panel = phase === "uploading" || phase === "review" || phase === "error" || (expanded && (busy || phase === "sent"));
+  const panel = !!pendingId || phase === "uploading" || phase === "review" || phase === "error" || (expanded && (busy || phase === "sent"));
   return createPortal(
     <div data-feedback-ignore className={`feedback-floating feedback-${position.side}`} style={{ [position.side]: "max(12px, env(safe-area-inset-" + position.side + "))", bottom: `min(calc(${position.bottom}px + env(safe-area-inset-bottom)), calc(100dvh - 58px))` }}>
       {panel && <div className={`feedback-popover ${position.bottom > innerHeight / 2 ? "feedback-popover-below" : ""}`}>
         {busy && <><strong>Recording {duration(elapsed)}</strong><p>Tap stop or release to review. The note can include a redacted screenshot and recent controls. Recording stops at 3 minutes.</p></>}
+        {pendingId && <>
+          <p role="alert">Could not open your saved voice note. Try recovery again or discard it to record a new note.</p>
+          <div className="feedback-actions">
+            <button type="button" onClick={() => { recovery.remove(pendingId); setPendingId(""); }}>Discard local draft</button>
+            <button type="button" className="feedback-primary" onClick={() => {
+              setRecovering(true); setRecoveryAttempt((value) => value + 1);
+            }}>Retry recovery</button>
+          </div>
+        </>}
         {phase === "uploading" && <>
           <p role="status">{backup === "saving" ? "Saving draft…" : "Sending…"}</p>
           {backup === "unavailable" && <p>Reload recovery is unavailable. Keep this tab open.</p>}
@@ -490,9 +506,9 @@ function ScopedRecorder({ route, draftKey }: { route: Route["name"]; draftKey: s
         {phase === "sent" && <><p role="status">{transcript || "Audio saved."}</p>{lastReport?.scope === draftKey && <button type="button" onClick={() => void refreshStatus(lastReport.id)}>Refresh status</button>}</>}
       </div>}
       {(busy || phase === "sent") && <><button type="button" className="feedback-mini" onClick={() => reset()} aria-label={busy ? "Discard voice note" : "Close voice feedback"}><X size={16} /></button><button type="button" className="feedback-status" onClick={() => setExpanded((value) => !value)} aria-expanded={panel}>{busy ? duration(elapsed) : "Saved"} <ChevronDown size={15} /></button></>}
-      {phase === "idle" && lastReport?.scope === draftKey && <button type="button" className="feedback-status" onClick={() => { setTranscript(lastReport.text); setExpanded(true); go("sent"); void refreshStatus(lastReport.id); }}>Last voice note</button>}
+      {!pendingId && phase === "idle" && lastReport?.scope === draftKey && <button type="button" className="feedback-status" onClick={() => { setTranscript(lastReport.text); setExpanded(true); go("sent"); void refreshStatus(lastReport.id); }}>Last voice note</button>}
       {phase === "preparing" && <span className="feedback-status" role="status">Preparing…</span>}
-      <button type="button" className={`feedback-mic ${busy ? "recording" : ""}`} disabled={waiting || phase === "review"}
+      <button type="button" className={`feedback-mic ${busy ? "recording" : ""}`} disabled={!!pendingId || waiting || phase === "review"}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
         onContextMenu={(event) => event.preventDefault()}
         onClick={(event) => { if (event.detail === 0) { if (phaseRef.current === "recording") stop(); else if (["idle", "sent", "error"].includes(phaseRef.current)) { if (phaseRef.current !== "idle") reset(); begin(); } } }}
