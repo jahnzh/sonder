@@ -147,23 +147,20 @@ async function patchSettings(body: Record<string, string | number | boolean | nu
   await api("/settings", { method: "PATCH", body: JSON.stringify(body) });
 }
 
-/** TorBox, Prowlarr, MyAnonamouse, AudioBookBay, Library Genesis, Anna’s Archive, Z-Library, AudiobookDB and Open Library (the administrator's). */
+/** TorBox, Prowlarr, MyAnonamouse, AudioBookBay, Library Genesis, Z-Library, AudiobookDB and Open Library (the administrator's). */
 export function ConnectionsPage({ user, settings, onSaved, notify }: Props) {
   const admin = user.role === "admin";
-  const [testing, setTesting] = useState<"" | "torbox" | "prowlarr" | "annas" | "zlib" | "mam" | "guide" | "jev">("");
-  // What the last check of Anna’s Archive's key, Z-Library's account (#901) and MyAnonamouse's session (#911) said,
+  const [testing, setTesting] = useState<"" | "torbox" | "prowlarr" | "zlib" | "mam" | "guide" | "jev">("");
+  // What the last check of Z-Library's account (#901) and MyAnonamouse's session (#911) said,
   // shown in its group.
-  const [checked, setChecked] = useState<{ annas?: string; zlib?: string; mam?: string }>({});
-  const check = async (service: "annas" | "zlib" | "mam") => {
+  const [checked, setChecked] = useState<{ zlib?: string; mam?: string }>({});
+  const check = async (service: "zlib" | "mam") => {
     setTesting(service);
     try {
       if (service === "mam") {
         await api("/mam/test", { method: "POST" });
         setChecked((was) => ({ ...was, mam: "The session searched MyAnonamouse." }));
         onSaved();
-      } else if (service === "annas") {
-        await api("/annas/test", { method: "POST" });
-        setChecked((was) => ({ ...was, annas: "The key signed in and searched." }));
       } else {
         const result = await api<{ line: string }>("/zlib/test", { method: "POST" });
         setChecked((was) => ({ ...was, zlib: result.line }));
@@ -302,27 +299,6 @@ export function ConnectionsPage({ user, settings, onSaved, notify }: Props) {
           </Group>
           <Group caption="Library Genesis">
             <FieldRow label="Mirror address" name="Library Genesis address" type="url" required saved={settings?.libgenUrl ?? ""} placeholder="https://libgen.li" onSave={saveField("libgenUrl")} />
-          </Group>
-          <Group caption="Anna’s Archive">
-            <Row label="Status" value={settings?.annasConfigured ? "Key saved" : "Not set up"} />
-            <FieldRow label="Address" name="Anna’s Archive address" type="url" saved={settings?.annasUrl ?? ""} placeholder="https://annas-archive.gl" onSave={saveField("annasUrl")} />
-            <FieldRow label="Member key" name="Anna’s Archive key" type="password" secret isSet={settings?.annasConfigured} onSave={saveField("annas", "Anna’s Archive key saved.")} />
-            {checked.annas && <Row label="Check" value={checked.annas} />}
-            {settings?.annasConfigured && (
-              <ActionsRow>
-                <Button kind="secondary" disabled={testing === "annas"} aria-label="Test Anna’s Archive" onClick={() => void check("annas")}>
-                  {testing === "annas" ? "Testing…" : "Test"}
-                </Button>
-                <Button
-                  kind="quiet"
-                  className="settings-failed-action"
-                  aria-label="Remove the Anna’s Archive key"
-                  onClick={() => void save({ annas: "" }, "Anna’s Archive key removed.")().catch(() => {})}
-                >
-                  Remove
-                </Button>
-              </ActionsRow>
-            )}
           </Group>
           <Group caption="Z-Library">
             <Row label="Status" value={settings?.zlibConfigured ? "Account saved" : "Not set up"} />

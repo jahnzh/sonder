@@ -143,8 +143,7 @@ test("secrets are encrypted and do not appear in settings responses", async () =
       await app.inject({
         method: "PATCH",
         url: "/api/settings",
-        // Anna’s Archive's key is a source's again (#901), encrypted as the others.
-        payload: { torbox: key, annas: key },
+        payload: { torbox: key },
       })
     ).statusCode,
     200,
@@ -157,12 +156,8 @@ test("secrets are encrypted and do not appear in settings responses", async () =
   assert.ok(stored && !stored.value.includes(key));
   const settings = (await app.inject("/api/settings")).json();
   assert.equal(settings.torboxConfigured, true);
-  assert.equal(settings.annasConfigured, true);
-  const annas = db.select().from(s.settings).where(eq(s.settings.key, "annas")).get();
-  assert.ok(annas && !annas.value.includes(key));
   assert.ok(!JSON.stringify(settings).includes(key));
   db.delete(s.settings).where(eq(s.settings.key, "torbox")).run();
-  db.delete(s.settings).where(eq(s.settings.key, "annas")).run();
 });
 test("cross-origin mutations and invalid mirror URLs are rejected", async () => {
   assert.equal(

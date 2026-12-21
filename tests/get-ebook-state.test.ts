@@ -44,7 +44,7 @@ test("the words: the sources line, a source's failure, limiting requests, nothin
   assert.equal(SEARCHING_TEXT, "Searching…");
   assert.deepEqual(ALL, ["libgen", "libgenrs", "prowlarr", "standardebooks", "gutenberg"]);
   assert.deepEqual(ebookSources({ prowlarr: false }), ["libgen", "libgenrs", "standardebooks", "gutenberg"]);
-  assert.deepEqual(ebookSources({ prowlarr: true, annas: true, zlib: true }), ["libgen", "annas", "zlib", "libgenrs", "prowlarr", "standardebooks", "gutenberg"]);
+  assert.deepEqual(ebookSources({ prowlarr: true, zlib: true }), ["libgen", "zlib", "libgenrs", "prowlarr", "standardebooks", "gutenberg"]);
   assert.equal(sourcesLine(ALL), "From Library Genesis, Library Genesis (libgen.rs), Prowlarr, Standard Ebooks and Project Gutenberg.");
   assert.equal(sourcesLine(["libgen"]), "From Library Genesis.");
   assert.equal(failedText("libgen"), "Library Genesis could not be searched.");
@@ -146,4 +146,15 @@ test("no connection replaces the list; a reload asks again what was on its way; 
   assert.deepEqual(view(settledEbookSearch(old)).rows.map((row) => row.first), ["Edition 2"]);
   const idle = { query: "", token: 0, status: "idle", results: [], short: false } as unknown as EbookSearch;
   assert.deepEqual(settledEbookSearch(idle).sources, {});
+});
+
+test("restored searches discard removed sources, their retries and their rows before merging editions", () => {
+  const removed = "annas" as EbookResult["source"];
+  const { state } = startEbookSearch(emptyEbookSearch(), "Alice", ["libgen", removed]);
+  const done = ebookAnswered(state, "libgen", 1, [result(1, "epub", removed), result(1)]);
+  const restored = settledEbookSearch(ebookFailed(done, removed, 1, "Unavailable", 123));
+  assert.deepEqual(Object.keys(restored.sources), ["libgen"]);
+  assert.deepEqual(retryEbookSource(restored, removed).asks, []);
+  assert.deepEqual(view(restored).rows.map((row) => row.result.source), ["libgen"]);
+  assert.deepEqual(view(restored).failures, []);
 });

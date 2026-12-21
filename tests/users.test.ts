@@ -132,19 +132,19 @@ test("an account's settings say which sources are connected and name no key, acc
  const admin=(await app.inject({method:"POST",url:"/api/auth/login",payload:{password:"admin-password"}})).cookies[0].value;
  await app.inject({method:"POST",url:"/api/users",cookies:{sonder_session:admin},payload:{username:"sources",password:"password1"}});
  const user=(await app.inject({method:"POST",url:"/api/auth/login",payload:{username:"sources",password:"password1"}})).cookies[0].value;
- const saved=await app.inject({method:"PATCH",url:"/api/settings",cookies:{sonder_session:admin},payload:{torbox:"tb-secret-key",prowlarrUrl:"http://prowlarr.internal:9696",prowlarr:"pr-secret-key",annas:"aa-secret-key",zlibEmail:"owner@example.org",zlibPassword:"zl-secret",mam:"m".repeat(40),libgenUrl:"https://libgen.gs"}});
+ const saved=await app.inject({method:"PATCH",url:"/api/settings",cookies:{sonder_session:admin},payload:{torbox:"tb-secret-key",prowlarrUrl:"http://prowlarr.internal:9696",prowlarr:"pr-secret-key",zlibEmail:"owner@example.org",zlibPassword:"zl-secret",mam:"m".repeat(40),libgenUrl:"https://libgen.gs"}});
  assert.equal(saved.statusCode,200,saved.body);
  try {
   const answer=await app.inject({method:"GET",url:"/api/settings",cookies:{sonder_session:user}});
   const settings=answer.json();
   assert.deepEqual(Object.keys(settings).sort(),[...ACCOUNT_SETTINGS_FIELDS].sort());
-  assert.deepEqual({torbox:settings.torboxConfigured,prowlarr:settings.prowlarrConfigured,mam:settings.mamConfigured,annas:settings.annasConfigured,zlib:settings.zlibConfigured,libgen:settings.libgenUrl},{torbox:true,prowlarr:true,mam:true,annas:true,zlib:true,libgen:"https://libgen.gs"});
+  assert.deepEqual({torbox:settings.torboxConfigured,prowlarr:settings.prowlarrConfigured,mam:settings.mamConfigured,zlib:settings.zlibConfigured,libgen:settings.libgenUrl},{torbox:true,prowlarr:true,mam:true,zlib:true,libgen:"https://libgen.gs"});
   assert.doesNotMatch(answer.body,/secret|prowlarr\.internal|9696|example\.org|mmmm/);
  } finally {
-  sqlite.prepare("DELETE FROM settings WHERE key IN ('torbox','prowlarrUrl','prowlarr','annas','zlibEmail','zlibPassword','mam','libgenUrl')").run();
+  sqlite.prepare("DELETE FROM settings WHERE key IN ('torbox','prowlarrUrl','prowlarr','zlibEmail','zlibPassword','mam','libgenUrl')").run();
  }
  const cleared=(await app.inject({method:"GET",url:"/api/settings",cookies:{sonder_session:user}})).json();
- assert.deepEqual({torbox:cleared.torboxConfigured,prowlarr:cleared.prowlarrConfigured,mam:cleared.mamConfigured,annas:cleared.annasConfigured,zlib:cleared.zlibConfigured,libgen:cleared.libgenUrl},{torbox:false,prowlarr:false,mam:false,annas:false,zlib:false,libgen:"https://libgen.li"});
+ assert.deepEqual({torbox:cleared.torboxConfigured,prowlarr:cleared.prowlarrConfigured,mam:cleared.mamConfigured,zlib:cleared.zlibConfigured,libgen:cleared.libgenUrl},{torbox:false,prowlarr:false,mam:false,zlib:false,libgen:"https://libgen.li"});
 });
 
 test("migration copies legacy rows once without changing them", async () => {

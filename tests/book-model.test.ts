@@ -208,8 +208,8 @@ test("the searches Add to library queued (#965): where they wait, that they run,
   const running = bookModel(work({ searches: { audio: search("searching"), ebook: search("searching") } }), { admin: true, mayGet: true });
   assert.deepEqual([running.audiobook.line, running.ebook.line], ["Searching for the audiobook", "Searching for the ebook"]);
   // A source out of reach: the search waits to try again, with the reason.
-  const again = bookModel(work({ searches: { audio: null, ebook: search("pending", { retrying: true, retryAt: 5, reason: "Anna's Archive could not be reached. Try later." }) } }), { admin: true, mayGet: true });
-  assert.deepEqual([again.audiobook.line, again.ebook.line], ["Not added", "Waiting to try again · Anna's Archive could not be reached"]);
+  const again = bookModel(work({ searches: { audio: null, ebook: search("pending", { retrying: true, retryAt: 5, reason: "Z-Library could not be reached. Try later." }) } }), { admin: true, mayGet: true });
+  assert.deepEqual([again.audiobook.line, again.ebook.line], ["Not added", "Waiting to try again · Z-Library could not be reached"]);
   // Failed: the search and its reason, with Retry (which queues it again) in place of Get.
   const failed = bookModel(work({ searches: { audio: search("failed", { reason: "AudioBookBay said no." }), ebook: search("failed") } }), { admin: true, mayGet: true });
   assert.deepEqual(failed.audiobook, { line: "Audiobook search failed · AudioBookBay said no", progress: null, opens: null, action: "retry-search" });

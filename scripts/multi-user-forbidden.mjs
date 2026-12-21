@@ -18,7 +18,6 @@ export const FORBIDDEN = Object.freeze([
   ["POST", "/api/audiobookdb/test", {}],
   ["POST", "/api/prowlarr/test", {}],
   ["POST", "/api/torbox/test", {}],
-  ["POST", "/api/annas/test", {}],
   ["POST", "/api/zlib/test", {}],
   ["POST", "/api/mam/test", {}],
   ["POST", "/api/local/test", {}],
@@ -129,7 +128,6 @@ export const ACCOUNT_SETTINGS_FIELDS = Object.freeze([
   "torboxConfigured",
   "prowlarrConfigured",
   "mamConfigured",
-  "annasConfigured",
   "zlibConfigured",
   "libgenUrl",
 ]);

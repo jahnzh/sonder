@@ -67,8 +67,7 @@ export class SourceLimitedError extends Error {
 export { SourceLimitedError as LibgenLimitedError };
 
 /**
- * A source asks for a browser check that a later try would not pass (Anna's Archive's DDoS-Guard for a key that is
- * not a member's, Z-Library's DiamWall): said plainly and not retried.
+ * A source asks for a browser check that a later try would not pass (Z-Library's DiamWall): said plainly and not retried.
  */
 export class SourceVerificationError extends Error {
   readonly statusCode = 502;
@@ -191,7 +190,6 @@ export function createSourceClient(deps: SourceClientDeps) {
       timeoutMs,
       method,
       body: payload,
-      redirect,
       accept,
     }: {
       headers?: Record<string, string>;
@@ -200,8 +198,6 @@ export function createSourceClient(deps: SourceClientDeps) {
       timeoutMs?: number;
       method?: string;
       body?: string | URLSearchParams;
-      /** "manual": a redirect is handed back, not followed (a sign-in's cookies are on it). */
-      redirect?: RequestRedirect;
       /** An answer status the caller reads itself (an API's refusal with its reason), handed back as it came. */
       accept?: (status: number) => boolean;
     } = {},
@@ -227,7 +223,6 @@ export function createSourceClient(deps: SourceClientDeps) {
             const response = await deps.fetch(url, {
               method,
               body: payload,
-              redirect,
               headers: { "User-Agent": LIBGEN_USER_AGENT, Referer: `${mirror}/`, ...headers },
               signal: limits.length > 1 ? AbortSignal.any(limits) : limits[0],
             });

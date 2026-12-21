@@ -91,10 +91,7 @@ import { getTorrentStates, transmission, transmissionConfigured } from "./transm
 import { accountTorrentHealth, getTorrentHealth } from "./torrent-health.ts";
 import { searchEbooks, saveEbook, listEbooks, importEbook, EBOOK_SOURCES } from "./ebooks.ts";
 import {
-  ANNAS_DEFAULT_URL,
-  annasConfigured,
   parseZlibToken,
-  testAnnas,
   testZlib,
   ZLIB_DEFAULT_URL,
   zlibConfigured,
@@ -416,7 +413,7 @@ export async function createApp(options?: {
     // library, MAM's seeding list), the alignment pool, Save to server, linking an ebook, fault marks and starting
     // Reading sync. The routes that check for themselves (`requireAdmin` in their handler) are not listed here.
     if (
-      /^\/api\/(prowlarr|torbox|annas|zlib|mam)(?:\/|$)/.test(path) ||
+      /^\/api\/(prowlarr|torbox|zlib|mam)(?:\/|$)/.test(path) ||
       path === "/api/alignments/pool" ||
       path === "/api/alignments/pool/staging" ||
       path === "/api/alignments/pool/staging/remove" ||
@@ -769,7 +766,6 @@ export async function createApp(options?: {
     torboxConfigured: !!getSetting("torbox"),
     prowlarrConfigured: !!prowlarrConfig(),
     mamConfigured: mamConfigured(),
-    annasConfigured: annasConfigured(),
     zlibConfigured: zlibConfigured(),
     libgenUrl: getSetting("libgenUrl") || "https://libgen.li",
   }) : ({
@@ -784,9 +780,6 @@ export async function createApp(options?: {
     audiobookdbSource: audiobookDbKey().source,
     abbUrl: getSetting("abbUrl") || "https://audiobookbay.lu",
     libgenUrl: getSetting("libgenUrl") || "https://libgen.li",
-    // Anna’s Archive and Z-Library (#901): their addresses, and whether a key or an account is saved (never the values).
-    annasUrl: getSetting("annasUrl") || ANNAS_DEFAULT_URL,
-    annasConfigured: annasConfigured(),
     zlibUrl: getSetting("zlibUrl") || ZLIB_DEFAULT_URL,
     zlibConfigured: zlibConfigured(),
     // Which of Z-Library's logins is saved, so each field says so of itself.
@@ -814,6 +807,7 @@ export async function createApp(options?: {
     // and ignored, since Hardcover is removed (#721 part d); an empty save from the reduced Settings form is a no-op (r6#5).
     const fields = Object.keys((req.body ?? {}) as Record<string, unknown>);
     if (fields.length > 0 && !(fields.length === 1 && fields[0] === "hardcover")) requireAdmin(req);
+    if (fields.includes("annas") || fields.includes("annasUrl")) throw new Error("This ebook source is no longer supported.");
     const input = z
       .object({
         name: z.string().min(1).max(60).optional(),
@@ -822,9 +816,6 @@ export async function createApp(options?: {
         hardcover: z.string().max(2000).optional(),
         abbUrl: z.url().optional(),
         libgenUrl: z.url().optional(),
-        // Anna’s Archive (#901): its member key, and its address.
-        annasUrl: z.union([z.url(), z.literal("")]).optional(),
-        annas: z.string().max(1000).optional(),
         // Z-Library (#901): its address, and the account (email and password, or a remember-me token).
         zlibUrl: z.union([z.url(), z.literal("")]).optional(),
         zlibEmail: z.string().max(300).optional(),
@@ -849,16 +840,12 @@ export async function createApp(options?: {
       input.mam = session;
     }
     if (input.mam !== undefined) clearMamRefused();
-    for (const [field, hosts] of [
-      ["annasUrl", /^([a-z0-9-]+\.)?annas-archive\.[a-z]{2,8}$/],
-      ["zlibUrl", /^([a-z0-9-]+\.)?(z-library|z-lib|zlibrary|1lib|singlelogin)\.[a-z]{2,8}$/],
-    ] as const) {
-      const value = input[field];
-      if (!value) continue;
-      const url = new URL(value);
+    if (input.zlibUrl) {
+      const url = new URL(input.zlibUrl);
+      const hosts = /^([a-z0-9-]+\.)?(z-library|z-lib|zlibrary|1lib|singlelogin)\.[a-z]{2,8}$/;
       if (url.protocol !== "https:" || !hosts.test(url.hostname) || url.username || url.password || url.port)
-        throw new Error(field === "annasUrl" ? "Use an HTTPS address of Anna’s Archive." : "Use an HTTPS address of Z-Library.");
-      input[field] = url.origin;
+        throw new Error("Use an HTTPS address of Z-Library.");
+      input.zlibUrl = url.origin;
     }
     if (input.zlibToken && !parseZlibToken(input.zlibToken))
       throw new Error("Paste the remember-me token as remix_userid=…; remix_userkey=… or as id:key.");
@@ -899,7 +886,7 @@ export async function createApp(options?: {
         db.delete(s.settings).where(eq(s.settings.key, key)).run();
         continue;
       }
-      const v = ["torbox", "prowlarr", "audiobookdb", "annas", "zlibEmail", "zlibPassword", "zlibToken", "mam", "guideKey", "jevKey"].includes(key)
+      const v = ["torbox", "prowlarr", "audiobookdb", "zlibEmail", "zlibPassword", "zlibToken", "mam", "guideKey", "jevKey"].includes(key)
         ? encrypt(String(value))
         : String(value);
       db.insert(s.settings)
@@ -932,11 +919,6 @@ export async function createApp(options?: {
     } catch (cause) {
       throw new Error("The TypeSafe Jev connection could not be tested. Check the API key.", { cause });
     }
-  });
-  // Settings' checks of Anna’s Archive's key and Z-Library's account (#901): what each said, plainly.
-  app.post("/api/annas/test", async () => {
-    if (!annasConfigured()) throw new Error("Enter the Anna’s Archive key first.");
-    return testAnnas();
   });
   app.post("/api/zlib/test", async () => {
     if (!zlibConfigured()) throw new Error("Enter the Z-Library account first.");
@@ -1245,7 +1227,6 @@ export async function createApp(options?: {
     magnetOf: ({ source, key }) => (source === "abb" ? abbMagnet(key) : prowlarrMagnet(key)),
     userOf: currentUserId,
   });
-  // An older client sends "libgen" only; "annas" is a source again (#901), refused plainly without a key.
   const sourceSchema = z.enum(EBOOK_SOURCES);
   app.get("/api/discover/ebooks", async (req) => {
     const { source, q, page } = (z

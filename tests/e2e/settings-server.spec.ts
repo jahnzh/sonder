@@ -132,7 +132,6 @@ for (const [size, viewport] of [["phone", { width: 390, height: 844 }], ["deskto
         "AudioBookBay",
         "Library Genesis",
         // The shadow libraries with a key or an account (#901).
-        "Anna’s Archive",
         "Z-Library",
         // The catalogue (#721).
         "AudiobookDB",
@@ -141,8 +140,7 @@ for (const [size, viewport] of [["phone", { width: 390, height: 844 }], ["deskto
         "Google Books",
         "iTunes",
       ]);
-      // Anna’s Archive's key and Z-Library's account are write-only fields; Test shows only once one is saved (#901).
-      await expect(main.getByRole("textbox", { name: "Anna’s Archive address", exact: true })).toHaveValue("https://annas-archive.gl");
+      await expect(main.getByRole("textbox", { name: "Anna’s Archive address", exact: true })).toHaveCount(0);
       await expect(main.getByRole("textbox", { name: "Z-Library address", exact: true })).toHaveValue("https://z-library.sk");
       await expect(main.getByRole("button", { name: "Test Anna’s Archive", exact: true })).toHaveCount(0);
       await expect(main.getByRole("button", { name: "Test Z-Library", exact: true })).toHaveCount(0);
@@ -329,7 +327,7 @@ for (const [size, viewport] of [["phone", { width: 390, height: 844 }], ["deskto
         await expect(page.getByRole("button", { name: "Add user" })).toHaveCount(0);
       }
       const main = page.locator("main");
-      for (const service of ["TorBox", "Hardcover", "Prowlarr", "MyAnonamouse", "AudioBookBay", "Library Genesis", "Anna’s Archive", "Z-Library", "AudiobookDB", "Open Library"])
+      for (const service of ["TorBox", "Hardcover", "Prowlarr", "MyAnonamouse", "AudioBookBay", "Library Genesis", "Z-Library", "AudiobookDB", "Open Library"])
         await expect(main.getByRole("heading", { name: service, exact: true })).toHaveCount(0);
       await expect(main.getByRole("textbox", { name: "TorBox API key" })).toHaveCount(0);
       // Their settings carry no storage, and of the server's connections only which sources are connected, as yes or

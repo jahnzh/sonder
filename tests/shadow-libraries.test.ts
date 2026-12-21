@@ -1,7 +1,6 @@
-// The shadow libraries besides the libgen.li family (#901), with what each answered on 2026-11-25: Anna's Archive's
-// redirect to its browser check, DDoS-Guard's 403 and the fast-download API's refusal of a bad key; Z-Library's
+// Recorded answers from 2026-11-25 for the shadow libraries besides libgen.li (#901): Z-Library's
 // refused login, its profile without a session and DiamWall's 513 check; and the libgen.rs family's results page as the
-// Wayback Machine kept it (2025-02-02; the sites did not answer). The key below is a made-up one; no account is used.
+// Wayback Machine kept it (2025-02-02; the sites did not answer).
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -17,7 +16,6 @@ process.env.NODE_ENV = "test";
 delete process.env.APP_PASSWORD;
 
 const { parseLibgenRsSearch } = await import("../server/sources/libgen-rs-parse.ts");
-const { parseSearchPage: parseAnnas } = await import("../server/sources/annas-archive-parse.ts");
 const shadow = await import("../server/sources/shadow-libraries.ts");
 const { createApp } = await import("../server/app.ts");
 const { db, sqlite } = await import("../server/db.ts");
@@ -27,9 +25,6 @@ const { isSourceReachFailure } = await import("../server/series-acquisition.ts")
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 const RS_SEARCH = fixture("libgen-rs-search.html");
-const ANNAS_REDIRECT = fixture("annas-search-redirect.html");
-const ANNAS_CHECK_PAGE = fixture("annas-ddos-guard-403.html");
-const ANNAS_BAD_KEY = fixture("annas-fast-download-invalid-key.json");
 const ZLIB_LOGIN_REFUSED = fixture("zlib-login-refused.json");
 const ZLIB_LOGGED_OUT = fixture("zlib-profile-logged-out.json");
 const ZLIB_WALL = fixture("zlib-diamwall-513.html");
@@ -56,7 +51,7 @@ after(async () => {
   sqlite.close();
 });
 const settings = (body: Record<string, string>) => app.inject({ method: "PATCH", url: "/api/settings", payload: body });
-const FAKE_KEY = "made-up-test-key-0000";
+
 
 test("the libgen.rs family's recorded page: its rows, the title without its ISBNs, the authors, an EPUB or PDF of them", () => {
   const files = parseLibgenRsSearch(RS_SEARCH);
@@ -114,97 +109,6 @@ test("the libgen.rs family out of reach: its own reach failure, which the series
   assert.equal(search.statusCode, 400);
   assert.equal(search.json().error, "Library Genesis (libgen.rs) could not be reached.");
   assert.ok(isSourceReachFailure(search.json().error));
-});
-
-test("Anna's Archive: the key and address are saved in Settings, encrypted, and only whether a key is saved is answered", async () => {
-  assert.equal((await settings({ annasUrl: "http://annas-archive.gl" })).statusCode, 400);
-  assert.equal((await settings({ annasUrl: "https://evil.example" })).statusCode, 400);
-  assert.equal((await settings({ annasUrl: "https://annas-archive.gl/x", annas: FAKE_KEY })).statusCode, 200);
-  const stored = db.select().from(s.settings).where(eq(s.settings.key, "annas")).get()!;
-  assert.notEqual(stored.value, FAKE_KEY);
-  const read = (await app.inject("/api/settings")).json();
-  assert.equal(read.annasConfigured, true);
-  assert.equal(read.annasUrl, "https://annas-archive.gl");
-  assert.doesNotMatch(JSON.stringify(read), new RegExp(FAKE_KEY));
-});
-
-test("Anna's Archive asking for browser verification is said plainly and not retried; the key never leaves in a message", async () => {
-  let logins = 0;
-  handler = (url, init) => {
-    if (url.pathname === "/account/") {
-      logins++;
-      assert.equal(init?.method, "POST");
-      assert.equal(init?.redirect, "manual");
-      return new Response(null, { status: 302, headers: { Location: "/account/", "Set-Cookie": `aa_account_id2=session-${logins}; HttpOnly` } });
-    }
-    if (url.pathname === "/search" && !url.searchParams.has("check"))
-      return new Response(ANNAS_REDIRECT, { status: 302, headers: { Location: `${url.pathname}${url.search}&check=1` } });
-    return new Response(ANNAS_CHECK_PAGE, { status: 403, headers: { "Content-Type": "text/html" } });
-  };
-  const search = await app.inject("/api/discover/ebooks?source=annas&q=dungeon+crawler+carl");
-  assert.equal(search.statusCode, 502, search.body);
-  assert.equal(search.json().error, shadow.ANNAS_CHECK);
-  assert.equal(search.json().code, "source_verification");
-  // Signed in with its cookie; the redirect to the check was not followed, and not tried again after waits.
-  const searches = asked.filter((entry) => entry.url.includes("/search"));
-  assert.equal(searches.length, 1);
-  assert.equal(new Headers(searches[0].init?.headers).get("Cookie"), "aa_account_id2=session-1");
-  assert.deepEqual(new URL(searches[0].url).searchParams.getAll("ext"), ["epub", "pdf"]);
-  // A cached session asked again is renewed once before the check is believed.
-  asked.length = 0;
-  const again = await app.inject("/api/discover/ebooks?source=annas&q=carl");
-  assert.equal(again.json().error, shadow.ANNAS_CHECK);
-  assert.equal(logins, 2);
-  assert.doesNotMatch(search.body + again.body, new RegExp(FAKE_KEY));
-  // Settings' check says the same.
-  const checked = await app.inject({ method: "POST", url: "/api/annas/test" });
-  assert.equal(checked.json().error, shadow.ANNAS_CHECK);
-});
-
-test("Anna's Archive refusing the key: at sign-in (no session cookie) and at the fast download (401 Invalid secret key)", async () => {
-  handler = (url) => {
-    if (url.pathname === "/account/") return new Response("<title>Log in / Register</title>", { status: 200 });
-    if (url.pathname === "/dyn/api/fast_download.json")
-      return new Response(ANNAS_BAD_KEY, { status: 401, headers: { "Content-Type": "text/json" } });
-    throw new Error(`Unexpected request: ${url}`);
-  };
-  const checked = await app.inject({ method: "POST", url: "/api/annas/test" });
-  assert.equal(checked.json().error, "Anna’s Archive refused the key in Settings.");
-  db.insert(s.works).values({ id: "work-dcc", title: "Dungeon Crawler Carl", author: "Matt Dinniman", description: "", genre: "", year: 2020 }).run();
-  const md5 = "7a72d22ff9b6696e90ad924e42db2d12";
-  const saved = await app.inject({
-    method: "POST",
-    url: "/api/ebooks",
-    payload: { md5, source: "annas", title: "Dungeon Crawler Carl", authors: ["Matt Dinniman"], extension: "epub", language: "English", size: "2 MB", year: "2020", coverUrl: null, url: `https://annas-archive.gl/md5/${md5}`, workId: "work-dcc" },
-  });
-  assert.equal(saved.statusCode, 400);
-  assert.equal(saved.json().error, shadow.ANNAS_REFUSED);
-  // The key went in the API's query, and nowhere in the answer.
-  assert.equal(new URL(asked.find((entry) => entry.url.includes("fast_download"))!.url).searchParams.get("key"), FAKE_KEY);
-  assert.doesNotMatch(saved.body, new RegExp(FAKE_KEY));
-});
-
-test("Anna's Archive limiting requests rests as Library Genesis does", async () => {
-  handler = () => new Response("Too many requests", { status: 429 });
-  const search = await app.inject("/api/discover/ebooks?source=annas&q=carl");
-  assert.equal(search.statusCode, 503);
-  assert.equal(search.json().error, "Anna’s Archive is limiting requests.");
-  assert.equal(search.json().code, "source_limited");
-  assert.ok(isSourceReachFailure(search.json().error));
-});
-
-test("Anna's Archive's search page, as the restored parser reads it (its test from before #8)", () => {
-  const md5 = "a".repeat(32);
-  const files = parseAnnas(
-    `<section><article><img src="/cover.jpg"/><a class="js-vim-focus" href="/md5/${md5}">A test title</a><a><span class="user-edit">Ada Author</span></a><div>English [en] · EPUB · 0.5MB · 2021 · Book</div></article><article><a class="js-vim-focus" href="/md5/${"b".repeat(32)}">Another title</a></article></section>`,
-    "https://annas-archive.gl",
-  );
-  assert.equal(files[0].md5, md5);
-  assert.equal(files[0].title, "A test title");
-  assert.deepEqual(files[0].authors, ["Ada Author"]);
-  assert.equal(files[0].extension, "epub");
-  assert.equal(files[0].language, "English");
-  assert.equal(files[0].coverUrl, "https://annas-archive.gl/cover.jpg");
 });
 
 test("Z-Library's account in Settings: encrypted, a token in either form, a bad token or address refused", async () => {
@@ -277,23 +181,17 @@ test("a redirect to another site does not carry the account's cookies there; one
   assert.equal(new Headers(asked[2].init?.headers).get("Accept"), "text/html");
 });
 
-test("a 429 is limiting even where the caller reads 4xx answers itself (Anna's Archive's download API)", async () => {
-  await settings({ annas: FAKE_KEY });
+test("a 429 limits even an API that reads its own 4xx answers", async () => {
   handler = () => new Response("slow down", { status: 429 });
-  db.insert(s.works).values({ id: "work-429", title: "Limited", author: "Ada", description: "", genre: "", year: 2020 }).onConflictDoNothing().run();
-  const md5 = "1".repeat(32);
-  const saved = await app.inject({
-    method: "POST",
-    url: "/api/ebooks",
-    payload: { md5, source: "annas", title: "Limited", authors: [], extension: "epub", language: null, size: null, year: null, coverUrl: null, url: `https://annas-archive.gl/md5/${md5}`, workId: "work-429" },
-  });
-  assert.equal(saved.statusCode, 503, saved.body);
-  assert.equal(saved.json().error, "Anna’s Archive is limiting requests.");
+  await settings({ zlibToken: "123:abc9f" });
+  const search = await app.inject("/api/discover/ebooks?source=zlib&q=alice");
+  assert.equal(search.statusCode, 503, search.body);
+  assert.equal(search.json().error, "Z-Library is limiting requests.");
 });
 
-test("a file named by its md5 is one edition from Library Genesis, libgen.rs and Anna's Archive", () => {
+test("a file named by its md5 is one edition from Library Genesis and libgen.rs", () => {
   const md5 = "ABCDEF".padStart(32, "0");
-  for (const source of ["libgen", "libgenrs", "annas"]) assert.equal(ebookEditionId({ source, md5 }), `libgen-${md5.toLowerCase()}`);
+  for (const source of ["libgen", "libgenrs"]) assert.equal(ebookEditionId({ source, md5 }), `libgen-${md5.toLowerCase()}`);
   assert.equal(ebookEditionId({ source: "zlib", md5: "f".repeat(32) }), `zlib-${"f".repeat(32)}`);
 });
 
@@ -303,13 +201,13 @@ test("the libgen.rs family out of reach does not hold a series search; a limitin
   setEbookSetDeps({
     search: async (source) => {
       if (source === "libgenrs") throw new Error("Library Genesis (libgen.rs) could not be reached.");
-      if (source === "annas") throw Object.assign(new Error("Anna’s Archive is limiting requests."), { retryAt: at });
+      if (source === "zlib") throw Object.assign(new Error("Z-Library is limiting requests."), { retryAt: at });
       return { files: [], website: "" };
     },
   });
   try {
-    const result = await fetchTopKIntoEbookSet("work-order", "libgen", { sources: ["libgen", "annas", "libgenrs"] });
-    assert.deepEqual(result.failures, ["Anna’s Archive is limiting requests."]);
+    const result = await fetchTopKIntoEbookSet("work-order", "libgen", { sources: ["libgen", "zlib", "libgenrs"] });
+    assert.deepEqual(result.failures, ["Z-Library is limiting requests."]);
     assert.equal(result.retryAt, at);
     const none = await fetchTopKIntoEbookSet("work-order", "libgen", { sources: ["libgen", "libgenrs"] });
     assert.deepEqual(none.failures, []);

@@ -11,7 +11,7 @@ const recordings: Choice<string>[] = [
 ];
 const formats: Choice<string>[] = [
   { value: "epub", label: "EPUB", detail: "1.2 MB · Standard Ebooks" },
-  { value: "pdf", label: "PDF", detail: "4.8 MB · Anna's Archive" },
+  { value: "pdf", label: "PDF", detail: "4.8 MB · Library Genesis" },
 ];
 
 function Chooser({ id, state, label, options, initial, act }: { id: string; state: string; label: string; options: Choice<string>[]; initial: string | null } & GalleryTools) {
