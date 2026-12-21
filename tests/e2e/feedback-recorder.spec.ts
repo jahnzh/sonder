@@ -329,6 +329,8 @@ test("an interrupted voice upload survives reload and retries with the original 
   await page.goto("/");
   await start(page, 1);
   await finish(page, 0, 7);
+  // Keep the simulated recording duration from dating the saved draft in the future on reload.
+  await page.evaluate(() => { Date.now = () => new Date().getTime(); });
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect.poll(() => keys.length).toBe(1);
   await expect(page.getByRole("button", { name: "Stop waiting" })).toBeVisible();
