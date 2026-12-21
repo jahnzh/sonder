@@ -1,5 +1,4 @@
 import { createReadStream } from "node:fs";
-import { Transform } from "node:stream";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { sqlite } from "./db.ts";
@@ -64,18 +63,6 @@ function requestKey(req: FastifyRequest): string | null {
   return parsed.data;
 }
 
-/** Restrict the entire streaming multipart body, also when Content-Length is absent or false. */
-function limitStream() {
-  let total = 0;
-  return new Transform({
-    transform(chunk: Buffer, _encoding, done) {
-      total += chunk.length;
-      if (total > MAX_UPLOAD_BYTES) return done(markError(413, "Voice feedback is too large."));
-      done(null, chunk);
-    },
-  });
-}
-
 export function registerFeedbackRoutes(app: FastifyInstance): void {
   app.addHook("onSend", async (req, reply, payload) => {
     const route = req.routeOptions.url || req.url;
@@ -121,12 +108,18 @@ export function registerFeedbackRoutes(app: FastifyInstance): void {
       if (count >= 30) throw markError(429, "Too many voice notes. Please try again later.");
       if (pendingFeedbackCount() >= FEEDBACK_BACKLOG_LIMIT) throw markError(503, "Voice feedback is busy. Your draft is still on this device; try again later.");
     },
-    preParsing: async (_req, _reply, payload) => {
-      const limiter = limitStream();
-      payload.on("error", (error) => limiter.destroy(error));
-      return payload.pipe(limiter);
-    },
-  }, async (req) => {
+  }, async (req, reply) => {
+    // @fastify/multipart consumes req.raw directly. A second pipe in preParsing
+    // stalls that same socket as soon as its unread output buffer fills.
+    // Count bytes on the parser's stream, including chunked multipart overhead.
+    let bytes = 0;
+    const count = (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes <= MAX_UPLOAD_BYTES) return;
+      req.raw.off("data", count);
+      reply.header("Connection", "close").code(413).send({ error: "Voice feedback is too large." });
+    };
+    req.raw.on("data", count);
     const user = feedbackUser(req);
     const key = requestKey(req);
     let audio: Buffer | null = null;
@@ -155,6 +148,7 @@ export function registerFeedbackRoutes(app: FastifyInstance): void {
         fields[part.fieldname] = part.value;
       }
     }
+    if (bytes > MAX_UPLOAD_BYTES) return reply;
     if (!audio || audio.length < 512) throw markError(400, "The voice note is empty or too short.");
     const audioMime = sniffAudio(audio);
     if (!audioMime) throw markError(415, "The voice note has an unsupported audio format.");

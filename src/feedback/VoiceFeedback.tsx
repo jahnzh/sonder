@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, LoaderCircle, Mic, Square, X } from "lucide-react";
-import { api } from "../lib";
+import { api, userId as currentUserId } from "../lib";
 import { getServerOrigin } from "../api-config";
 import { usePlayer } from "../player";
 import type { Route } from "../routes";
 import { captureRedactedScreenshot, feedbackPage, FeedbackTrail, type FeedbackSnapshot } from "./context";
 import { FeedbackAudioPreview } from "./AudioPreview";
+import { draftLifetime, purgeExpiredDrafts, voiceRecovery, type Category, type Draft, type VoiceNote } from "./voice-drafts";
+import { uploadVoiceNote } from "./voice-upload";
 import "./feedback.css";
 
 const MAX_RECORD_MS = 180_000;
@@ -14,13 +16,24 @@ const HOLD_MS = 450;
 const MIN_RECORD_MS = 700;
 const POS_KEY = "sonder-feedback-button-position";
 type Phase = "idle" | "starting" | "recording" | "preparing" | "review" | "uploading" | "sent" | "error";
-type Category = "bug" | "ui" | "idea" | "other";
 type Position = { side: "left" | "right"; bottom: number };
-type Draft = { id: string; audio: Blob; screenshot: Blob | null; snapshot: FeedbackSnapshot; duration: number };
 type SentReport = { scope: string; id: number; text: string; savedAt: number };
 // An expired session can unmount the recorder before an upload error is shown. Keep its draft in this page's memory,
 // scoped to the same account and server, so signing back in can retry it without exposing it to another account.
-const drafts = new Map<string, { draft: Draft; category: Category; includeScreenshot: boolean; submitted: boolean; savedAt: number }>();
+const drafts = new Map<string, VoiceNote>();
+// Signing out unmounts the recorder. Keep its expiry running without holding
+// on to any of the component's state or the recording in a timer closure.
+const detachedExpiry = new Map<string, number>();
+function expireWhileSignedOut(scope: string, savedAt: number) {
+  detachedExpiry.set(scope, window.setTimeout(() => {
+    detachedExpiry.delete(scope);
+    const note = drafts.get(scope);
+    if (note?.savedAt !== savedAt) return;
+    drafts.delete(scope);
+    if (note.submitted) voiceRecovery(scope).remove(note.draft.id);
+  }, savedAt + draftLifetime - Date.now()));
+}
+
 const sentReports = new Map<string, SentReport>();
 const categories: { id: Category; label: string }[] = [
   { id: "bug", label: "Bug" }, { id: "ui", label: "Layout" }, { id: "idea", label: "Idea" }, { id: "other", label: "Other" },
@@ -75,8 +88,22 @@ function ScreenshotPreview({ blob }: { blob: Blob }) {
 }
 
 export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId: number }) {
+  const draftKey = feedbackScope(userId);
+  return <ScopedRecorder key={draftKey} draftKey={draftKey} route={route} />;
+}
+
+function feedbackScope(id: number) {
+  return `${getServerOrigin() || location.origin}:${id}`;
+}
+
+function ScopedRecorder({ route, draftKey }: { route: Route["name"]; draftKey: string }) {
   const player = usePlayer();
-  const draftKey = `${getServerOrigin() || location.origin}:${userId}`;
+  const [recovery] = useState(() => voiceRecovery(draftKey));
+  const [recovering, setRecovering] = useState(true);
+  const [pendingId, setPendingId] = useState("");
+  const [recoveryAttempt, setRecoveryAttempt] = useState(0);
+  const [backup, setBackup] = useState<"saving" | "saved" | "unavailable">("unavailable");
+  const upload = useRef<AbortController | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [phase, setPhase] = useState<Phase>("idle");
   const [position, setPosition] = useState<Position>(loadPosition);
@@ -115,13 +142,36 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
   const go = useCallback((value: Phase) => { phaseRef.current = value; setPhase(value); }, []);
 
   useEffect(() => {
+    window.clearTimeout(detachedExpiry.get(draftKey));
+    detachedExpiry.delete(draftKey);
     const sent = sentReports.get(draftKey);
     setLastReport(sent && Date.now() - sent.savedAt <= 86_400_000 ? sent : null);
-    const saved = drafts.get(draftKey);
-    if (!saved) return;
-    if (Date.now() - saved.savedAt > 3_600_000) { drafts.delete(draftKey); return; }
-    setDraft(saved.draft); setCategory(saved.category); setIncludeScreenshot(saved.includeScreenshot); setSubmitted(saved.submitted); go("review");
-  }, [draftKey, go]);
+    let active = true;
+    purgeExpiredDrafts();
+    void (async () => {
+      const memory = drafts.get(draftKey);
+      const saved = memory ?? await recovery.load();
+      if (!active) return;
+      setRecovering(false);
+      if (saved && "pendingId" in saved) {
+        setPendingId(saved.pendingId);
+        return;
+      }
+      setPendingId("");
+      if (!saved) return;
+      if (Date.now() - saved.savedAt >= draftLifetime) {
+        drafts.delete(draftKey);
+        recovery.remove(saved.draft.id);
+        return;
+      }
+      drafts.set(draftKey, saved);
+      setDraft(saved.draft); setCategory(saved.category); setIncludeScreenshot(saved.includeScreenshot);
+      setSubmitted(saved.submitted);
+      if (!memory) setBackup("saved");
+      go("review");
+    })();
+    return () => { active = false; };
+  }, [draftKey, go, recovery, recoveryAttempt]);
 
   useEffect(() => {
     let active = true;
@@ -203,12 +253,16 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
   };
   const reset = (keepPlayback = false) => {
     generation.current++;
+    upload.current?.abort();
+    upload.current = null;
     clearTimers();
     const active = recorder.current;
     recorder.current = null;
     if (active && active.state !== "inactive") active.stop();
     release();
     if (!keepPlayback) restorePlayback();
+    const saved = drafts.get(draftKey);
+    if (saved?.submitted) recovery.remove(saved.draft.id);
     drafts.delete(draftKey);
     stopAfterStart.current = false;
     setDraft(null); setError(""); setElapsed(0); setTranscript(""); setExpanded(false); setIncludeScreenshot(true); setSubmitted(false);
@@ -219,12 +273,32 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
     return () => {
       generation.current++;
       scopeRef.current = "";
+      const saved = drafts.get(draftKey);
+      if (saved) expireWhileSignedOut(draftKey, saved.savedAt);
+      upload.current?.abort();
+      upload.current = null;
       clearTimers();
       const active = recorder.current;
       if (active && active.state !== "inactive") active.stop();
       release();
     };
   }, [draftKey]);
+
+  useEffect(() => {
+    const note = drafts.get(draftKey);
+    if (!draft || !note) return;
+    const expire = () => {
+      if (Date.now() - note.savedAt < draftLifetime || drafts.get(draftKey) !== note) return;
+      reset();
+      setError("The local voice note expired after one hour."); go("error");
+    };
+    const expiry = window.setTimeout(expire, note.savedAt + draftLifetime - Date.now());
+    document.addEventListener("visibilitychange", expire);
+    return () => {
+      window.clearTimeout(expiry);
+      document.removeEventListener("visibilitychange", expire);
+    };
+  }, [draft, draftKey, submitted, category, includeScreenshot]);
 
   const stop = () => {
     if (phaseRef.current === "starting") { stopAfterStart.current = true; return; }
@@ -242,7 +316,8 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
       setError("Voice notes need HTTPS and a browser with microphone recording support."); go("error"); return;
     }
     const serial = ++generation.current;
-    snapshot.current = trail.current.snapshot();
+    try { snapshot.current = trail.current.snapshot(); }
+    catch { restorePlayback(); setError("Could not prepare the recording. Please try again."); go("error"); return; }
     screenshot.current = null;
     stopAfterStart.current = false;
     mode.current = "toggle";
@@ -318,7 +393,7 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
   };
 
   const onPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
-    if (event.button !== 0) return;
+    if (pendingId || event.button !== 0) return;
     const current = phaseRef.current;
     const started = current === "idle" || current === "sent" || current === "error";
     gesture.current = { x: event.clientX, y: event.clientY, time: performance.now(), started, stop: current === "recording", dragging: false };
@@ -372,54 +447,75 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
     }, 3000);
     polling.current = timerId;
   };
+  const stopWaiting = () => {
+    upload.current?.abort();
+    upload.current = null;
+    setError("Stopped waiting. You can retry this note.");
+    go("review");
+  };
   const send = async () => {
-    if (!draft || phaseRef.current !== "review") return;
-    go("uploading"); setError("");
-    const form = new FormData();
     const saved = drafts.get(draftKey);
-    const frozenCategory = saved?.category ?? category;
-    const frozenScreenshot = saved?.includeScreenshot ?? includeScreenshot;
-    drafts.set(draftKey, { draft, category: frozenCategory, includeScreenshot: frozenScreenshot, submitted: true, savedAt: Date.now() });
-    setSubmitted(true);
-    form.append("audio", draft.audio, "voice");
-    if (frozenScreenshot && draft.screenshot) form.append("screenshot", draft.screenshot, "screenshot.jpg");
-    form.append("snapshot", JSON.stringify(draft.snapshot));
-    form.append("category", frozenCategory);
-    form.append("page", draft.snapshot.page);
-    form.append("duration_ms", String(draft.duration));
+    if (!saved || phaseRef.current !== "review") return;
+    const note = saved.submitted ? saved : { ...saved, submitted: true, savedAt: Date.now() };
+    drafts.set(draftKey, note);
+    const attempt = new AbortController();
+    upload.current = attempt;
+    go("uploading"); setError(""); setSubmitted(true); setBackup("saving");
     try {
-      const result = await api<{ report: { id: number } }>("/feedback/voice", { method: "POST", headers: { "X-Sonder-Feedback-Id": draft.id }, body: form });
-      if (scopeRef.current !== draftKey) return;
-      const report = { scope: draftKey, id: result.report.id, text: "Audio saved. Transcribing…", savedAt: Date.now() };
+      const backedUp = await recovery.save(note);
+      if (upload.current !== attempt) return;
+      setBackup(backedUp ? "saved" : "unavailable");
+      if (feedbackScope(currentUserId()) !== draftKey) throw new Error("Sign back in to retry this note.");
+      const id = await uploadVoiceNote(note, attempt, api);
+      if (upload.current !== attempt) return;
+      const report = { scope: draftKey, id, text: "Audio saved. Transcribing…", savedAt: Date.now() };
       sentReports.set(draftKey, report);
       while (sentReports.size > 20) sentReports.delete(sentReports.keys().next().value!);
       setLastReport(report);
-      drafts.delete(draftKey); setDraft(null); restorePlayback(); setTranscript(report.text); setExpanded(true); go("sent"); poll(result.report.id);
+      recovery.remove(note.draft.id);
+      drafts.delete(draftKey); setDraft(null); restorePlayback(); setTranscript(report.text); setExpanded(true); go("sent"); poll(id);
     } catch (err) {
-      if (scopeRef.current !== draftKey) return;
-      setError((err as Error).message || "Could not send the voice note. Please try again.");
+      if (upload.current !== attempt) return;
+      setError(err instanceof Error ? err.message : "Could not send the voice note. Please try again.");
       go("review");
+    } finally {
+      if (upload.current === attempt) upload.current = null;
     }
   };
 
-  if (!enabled) return null;
+  if (!enabled || recovering) return null;
   const busy = phase === "starting" || phase === "recording";
   const waiting = phase === "preparing" || phase === "uploading";
-  const panel = phase === "review" || phase === "error" || (expanded && (busy || phase === "sent"));
+  const panel = !!pendingId || phase === "uploading" || phase === "review" || phase === "error" || (expanded && (busy || phase === "sent"));
   return createPortal(
     <div data-feedback-ignore className={`feedback-floating feedback-${position.side}`} style={{ [position.side]: "max(12px, env(safe-area-inset-" + position.side + "))", bottom: `min(calc(${position.bottom}px + env(safe-area-inset-bottom)), calc(100dvh - 58px))` }}>
       {panel && <div className={`feedback-popover ${position.bottom > innerHeight / 2 ? "feedback-popover-below" : ""}`}>
         {busy && <><strong>Recording {duration(elapsed)}</strong><p>Tap stop or release to review. The note can include a redacted screenshot and recent controls. Recording stops at 3 minutes.</p></>}
+        {pendingId && <>
+          <p role="alert">Could not open your saved voice note. Try recovery again or discard it to record a new note.</p>
+          <div className="feedback-actions">
+            <button type="button" onClick={() => { recovery.remove(pendingId); setPendingId(""); }}>Discard local draft</button>
+            <button type="button" className="feedback-primary" onClick={() => {
+              setRecovering(true); setRecoveryAttempt((value) => value + 1);
+            }}>Retry recovery</button>
+          </div>
+        </>}
+        {phase === "uploading" && <>
+          <p role="status">{backup === "saving" ? "Saving draft…" : "Sending…"}</p>
+          {backup === "unavailable" && <p>Reload recovery is unavailable. Keep this tab open.</p>}
+          <button type="button" onClick={stopWaiting}>Stop waiting</button>
+        </>}
         {phase === "review" && draft && <>
           <strong>Review voice note · {duration(draft.duration)}</strong>
           <FeedbackAudioPreview blob={draft.audio} label="Review voice note" beforePlay={pausePlayback} audiobookPlaying={player.playing} />
-          <p>Your audiobook is paused while you record and review. It resumes afterward if you leave its controls untouched. Nothing is sent until you choose Send.</p>
+          {!submitted && <p>Your audiobook is paused while you record and review. It resumes afterward if you leave its controls untouched. Nothing is sent until you choose Send.</p>}
           <div className="feedback-categories" role="group" aria-label="Feedback category">{categories.map((c) => <button key={c.id} type="button" disabled={submitted} aria-pressed={category === c.id} onClick={() => { setCategory(c.id); const saved = drafts.get(draftKey); if (saved && !saved.submitted) drafts.set(draftKey, { ...saved, category: c.id }); }}>{c.label}</button>)}</div>
           {draft.screenshot && <label className="feedback-include"><input type="checkbox" disabled={submitted} checked={includeScreenshot} onChange={(event) => { const include = event.target.checked; setIncludeScreenshot(include); const saved = drafts.get(draftKey); if (saved && !saved.submitted) drafts.set(draftKey, { ...saved, includeScreenshot: include }); }} /> Include a redacted screenshot (no text or images)</label>}
           {!draft.screenshot && <p>No screenshot is attached.</p>}
           {draft.screenshot && includeScreenshot && <ScreenshotPreview blob={draft.screenshot} />}
           <p>Recent control taps and the page type are included. Text, book content and input values are excluded.</p>
           {submitted && <p>This note may already have been sent. Retry uses the same category and attachments. Discard removes the local draft; it does not delete a note already saved.</p>}
+          {submitted && <p>{backup === "saved" ? "Saved in this tab for up to one hour from the first send attempt." : "Reload recovery is unconfirmed. Keep this tab open."}</p>}
           {error && <p role="alert" className="feedback-error">{error}</p>}
           <div className="feedback-actions"><button type="button" onClick={() => reset()}>Discard</button><button type="button" onClick={() => { reset(true); begin(); }}>Re-record</button><button type="button" className="feedback-primary" onClick={() => void send()}>{submitted ? "Retry" : "Send"}</button></div>
         </>}
@@ -427,9 +523,9 @@ export function VoiceFeedback({ route, userId }: { route: Route["name"]; userId:
         {phase === "sent" && <><p role="status">{transcript || "Audio saved."}</p>{lastReport?.scope === draftKey && <button type="button" onClick={() => void refreshStatus(lastReport.id)}>Refresh status</button>}</>}
       </div>}
       {(busy || phase === "sent") && <><button type="button" className="feedback-mini" onClick={() => reset()} aria-label={busy ? "Discard voice note" : "Close voice feedback"}><X size={16} /></button><button type="button" className="feedback-status" onClick={() => setExpanded((value) => !value)} aria-expanded={panel}>{busy ? duration(elapsed) : "Saved"} <ChevronDown size={15} /></button></>}
-      {phase === "idle" && lastReport?.scope === draftKey && <button type="button" className="feedback-status" onClick={() => { setTranscript(lastReport.text); setExpanded(true); go("sent"); void refreshStatus(lastReport.id); }}>Last voice note</button>}
-      {waiting && <span className="feedback-status" role="status">{phase === "preparing" ? "Preparing…" : "Sending…"}</span>}
-      <button type="button" className={`feedback-mic ${busy ? "recording" : ""}`} disabled={waiting || phase === "review"}
+      {!pendingId && phase === "idle" && lastReport?.scope === draftKey && <button type="button" className="feedback-status" onClick={() => { setTranscript(lastReport.text); setExpanded(true); go("sent"); void refreshStatus(lastReport.id); }}>Last voice note</button>}
+      {phase === "preparing" && <span className="feedback-status" role="status">Preparing…</span>}
+      <button type="button" className={`feedback-mic ${busy ? "recording" : ""}`} disabled={!!pendingId || waiting || phase === "review"}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
         onContextMenu={(event) => event.preventDefault()}
         onClick={(event) => { if (event.detail === 0) { if (phaseRef.current === "recording") stop(); else if (["idle", "sent", "error"].includes(phaseRef.current)) { if (phaseRef.current !== "idle") reset(); begin(); } } }}
