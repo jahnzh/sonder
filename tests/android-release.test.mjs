@@ -250,6 +250,17 @@ test("the complete update command builds, transfers and replaces only its isolat
   executable(join(f.bin, "ps"), '#!/bin/sh\nexit 0\n');
   executable(join(f.bin, "npm"), '#!/bin/sh\ncase "$1" in --version) echo 10;; ci) mkdir -p node_modules;; run) :;; esac\n');
   executable(join(f.bin, "npx"), '#!/bin/sh\nexit 0\n');
+  // Simulate a 56 ms backward wall-clock step on each sample. The local
+  // SSH stub shares this clock with the remote build fixture.
+  executable(join(f.bin, "date"), `#!/bin/sh
+set -eu
+[ "$1" = +%s%3N ] || exec /usr/bin/date "$@"
+clock="$HOME/wall-clock"
+ms=1800000000000
+if [ -f "$clock" ]; then read -r ms < "$clock"; fi
+echo "$((ms - 56))" > "$clock"
+echo "$ms"
+`);
   const result = spawnSync("bash", [join(f.repo, "scripts/build-android-release.sh"), "--install"], {
     cwd: f.repo, env: { ...f.env, HOME: remoteHome, SONDER_APK_TARGET: f.current }, encoding: "utf8",
   });
@@ -261,6 +272,10 @@ test("the complete update command builds, transfers and replaces only its isolat
   assert.deepEqual(readFileSync(f.log, "utf8").trim().split("\n"), ["acquire", "release"]);
   assert.equal(existsSync(join(f.env.TEST_GUARD_ROOT, "android-release-active")), false);
   assert.match(result.stdout, /APK transfer: \d+ ms/);
+  for (const label of ["source transfer", "source sync", "npm ci", "web build", "Capacitor sync", "Gradle", "local signing and verification"]) {
+    assert.match(result.stdout, new RegExp(label + ": \\d+ ms"));
+  }
+  assert.equal(existsSync(join(remoteHome, "wall-clock")), false, "elapsed times must not sample the wall clock");
   // A same-commit retry uses the original signed bytes and does not contact the build host again.
   executable(join(f.bin, "ssh"), '#!/bin/sh\nexit 87\n');
   const retry = spawnSync("bash", [join(f.repo, "scripts/build-android-release.sh"), "--install"], {
