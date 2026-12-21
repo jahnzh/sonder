@@ -54,7 +54,7 @@ function fixture() {
         PATH: bin,
         ORCA_USAGE_STATE_DIR: path.join(root, "state"),
         // Short injected deadline so the hung-provider test stays fast; production keeps 30s.
-        ORCA_MODELS_PROVIDER_TIMEOUT_MS: "200",
+        ORCA_MODELS_PROVIDER_TIMEOUT_MS: "1000",
       },
       encoding: "utf8",
     }),
@@ -254,7 +254,8 @@ test("with a collector reading, bucket and free-bucket membership come from the 
 test("a hung provider hits the per-provider timeout while others still report", () => {
   const f = fixture();
   try {
-    f.command("agy", "while true; do sleep 60; done");
+    // PATH contains only the stubs. Sleep directly so a missing command cannot spin and starve the other providers.
+    f.command("agy", "exec /bin/sleep 60");
     const started = Date.now();
     const result = f.run("list", "--json");
     const elapsed = Date.now() - started;

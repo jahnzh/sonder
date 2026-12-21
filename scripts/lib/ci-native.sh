@@ -8,7 +8,8 @@ run_native_stage() {
   fleet_reserve "sonder-native-${FULL_SHA:0:12}" lisa 1 2048 900 || return $?
   remote=$(cat <<'REMOTE'
 set -euo pipefail
-[[ $(hostname -s) == lisa ]]
+hostname=$(hostname -s)
+[[ ${hostname,,} == lisa ]]
 work=$(mktemp -d "$HOME/sonder-ci-tmp/sonder-ci-native-XXXXXXXX")
 cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
 trap 'echo "memory.peak=$(cat "$cg/memory.peak") memory.swap.peak=$(cat "$cg/memory.swap.peak")" >&2; rm -rf "$work"' EXIT
@@ -26,6 +27,18 @@ tar xf ../dist.tar
 test -f dist/index.html
 rc=0
 (npm ci --no-audit --no-fund && bash scripts/check-android.sh) >&2 || rc=$?
+if (( rc == 0 )); then
+  python3 - >&2 <<'PYTHON' || rc=$?
+from pathlib import Path
+from xml.etree import ElementTree
+results = Path("android/app/build/test-results/testDebugUnitTest")
+suites = [ElementTree.parse(file).getroot() for file in results.glob("TEST-*.xml")]
+counts = {key: sum(int(s.get(key, "0")) for s in suites) for key in ("tests", "failures", "errors", "skipped")}
+print("Android JUnit", counts)
+if not counts["tests"] or counts["failures"] or counts["errors"]:
+    raise SystemExit(1)
+PYTHON
+fi
 printf '{"host":"lisa","sha":"%s","distSha256":"%s","runId":"%s","startedAt":"%s","completedAt":"%s","exitCode":%d}\n' \
   "$1" "$2" "$3" "$started" "$(date -u +%FT%T.%3NZ)" "$rc"
 REMOTE
