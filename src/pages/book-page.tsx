@@ -317,15 +317,6 @@ export function BookPage(props: Props) {
       </Button>
     ) : undefined;
   const syncInfo = <InfoMark name="Reading sync" text={tip("readingSync")} />;
-  const guideInfo = <InfoMark name="Guide" text={tip("guide")} />;
-  // Prepare (the administrator's, #934): the server prepares the chosen EPUB's Guide in the background.
-  const prepareGuide = () =>
-    run(async () => {
-      if (!model.guide.editionId) return;
-      await api(`/ebooks/${encodeURIComponent(model.guide.editionId)}/guide/prepare`, { method: "POST", body: "{}" });
-      await reload();
-      await refreshLibraryWorks().catch(() => {});
-    });
 
   return (
     <section className="book-page" aria-label="Book">
@@ -447,21 +438,6 @@ export function BookPage(props: Props) {
         ) : (
           <FileRow kind="sync" name="Reading sync" status={model.sync.line} info={syncInfo} muted={model.sync.muted} />
         )}
-        <FileRow
-          kind="guide"
-          name="Guide"
-          status={model.guide.line}
-          info={guideInfo}
-          muted={model.guide.muted}
-          onClick={model.guide.editionId ? () => address.navigate({ name: "book-page", workId, page: "guide" }) : undefined}
-          action={
-            model.guide.prepare ? (
-              <Button kind="secondary" aria-label="Prepare the Guide" disabled={busy || !online} onClick={() => void prepareGuide()}>
-                Prepare
-              </Button>
-            ) : undefined
-          }
-        />
       </Group>
 
       {model.device && (

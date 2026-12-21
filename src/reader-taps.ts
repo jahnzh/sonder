@@ -4,8 +4,7 @@
 // - a double tap on a sentence, in the middle 70% in pages mode or anywhere in scroll mode, is Listen from here;
 // - a single tap in the middle never opens the controls; when controls are already shown on a phone, it (and a page
 //   turn or scroll) hides them once no second tap arrives (#947);
-// - a long press on a word looks it up in the Guide (#936), and a selected phrase puts Look up in the foot;
-// - a tap on a Term highlight opens its Lookup card (#937), before an edge's turn (`readRelease`).
+// - a long press on a word looks it up (#936), and a selected phrase puts Look up in the foot;
 // Taps are timed by their events' own timestamps, as every tap of the reader is (#589).
 
 /** Pages mode: a tap nearer the band's left or right edge than this share of its width turns the page. */
@@ -46,29 +45,26 @@ export const SWIPE = 50;
 
 /** What a press that ended in the text band does (`readRelease`). */
 export type Release =
-  | { kind: "term" }
   | { kind: "listen" }
   | { kind: "turn"; action: "previous" | "next" }
   | { kind: "selection" }
   | { kind: "none" };
 
 /**
- * What a press that ended does, in this order (#937 on top of #943):
- * 1. a tap on a Term highlight opens its Lookup card, also in pages mode's outer 15%, and is no half of a double tap;
- * 2. any other tap is read by `readTap` (an edge turn, or Listen from here on a double tap) before any selection is
+ * What a press that ended does, in this order:
+ * 1. a tap is read by `readTap` (an edge turn, or Listen from here on a double tap) before any selection is
  *    asked for, since a mouse's double click selects its word on the second press, before it ends;
- * 3. a press that was no tap and left text selected (a mouse dragged over a phrase) is that selection;
- * 4. else a sideways swipe turns the page.
- * `tap` is the press as a tap, or null when it moved too far or lasted too long; `selected` is asked only at step 3.
+ * 2. a press that was no tap and left text selected (a mouse dragged over a phrase) is that selection;
+ * 3. else a sideways swipe turns the page.
+ * `tap` is the press as a tap, or null when it moved too far or lasted too long; `selected` is asked only at step 2.
  */
 export function readRelease(
   pending: Tap | null,
   tap: Tap | null,
-  press: { onTerm: boolean; selected: () => boolean; dx: number; dy: number },
+  press: { selected: () => boolean; dx: number; dy: number },
   mode: "pages" | "scroll",
 ): { release: Release; pending: Tap | null } {
   if (tap) {
-    if (press.onTerm) return { release: { kind: "term" }, pending: null };
     const read = readTap(pending, tap, mode);
     return { release: read.action === "listen" ? { kind: "listen" } : read.action ? { kind: "turn", action: read.action } : { kind: "none" }, pending: read.pending };
   }

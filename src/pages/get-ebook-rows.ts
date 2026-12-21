@@ -13,7 +13,6 @@ const DOT = " · ";
 export type EbookSourceId = NonNullable<EbookResult["source"]>;
 export const EBOOK_SOURCE_NAMES: Record<EbookSourceId, string> = {
   libgen: "Library Genesis",
-  annas: "Anna’s Archive",
   zlib: "Z-Library",
   libgenrs: "Library Genesis (libgen.rs)",
   prowlarr: "Prowlarr",
@@ -22,7 +21,7 @@ export const EBOOK_SOURCE_NAMES: Record<EbookSourceId, string> = {
   mam: "MyAnonamouse",
 };
 /** A result's source; an older server's Library Genesis file has none. */
-export const sourceOf = (result: Pick<EbookResult, "source">): EbookSourceId => (result.source && result.source in EBOOK_SOURCE_NAMES ? result.source : "libgen");
+export const sourceOf = (result: Pick<EbookResult, "source">): EbookSourceId => result.source ?? "libgen";
 
 /** Where the row's edition is listed: the source, or a Prowlarr release's indexer with its seeders. */
 export function editionSource(result: Pick<EbookResult, "source" | "indexer" | "seeders">) {
@@ -66,12 +65,12 @@ export const ALREADY_ADDED = "Already added";
 
 /**
  * The id the server stores a source's file under (server/ebooks.ts `ebookEditionId`); a Prowlarr row's is its
- * release. Library Genesis, the libgen.rs family and Anna’s Archive name a file by its md5: a file several of them list
+ * release. Library Genesis and the libgen.rs family name a file by its md5: a file several of them list
  * is one row (the first source's), and "Already added" from each.
  */
 export const editionId = (result: Pick<EbookResult, "source" | "md5">) => {
   const source = sourceOf(result);
-  return `${["libgen", "libgenrs", "annas"].includes(source) ? "libgen" : source}-${result.md5.toLowerCase()}`;
+  return `${["libgen", "libgenrs"].includes(source) ? "libgen" : source}-${result.md5.toLowerCase()}`;
 };
 
 export function editionRow(result: EbookResult, added: ReadonlySet<string>): EditionRow {
@@ -107,6 +106,7 @@ export function addedEditions(work: Pick<LibraryWork, "ebooks"> | null | undefin
 export function editionRows(results: EbookResult[], added: ReadonlySet<string>): EditionRow[] {
   const seen = new Set<string>();
   const unique = results.filter((result) => {
+    if (result.source !== undefined && !Object.hasOwn(EBOOK_SOURCE_NAMES, result.source)) return false;
     const id = editionId(result);
     if (seen.has(id)) return false;
     seen.add(id);

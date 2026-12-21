@@ -10,8 +10,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useAddress, pageData, setPageData } from "../navigation";
 import { PageHeader } from "../parts/PageHeader";
 import { Segmented } from "../parts/Segmented";
-import { InfoMark } from "../parts/Tooltip";
-import { tip } from "../tooltip-texts";
 import { Button } from "../parts/Button";
 import { chosenEbook } from "../ebook-choice";
 import { deviceEbookChoice } from "../ebook-device-copy";
@@ -36,7 +34,6 @@ import { useBookSpeed, usePlayer } from "../player";
 import { chapterRowTime, currentChapter, listeningChapters } from "../chapters";
 import { clock } from "../lib";
 import { chosenRecording } from "./book-model";
-import { GuideBrowsePanel } from "./guide-page";
 import type { Book } from "../types";
 import type { ReaderBook, ReaderSection } from "../reading-types";
 import "./reader-pages.css";
@@ -75,7 +72,7 @@ function useListedBook(workId: string, page: ReaderPage) {
   const opener = useOpener(workId);
   const { work, status } = useWork(workId);
   const [kept] = useState(() => readData().ebookId);
-  const ebookId = opener?.ebookId ?? kept ?? (work ? (chosenEbook(work, deviceEbookChoice(workId)) ?? (page === "guide" ? work.ebooks.find((entry) => entry.format === "epub") : null))?.id : undefined);
+  const ebookId = opener?.ebookId ?? kept ?? (work ? chosenEbook(work, deviceEbookChoice(workId))?.id : undefined);
   const [own, setOwn] = useState<{ id: string; book: ReaderBook | null; failed: boolean } | null>(null);
   useEffect(() => {
     if (opener || !ebookId) return;
@@ -218,12 +215,10 @@ function ListenChapters({ workId, books }: { workId: string; books: Book[] }) {
 function ReaderPagesOf({ workId, page }: { workId: string; page: ReaderPage }) {
   const book = useListedBook(workId, page);
   const openAt = useOpenAt(workId, book.ebookId);
-  const title = page === "search" ? "Search" : page === "bookmarks" ? "Bookmarks" : page === "guide" ? "Guide" : "Chapters";
-  const { navigate } = useAddress();
-  const opener = useOpener(workId);
+  const title = page === "search" ? "Search" : page === "bookmarks" ? "Bookmarks" : "Chapters";
   return (
     <div className="reader-pages" data-page={page}>
-      <PageHeader title={title} back parent={{ name: "book", workId }} named={() => "the book"} info={page === "guide" ? <InfoMark name="Guide" text={tip("guide")} /> : undefined} />
+      <PageHeader title={title} back parent={{ name: "book", workId }} named={() => "the book"} />
       <p className="reader-pages-book type-label">{book.title}</p>
       {page === "search" ? (
         <SearchList sections={book.sections} missing={book.missing} openAt={openAt} />
@@ -232,12 +227,8 @@ function ReaderPagesOf({ workId, page }: { workId: string; page: ReaderPage }) {
           <ChaptersSwitch workId={workId} page={page} />
           {page === "chapters" ? (
             <ChapterList sections={book.sections} narrated={book.narrated} missing={book.missing} openAt={openAt} />
-          ) : page === "bookmarks" ? (
-            <BookmarkList sections={book.sections} bookmarks={book.bookmarks} missing={book.missing} openAt={openAt} remove={book.removeBookmark} />
-          ) : book.ebookId ? (
-            <GuideBrowsePanel editionId={book.ebookId} currentSectionIndex={opener?.shownSection} onSentence={(paragraphId) => openAt({ kind: "sentence", paragraphId, from: "guide" })} onSearchBook={() => navigate({ name: "book-page", workId, page: "search" })} />
           ) : (
-            <Waiting missing={book.missing} />
+            <BookmarkList sections={book.sections} bookmarks={book.bookmarks} missing={book.missing} openAt={openAt} remove={book.removeBookmark} />
           )}
         </>
       )}
@@ -245,15 +236,14 @@ function ReaderPagesOf({ workId, page }: { workId: string; page: ReaderPage }) {
   );
 }
 
-function ChaptersSwitch({ workId, page }: { workId: string; page: "chapters" | "bookmarks" | "guide" }) {
+function ChaptersSwitch({ workId, page }: { workId: string; page: "chapters" | "bookmarks" }) {
   const { navigate } = useAddress();
   return (
     <Segmented
-      label="Chapters, bookmarks or guide"
+      label="Chapters or bookmarks"
       options={[
         { value: "chapters", label: "Chapters" },
         { value: "bookmarks", label: "Bookmarks" },
-        { value: "guide", label: "Guide" },
       ]}
       value={page}
       // The segment replaces the entry (routes.ts, step).

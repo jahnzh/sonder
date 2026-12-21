@@ -846,7 +846,6 @@ function LibraryApp({
                 libgenUrl={settings?.libgenUrl || null}
                 prowlarrConfigured={settings ? !!settings.prowlarrConfigured : null}
                 mamConfigured={!!settings?.mamConfigured}
-                annasConfigured={!!settings?.annasConfigured}
                 zlibConfigured={!!settings?.zlibConfigured}
                 notify={notify}
                 onChanged={refresh}

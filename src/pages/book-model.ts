@@ -7,9 +7,6 @@ import { listeningChapters } from "../chapters";
 import { chosenEbook, ebookRowLine } from "../ebook-choice";
 import {
   bookSyncLine,
-  guideCanPrepare,
-  guideLine,
-  NEEDS_EPUB_LINE,
   deviceKeptLine,
   deviceSaveLine,
   downloadLine,
@@ -153,11 +150,6 @@ export type BookModel = {
   ebook: { line: string; opens: boolean; action: FileAction; progress?: number };
   /** The Reading sync row: muted and not a link while a file is missing; with both, it opens the Reading sync page (#540). */
   sync: { line: string; muted: boolean; opens: boolean };
-  /**
-   * The Guide row (#934, BookReadingNotes.dc.html): the chosen EPUB's Guide, muted without an EPUB. `prepare` (the
-   * administrator's) is offered while the edition has no ready Guide and nothing is being prepared.
-   */
-  guide: { line: string; muted: boolean; editionId: string | null; prepare: boolean };
   /** This device's group: for every book in the library (#550), also one with nothing to save yet. */
   device: boolean;
   /** Mark as finished, or Mark as not finished when the work is finished. */
@@ -166,7 +158,7 @@ export type BookModel = {
 
 /**
  * What the Book page shows for a work. `mayGet` (every account, src/access.ts) decides Get and Retry; `admin`
- * decides what stays the administrator's: Activity behind a download on its way, and preparing the Guide.
+ * decides what stays the administrator's: Activity behind a download on its way.
  * `deviceChoice` is this device's choice of edition; `deviceEbookSize` the size of this device's copy of the chosen
  * edition, or null.
  */
@@ -232,11 +224,6 @@ export function bookModel(work: LibraryWork, facts: { admin: boolean; mayGet: bo
   // The page is for the chosen pair: the chosen recording and an EPUB the reader opens.
   const sync = { line: syncLine ?? downloadLine({ status: null })!, muted: missing, opens: !!recording && !!epub };
 
-  const guideEpub = epub ?? work.ebooks.find((entry) => entry.format === "epub");
-  const guide: BookModel["guide"] = guideEpub
-    ? { line: guideLine(guideEpub.guide), muted: false, editionId: guideEpub.id, prepare: admin && !!guideEpub.guide && guideCanPrepare(guideEpub.guide) }
-    : { line: NEEDS_EPUB_LINE, muted: true, editionId: null, prepare: false };
-
   const main: BookModel["main"] = !work.inLibrary
     ? "add"
     : listen
@@ -256,7 +243,6 @@ export function bookModel(work: LibraryWork, facts: { admin: boolean; mayGet: bo
     audiobook,
     ebook,
     sync,
-    guide,
     device: work.inLibrary,
     finished: workProgress(work) === "finished",
   };

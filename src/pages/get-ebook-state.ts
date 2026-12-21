@@ -1,5 +1,5 @@
 // The Get ebook sheet's search (#604, spec #600 "Searching, a failing source, nothing found"; #901). Pure: no React,
-// no window. Each source (Library Genesis, Anna’s Archive and Z-Library when set up in Settings, the libgen.rs family,
+// no window. Each source (Library Genesis, Z-Library when set up in Settings, the libgen.rs family,
 // Prowlarr when it is connected, Standard Ebooks, Project Gutenberg) is asked
 // on its own, one page each (no Load more: Search on Library Genesis is the way further); its rows join as it answers,
 // and a source that fails says so with the server's sentence and a Retry of its own while the others' rows stay. A
@@ -20,11 +20,10 @@ export const SOURCE_NAME = EBOOK_SOURCE_NAMES.libgen;
  * The sources asked, in the order their rows and failures are listed (the series search's order, #901): MyAnonamouse
  * first when its session is saved (the owner's order, #911), then the others.
  */
-export function ebookSources({ prowlarr, annas = false, zlib = false, mam = false }: { prowlarr: boolean; annas?: boolean; zlib?: boolean; mam?: boolean }): EbookSourceId[] {
+export function ebookSources({ prowlarr, zlib = false, mam = false }: { prowlarr: boolean; zlib?: boolean; mam?: boolean }): EbookSourceId[] {
   return [
     ...(mam ? (["mam"] as const) : []),
     "libgen",
-    ...(annas ? (["annas"] as const) : []),
     ...(zlib ? (["zlib"] as const) : []),
     "libgenrs",
     ...(prowlarr ? (["prowlarr"] as const) : []),
@@ -111,7 +110,8 @@ export function settledEbookSearch(state: EbookSearch): EbookSearch {
         ? { libgen: { status: old.status, results: Array.isArray(old.results) ? old.results : [], error: old.error, token: state.token } }
         : {};
   for (const [source, search] of Object.entries(sources) as [EbookSourceId, EbookSourceSearch][])
-    if (search.status === "searching") sources[source] = { ...search, status: "done" };
+    if (!Object.hasOwn(EBOOK_SOURCE_NAMES, source)) delete sources[source];
+    else if (search.status === "searching") sources[source] = { ...search, status: "done" };
   return { query: state.query ?? "", token: state.token ?? 0, sources, short: !!state.short };
 }
 
