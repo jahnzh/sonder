@@ -331,3 +331,46 @@ test("notification rejects a replaced directory and does not signal the replacem
     renameSync(original, directory);
   }
 });
+
+test("browser-sized multipart voice uploads finish over HTTP and retry without duplication", async () => {
+  const address = await app.listen({ host: "127.0.0.1", port: 0 });
+  const audio = new Uint8Array(512 * 1024);
+  audio.set([0x1a, 0x45, 0xdf, 0xa3]);
+  const form = new FormData();
+  form.append("audio", new Blob([audio], { type: "audio/webm" }), "voice");
+  form.append("snapshot", JSON.stringify({ schema: 1, pressed_at: Date.now(), page: "library",
+    viewport: { width: 400, height: 700 }, device: { native: false, standalone: false, online: true }, trail: [],
+    recording: { started_at: Date.now(), stopped_at: Date.now(), duration_ms: 32000, mode: "toggle" } }));
+  form.append("category", "other");
+  form.append("page", "library");
+  form.append("duration_ms", "32000");
+  const send = async () => {
+    const response = await fetch(address + "/api/feedback/voice", {
+      method: "POST", body: form, signal: AbortSignal.timeout(5000),
+      headers: { Connection: "close", Cookie: "sonder_session=" + admin, "X-Sonder-Feedback-Id": "dea83a57-73dd-477d-9cce-3314daf07690" },
+    });
+    const body = await response.text();
+    assert.equal(response.status, 200, body);
+    return JSON.parse(body).report.id;
+  };
+  const first = await send();
+  assert.equal(typeof first, "number");
+  assert.equal(await send(), first);
+});
+
+test("chunked multipart overhead counts toward the voice upload limit", async () => {
+  const { MAX_UPLOAD_BYTES } = await import("../server/feedback-media.ts");
+  const address = app.server.listening ? app.listeningOrigin : await app.listen({ host: "127.0.0.1", port: 0 });
+  const response = await new Promise<number>((resolve, reject) => {
+    const request = httpRequest(address + "/api/feedback/voice", {
+      method: "POST", signal: AbortSignal.timeout(5000),
+      headers: { Cookie: "sonder_session=" + admin, "Content-Type": "multipart/form-data; boundary=bound",
+        "Transfer-Encoding": "chunked", Connection: "close" },
+    }, (res) => { res.resume(); resolve(res.statusCode!); });
+    request.on("error", reject);
+    // A long preamble should be rejected even though there are no file parts.
+    request.write(Buffer.alloc(MAX_UPLOAD_BYTES + 1, 97));
+    request.end("\r\n--bound--\r\n");
+  });
+  assert.equal(response, 413);
+});
