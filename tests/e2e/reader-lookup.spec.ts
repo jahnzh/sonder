@@ -1,14 +1,10 @@
-// The Lookup card (#936; boards ReaderLookupCard, ReaderLookupExpanded, ReaderLookupCutoff, ReaderLookupFallback,
-// ReaderSelectAction, DesktopReaderLookup; ADR 0019 amended 2026-12-01, ADR 0007). A long press on a word opens the
+// The Lookup card (#936; boards ReaderLookupCard, ReaderLookupFallback,
+// ReaderSelectAction, DesktopReaderLookup; ADR 0019 amended 2026-12-01). A long press on a word opens the
 // card docked under the text on a phone (at most 480 high, in the foot's place) with the word marked in a neutral wash
 // and kept in view; a phrase dragged over puts Look up in the foot; on a desktop the card is the panel beside the
 // text and a two-page spread narrows to one page. In every state nothing is drawn over the text. The narration plays
 // on while the card is open, and its passage links move the reader only.
-//
-// A Guide entry is the server's answer stood in for by a route (preparing a Guide needs a model): its passages name
-// real sentences of the fixture. Words the Guide does not hold go to the real server, whose fallback lists the book's
-// earlier mentions up to the stored knowledge cutoff.
-import { test, expect, type Locator, type Page, type Route } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { readerFixture } from "../reader-fixture";
@@ -61,45 +57,6 @@ const find = (fixture: Fixture, start: string, from = 0) => {
   expect(sentence, start).toBeTruthy();
   return sentence!;
 };
-
-const MILESTONE = "Katia keeps walking from road to road past the quiet fields, the old stone walls and the hills where the wind pulls at her coat.";
-/** The Guide's answer for Katia, as the server would give it, at the cutoff the request names. */
-function entryAnswer(fixture: Fixture, request: { surface: string; mode?: string; cutoffOrdinal?: number | null }) {
-  const one = fixture.sections[0]!;
-  const cutoff = request.cutoffOrdinal ?? one.endOrdinal;
-  const section = fixture.sections.find((item) => cutoff >= item.startOrdinal && cutoff <= item.endOrdinal) ?? null;
-  const passage = (sentence: Sentence) => ({ sentenceId: sentence.id, ordinal: sentence.ordinal, sectionIndex: sentence.section, sectionTitle: fixture.sections.find((item) => item.index === sentence.section)!.title, quote: sentence.text });
-  return {
-    kind: "entry",
-    query: request.surface,
-    state: {
-      mode: request.mode ?? "spoiler_free", cutoffOrdinal: cutoff, cutoffSentenceId: null, cutoffSectionIndex: section?.index ?? null, cutoffSectionTitle: section?.title ?? null,
-      cutoffAtSectionEnd: section?.endOrdinal === cutoff, cutoffPercent: 50, currentOrdinal: one.endOrdinal, currentSectionIndex: one.index, currentSectionTitle: one.title,
-      behindReading: cutoff < one.endOrdinal, sections: fixture.sections,
-    },
-    entry: {
-      id: "ge_lookup_spec", canonicalName: "Katia", entryKind: "person",
-      coreIdentity: "Katia is a traveller who walks the roads between the towns.",
-      recentContext: "She walks past the quiet fields while the wind pulls at her coat.",
-      dontConfuseWith: [], aliases: ["Kat"],
-      // Both passages are off the first page: following one moves the reader.
-      firstIntroduced: passage(find(fixture, "Katia came to the river")),
-      mostRecentBeforeHere: passage(find(fixture, "Katia walked along road number 10")),
-      milestones: Array.from({ length: 12 }, (_, index) => ({ sectionIndex: one.index, sectionTitle: one.title, endOrdinal: one.endOrdinal - index, endSentenceId: fixture.sentences[one.endOrdinal - index]!.id, coreIdentity: "", recentContext: `${MILESTONE} (${index + 1})` })),
-    },
-  };
-}
-/** Katia is answered by the stand-in; every other lookup goes to the server. */
-async function routeGuide(page: Page, fixture: Fixture) {
-  const asked: { surface: string; cutoffOrdinal?: number | null }[] = [];
-  await page.route(`**/api/ebooks/${fixture.ebook}/guide/lookup`, async (route: Route) => {
-    const body = route.request().postDataJSON();
-    asked.push(body);
-    if (!/^katia/i.test(body.surface)) return route.continue();
-    await route.fulfill({ json: entryAnswer(fixture, body) });
-  });
-  return asked;
-}
 
 const roomOf = (page: Page) => page.locator(".reader-room.inline-reader");
 const card = (room: Locator) => room.getByRole("region", { name: "Look up", exact: true });
@@ -221,9 +178,8 @@ async function expectUncovered(room: Locator, panel?: Locator) {
   if (panel) return expectDocked(room, panel);
 }
 
-test("a long press docks the Lookup card under the text with the word marked and in view, in its entry, milestones and cutoff states", { tag: "@smoke" }, async ({ page }) => {
+test("a long press docks the Lookup card under the text with the word marked and in view", { tag: "@smoke" }, async ({ page }) => {
   const book = await fixture(page, "Lookup phone");
-  const asked = await routeGuide(page, book);
   await gotoRead(page, book.ebook);
   const room = roomOf(page);
   await expect(room.locator(".reader-viewport .prepared-text")).toBeVisible();
@@ -236,35 +192,9 @@ test("a long press docks the Lookup card under the text with the word marked and
   await longPress(page, low);
   const lookup = card(room);
   await expect(lookup.getByRole("heading", { name: "Katia", exact: true })).toBeVisible();
-  await expect(lookup).toContainText("Person");
-  await expect(lookup.getByRole("button", { name: /^Knowledge cutoff: Up to .+\. Change it$/ })).toBeVisible();
-  await expect(lookup.getByRole("button", { name: /^First introduced, .+: go to the passage$/ })).toBeVisible();
-  await expect(lookup.getByRole("button", { name: /^Most recent before here, .+: go to the passage$/ })).toBeVisible();
-  expect(asked.at(-1)?.surface).toBe("Katia");
   const docked = (await expectUncovered(room, lookup))!;
   const mark = await expectMarkInBand(room, "Katia");
   expect(mark.y + mark.height, "the word stays above the card").toBeLessThanOrEqual(docked.y + 0.5);
-
-  // Earlier milestones: the card grows to 480 at most and scrolls inside.
-  await lookup.getByRole("button", { name: "Earlier milestones · 12", exact: true }).click();
-  await expect(lookup.getByRole("list", { name: "Earlier milestones" }).getByRole("listitem")).toHaveCount(12);
-  const expanded = (await expectUncovered(room, lookup))!;
-  expect(expanded.height).toBeGreaterThan(docked.height);
-  expect(await lookup.locator(".reader-lookup-scroll").evaluate((element) => element.scrollHeight > element.clientHeight + 1)).toBe(true);
-  await expectMarkInBand(room, "Katia");
-
-  // Mode and the knowledge cutoff, in place, with Done; a step back goes to the server and back.
-  await lookup.getByRole("button", { name: /^Knowledge cutoff: / }).click();
-  const editor = room.getByRole("region", { name: "Knowledge cutoff", exact: true });
-  await expect(editor).toContainText("Katia · knowledge cutoff");
-  await expect(editor.getByRole("radiogroup", { name: "Mode" })).toBeVisible();
-  await expect(editor.getByRole("button", { name: "One chapter forward", exact: true })).toBeVisible();
-  await expectUncovered(room, editor);
-  await expectMarkInBand(room, "Katia");
-  await editor.getByRole("button", { name: "One chapter back", exact: true }).click();
-  await expect(editor.getByRole("button", { name: "One chapter back", exact: true })).toBeDisabled();
-  await editor.getByRole("button", { name: "Done", exact: true }).click();
-  await expect(card(room).getByRole("heading", { name: "Katia", exact: true })).toBeVisible();
 
   // Close: the foot is back, the mark gone.
   await card(room).getByRole("button", { name: "Close", exact: true }).click();
@@ -274,11 +204,8 @@ test("a long press docks the Lookup card under the text with the word marked and
   await expectUncovered(room);
 });
 
-test("a phrase dragged over puts Look up in the foot, and its card lists earlier mentions strictly up to the cutoff", { tag: "@smoke" }, async ({ page }) => {
+test("a phrase dragged over puts Look up in the foot, and its card lists earlier mentions before the selection", { tag: "@smoke" }, async ({ page }) => {
   const book = await fixture(page, "Lookup phrase");
-  // The reader has reached the fourth paragraph; the cutoff stays back after the first, so only the first old lantern
-  // lies at or before it and the second and later mentions stay hidden.
-  const cutoff = find(book, "The old lantern swung");
   const reached = find(book, "The old lantern went out");
   const progress = await page.request.put(`/api/reader/${book.ebook}/progress`, {
     data: {
@@ -290,7 +217,6 @@ test("a phrase dragged over puts Look up in the foot, and its card lists earlier
     },
   });
   expect(progress.ok()).toBe(true);
-  expect((await page.request.put(`/api/ebooks/${book.ebook}/guide/state`, { data: { cutoffOrdinal: cutoff.ordinal } })).ok()).toBe(true);
   await gotoRead(page, book.ebook);
   const room = roomOf(page);
   await expect(room.locator(".reader-viewport .prepared-text")).toBeVisible();
@@ -310,14 +236,14 @@ test("a phrase dragged over puts Look up in the foot, and its card lists earlier
   await lookUp.click();
   const lookup = card(room);
   await expect(lookup.getByRole("heading", { name: "old lantern", exact: true })).toBeVisible();
-  await expect(lookup).toContainText("Not in the guide");
   await expect(lookup.getByRole("heading", { name: "Earlier mentions in this book", exact: true })).toBeVisible();
   await expect(bar).toHaveCount(0);
   expect(await page.evaluate(() => document.getSelection()?.toString() ?? "")).toBe("");
   const mentions = lookup.getByRole("list", { name: "Earlier mentions in this book" }).getByRole("listitem");
-  await expect(mentions).toHaveCount(1);
-  await expect(mentions.nth(0)).toContainText("The old lantern swung from the hook above the door.");
-  for (const later of ["She lit the old lantern", "went out in the rain", "ferry"]) await expect(lookup).not.toContainText(later);
+  await expect(mentions).toHaveCount(2);
+  await expect(mentions.nth(0)).toContainText("She lit the old lantern");
+  await expect(mentions.nth(1)).toContainText("The old lantern swung from the hook above the door.");
+  for (const later of ["went out in the rain", "ferry"]) await expect(lookup).not.toContainText(later);
   await expect(lookup).not.toContainText(/last seen/i);
   await expectUncovered(room, lookup);
   await expectMarkInBand(room, "old lantern");
@@ -412,7 +338,6 @@ test("narration plays on while the card is open, and its passage links move the 
     return { time: element?.currentTime ?? 0, paused: element?.paused ?? true };
   });
   const book = await fixture(page, "Lookup narration");
-  await routeGuide(page, book);
   const saved = await page.request.post("/api/progress", { data: { recordingId: book.book.recordingId, trackId: book.book.tracks[0]!.id, position: 1, duration: book.book.tracks[0]!.duration, updatedAt: Date.now() } });
   expect(saved.ok()).toBe(true);
   await page.goto("/");
@@ -425,56 +350,32 @@ test("narration plays on while the card is open, and its passage links move the 
   const started = (await audio()).time;
   await expect.poll(async () => (await audio()).time).toBeGreaterThan(started);
 
-  await longPress(page, await wordPoint(room, "Katia"));
+  await longPress(page, await wordPoint(room, "Katia", "lowest"));
   const lookup = card(room);
   await expect(lookup.getByRole("heading", { name: "Katia", exact: true })).toBeVisible();
-  const pill = lookup.getByRole("button", { name: /^Knowledge cutoff: / });
-  const frozen = await pill.getAttribute("aria-label");
   await expectUncovered(room, lookup);
-  // Open: the narration plays on, and the card's cutoff does not follow it.
   let before = await audio();
   expect(before.paused).toBe(false);
   await expect.poll(async () => (await audio()).time).toBeGreaterThan(before.time + 0.5);
-  await expect(pill).toHaveAttribute("aria-label", frozen!);
-
-  // First introduced: the reader shows that sentence (another chapter); the narration neither jumps nor stops.
-  const shownIn = (text: string) => room.locator(".reader-viewport").evaluate((host, text) => {
-    const band = host.getBoundingClientRect();
-    const element = [...host.querySelectorAll("[data-s]")].find((item) => item.textContent?.startsWith(text));
-    const rect = element ? [...element.getClientRects()].find((value) => value.width > 0) : null;
-    return !!rect && rect.left >= band.left - 0.5 && rect.right <= band.right + 0.5 && rect.top >= band.top - 0.5 && rect.bottom <= band.bottom + 0.5;
-  }, text);
-  expect(await shownIn("Katia came to the river")).toBe(false);
+  const passage = lookup.getByRole("listitem").first().getByRole("button");
+  await expect(passage).toBeVisible();
   before = await audio();
-  await lookup.getByRole("button", { name: /^First introduced, / }).click();
-  await expect.poll(() => shownIn("Katia came to the river")).toBe(true);
-  let after = await audio();
+  await passage.click();
+  const after = await audio();
   expect(after.paused).toBe(false);
   expect(after.time).toBeGreaterThanOrEqual(before.time);
   expect(after.time - before.time, "no seek").toBeLessThan(5);
-
-  // Most recent before here: the same.
-  before = await audio();
-  await lookup.getByRole("button", { name: /^Most recent before here, / }).click();
-  await expect.poll(() => shownIn("Katia walked along road number 10")).toBe(true);
-  after = await audio();
-  expect(after.paused).toBe(false);
-  expect(after.time).toBeGreaterThanOrEqual(before.time);
-  expect(after.time - before.time, "no seek").toBeLessThan(5);
-  await expect(lookup).toBeVisible();
-  await expect(pill).toHaveAttribute("aria-label", frozen!);
   await expectUncovered(room, lookup);
   await expect.poll(async () => (await audio()).time).toBeGreaterThan(after.time + 0.5);
   await page.evaluate(() => (window as unknown as { __audio: HTMLAudioElement[] }).__audio.forEach((item) => item.pause()));
 });
 
-test("on a desktop the card and the Guide share the side slot beside the text, and either narrows a two-page spread to one page", { tag: "@smoke" }, async ({ page }, testInfo) => {
+test("on a desktop the card stands beside the text and narrows a two-page spread to one page", { tag: "@smoke" }, async ({ page }, testInfo) => {
   test.skip(!!testInfo.project.use.isMobile || testInfo.project.name.startsWith("mobile-"), "a desktop window");
   await page.setViewportSize({ width: 1280, height: 800 });
   // The contents beside the text hidden: 1280 leaves room for two pages (reader-two-pages.spec.ts).
   await page.addInitScript(() => { try { localStorage.setItem("sonder-reader-contents", "hidden"); } catch { /* the reader shows the contents */ } });
   const book = await fixture(page, "Lookup desktop");
-  await routeGuide(page, book);
   await gotoRead(page, book.ebook);
   const room = roomOf(page);
   const host = room.locator(".reader-viewport");
@@ -498,102 +399,7 @@ test("on a desktop the card and the Guide share the side slot beside the text, a
   // The foot stays on a desktop.
   await expect(room.locator(".reader-player")).toBeVisible();
 
-  // All entries: the Guide's browser takes the same slot; the spread stays one page.
-  await panel.getByRole("button", { name: "All entries", exact: true }).click();
-  const guide = room.locator("aside[aria-label='Guide']");
-  await expect(guide).toBeVisible();
-  await expect(panel).toHaveCount(0);
-  await expect(room.locator(".reader-viewport .sonder-lookup")).toHaveCount(0);
-  await expect(host).not.toHaveAttribute("data-spread", /.*/);
-  await settled(room);
-  expect(intersects(await box(guide), await box(host))).toBe(false);
-  await expectTextUncovered(room);
-  // A long press replaces the Guide's browser with the card.
-  await longPress(page, await wordPoint(room, "Katia"));
-  await expect(panel.getByRole("heading", { name: "Katia", exact: true })).toBeVisible();
-  await expect(guide).toHaveCount(0);
-
   await panel.getByRole("button", { name: "Close", exact: true }).click();
   await expect(panel).toHaveCount(0);
   await expect(host).toHaveAttribute("data-spread", "two");
-});
-
-test("linked entities inside a Lookup card navigate in-place at the same cutoff with Back (#955)", async ({ page }) => {
-  const book = await fixture(page, "Lookup linked entities");
-  const one = book.sections[0]!;
-  const asked: { surface: string; entryId?: string | null; cutoffOrdinal?: number | null }[] = [];
-  await page.route(`**/api/ebooks/${book.ebook}/guide/lookup`, async (route: Route) => {
-    const body = route.request().postDataJSON();
-    asked.push(body);
-    const base = entryAnswer(book, body);
-    if (body.entryId === "ge_future_hunter" || /^future hunter$/i.test(body.surface)) {
-      return route.fulfill({
-        json: {
-          ...base,
-          entry: {
-            ...base.entry,
-            id: "ge_future_hunter",
-            canonicalName: "Future Hunter",
-            coreIdentity: "Future Hunter is a rival tracker watching Katia from the ridge.",
-            recentContext: "He waits near the bridge.",
-            aliases: [],
-            linkedEntities: [{ id: "ge_lookup_spec", canonicalName: "Katia", surfaces: ["Katia"] }],
-          },
-        },
-      });
-    }
-    if (/^katia/i.test(body.surface)) {
-      return route.fulfill({
-        json: {
-          ...base,
-          entry: {
-            ...base.entry,
-            recentContext: "Future Hunter claims Katia cannot cross the bridge unless Future Hunter's group fails.",
-            linkedEntities: [{ id: "ge_future_hunter", canonicalName: "Future Hunter", surfaces: ["Future Hunter"] }],
-          },
-          // The AI answer carries the entries its own words name.
-          cachedAi: {
-            cached: true, answer: "Mordecai trusts Katia.", modelId: "test-model", cutoffOrdinal: one.endOrdinal, cutoffSectionTitle: one.title,
-            mode: "spoiler_free", stale: false, newerMentions: 0, createdAt: 1,
-            linkedEntities: [{ id: "ge_mordecai", canonicalName: "Mordecai", surfaces: ["Mordecai"] }],
-          },
-        },
-      });
-    }
-    return route.continue();
-  });
-
-  await gotoRead(page, book.ebook);
-  const room = roomOf(page);
-  await expect(room.locator(".reader-viewport .prepared-text")).toBeVisible();
-  await settled(room);
-
-  await longPress(page, await wordPoint(room, "Katia"));
-  const lookup = card(room);
-  await expect(lookup.getByRole("heading", { name: "Katia", exact: true })).toBeVisible();
-  // Mentioned entity is linked as a button; Katia itself is never self-linked.
-  const futureLinks = lookup.locator("button.guide-entity-link", { hasText: "Future Hunter" });
-  await expect(futureLinks).toHaveCount(2);
-  await expect(lookup.locator("button.guide-entity-link", { hasText: "Katia" })).toHaveCount(0);
-  await expect(lookup.locator(".reader-lookup-ai button.guide-entity-link")).toHaveText(["Mordecai"]);
-
-  // Clicking the linked entity opens it in-place at the same cutoff and shows Back to Katia.
-  await futureLinks.first().click();
-  await expect(lookup.getByRole("heading", { name: "Future Hunter", exact: true })).toBeVisible();
-  expect(asked.at(-1)?.entryId).toBe("ge_future_hunter");
-  expect(asked.at(-1)?.cutoffOrdinal).toBe(one.endOrdinal);
-  // The link that was pressed is gone with Katia's entry: the card holds the focus.
-  await expect(lookup).toBeFocused();
-
-  const back = lookup.getByRole("button", { name: "Back to Katia", exact: true });
-  await expect(back).toBeVisible();
-  await back.click();
-  await expect(lookup.getByRole("heading", { name: "Katia", exact: true })).toBeVisible();
-  await expect(lookup.getByRole("button", { name: /^Back to / })).toHaveCount(0);
-
-  // After a link is followed, Escape still closes the card.
-  await futureLinks.first().click();
-  await expect(lookup.getByRole("heading", { name: "Future Hunter", exact: true })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(lookup).toHaveCount(0);
 });

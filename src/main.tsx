@@ -14,6 +14,8 @@ import "./parts/tokens.css";
 import {handleSearchKey} from "./keyboard";
 import {isNativeApp} from "./api-config";
 import {initNativeShell} from "./native-shell";
+import {cleanRetiredGuide} from "./lib";
+void cleanRetiredGuide();
 applyAppearance(cachedAppearance());
 function mountApp() {
   ReactDOM.createRoot(document.getElementById("root")!).render(

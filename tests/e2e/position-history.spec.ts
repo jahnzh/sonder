@@ -308,8 +308,8 @@ test("the Dexie upgrade retains existing local progress", async ({ page }) => {
     progress: { recordingId: "old-recording", trackId: "old-track", position: 12.5, duration: 300, updatedAt: 12345 },
     hasHistory: true,
     // db.version(5) added the works table (#528), db.version(6) the keep table (#550), db.version(7) the stored series (#568),
-    // db.version(8) favourites by work (#577).
-    version: 80,
+    // db.version(8) favourites by work (#577), db.version(9) retired Guide caches (#1054).
+    version: 90,
   });
 });
 

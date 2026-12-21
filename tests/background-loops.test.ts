@@ -48,8 +48,6 @@ test("the app runs its loops in one runner, with the intervals and immediate run
       { id: "series-resave", intervalMs: 900_000, runAtStart: true, pausedBy: undefined },
       // Prepared text made ahead (#827): each minute the loop looks whether a sweep is due (after the start, then hourly).
       { id: "prepared-text", intervalMs: 60_000, runAtStart: false, pausedBy: undefined },
-      // Guide preparation (#934): ticks every 2 seconds and at start so an interrupted build resumes.
-      { id: "guide", intervalMs: 2_000, runAtStart: true, pausedBy: "guide" },
     ],
     "start order; the app stops them in reverse",
   );

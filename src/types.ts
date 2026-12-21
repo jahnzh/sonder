@@ -161,26 +161,7 @@ export type WorkEbook = {
   } | null;
   /** The user's place, from their reader checkpoint; `origin` is null for one saved before origins were stored. */
   place: { progression: number | null; origin: "reading" | "listening" | null; updatedAt: number } | null;
-  /** The edition's Guide (#934): its active build and a Prepare again that runs; absent from an older server and for a PDF. */
-  guide?: GuideSummary;
 };
-/** A Guide build's state (#934), as `GET /api/ebooks/<editionId>/guide/status` and `WorkEbook.guide` give it. */
-export type GuideBuild = {
-  buildId: string;
-  status: "queued" | "preparing" | "ready" | "stopped" | "failed" | "cancelled";
-  /** Guide entries the build holds so far. */
-  entries: number;
-  completedChunks: number;
-  totalChunks: number;
-  /** The end ordinal of the latest committed chunk: the Guide is usable up to this sentence; -1 before the first. */
-  completedEndOrdinal: number;
-  modelId: string | null;
-  /** Why it stopped or failed (the spend cap, the connection, the provider). */
-  error: string | null;
-  updatedAt: number;
-};
-/** An edition's Guide: the build readers see, and a later build being prepared (Prepare again) while it is not ready. */
-export type GuideSummary = { active: GuideBuild | null; rebuild: GuideBuild | null };
 export type ReadingSyncSummary = Omit<
   AlignmentJob,
   | "intervals"
@@ -373,14 +354,6 @@ export type Settings = {
   storageLabel: string;
   prowlarrUrl?: string;
   prowlarrConfigured?: boolean;
-  /** Guide connections are visible to administrators only; the keys remain on the server. */
-  guideProvider?: "gemini" | "openai-compatible" | "anthropic";
-  guideBaseUrl?: string;
-  guideModel?: string;
-  guideMonthlySpendCap?: number | null;
-  guideLiveAiEnabled?: boolean;
-  guideConfigured?: boolean;
-  jevConfigured?: boolean;
   /** MyAnonamouse (#911): its session is saved, and when MAM last refused it (null: it has not). Absent from an older server. */
   mamConfigured?: boolean;
   mamRefusedAt?: number | null;
@@ -523,8 +496,7 @@ export type ActivityKind =
   | "series-acquisition"
   | "alignment"
   | "ebook-set"
-  | "backup"
-  | "guide";
+  | "backup";
 export type ActivityState = "running" | "queued" | "paused" | "failed" | "done";
 /**
  * An item's action, sent to `/api/activity/items/<action>`: Retry after a failure, Resume after a pause, Discard, and
@@ -640,9 +612,7 @@ export type ActivityFacts =
     }
   /** An ebook's check against the narration: the member's status, with the reason it is held when it is. */
   | { kind: "ebook-set"; status: string; holdReason: string | null }
-  | { kind: "backup"; status: string }
-  /** A Guide preparation (#934): the job's status, the entries so far, and whether it is a Prepare again of a ready Guide. */
-  | { kind: "guide"; status: string; entries: number; rebuild: boolean };
+  | { kind: "backup"; status: string };
 export type ActivityHealth = "ok" | "degraded" | "down" | "unknown";
 export type ActivityProcess = {
   id: string;

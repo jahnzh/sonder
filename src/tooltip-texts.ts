@@ -8,12 +8,6 @@
 export const TIPS = {
   readingSync:
     "The ebook follows the narration: the sentence being read aloud is highlighted, and any sentence can start the audio from its place. It needs an audiobook and an EPUB of the same book.",
-  guide:
-    "The people, places and terms of this book, each with a short reminder that stops at your place. In the reader, a long press on a word looks it up. It needs an EPUB.",
-  guideMode:
-    "Spoiler-free shows only what the book has told you up to the knowledge cutoff. Complete uses the whole book and may give away what comes later.",
-  guideCutoff:
-    "The knowledge cutoff: entries know the book up to this place and nothing after it. It stays where you put it, also while the narration plays on, until you change it.",
   keep:
     "On: this device keeps the audiobook, the ebook and the reading sync, and saves what arrives later, so the book works without a connection. Off removes them from this device only, after asking. Your place is kept.",
   recordings:
@@ -88,8 +82,6 @@ export const TIPS = {
     "Off: no new check of an ebook against the narration starts. One that is running finishes. Turning the reading sync queue off holds these checks too.",
   backups:
     "Off: no new daily backup starts. One that is running finishes. A deploy still makes its own backup.",
-  guideQueue:
-    "Off: no new part of a Guide is prepared. The part that is running finishes, and preparing goes on from there when it is on again.",
   imports:
     "Imports run, but their progress is not shown here yet.",
   codeVersion:
@@ -102,8 +94,6 @@ export const TIPS = {
     "Pages turns page by page: swipe, or tap near the left or right edge. Scroll is one column that moves. Double-tap a sentence to listen from there. Tap above or below the text to show or hide the controls. Switching keeps your place and the highlighted sentence.",
   follow:
     "On: the reader keeps the sentence being read aloud in view and highlights it. Off: the page stays where you put it and nothing is highlighted.",
-  termHighlights:
-    "A dotted line under a name or term that has an entry in the guide; a tap opens it. Smart marks what is new or has not come up for a while. All marks the first mention in every section. Off: nothing is marked, and a long press on a word still looks it up.",
   speed:
     "Remembered for this recording on this device. Other recordings use the default from Settings.",
   earlier:

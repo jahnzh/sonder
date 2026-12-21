@@ -115,7 +115,7 @@ test("a tap on the head shows the controls, one on the text does not, a long pre
  const box=(await text.boundingBox())!;
  const at={x:box.x+Math.min(box.width/2,80),y:box.y+Math.min(box.height/2,10)};
  const toast=room.getByRole("status").filter({hasText:"Listening from here"});
- // A long press no longer listens from here: it is kept for the Guide's word lookup (#936).
+ // A long press no longer listens from here: it is kept for word lookup (#936).
  await page.mouse.move(at.x,at.y);
  await page.mouse.down(); await page.waitForTimeout(650); await page.mouse.up();
  await page.waitForTimeout(300);

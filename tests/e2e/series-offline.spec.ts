@@ -266,7 +266,7 @@ test.describe(() => {
           request.result.close();
         };
       })))
-      .toBe(80);
+      .toBe(90);
     const upgraded = await page.evaluate(async (names) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open("sonder");
@@ -289,7 +289,7 @@ test.describe(() => {
       db.close();
       return state;
     }, Object.keys(rows));
-    expect(upgraded.version).toBe(80);
+    expect(upgraded.version).toBe(90);
     expect(upgraded.stores).toEqual([...Object.keys(rows), "downloadChunks", "seriesAnswers"].sort());
     expect(upgraded.chunk).toBe("test");
     // The books table is the app's copy of `GET /api/books`, written again on every read: its rows are the server's.

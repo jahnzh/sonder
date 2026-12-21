@@ -123,9 +123,6 @@ for (const [size, viewport] of [["phone", { width: 390, height: 844 }], ["deskto
       const main = page.locator("main");
       await expect(main.getByRole("heading", { level: 2 }).filter({ hasNotText: /^Connections$|^Personal$|^Server$|^This device$/ })).toHaveText([
         "TorBox",
-        // The Guide's model and its optional second provider (#933).
-        "Guide (AI model)",
-        "TypeSafe Jev (optional)",
         "Prowlarr",
         // MyAnonamouse's session (#911).
         "MyAnonamouse",
