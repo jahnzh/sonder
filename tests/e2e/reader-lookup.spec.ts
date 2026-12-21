@@ -249,6 +249,41 @@ test("a phrase dragged over puts Look up in the foot, and its card lists earlier
   await expectMarkInBand(room, "old lantern");
 });
 
+test("a kept ebook lists only earlier literal mentions offline", { tag: "@smoke" }, async ({ page, context }) => {
+  const title = `Offline lookup ${randomUUID()}`;
+  const buffer = await readerFixture({ title, bodies: [
+    "<p>The old lantern swung from the hook above the door.</p><p>She lit the lantern by the well.</p>",
+    "<p>The lantern went out in the rain.</p>",
+  ] });
+  const upload = await page.request.post("/api/ebooks/import", {
+    multipart: { file: { name: title + ".epub", mimeType: "application/epub+zip", buffer } },
+  });
+  expect(upload.ok()).toBe(true);
+  const ebook = (await upload.json()).id;
+  const { workId } = await (await page.request.get(`/api/reader/${ebook}`)).json();
+  try {
+    await page.goto(`/#book/${encodeURIComponent(workId)}`);
+    const region = page.getByRole("region", { name: "Book", exact: true });
+    await region.getByRole("switch", { name: "Keep on this device", exact: true }).click();
+    await expect(region.locator("#book-keep-line")).toHaveText(/^Ebook · \d+ KB$/, { timeout: 15_000 });
+    await context.setOffline(true);
+    await page.evaluate((id) => { location.hash = "#read/" + encodeURIComponent(id); }, workId);
+    const room = roomOf(page);
+    await expect(room.locator(".reader-viewport .prepared-text")).toBeVisible();
+    await settled(room);
+    await longPress(page, await wordPoint(room, "lantern", "first", "by the well"));
+    const lookup = room.locator(".reader-lookup");
+    await expect(lookup.getByRole("heading", { name: "lantern", exact: true })).toBeVisible();
+    const mentions = lookup.getByRole("list", { name: "Earlier mentions in this book" }).getByRole("listitem");
+    await expect(mentions).toHaveCount(1);
+    await expect(mentions).toContainText(["The old lantern swung from the hook above the door."]);
+    await expect(lookup).not.toContainText("went out in the rain");
+  } finally {
+    await context.setOffline(false);
+    await page.request.delete(`/api/works/${encodeURIComponent(workId)}/library`);
+  }
+});
+
 test("touch double-tap never opens text selection, and touch hold-and-drag looks up multi-word phrases (#949)", { tag: "@smoke" }, async ({ page }) => {
   const book = await fixture(page, "Lookup touch phrase");
   await gotoRead(page, book.ebook);

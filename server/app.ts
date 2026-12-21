@@ -27,7 +27,7 @@ import { parseFile } from "music-metadata";
 import { audioParseOptions, normalizeChapters, type Chapter } from "./chapters.ts";
 import { z } from "zod";
 import { eq, and, gt } from "drizzle-orm";
-import { db, sqlite, dataDir } from "./db.ts";
+import { db, sqlite, dataDir, retiredGuideSettings } from "./db.ts";
 import * as s from "./schema.ts";
 import { seed } from "./seed.ts";
 import { removeUserLibraryRow, setLibraryOrigin } from "./library-origin.ts";
@@ -789,6 +789,7 @@ export async function createApp(options?: {
     // and ignored, since Hardcover is removed (#721 part d); an empty save from the reduced Settings form is a no-op (r6#5).
     const fields = Object.keys((req.body ?? {}) as Record<string, unknown>);
     if (fields.length > 0 && !(fields.length === 1 && fields[0] === "hardcover")) requireAdmin(req);
+    if (fields.some((field) => retiredGuideSettings.has(field))) throw new Error("Guide settings are no longer supported.");
     if (fields.includes("annas") || fields.includes("annasUrl")) throw new Error("This ebook source is no longer supported.");
     const input = z
       .object({

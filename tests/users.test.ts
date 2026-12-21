@@ -229,8 +229,12 @@ test("retired Guide routes are absent and stale clients cannot restore its setti
   const cookies = { sonder_session: login.cookies[0]!.value };
   const payload = { guideKey: "obsolete", jevKey: "obsolete", guideBaseUrl: "https://example.org", guideModel: "old",
     guideProvider: "gemini", guideMonthlySpendCap: 3, guideLiveAiEnabled: true };
-  const save = await app.inject({ method: "PATCH", url: "/api/settings", cookies, payload });
-  assert.equal(save.statusCode, 200);
+  const original = sqlite.prepare("SELECT value FROM settings WHERE key='name'").get();
+  for (const [key, value] of [...Object.entries(payload), ["guideKey", ""], ["jevKey", ""], ["activityPaused:guide", false]] as [string, unknown][]) {
+    const save = await app.inject({ method: "PATCH", url: "/api/settings", cookies, payload: { name: "Partial write", [key]: value } });
+    assert.equal(save.statusCode, 400, key);
+    assert.deepEqual(sqlite.prepare("SELECT value FROM settings WHERE key='name'").get(), original);
+  }
   const settings = (await app.inject({ method: "GET", url: "/api/settings", cookies })).json();
   assert.deepEqual(Object.keys(settings).filter((key) => /^(guide|jev)/i.test(key)), []);
   const pause = await app.inject({ method: "POST", url: "/api/activity/processes/guide/pause", cookies, payload: { paused: true } });

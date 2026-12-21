@@ -245,6 +245,13 @@ test.describe(() => {
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction([...Object.keys(rows), "downloadChunks"], "readwrite");
         for (const [name, row] of Object.entries(rows)) tx.objectStore(name).put(row);
+        const preferences = tx.objectStore("preferences");
+        for (const key of ["guide-bundle:old", "guide-state:old", "sonder-user-2:guide-state:old"])
+          preferences.put({ key, value: { obsolete: true } });
+        preferences.put({ key: "reader-book:old", value: { title: "Preserved" } });
+        tx.objectStore("works").put({
+          ...rows.works as object, ebooks: [{ id: "old", reading: 0.25, guide: { active: "obsolete" } }],
+        });
         // The download's one chunk, as many bytes as the download says it has.
         tx.objectStore("downloadChunks").put({ trackId: "old-track", offset: 0, blob: blobs ? new Blob(["test"]) : new TextEncoder().encode("test").buffer });
         tx.oncomplete = () => resolve();
@@ -292,9 +299,13 @@ test.describe(() => {
     expect(upgraded.version).toBe(90);
     expect(upgraded.stores).toEqual([...Object.keys(rows), "downloadChunks", "seriesAnswers"].sort());
     expect(upgraded.chunk).toBe("test");
+    expect(upgraded.found.preferences).toContainEqual({ key: "reader-book:old", value: { title: "Preserved" } });
+    for (const key of ["guide-bundle:old", "guide-state:old", "sonder-user-2:guide-state:old"])
+      expect(upgraded.found.preferences).not.toContainEqual(expect.objectContaining({ key }));
+    expect(upgraded.found.works).toContainEqual({ ...rows.works as object, ebooks: [{ id: "old", reading: 0.25 }] });
     // The books table is the app's copy of `GET /api/books`, written again on every read: its rows are the server's.
     // In WebKit the chunk is bytes, not a Blob, so the device copy's check (getDownloadedBlob) drops the download's row
     // once the app reads it, after the upgrade: Chromium and Firefox keep guarding that row.
-    for (const [name, row] of Object.entries(rows)) if (name !== "books" && (blobs || name !== "downloads")) expect(upgraded.found[name], name).toContainEqual(expect.objectContaining(row as Record<string, unknown>));
+    for (const [name, row] of Object.entries(rows)) if (name !== "books" && name !== "works" && (blobs || name !== "downloads")) expect(upgraded.found[name], name).toContainEqual(expect.objectContaining(row as Record<string, unknown>));
   });
 });
