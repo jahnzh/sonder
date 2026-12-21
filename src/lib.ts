@@ -1,3 +1,4 @@
+import { cleanReaderAppearance, retireGuide } from "./retired-guide";
 import Dexie, { type Table } from "dexie";
 import { upgradeFavoritesToWorks } from "./favorites-by-work";
 import { dropPosition, peekPosition, recentPositions, recordPosition, serialQueue, type PositionEntry, type PositionHistory } from "./position-history";
@@ -199,8 +200,27 @@ export class SonderDB extends Dexie {
     // Additive: favourites by work (#577). Version 8 maps the favourite edition ids to their works into a new
     // preference; the old one stays for an older tab, and no table changes.
     this.version(8).stores({}).upgrade((tx) => upgradeFavoritesToWorks(tx.table("preferences"), tx.table("books")));
+    this.version(9).stores({}).upgrade(retireGuide);
   }
 }
+
+// Upgrade inactive accounts too. If enumeration is unavailable, each database still upgrades on first use.
+export async function cleanRetiredGuide() {
+  try { cleanReaderAppearance(localStorage); } catch { /* Storage can be disabled. */ }
+  const names = await Dexie.getDatabaseNames().catch(() => []);
+  for (const name of names) {
+    if (!/^sonder(?:-user-\d+)?$/.test(name)) continue;
+    const db = new SonderDB(name);
+    try {
+      await db.open();
+    } catch {
+      // A failed upgrade rolls back. Retry on the next open.
+    } finally {
+      db.close();
+    }
+  }
+}
+
 const sharedDB = new SonderDB();
 let personalDB = sharedDB;
 export function selectUserStorage(id: number, role: "admin" | "user" = "admin") {

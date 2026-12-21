@@ -1,4 +1,4 @@
-// The words of the prepared text for the Guide's lookup (#936): the word under a long press, a selected phrase, and
+// The words of the prepared text for the reader's lookup (#936): the word under a long press, a selected phrase, and
 // the neutral mark on the looked-up words. A sentence may stand in several elements (its `data-s` spans) and hold
 // inline markup, so its text is read as the page holds it: its text nodes in order, joined. A character offset is an
 // offset into that text, as `textOf` of the prepared view gives it.
@@ -73,8 +73,6 @@ export function rangeHolds(range: Range, x: number, y: number, slack = 2) {
 /** The class of the neutral mark on the looked-up words (prepared-text.css): never the narration's accent. */
 export const LOOKUP_MARK = "sonder-lookup";
 
-/** The class of a Term highlight (#937, prepared-text.css): a dotted underline, a tap opens its Lookup card. */
-export const TERM_MARK = "sonder-term-mark";
 
 /** Marks the sentence's characters from `start` to `end`: each text node's share in an element of its own. */
 export function markRange(sentence: SentenceText, start: number, end: number, className: string = LOOKUP_MARK): HTMLElement[] {

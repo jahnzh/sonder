@@ -11,12 +11,9 @@ import { api } from "../../lib";
 import { Button } from "../../parts/Button";
 import { Group } from "../../parts/Group";
 import { Row } from "../../parts/Row";
-import { Switch } from "../../parts/Switch";
 import { InfoMark } from "../../parts/Tooltip";
-import { ChoiceRow } from "./Choice";
 import {
   APPROVING_NOTE,
-  guideSpendCapInput,
   KEYS_ENCRYPTED,
   MEDIA_DRIVE_CONNECTED,
   mamRefusedLine,
@@ -59,43 +56,35 @@ function FieldRow({
   placeholder,
   required,
   maxLength,
-  validate,
   onSave,
 }: {
   label: string;
   name: string;
-  type?: "text" | "url" | "password" | "number";
+  type?: "text" | "url" | "password";
   saved?: string;
   secret?: boolean;
   isSet?: boolean;
   placeholder?: string;
   required?: boolean;
   maxLength?: number;
-  validate?: (value: string, badInput: boolean) => string | null;
-  onSave: (value: string, badInput: boolean) => Promise<void>;
+  onSave: (value: string) => Promise<void>;
 }) {
   const [value, setValue] = useState(secret ? "" : (saved ?? ""));
   const [busy, setBusy] = useState(false);
-  const [badInput, setBadInput] = useState(false);
-  const [edited, setEdited] = useState(false);
   // A field follows the saved value when it changes (another save, the settings read again).
   useEffect(() => {
     if (!secret) {
       setValue(saved ?? "");
-      setBadInput(false);
-      setEdited(false);
     }
   }, [saved, secret]);
   const changed = secret ? value.trim() !== "" : value.trim() !== (saved ?? "");
-  const validationError = validate?.(value, badInput) ?? null;
   const fieldId = `settings-${name.replace(/\s+/g, "-").toLowerCase()}`;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    setEdited(true);
-    if (!changed || busy || validationError) return;
+    if (!changed || busy) return;
     setBusy(true);
     try {
-      await onSave(validate ? value : value.trim(), badInput);
+      await onSave(value.trim());
       if (secret) setValue("");
     } finally {
       setBusy(false);
@@ -103,7 +92,7 @@ function FieldRow({
   };
   return (
     <li className="part-row-item settings-field-row">
-      <form className="settings-field-form" noValidate={!!validate} onSubmit={(event) => void submit(event)}>
+      <form className="settings-field-form" onSubmit={(event) => void submit(event)}>
         <label className="settings-field-label type-body" htmlFor={fieldId}>
           {label}
         </label>
@@ -112,11 +101,7 @@ function FieldRow({
             id={fieldId}
             className="type-label"
             type={type}
-            step={type === "number" ? "any" : undefined}
-            min={type === "number" ? Number.MIN_VALUE : undefined}
             aria-label={name}
-            aria-invalid={edited && !!validationError ? true : undefined}
-            aria-describedby={edited && validationError ? `${fieldId}-error` : undefined}
             autoComplete="off"
             value={value}
             required={required}
@@ -124,15 +109,12 @@ function FieldRow({
             placeholder={secret && isSet ? "Saved" : placeholder}
             onChange={(event) => {
               setValue(event.target.value);
-              setBadInput(event.target.validity.badInput);
-              setEdited(true);
             }}
           />
           <Button kind="secondary" type="submit" aria-label={`Save ${name}`} disabled={!changed || busy}>
             Save
           </Button>
         </span>
-        {edited && validationError && <span id={`${fieldId}-error`} className="settings-field-error type-label" role="alert">{validationError}</span>}
       </form>
     </li>
   );
@@ -150,7 +132,7 @@ async function patchSettings(body: Record<string, string | number | boolean | nu
 /** TorBox, Prowlarr, MyAnonamouse, AudioBookBay, Library Genesis, Anna’s Archive, Z-Library, AudiobookDB and Open Library (the administrator's). */
 export function ConnectionsPage({ user, settings, onSaved, notify }: Props) {
   const admin = user.role === "admin";
-  const [testing, setTesting] = useState<"" | "torbox" | "prowlarr" | "annas" | "zlib" | "mam" | "guide" | "jev">("");
+  const [testing, setTesting] = useState<"" | "torbox" | "prowlarr" | "annas" | "zlib" | "mam">("");
   // What the last check of Anna’s Archive's key, Z-Library's account (#901) and MyAnonamouse's session (#911) said,
   // shown in its group.
   const [checked, setChecked] = useState<{ annas?: string; zlib?: string; mam?: string }>({});
@@ -188,18 +170,15 @@ export function ConnectionsPage({ user, settings, onSaved, notify }: Props) {
     }
   };
   const saveField = (key: string, done?: string) => (value: string) => save({ [key]: value }, done)().catch(() => {});
-  const test = async (service: "torbox" | "prowlarr" | "guide" | "jev") => {
+  const test = async (service: "torbox" | "prowlarr") => {
     setTesting(service);
     try {
       if (service === "torbox") {
         await api("/torbox/test", { method: "POST" });
         notify("TorBox is connected and ready to play.");
-      } else if (service === "prowlarr") {
+      } else {
         const result = await api<{ version: string; indexers: number }>("/prowlarr/test", { method: "POST" });
         notify(`Prowlarr ${result.version} is connected with ${result.indexers} torrent ${result.indexers === 1 ? "indexer" : "indexers"}.`);
-      } else {
-        await api(`/settings/${service}/test`, { method: "POST" });
-        notify(service === "guide" ? "Guide connection works." : "TypeSafe Jev connection works.");
       }
     } catch (error) {
       notify((error as Error).message, true);
@@ -232,31 +211,6 @@ export function ConnectionsPage({ user, settings, onSaved, notify }: Props) {
       )}
       {admin && (
         <>
-          <Group caption="Guide (AI model)">
-            <ChoiceRow name="Provider" value={settings?.guideProvider ?? "gemini"} options={[
-              { value: "gemini", label: "Google Gemini" },
-              { value: "openai-compatible", label: "OpenAI-compatible" },
-              { value: "anthropic", label: "Anthropic" },
-            ]} onChange={(value) => { void save({ guideProvider: value })().catch(() => {}); }} />
-            <FieldRow label="Base URL" name="Guide base URL" type="url" saved={settings?.guideBaseUrl ?? ""} placeholder={settings?.guideProvider === "anthropic" ? "https://api.anthropic.com/v1" : settings?.guideProvider === "openai-compatible" ? "https://example.com/v1" : "https://generativelanguage.googleapis.com/v1beta"} onSave={saveField("guideBaseUrl")} />
-            <FieldRow label="API key" name="Guide API key" type="password" secret isSet={settings?.guideConfigured} onSave={saveField("guideKey", "Guide key saved.")} />
-            <FieldRow label="Model ID" name="Guide model ID" saved={settings?.guideModel ?? ""} placeholder={settings?.guideProvider === "gemini" ? "gemini-4-hydrogen-low" : "Model ID"} onSave={saveField("guideModel")} />
-            <FieldRow label="Monthly spend cap (USD)" name="Guide monthly spend cap" type="number" saved={settings?.guideMonthlySpendCap == null ? "" : String(settings.guideMonthlySpendCap)} placeholder="Uncapped"
-              validate={(value, badInput) => { const result = guideSpendCapInput(value, badInput); return "error" in result ? result.error : null; }}
-              onSave={(value, badInput) => { const result = guideSpendCapInput(value, badInput); return "error" in result ? Promise.resolve() : save({ guideMonthlySpendCap: result.value })().catch(() => {}); }} />
-            <Row label="Live AI" control={<Switch label="Live AI" on={settings?.guideLiveAiEnabled ?? false} onChange={(on) => { void save({ guideLiveAiEnabled: on })().catch(() => {}); }} />} />
-            {settings?.guideConfigured && <ActionsRow>
-              <Button kind="secondary" disabled={testing === "guide"} aria-label="Test Guide" onClick={() => void test("guide")}>{testing === "guide" ? "Testing…" : "Test"}</Button>
-              <Button kind="quiet" className="settings-failed-action" aria-label="Remove Guide API key" onClick={() => void save({ guideKey: "" }, "Guide key removed.")().catch(() => {})}>Remove key</Button>
-            </ActionsRow>}
-          </Group>
-          <Group caption="TypeSafe Jev (optional)">
-            <FieldRow label="API key" name="TypeSafe Jev API key" type="password" secret isSet={settings?.jevConfigured} onSave={saveField("jevKey", "TypeSafe Jev key saved.")} />
-            {settings?.jevConfigured && <ActionsRow>
-              <Button kind="secondary" disabled={testing === "jev"} aria-label="Test TypeSafe Jev" onClick={() => void test("jev")}>{testing === "jev" ? "Testing…" : "Test"}</Button>
-              <Button kind="quiet" className="settings-failed-action" aria-label="Remove TypeSafe Jev API key" onClick={() => void save({ jevKey: "" }, "TypeSafe Jev key removed.")().catch(() => {})}>Remove key</Button>
-            </ActionsRow>}
-          </Group>
           <Group caption="Prowlarr" info={<InfoMark name="Prowlarr" text={tip("prowlarr")} />}>
             <Row label="Status" value={settings?.prowlarrConfigured ? "Connected" : settings?.prowlarrUrl ? "Not connected" : "Not set up"} />
             <FieldRow label="Address" name="Prowlarr address" type="url" saved={settings?.prowlarrUrl ?? ""} placeholder="http://127.0.0.1:9696" onSave={saveField("prowlarrUrl")} />
