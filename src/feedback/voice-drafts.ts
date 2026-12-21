@@ -56,6 +56,8 @@ export function voiceRecovery(scope: string, store: Rows = rows, session: () => 
   async function save(note: VoiceNote): Promise<boolean> {
     const id = note.draft.id;
     const write = async () => {
+      const previous = session().getItem(pointer);
+      if (previous && previous !== id) return false;
       session().setItem(pointer, id);
       // Never persist an excluded screenshot.
       const draft = note.includeScreenshot ? note.draft : { ...note.draft, screenshot: null };
@@ -70,16 +72,22 @@ export function voiceRecovery(scope: string, store: Rows = rows, session: () => 
     return (await bounded(write())) === true;
   }
   async function load() {
-    const read = async () => {
-      const id = session().getItem(pointer);
-      if (!id) return;
-      const note = await store.get(key(id));
-      if (session().getItem(pointer) !== id) return;
-      if (note?.submitted && note.draft.id === id && note.draft.audio instanceof Blob &&
-          note.savedAt <= Date.now() && Date.now() - note.savedAt < draftLifetime) return note;
-      remove(id);
-    };
-    return bounded(read());
+    let id: string | null;
+    try { id = session().getItem(pointer); }
+    catch { return; } // Storage is disabled. New notes can still use memory.
+    if (!id) return;
+
+    // A read timeout or rejection does not establish that the draft is gone.
+    // Keep its pointer and require a retry or explicit discard before recording.
+    const read = async () => ({ note: await store.get(key(id)) });
+    const result = await bounded(read());
+    if (!result) return { pendingId: id };
+    try { if (session().getItem(pointer) !== id) return; }
+    catch { return { pendingId: id }; }
+    const { note } = result;
+    if (note?.submitted && note.draft.id === id && note.draft.audio instanceof Blob &&
+        note.savedAt <= Date.now() && Date.now() - note.savedAt < draftLifetime) return note;
+    remove(id);
   }
   return { load, save, remove };
 }
