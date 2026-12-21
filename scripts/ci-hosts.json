@@ -11,7 +11,7 @@
     "ceiling": 2,
     "cost": {
       "load": 8,
-      "memGB": 8,
+      "memGB": 4,
       "diskGB": 3
     },
     "reserve": {
@@ -22,6 +22,14 @@
     "probeTtlSeconds": 10,
     "barSeconds": 1800,
     "smokeSeconds": 300
+  },
+  "ao": {
+    "host": "ao",
+    "remoteBase": "/home/jahn/sonder-ci-tmp",
+    "tmpdir": "/home/jahn/sonder-ci-tmp",
+    "maxWait": 5400,
+    "workerTorch": false,
+    "estimate": { "fixedSeconds": 420, "speed": 1.5, "shards": 2, "startSeconds": 80 }
   },
   "lisa": {
     "host": "lisa",
@@ -37,7 +45,7 @@
       "fixedSeconds": 212,
       "androidSeconds": 90,
       "speed": 1.0,
-      "shards": 6,
+      "shards": 2,
       "startSeconds": 80
     }
   },
@@ -52,7 +60,7 @@
     "estimate": {
       "fixedSeconds": 85,
       "speed": 0.49,
-      "shards": 5,
+      "shards": 2,
       "startSeconds": 60
     }
   },
@@ -67,7 +75,7 @@
     "estimate": {
       "fixedSeconds": 85,
       "speed": 0.49,
-      "shards": 5,
+      "shards": 2,
       "startSeconds": 60
     }
   },

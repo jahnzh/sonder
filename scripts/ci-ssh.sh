@@ -64,6 +64,27 @@ TRANSFER_TIMEOUT=${SONDER_CI_TRANSFER_TIMEOUT:-600}
 # goes idle is dropped after about 15 s by ServerAliveInterval and ServerAliveCountMax below.
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 
+if [[ $(hostname -s) == andi && -z ${SONDER_FLEET_TARGET:-} ]]; then
+  exec bash "$ROOT/scripts/ci-run.sh" "$REQUESTED_REF"
+fi
+if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
+  source "$ROOT/scripts/lib/fleet.sh" || exit 2
+  # Keep lisa single-tenant for Android. Web checks fit below 10 GiB
+  # available even with the fleet scheduler's 6144 MiB spare.
+  mib=3584
+  [[ $SONDER_FLEET_TARGET != lisa ]] || mib=4096
+  fleet_reserve "sonder-check-${REQUESTED_REF:0:12}" "$SONDER_FLEET_TARGET" 3 "$mib" 7100 || exit $?
+  SONDER_CI_HOST=$FLEET_HOST
+  SSH_OPTS=("${FLEET_SSH[@]}" -o ClearAllForwardings=yes)
+  SONDER_CI_HOST_CONFIG="$ROOT/scripts/ci-hosts.json"
+  SONDER_BROWSER_SHARDS=2
+  if [[ -z ${SONDER_BROWSER_ESTIMATE_SECONDS:-} && ${SONDER_FLEET_ESTIMATE:-} =~ estimate\ ${FLEET_HOST}\ [^$'\n']*browser=([0-9]+)s ]]; then
+    SONDER_BROWSER_ESTIMATE_SECONDS=${BASH_REMATCH[1]}
+  fi
+  [[ ${SONDER_CHECK_LEVEL:-land} != full ]] || SONDER_CI_MAX_WAIT=6000
+  echo "started $FLEET_HOST $REQUESTED_REF"
+fi
+
 resolve_host_config() {
   local config_file=$1 query_host=$2
   [[ -f "$config_file" ]] || return 0
@@ -138,6 +159,7 @@ if [[ -f "$HOST_CONFIG_FILE" ]]; then
 fi
 
 if [[ -n "$CONFIG_HOST" ]]; then
+  [[ -z ${SONDER_FLEET_TARGET:-} || $CONFIG_HOST == "$FLEET_HOST" ]] || exit 2
   SONDER_CI_HOST=$CONFIG_HOST
 fi
 
@@ -229,6 +251,9 @@ post_commit_status() {
 # `bash -s -- <step> arg...`. The step name stays visible on the command line.
 remote_command() {
   local cmd="bash -s --" arg
+  if [[ -n ${SONDER_FLEET_TARGET:-} && ( $1 == browser_check || $1 == setup ) ]]; then
+    cmd="$(fleet_command)$cmd"
+  fi
   for arg in "$@"; do cmd+=" $(printf '%q' "$arg")"; done
   printf '%s' "$cmd"
 }
@@ -362,7 +387,7 @@ for dir in $webkit_dirs; do
   fi
   installed=$(dpkg-query --show --showformat='${binary:Package} ${db:Status-Status}\n' 2>/dev/null)
   for pkg in $list; do
-    printf '%s\n' "$installed" | grep -qxF "$pkg installed" || need="$need $pkg"
+    grep -qxF "$pkg installed" <<<"$installed" || need="$need $pkg"
   done
 done
 need=$(printf '%s\n' $need | sort -u | tr '\n' ' ')
@@ -413,6 +438,10 @@ cleanup_remote() {
   [[ -n $REMOTE_RUN_DIR ]] || return 0
   local dir=$REMOTE_RUN_DIR
   REMOTE_RUN_DIR=""
+  if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
+    fleet_cleanup || return 1
+    FLEET_IN_USE=0
+  fi
   remote_bash_capped cleanup "$dir" <<'REMOTE'
 run_dir=$2
 case "$run_dir" in
@@ -615,7 +644,11 @@ REMOTE
 run_remote_check() {
   local rc bundle_name=repo.bundle result exit_code
 
-  cleanup_stale_remote_dirs
+  if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
+    FLEET_IN_USE=1
+  else
+    cleanup_stale_remote_dirs
+  fi
 
   # A full disk fails the bundle and reads like a host failure (#791): say so.
   ci_disk_guard "$ROOT" ci-ssh
@@ -690,17 +723,36 @@ REMOTE
   # check.exit, or the wait loop can only conclude that the run died.
   # The host's shard count (its `estimate.shards`), unless the caller set one for this run.
   # The dispatcher's estimate of the browser stage (ci-run.sh): past 1.5 times it the check stops that stage as too slow (#904).
-  remote_bash start "$REMOTE_RUN_DIR" "$FULL_SHA" "$KNOWN_FAILURES" "${REMOTE_TMPDIR:-}" "${SONDER_BROWSER_SHARDS:-$CONFIG_SHARDS}" "${SONDER_WORKER_PYTHON:-${SONDER_CI_REMOTE_PYTHON:-$CONFIG_WORKER_PYTHON}}" "${SONDER_WORKER_TORCH:-${SONDER_CI_REMOTE_TORCH:-$CONFIG_WORKER_TORCH}}" "${SONDER_BROWSER_ESTIMATE_SECONDS:-}" "${SONDER_CHECK_LEVEL:-}" <<'REMOTE'
+  local limits=""
+  if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
+    limits=$(fleet_command detached)
+    # The system check interpreters lack our pinned CPU torch wheel.
+    SONDER_WORKER_PYTHON="$REMOTE_RUN_DIR/python/bin/python3"
+    SONDER_WORKER_TORCH=1
+  fi
+  remote_bash start "$REMOTE_RUN_DIR" "$FULL_SHA" "$KNOWN_FAILURES" "${REMOTE_TMPDIR:-}" "${SONDER_BROWSER_SHARDS:-$CONFIG_SHARDS}" "${SONDER_WORKER_PYTHON:-${SONDER_CI_REMOTE_PYTHON:-$CONFIG_WORKER_PYTHON}}" "${SONDER_WORKER_TORCH:-${SONDER_CI_REMOTE_TORCH:-$CONFIG_WORKER_TORCH}}" "${SONDER_BROWSER_ESTIMATE_SECONDS:-}" "${SONDER_CHECK_LEVEL:-}" "$limits" <<'REMOTE'
 run_dir=$2 sha=$3 known_failures=$4 remote_tmpdir=${5:-} shards=${6:-} worker_python=${7:-} worker_torch=${8:-} browser_estimate=${9:-} level=${10:-}
 cd "$run_dir/checkout" || exit 1
 rm -f "$run_dir/check.exit" "$run_dir/check.pid"
-setsid nohup bash -c '
+prefix=()
+if [[ -n ${11:-} ]]; then
+  # Generated locally by fleet_command. Expand PATH on the host.
+  read -ra prefix <<<"${11}"
+  prefix+=(--setenv="PATH=$PATH")
+fi
+setsid nohup "${prefix[@]}" bash -c '
   if [ -n "$5" ]; then export TMPDIR="$5"; fi
   if [ -n "$6" ]; then export SONDER_BROWSER_SHARDS="$6"; fi
   if [ -n "$7" ]; then export SONDER_WORKER_PYTHON="$7"; fi
   if [ -n "$8" ]; then export SONDER_WORKER_TORCH="$8"; fi
   if [ -n "$9" ]; then export SONDER_BROWSER_ESTIMATE_SECONDS="$9"; fi
   if [ -n "${10}" ]; then export SONDER_CHECK_LEVEL="${10}"; fi
+  if [[ $7 == "${PWD%/*}/python/bin/python3" ]]; then
+    bash scripts/setup-fleet-python.sh "${7%/bin/python3}" || {
+      echo 4 >"$3.tmp" && mv "$3.tmp" "$3"
+      exit 4
+    }
+  fi
   nice -n 10 npm run check -- --ref "$1" --known-failures "$4" --output-dir "$2"
   rc=$?
   echo "$rc" >"$3.tmp" && mv "$3.tmp" "$3"
@@ -803,6 +855,10 @@ if host_reachable; then
     FINAL_EXIT=5
     DESCRIPTION="CI host failure: SSH connectivity lost"
   fi
+elif [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
+  record_result remote host_connectivity_lost 5
+  FINAL_EXIT=5
+  DESCRIPTION="Fleet host unreachable"
 else
   log "SSH unreachable at ${SONDER_CI_HOST}; falling back to local check"
   run_local_check
@@ -832,4 +888,5 @@ fi
 log "Artifacts: ${LOCAL_REPORT_DIR}"
 record_history_check ci:ssh
 remove_pid_file
+[[ -z ${SONDER_FLEET_TARGET:-} ]] || echo "finished $FLEET_HOST $FULL_SHA exit=$FINAL_EXIT"
 exit "$FINAL_EXIT"

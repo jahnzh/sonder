@@ -65,7 +65,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULTS = {
   factor: 1.0,
   ceiling: 2,
-  cost: { load: 8, memGB: 8, diskGB: 3 },
+  cost: { load: 8, memGB: 4, diskGB: 3 },
   reserve: { memGB: 2, diskGB: 10 },
   recentSeconds: 240,
   probeTtlSeconds: 10,

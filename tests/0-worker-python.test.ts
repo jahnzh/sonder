@@ -49,7 +49,14 @@ function python(args: string[]): Promise<{ status: number | null; output: string
     child.stdout.on("data", (chunk) => (output += chunk));
     child.stderr.on("data", (chunk) => (output += chunk));
     child.on("error", (error) => resolve({ status: 1, output: String(error) }));
-    child.on("close", (status) => resolve({ status, output }));
+    child.on("close", (status) => {
+      if (required && status === 0 && args[1] === "unittest") {
+        const skipped = Number(/^OK \(skipped=(\d+)\)/m.exec(output)?.[1] ?? 0);
+        const torchSkips = output.match(/\.\.\. skipped .*torch/gi)?.length ?? 0;
+        console.log(`Python ${args.length > 4 ? "combined modules" : args[3]}: ${ran(output) - skipped} passed, ${skipped} skipped, ${torchSkips} Torch skips`);
+      }
+      resolve({ status, output });
+    });
   });
 }
 const ran = (output: string) => Number(/^Ran (\d+) tests? in /m.exec(output)?.[1] ?? -1);
@@ -68,10 +75,11 @@ function classesOf(module: string): string[] {
 const SETUP = "run scripts/setup-check-python.sh on the host and name its interpreter as the host's workerPython in scripts/ci-hosts.json (docs/LOCAL_CHECKS.md, \"A check host's Python\")";
 /** On a check host a test skipped for want of a module the host is to have is a failure. */
 function nothingSkippedNeedlessly(output: string) {
+  if (withTorch) assert.doesNotMatch(output, /\.\.\. skipped .*torch/i, "Torch is required for this run");
   if (required) assert.doesNotMatch(output, NEEDLESS_SKIP, `a test was skipped for want of a module this check host must have: ${SETUP}`);
 }
 
-describe("worker deadline tests pass", { concurrency: true, skip: !workerSelected || (!available && !required && "python3 is not installed") }, () => {
+describe("worker deadline tests pass", { concurrency: 2, skip: !workerSelected || (!available && !required && "python3 is not installed") }, () => {
   const light = modules.filter((module) => !HEAVY.includes(module));
   test("the stdin installer uses the same lightweight requirements as a checkout", () => {
     const folder = tempDir("sonder-python-setup-");
@@ -89,6 +97,21 @@ describe("worker deadline tests pass", { concurrency: true, skip: !workerSelecte
     const expected = readFileSync(join(workerTests, "requirements-check.txt"), "utf8").split("\n")
       .map((line) => line.trim()).filter((line) => line && !line.startsWith("#")).sort();
     assert.deepEqual(installedRequirements, expected);
+  });
+  test("fleet Python setup stops if it cannot install the compatible interpreter", () => {
+    const folder = tempDir("sonder-fleet-python-");
+    const target = join(folder, "python");
+    writeFileSync(join(folder, "python3"), `#!/bin/sh
+set -eu
+mkdir -p "$3/bin"
+ln -s /bin/true "$3/bin/pip"
+printf '#!/bin/sh\\nexit 42\\n' >"$3/bin/uv"
+chmod +x "$3/bin/uv"
+`, { mode: 0o755 });
+    const setup = spawnSync("bash", ["scripts/setup-fleet-python.sh", target], {
+      cwd: root, encoding: "utf8", env: { ...process.env, PATH: folder + ":" + process.env.PATH },
+    });
+    assert.equal(setup.status, 42, setup.stderr);
   });
   test("on a check host the interpreter is there and imports what the worker's tests need", { skip: !required && "no check host named its interpreter (SONDER_WORKER_PYTHON)" }, () => {
     assert.ok(available, `${interpreter} does not run: ${SETUP}`);

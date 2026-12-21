@@ -910,15 +910,15 @@ test("admission: load after admission must stay within CPUs x factor", () => {
 });
 
 test("admission: MemAvailable must cover one check plus the reserve, less recently started runs", () => {
-  const low = hostRoom(wslHost, { ...okProbe, memAvailGB: 9.9 }, [], 0);
+  const low = hostRoom(wslHost, { ...okProbe, memAvailGB: 5.9 }, [], 0);
   assert.equal(low.room, false);
-  assert.match(low.why, /memory 9\.9GB < 10GB/);
-  assert.equal(hostRoom(wslHost, { ...okProbe, memAvailGB: 10 }, [], 0).room, true);
-  // A run started 10 s ago is not in MemAvailable yet: its 8 GB is held back.
-  const recent = hostRoom(wslHost, { ...okProbe, memAvailGB: 17 }, runsOn("wsl", 1, -10), 0);
-  assert.match(recent.why, /memory 9\.0GB < 10GB/);
+  assert.match(low.why, /memory 5\.9GB < 6GB/);
+  assert.equal(hostRoom(wslHost, { ...okProbe, memAvailGB: 6 }, [], 0).room, true);
+  // A run started 10 s ago is not in MemAvailable yet: its 4 GB is held back.
+  const recent = hostRoom(wslHost, { ...okProbe, memAvailGB: 9 }, runsOn("wsl", 1, -10), 0);
+  assert.match(recent.why, /memory 5\.0GB < 6GB/);
   // The same run 10 minutes later already shows in MemAvailable.
-  assert.equal(hostRoom(wslHost, { ...okProbe, memAvailGB: 17 }, runsOn("wsl", 1, -600), 0).room, true);
+  assert.equal(hostRoom(wslHost, { ...okProbe, memAvailGB: 9 }, runsOn("wsl", 1, -600), 0).room, true);
 });
 
 test("admission: free disk must cover one check plus the reserve", () => {
@@ -1019,7 +1019,7 @@ test("tracked ci-hosts.json: WSL and lisa primary, the Deck fallback, named admi
   assert.deepEqual(raw.dispatch.fallback, ["deck"]);
   for (const key of ["factor", "ceiling", "cost", "reserve"]) assert.ok(raw.dispatch[key] !== undefined, key);
   assert.equal(raw.dispatch.ceiling, 2);
-  assert.ok(raw.dispatch.cost.memGB >= 8);
+  assert.equal(raw.dispatch.cost.memGB, 4);
   assert.deepEqual(Object.keys(raw.dispatch.cost).sort(), ["diskGB", "load", "memGB"]);
   assert.deepEqual(Object.keys(raw.dispatch.reserve).sort(), ["diskGB", "memGB"]);
   assert.equal(cfg.hosts.lisa.ssh, "lisa");
