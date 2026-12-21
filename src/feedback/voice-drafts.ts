@@ -20,6 +20,22 @@ type Rows = {
   delete(key: string): Promise<unknown>;
 };
 
+// A newly opened tab can inherit a copy of its opener's sessionStorage.
+// Only a reload should adopt those pointers. Never delete the opener's rows.
+export function startVoiceSession(navigation: NavigationTimingType, session: Session) {
+  if (navigation === "reload") return;
+  for (const key of Object.keys(session)) {
+    if (key.startsWith(prefix)) session.removeItem(key);
+  }
+}
+
+if (typeof window !== "undefined") {
+  try {
+    const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+    if (navigation) startVoiceSession(navigation.type, sessionStorage);
+  } catch { /* Session storage is optional. */ }
+}
+
 // Keep the media out of preferences and sessionStorage. A tab holds only the
 // random request ID. Even a copied ID cannot look up a different account's row.
 const db = new Dexie("sonder-feedback");

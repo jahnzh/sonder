@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { draftLifetime, voiceRecovery, type VoiceNote } from "../src/feedback/voice-drafts.ts";
+import { draftLifetime, startVoiceSession, voiceRecovery, type VoiceNote } from "../src/feedback/voice-drafts.ts";
 import { uploadVoiceNote } from "../src/feedback/voice-upload.ts";
 
 function syntheticNote(): VoiceNote {
@@ -19,13 +19,12 @@ function syntheticNote(): VoiceNote {
   };
 }
 
-function tab() {
-  const items = new Map<string, string>();
-  return {
-    getItem: (key: string) => items.get(key) ?? null,
-    setItem: (key: string, value: string) => { items.set(key, value); },
-    removeItem: (key: string) => { items.delete(key); },
-  };
+function tab(items: Record<string, string> = {}) {
+  return Object.assign(items, {
+    getItem: (key: string) => items[key] ?? null,
+    setItem: (key: string, value: string) => { items[key] = value; },
+    removeItem: (key: string) => { delete items[key]; },
+  });
 }
 
 function database() {
@@ -196,4 +195,18 @@ test("a slow recovery read protects the original pointer until retry or explicit
   denied.remove(original.draft.id);
   assert.equal(await recovery.load(), undefined);
   assert.ok(await recovery.save(syntheticNote()));
+});
+
+test("a newly opened tab drops inherited pointers without deleting the original tab's draft", async () => {
+  const rows = database();
+  const session = tab({ unrelated: "keep" });
+  const original = voiceRecovery(sender, rows, () => session);
+  assert.ok(await original.save(syntheticNote()));
+  const copy = tab(JSON.parse(JSON.stringify(session)));
+  startVoiceSession("navigate", copy);
+  assert.equal(copy.getItem("unrelated"), "keep");
+  assert.equal(await voiceRecovery(sender, rows, () => copy).load(), undefined);
+  startVoiceSession("reload", session);
+  const restored = await original.load();
+  assert.ok(restored && "draft" in restored);
 });

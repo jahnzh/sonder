@@ -21,6 +21,19 @@ type SentReport = { scope: string; id: number; text: string; savedAt: number };
 // An expired session can unmount the recorder before an upload error is shown. Keep its draft in this page's memory,
 // scoped to the same account and server, so signing back in can retry it without exposing it to another account.
 const drafts = new Map<string, VoiceNote>();
+// Signing out unmounts the recorder. Keep its expiry running without holding
+// on to any of the component's state or the recording in a timer closure.
+const detachedExpiry = new Map<string, number>();
+function expireWhileSignedOut(scope: string, savedAt: number) {
+  detachedExpiry.set(scope, window.setTimeout(() => {
+    detachedExpiry.delete(scope);
+    const note = drafts.get(scope);
+    if (note?.savedAt !== savedAt) return;
+    drafts.delete(scope);
+    if (note.submitted) voiceRecovery(scope).remove(note.draft.id);
+  }, savedAt + draftLifetime - Date.now()));
+}
+
 const sentReports = new Map<string, SentReport>();
 const categories: { id: Category; label: string }[] = [
   { id: "bug", label: "Bug" }, { id: "ui", label: "Layout" }, { id: "idea", label: "Idea" }, { id: "other", label: "Other" },
@@ -129,6 +142,8 @@ function ScopedRecorder({ route, draftKey }: { route: Route["name"]; draftKey: s
   const go = useCallback((value: Phase) => { phaseRef.current = value; setPhase(value); }, []);
 
   useEffect(() => {
+    window.clearTimeout(detachedExpiry.get(draftKey));
+    detachedExpiry.delete(draftKey);
     const sent = sentReports.get(draftKey);
     setLastReport(sent && Date.now() - sent.savedAt <= 86_400_000 ? sent : null);
     let active = true;
@@ -258,6 +273,8 @@ function ScopedRecorder({ route, draftKey }: { route: Route["name"]; draftKey: s
     return () => {
       generation.current++;
       scopeRef.current = "";
+      const saved = drafts.get(draftKey);
+      if (saved) expireWhileSignedOut(draftKey, saved.savedAt);
       upload.current?.abort();
       upload.current = null;
       clearTimers();
@@ -498,7 +515,7 @@ function ScopedRecorder({ route, draftKey }: { route: Route["name"]; draftKey: s
           {draft.screenshot && includeScreenshot && <ScreenshotPreview blob={draft.screenshot} />}
           <p>Recent control taps and the page type are included. Text, book content and input values are excluded.</p>
           {submitted && <p>This note may already have been sent. Retry uses the same category and attachments. Discard removes the local draft; it does not delete a note already saved.</p>}
-          {submitted && backup !== "saved" && <p>Reload recovery is unconfirmed. Keep this tab open.</p>}
+          {submitted && <p>{backup === "saved" ? "Saved in this tab for up to one hour from the first send attempt." : "Reload recovery is unconfirmed. Keep this tab open."}</p>}
           {error && <p role="alert" className="feedback-error">{error}</p>}
           <div className="feedback-actions"><button type="button" onClick={() => reset()}>Discard</button><button type="button" onClick={() => { reset(true); begin(); }}>Re-record</button><button type="button" className="feedback-primary" onClick={() => void send()}>{submitted ? "Retry" : "Send"}</button></div>
         </>}
