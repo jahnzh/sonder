@@ -73,9 +73,12 @@ The old window endpoints are unchanged.
 
 Between clips, the worker compares the text distance with nearby speaking rates
 on a pause-aware speech clock. A bridge that lacks support is left unsynced;
-the worker may try one additional six-second midpoint clip for it. Midpoint
-retries are limited to one per eight initial clips, rounded up, and no more
-than 64 per job; their matched text and times must fall between both anchors.
+the worker may try one additional six-second midpoint clip for it. Each recognition
+pass gets one midpoint per two anchors in the initial increasing chain, up to
+2,048 probes. Failed clips and new matches never increase the budget. Gaps
+up to 60 seconds come first, then those with more sentence starts (six or
+more tie). Ties are spread across the book. A match must fall between both
+anchors in text and time. Each resulting bridge still needs local support.
 
 ## Coverage and operation
 
