@@ -11,7 +11,7 @@ import {
   resolveGitRevision,
   findChangedE2eSpecs,
   findChangedFiles,
-  selectBrowserScope,
+  targetPlan,
   specWeight,
   gainedProjects,
   dealChangedSpecs,
@@ -654,9 +654,14 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     // The browser stage scope follows the changed files (#34); --full or SONDER_CHECK_FULL=1 runs everything.
     // The level (#905): land runs the smoke set in Chromium, full the whole suite in every project.
     const level = checkLevel(options, {...process.env, ...overrides.env});
-    const selection = level === "full"
-      ? {scope: "full", reason: "level full: the whole suite"}
-      : selectBrowserScope(changedFiles.files);
+    const plan = targetPlan(changedFiles, level);
+    const affected = plan.targets;
+    if (affected.includes("android") && fs.existsSync(path.join(disposableDir, "scripts/ci-targets.mjs"))) {
+      stageDefinitions.splice(2, 0, { name: "android", command: "bash", args: ["scripts/check-android.sh"],
+        fullCommand: "bash scripts/check-android.sh" });
+    }
+    if (!options.silent) console.log(`[check-local] Targets: ${affected.join(", ")}`);
+    const selection = {scope: plan.browser, reason: plan.reason};
     if (!options.silent) console.log(`[check-local] Level ${level}; browser stage scope: ${selection.scope} (${selection.reason})`);
     let firstFailedStage = null;
     let toleratedStage = null;
@@ -678,7 +683,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     // And whether that interpreter has torch: "1" makes the tests that need it fail instead of skip, "0" is a
     // host's stated gap, which the summary below says in one line (#878).
     if (workerPython.SONDER_WORKER_PYTHON && /^[01]$/.test(baseEnv.SONDER_WORKER_TORCH ?? "")) workerPython.SONDER_WORKER_TORCH = baseEnv.SONDER_WORKER_TORCH;
-    const workerTestsLine = workerTestsSummary(workerPython);
+    const workerTestsLine = affected.includes("contract") ? workerTestsSummary(workerPython) : "Worker tests skipped by path selection";
     const childEnv = sanitizeEnvironment(baseEnv, {
       PLAYWRIGHT_PORT: String(port),
     });
@@ -768,7 +773,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       const stageArgs = jsonReport
         ? [...stageDef.args, "--", "--reporter=list,json", ...browserLevelArgs(level, selection.scope)]
         : stageDef.args;
-      const stageEnv = {...childEnv, ...(stageDef.name.startsWith("browser") ? shardSetting : {}), ...(stageDef.name === "unit" ? workerPython : {}), ...stageDef.env, NODE_ENV: stageDef.name === "build" ? "production" : "test"};
+      const stageEnv = {...childEnv, ...(stageDef.name.startsWith("browser") ? shardSetting : {}), ...(stageDef.name === "unit" ? { ...workerPython, SONDER_CHECK_TARGETS: affected.join(",") } : {}), ...stageDef.env, NODE_ENV: stageDef.name === "build" ? "production" : "test"};
       if (jsonReport) stageEnv.PLAYWRIGHT_JSON_OUTPUT_NAME = playwrightReportPath;
 
       let stageRes;
@@ -964,7 +969,8 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       failedStage: blockingStage ? blockingStage.name : null,
       changedBrowserSpecs: { baseRef: "origin/main", baseSha: changedBrowserSpecs.base, files: changedBrowserSpecs.files },
       level,
-      selection: { browser: selection.scope, reason: selection.reason, baseSha: changedFiles.base, changedFileCount: changedFiles.files.length },
+      workerChecks: { required: !!workerPython.SONDER_WORKER_PYTHON, summary: workerTestsLine },
+      selection: { ...plan, changedFileCount: changedFiles.files.length },
       browserSlowestTests,
       ...(browserSlowestError ? {browserSlowestError} : {}),
       ...(knownFailures ? {knownFailures: {

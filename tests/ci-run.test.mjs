@@ -1386,3 +1386,28 @@ test("a commit without the table of times is judged on no host and runs as befor
     f.cleanup();
   }
 });
+
+test("the nightly takes the full target plan through a custom fleet host file", () => {
+  const f = barFixture();
+  try {
+    const scripts = path.join(f.repo, "scripts");
+    fs.copyFileSync(path.join(repoRoot, "scripts/ci-targets.mjs"), path.join(scripts, "ci-targets.mjs"));
+    const git = (...args) => execFileSync("git", args, { cwd: f.repo, encoding: "utf8" }).trim();
+    git("add", "scripts/ci-targets.mjs");
+    git("commit", "-qm", "add target plan");
+    const sha = git("rev-parse", "HEAD");
+    const custom = path.join(f.repo, "nightly.json");
+    const config = JSON.parse(fs.readFileSync(path.join(scripts, "ci-hosts.json")));
+    config.dispatch.order = ["nightly"];
+    config.dispatch.fallback = [];
+    config.nightly = { ...config.lisa, android: true, workerPython: "/opt/test/bin/python3", host: "fleet-lisa" };
+    fs.writeFileSync(custom, JSON.stringify(config));
+    f.setProbe("fleet-lisa", lisaIdleProbe);
+    const out = f.run(["--level", "full"], sha, { SONDER_CI_HOST_CONFIG: custom, SONDER_CI_HOSTS: "nightly" });
+    assert.equal(out.status, 0, out.output);
+    assert.match(out.stdout, /"targets":\["web","android","cpu","wsl","modal","contract"\]/);
+    assert.deepEqual(f.invocations().map(({host, level}) => [host, level]), [["fleet-lisa", "full"]]);
+  } finally {
+    f.cleanup();
+  }
+});

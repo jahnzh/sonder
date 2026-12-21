@@ -7,7 +7,7 @@ import time
 import unittest
 from pathlib import Path
 
-WORKER_DIR = Path(__file__).resolve().parents[2] / "worker"
+WORKER_DIR = Path(__file__).resolve().parents[2] / "worker" if "__file__" in globals() else Path.cwd()
 if str(WORKER_DIR) not in sys.path:
     sys.path.insert(0, str(WORKER_DIR))
 

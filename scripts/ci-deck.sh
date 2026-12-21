@@ -185,11 +185,18 @@ host_reachable() {
   ssh "${SSH_OPTS[@]}" "$SONDER_CI_HOST" true 2>/dev/null
 }
 
+verify_plan() {
+  [[ -z ${SONDER_CI_PLAN:-} ]] && return 0
+  node "$ROOT/scripts/ci-targets.mjs" --verify "$LOCAL_REPORT_DIR/check-report.json" ||
+    { log "Missing or inconsistent target report"; return 1; }
+}
+
 run_local_check() {
   local exit_code
   log "Running npm run check locally for ${FULL_SHA}"
   npm run check -- --ref "$FULL_SHA" --output-dir "$LOCAL_REPORT_DIR"
   exit_code=$?
+  if [[ $exit_code == 0 ]] && ! verify_plan; then exit_code=1; fi
   if [[ $exit_code -eq 0 ]]; then
     record_result local_fallback passed 0
   elif [[ ! -f $LOCAL_REPORT_DIR/stage-started ]]; then
@@ -731,6 +738,10 @@ REMOTE
       ;;
   esac
 
+  if [[ $exit_code == 0 ]] && ! verify_plan; then
+    result=remote_check_failed
+    exit_code=1
+  fi
   record_result remote "$result" "$exit_code"
   cleanup_remote
   return "$exit_code"
@@ -751,8 +762,12 @@ FINAL_EXIT=0
 DESCRIPTION=""
 if host_reachable; then
   log "SSH reachable at ${SONDER_CI_HOST}"
-  image_matches_lockfile
-  rc=$?
+  if [[ ${SONDER_CI_PLAN:-} == *'"browser":"skip"'* ]]; then
+    rc=0
+  else
+    image_matches_lockfile
+    rc=$?
+  fi
   if [[ $rc -ne 0 ]]; then
     post_commit_status pending "CI running on ${SONDER_CI_HOST}"
     record_result remote host_image_mismatch 6

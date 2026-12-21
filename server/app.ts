@@ -1,3 +1,4 @@
+import { acknowledgeDrain } from "./alignment-release.ts";
 import { bearerToken, createSession, currentUser, currentUserId, getUserSecret, issueSession, sessionAuth, sessionUser, requireAdmin, requireGetMedia, registerUsers, userIsAdmin, verifyPassword } from "./users.ts";
 import { applyCorsHeaders, isAllowedCorsOrigin } from "./cors.ts";
 import Fastify, { type FastifyServerOptions } from "fastify";
@@ -265,6 +266,17 @@ export async function createApp(options?: {
     disableRequestLogging: true,
     trustProxy: "loopback",
   });
+  const releases = setInterval(() => {
+    try {
+      for (const id of ["lisa", "wsl"]) acknowledgeDrain(id, () => {
+        const pool = getAlignmentPoolCoordinator();
+        return !!pool.hostById(id) && !pool.activeOnHost(id) && !hostRestartStates()[id]?.restarting;
+      }, () => getAlignmentPoolCoordinator().hostById(id)!);
+    } catch (error) {
+      app.log.warn({ err: error }, "Worker drain acknowledgement failed");
+    }
+  }, 2000).unref();
+  app.addHook("onClose", async () => { clearInterval(releases); });
   const guideProvider = options?.guideProvider ?? createGuideProvider();
   const parseJson = app.getDefaultJsonParser("error", "error");
   app.removeContentTypeParser("application/json");

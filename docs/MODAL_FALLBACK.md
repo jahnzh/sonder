@@ -37,6 +37,8 @@ Modal's Starter plan includes **$30/month** in free compute credits, and require
 
 ## Safe setup steps (owner activation)
 
+For updates use the [release runbook](ALIGNMENT_RELEASE.md). Once selected, the persistent image ID takes precedence over the bootstrap name for new jobs. Reconnected jobs keep their original Sandbox.
+
 1. In the Modal dashboard, configure your dedicated Starter workspace with a **$0 net spend limit** and **$25 usage budget**.
 2. Authenticate locally (never paste tokens into chat or commit them):
    ```bash

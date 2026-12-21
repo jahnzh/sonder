@@ -53,7 +53,7 @@ The coordinator lands a run's work after one land check of the merged tip (`npm 
 
 ## The alignment hosts
 
-The coordinator does host work itself and does not leave it for the owner: `scripts/update-ctc-workers.sh <commit>` copies the worker code to WSL and lisa, tests it there, swaps it in only while the worker is idle, restarts it and keeps the two previous copies. Workers the coordinator spawns stay out of `~/sonder-ctc-worker/` and off port 3012; their specs say so.
+The coordinator handles releases with sonder-alignment. Follow [the independent release runbook](../ALIGNMENT_RELEASE.md). A worker-only landing leaves the app alone. App deployments leave every worker alone. Check one target at a time with `npm run deploy:workers -- --target lisa --revision <commit> --dry-run`. A live release needs an explicit target and `--apply`. Workers the coordinator spawns stay out of `~/sonder-ctc-worker/` and off port 3012; their specs say so.
 
 ## Disk
 

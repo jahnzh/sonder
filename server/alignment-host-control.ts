@@ -1,3 +1,4 @@
+import { releaseDraining } from "./alignment-release.ts";
 /**
  * Restarting an alignment worker host from the Activity page (#357 PR 3, ADR 0002). The server sends one named
  * command from a fixed list over the pool's SSH connection: never text from the request, and no shell for the page.
@@ -152,6 +153,7 @@ export async function restartPoolHost(hostId: PoolHostId, options: { force?: boo
   const forced = options.force === true;
   const host = getAlignmentPoolCoordinator().hostById(hostId);
   if (!host) throw failure(404, "unknown_host", "This alignment worker host is not configured.");
+  if (releaseDraining(host.id)) throw failure(409, "host_restarting", "This host is drained for a worker release.");
   if (restarting.has(host.id)) throw failure(409, "host_restarting", "This host is already being restarted.");
   restarting.add(host.id);
   /** The coordinator that holds the host for this restart, released on every exit. */

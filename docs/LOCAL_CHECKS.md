@@ -2,6 +2,8 @@
 
 ## Check a committed revision
 
+Inspect the [target plan and its host requirements](ALIGNMENT_RELEASE.md) with `npm run ci:targets -- HEAD`. Android plans add unsigned compile and unit tasks after build. Worker tests run once through the unit stage when selected. Full nightly checks include every target.
+
 ```bash
 npm run check
 npm run check -- --ref <commit>

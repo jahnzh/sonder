@@ -26,6 +26,7 @@ import {
   gainedProjects,
   partitionSpecs,
   selectBrowserScope,
+  targets,
   splitProjectCount,
 } from "./check-local-support.mjs";
 
@@ -55,8 +56,9 @@ const longest = (parts, weightOf) => Math.max(0, ...parts.map((files) => files.r
  * `scope` the browser stage's scope ("full", "chromium", "skip"), `repeatChanged` whether the check repeats the
  * changed specs (off unless asked for), `host` the entry's `estimate` object.
  */
-export function estimateOnHost({ suite, changed, scope, repeatChanged = false, level = "full", smokeSeconds = DEFAULT_SMOKE_SECONDS }, host) {
-  const { fixedSeconds = 0, speed = 1, shards = 1, startSeconds = 60 } = host;
+export function estimateOnHost({ suite, changed, scope, targets = [], repeatChanged = false, level = "full", smokeSeconds = DEFAULT_SMOKE_SECONDS }, host) {
+  const { fixedSeconds: baseSeconds = 0, speed = 1, shards = 1, startSeconds = 60 } = host;
+  const fixedSeconds = baseSeconds + (targets.includes("android") ? host.androidSeconds ?? 0 : 0);
   const seconds = new Map(suite.map((entry) => [entry.file, entry.seconds]));
   let browser = 0;
   // At level land the browser stage is the smoke set in Chromium, one run (#905).
@@ -123,6 +125,7 @@ export function readCommit(cwd, sha) {
   return {
     suite: files.map((file) => ({ file, seconds: secondsOf(file) })),
     changed,
+    targets: targets(changedFiles),
     scope: selectBrowserScope(changedFiles).scope,
     unknown: files.filter((file) => !(Number.isFinite(table[file]) && table[file] > 0)).length,
   };
@@ -217,6 +220,12 @@ if (isDirectCli) {
   const config = JSON.parse(fs.readFileSync(process.env.SONDER_CI_HOST_CONFIG || path.join(HERE, "ci-hosts.json"), "utf8"));
   const ids = (list || [...(config.dispatch?.order ?? []), ...(config.dispatch?.fallback ?? [])].join(",")).split(",").map((id) => id.trim()).filter(Boolean);
   const commit = readCommit(process.cwd(), sha);
+  if (process.env.SONDER_CI_PLAN) {
+    const plan = JSON.parse(process.env.SONDER_CI_PLAN);
+    if (plan.sha !== sha || plan.level !== level) process.exit(2);
+    commit.scope = plan.browser;
+    commit.targets = plan.targets;
+  }
   const result = estimateLines(commit.error ? commit : { ...commit, level }, ids, config);
   for (const line of result.lines) console.log(line);
 }

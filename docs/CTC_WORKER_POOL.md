@@ -426,25 +426,10 @@ file `REVISION` beside the worker's code (`~/sonder-ctc-worker/worker/REVISION`)
 a missing, empty or unreadable file (any error while reading it, a memory error
 too) is reported as `null` and shown as "unknown", and never stops the worker.
 At most the first 256 bytes are read. Only the first line is used, cut to 64
-characters of `A-Z a-z 0-9 . _ + / @ : -`. The hosts are updated by hand by
-copying `worker/`; **the copy writes the commit into `REVISION`**, then
-restarts the service. From a checkout of the commit to install, per host:
-
-```sh
-rev=$(git rev-parse HEAD)
-rsync -a --exclude __pycache__ worker/ 192.168.1.119:sonder-ctc-worker/worker/
-ssh 192.168.1.119 "echo $rev > ~/sonder-ctc-worker/worker/REVISION && systemctl --user restart sonder-ctc-worker.service"
-rsync -a -e 'ssh -p 2269' --exclude __pycache__ worker/ jahn@audiobooks.amatox.in:sonder-ctc-worker/worker/
-ssh -p 2269 jahn@audiobooks.amatox.in "echo $rev > ~/sonder-ctc-worker/worker/REVISION && systemctl --user restart sonder-ctc-worker.service"
-curl -s http://192.168.1.119:3012/health | jq -r .revision   # the commit
-```
-
-`worker/REVISION` is git-ignored, so a copy made in a checkout is never committed.
-
-`scripts/update-ctc-workers.sh <commit>` does the same copy as one command. It skips a host
-whose commit has the same `worker/` as the wanted one, so after a merge that leaves
-`worker/` alone the hosts keep reporting the older commit: `revision` is the commit the
-worker code was last copied from, not always the newest commit on `main`.
+characters of `A-Z a-z 0-9 . _ + / @ : -`. Use [the independent release runbook](ALIGNMENT_RELEASE.md) to
+stage a committed revision, fence dispatch and verify both health paths. The
+legacy updater accepts only a read-only comparison with `--dry-run`. The
+Activity restart command refuses a drained host even with force.
 
 **Restart.** The worker's page (Activity › Server, `#activity/server/<worker>`, #520) restarts a host's worker with one fixed
 command over the pool's SSH connection, `systemctl --user restart
@@ -1277,9 +1262,8 @@ probing) stay on Base on every host; nothing measured them with SEW-D tiny.
   and checked again before every load. It loads offline through transformers'
   `SEWDForCTC` (`worker/requirements-book.txt`: transformers 4.56.2, whose
   version is part of the engine). `scripts/install-ctc-workers.sh` installs
-  both on every host; `scripts/update-ctc-workers.sh` installs a missing pin
-  and fetches missing weights once the worker is idle, before the new code's
-  import check.
+  both on new hosts. A release leaves weights and installed dependencies intact.
+  Qualify changes to either with homelab-admin before releasing code.
 * **Labels.** Its blank is `<pad>` (its CTC blank, `pad_token_id` 0); `|`, A to
   Z and the apostrophe map to Base's 29 classes in Base's order; `<s>`, `</s>`
   and `<unk>` are dropped and the log-softmax is taken over the 29 kept. Each
