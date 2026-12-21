@@ -636,14 +636,30 @@ test("same-hash Get checks the selected edition with and without a pack request,
       await assert.rejects(acquireReplacing("mam:892986", metadata), { statusCode: 409 });
       assert.deepEqual(snapshot(), before);
     }
-    assert.equal(reads, 2);
+    const selected = await app.inject({
+      method: "POST", url: `/api/series/${seriesId}/works/bk-de/releases/select`, payload: { source: "mam", id: "mam-892986" },
+    });
+    assert.equal(selected.statusCode, 409, selected.body);
+    assert.deepEqual(snapshot(), before, "the Series picker also leaves a removed work hidden");
+    assert.equal(reads, 3);
     // A prior member and an unambiguous compatible edition can still join this exact release.
     await acquireReplacing(link, { userId: 1, title, workId: "same-en-2" });
     sqlite.prepare("UPDATE acquisition_packs SET volumes=? WHERE acquisition_id=?")
       .run(JSON.stringify(legacy.volumes.map((volume) => ({ ...volume, bookId: `${seriesId}-bk-${volume.position}`, language: "en" }))), id);
+    db.update(s.acquisitions).set({ language: null }).where(eq(s.acquisitions.id, id)).run();
+    const unnamed = snapshot();
+    await assert.rejects(acquireReplacing(link, { userId: 1, title, workId: "same-en-1" }), { statusCode: 409 });
+    assert.deepEqual(snapshot(), unnamed, "a catalogue ID and stored expected language cannot identify the files");
+    db.update(s.acquisitions).set({ language: "English" }).where(eq(s.acquisitions.id, id)).run();
     await acquireReplacing(link, { userId: 1, title, workId: "same-en-1" });
     assert.equal(packRow(id, "same-en-1")?.position, 1);
     assert.equal(packRow(id, workId), undefined);
+    const { controlAcquisition } = await import("../server/acquisitions.ts");
+    db.update(s.acquisitions).set({ status: "cancelled" }).where(eq(s.acquisitions.id, id)).run();
+    sqlite.prepare("UPDATE user_saved_series SET language='de' WHERE series_id=?").run(seriesId);
+    const cancelled = snapshot();
+    await assert.rejects(controlAcquisition(id, "retry", 1), { statusCode: 409 });
+    assert.deepEqual(snapshot(), cancelled, "retry checks the current preference before resetting a cancelled pack");
   } finally {
     setAcquireDeps({ mamTorrentFile: (torrentId) => mam().torrentFile(torrentId) });
   }

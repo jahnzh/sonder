@@ -22,7 +22,8 @@ import { mam, mamLinkId } from "./sources/myanonamouse.ts";
 import { torrentFacts } from "./sources/torrent.ts";
 import { accountTorrentHealth, getTorrentHealth } from "./torrent-health.ts";
 import { audioPattern } from "./preview-file.ts";
-import { getWorkMediaState, trackWorkMediaState } from "./work-media-state.ts";
+import { sharedDownloadForGet } from "./work-media-derivation.ts";
+import { getWorkMediaState, trackWorkMediaState, workHasPlayableAudio } from "./work-media-state.ts";
 import { assignWaitingPackWorks, importPack, isPackAcquisition, leavePack, packForJoin, packWorks, recordPack, settleJoinedBooks, type PackRequest } from "./acquisition-packs.ts";
 import { checkDownloadedLanguage } from "./series-language-check.ts";
 import { autoLinkWorkRecordings } from "./catalogue-links.ts";
@@ -674,6 +675,9 @@ export async function controlAcquisition(
     .get();
   if (!job) throw new Error("This download could not be found.");
   if (action === "retry") {
+    // The account may have changed its preference since cancelling. Check every served book before
+    // changing the status or triggering a fresh attempt.
+    for (const book of packWorks(id)) packForJoin(job, userId, { workId: book.workId });
     setAcquisitionStatus(id, "error");
     return (deps.acquire ?? acquire)(job.magnet, {
       title: job.title,
@@ -904,7 +908,13 @@ export function activeWorkAcquisition(userId: number, workId: string) {
  * its Cancel leaves a download others wait for).
  */
 export function joinWorkDownload(userId: number, workId: string) {
-  const job = queuedWorkAcquisition(userId, workId);
+  let job = queuedWorkAcquisition(userId, workId);
+  // A removed but visible book can join the same download as a book in the library, without restoring
+  // it before a possible late MAM rejection. Never expose another account's download on ordinary reads.
+  if (!job && accountRemovedWork(userId, workId) && workVisibleTo(userId, workId) && !workHasPlayableAudio(workId)) {
+    const id = sharedDownloadForGet(sqlite, userId, workId);
+    if (id) job = db.select().from(s.acquisitions).where(eq(s.acquisitions.id, id)).get() ?? null;
+  }
   if (!job || userHasAcquisition(userId, job.id)) return null;
   packForJoin(job, userId, { workId });
   db.insert(s.userAcquisitions).values({ userId, acquisitionId: job.id }).onConflictDoNothing().run();

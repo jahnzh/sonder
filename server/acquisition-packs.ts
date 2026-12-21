@@ -135,7 +135,8 @@ export function packForJoin(
     if (languages.size > 1) wrongEdition();
     const [actual] = languages;
     if (actual && ((preferred && preferred !== actual) || (catalogue.length && !catalogue.includes(actual)))) wrongEdition();
-    if (!actual && !prior && (!volume.bookId || catalogue.length !== 1 || (preferred && preferred !== catalogue[0]))) wrongEdition();
+    // Catalogue IDs and expected languages describe a book, never the actual files of this download.
+    if (!prior && !evidence.length && !incoming.length) wrongEdition();
     if (!volume.bookId && !prior) {
       const count = sqlite.prepare("SELECT count(*) FROM series_catalogue_works WHERE series_id=? AND position=?").pluck().get(known.seriesId, book.position);
       if (count !== 1 || catalogue.length !== 1) wrongEdition();
