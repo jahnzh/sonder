@@ -111,7 +111,7 @@ const { parseAbbListings } = await import("../server/services.ts");
 type SeriesAcquisitionDeps = import("../server/series-acquisition.ts").SeriesAcquisitionDeps;
 const { fetchTopKIntoEbookSet, setEbookSetDeps, resetEbookSetDeps } = await import("../server/ebook-set.ts");
 const { setPaused } = await import("../server/activity-pause.ts");
-const { magnetHash, RELEASE_TAKEN } = await import("../server/acquisitions.ts");
+const { magnetHash, RELEASE_TAKEN, setAcquireDeps } = await import("../server/acquisitions.ts");
 const { getWorkMediaState } = await import("../server/work-media-state.ts");
 const { searchQueuePlaces } = await import("../server/search-queue.ts");
 const { isBookAlone, queueWorkSearch, releaseIsBook, workAudioFacts, workSearchQueries } = await import("../server/work-search.ts");
@@ -604,6 +604,44 @@ for (const kind of ["direct file", "cached torrent", "torrent"]) {
     }
   });
 }
+
+test("Remove while acquire awaits MAM ebook metadata prevents the download claim", async () => {
+  const { mam, mamEbookKey } = await import("../server/sources/myanonamouse.ts");
+  const torrent = readFileSync(new URL("./fixtures/myanonamouse/892986.torrent", import.meta.url));
+  let requested!: (id: number) => void;
+  const metadataRequest = new Promise<number>((resolve) => { requested = resolve; });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  setSeriesAcquisitionDeps({
+    fetchEbooks: (workId, source, options) => fetchTopKIntoEbookSet(workId, source, { ...options, sources: ["mam"] }),
+  });
+  setEbookSetDeps({
+    search: async () => ({ website: "", files: [{
+      source: "mam", md5: mamEbookKey(892986), title: "Excession", authors: ["Iain M. Banks"], extension: "epub",
+      language: "English", size: null, year: null, coverUrl: null, url: "https://example.test/book",
+    }] }),
+  });
+  // Use the real startEbookTorrent and acquire. Only MAM's metadata response waits.
+  setAcquireDeps({ mamTorrentFile: async (id) => {
+    requested(id);
+    await gate;
+    return torrent;
+  } });
+  try {
+    await add(admin, EXCESSION);
+    const run = tickSeriesAcquisition();
+    assert.equal(await Promise.race([metadataRequest, run]), 892986);
+    assert.equal((await call(admin, "DELETE", `/api/works/${EXCESSION}/library`)).statusCode, 200);
+    release();
+    await run;
+    assert.deepEqual(jobs(), []);
+    assert.equal(sqlite.prepare("SELECT count(*) FROM acquisitions").pluck().get(), 0);
+    assert.equal(sqlite.prepare("SELECT count(*) FROM user_acquisitions").pluck().get(), 0);
+  } finally {
+    release();
+    setAcquireDeps({ mamTorrentFile: (id) => mam().torrentFile(id) });
+  }
+});
 
 test("every account that may get media queues its own searches, and its pick is downloaded for it", async () => {
   releases = [english("exc-en", "Excession - Iain M. Banks")];

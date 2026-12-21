@@ -842,7 +842,7 @@ async function startEbookTorrent(
     title: work.title,
     author: work.author,
     userId,
-  });
+  }, assertSearching);
   return { id: job.id };
 }
 

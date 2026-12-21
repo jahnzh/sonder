@@ -128,6 +128,7 @@ export async function acquire(
     /** "ebook": the torrent is fetched for its EPUB or PDF, imported into `workId` (#901). */
     kind?: "audio" | "ebook";
   } = {},
+  assertSearching?: () => void,
 ) {
   if (
     metadata.workId &&
@@ -192,6 +193,8 @@ export async function acquire(
     // MAM's own `.torrent`: its info hash names the download, its name the folder it seeds from. The magnet kept is
     // made of the hash and the name alone, so the passkey is written nowhere but in the torrent client.
     metainfo = await acquireDeps.mamTorrentFile(Number(mamId));
+    // The search may have been dropped while MAM answered. Check before changing or claiming any download.
+    assertSearching?.();
     const facts = torrentFacts(metainfo);
     hash = facts.hash;
     magnet = `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(facts.name)}`;
