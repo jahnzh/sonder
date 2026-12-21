@@ -72,6 +72,28 @@ class DenseStages:
 
 
 class SparseRoutingTests(unittest.TestCase):
+    def test_whisper_threads_are_opt_in_and_bounded_by_physical_cores(self):
+        key = "ALIGNMENT_SPARSE_WHISPER_CPU_THREADS"
+        with mock.patch("cpu_share.physical_cores", return_value=6):
+            for value in (None, "bad", "-1", "0", ""):
+                self.assertEqual(sparse_recognizer.whisper_cpu_threads({key: value}), 2)
+            self.assertEqual(sparse_recognizer.whisper_cpu_threads({key: "1"}), 1)
+            self.assertEqual(sparse_recognizer.whisper_cpu_threads({key: "10"}), 6)
+
+    def test_cpu_whisper_threads_are_part_of_the_resident_key_and_cuda_keeps_its_default(self):
+        env = {"ALIGNMENT_SPARSE_WHISPER_MODEL": ".", "ALIGNMENT_SPARSE_WHISPER_CPU_THREADS": "6"}
+        backend = mock.Mock()
+        with mock.patch.dict(sys.modules, {"faster_whisper": backend, "rapidfuzz": mock.Mock()}), \
+                mock.patch.object(sparse_recognizer, "_residents", {}), \
+                mock.patch("cpu_share.physical_cores", return_value=10):
+            gpu = sparse_recognizer.recognizer("zh", "cuda", ".", env)
+            cpu = sparse_recognizer.recognizer("en", "cpu", ".", env)
+            self.assertIs(cpu, sparse_recognizer.recognizer("de", "cpu", ".", env))
+            del env["ALIGNMENT_SPARSE_WHISPER_CPU_THREADS"]
+            default = sparse_recognizer.recognizer("en", "cpu", ".", env)
+            self.assertEqual([gpu.cpu_threads, cpu.cpu_threads, default.cpu_threads], [2, 6, 2])
+            self.assertEqual([call.kwargs["cpu_threads"] for call in backend.WhisperModel.call_args_list], [2, 6, 2])
+
     def run_job(self, language, text, enabled, unavailable=False):
         with tempfile.TemporaryDirectory() as folder:
             stages = DenseStages(enabled)
@@ -421,6 +443,25 @@ class SparseJobTests(unittest.TestCase):
                      for i in range(40)]
         with mock.patch.object(sparse_text.TextIndex, "locate", locate):
             self.assertEqual(self.run_book("eng", sentences)["outcome"], "mapped")
+
+    def test_cpu_recognition_claims_the_actual_inference_threads(self):
+        from cpu_share import CpuShare
+        cpu = CpuShare(cores=10)
+        sentences = [{"id": f"p{i}", "text": f"The traveller remembers an extraordinary journey number {i:05d}."}
+                     for i in range(40)]
+        active = FakeRecognizer(sentences)
+        active.cpu_threads = 6
+        original = active.recognize
+        claims = []
+
+        def recognize(*args):
+            claims.append(cpu.claimed())
+            return original(*args)
+
+        active.recognize = recognize
+        self.run_book("eng", sentences, cpu=cpu, loader=lambda *args: active)
+        self.assertEqual(set(claims), {6})
+        self.assertEqual(cpu.claimed(), 0)
 
     def test_index_and_matching_claim_cpu_cores(self):
         import sparse_text

@@ -11,11 +11,22 @@ _residents = {}
 _lock = threading.Lock()
 
 
+def whisper_cpu_threads(env):
+    """CTranslate2 fixes the thread pool at load time. Keep the two-thread default unless opted in."""
+    from cpu_share import physical_cores
+    try:
+        requested = int(env.get("ALIGNMENT_SPARSE_WHISPER_CPU_THREADS", ""))
+    except (ValueError, TypeError):
+        return 2
+    return min(requested, physical_cores()) if requested > 0 else 2
+
+
 class Whisper:
-    def __init__(self, path, device):
+    def __init__(self, path, device, cpu_threads=2):
         from faster_whisper import WhisperModel
         self.model = WhisperModel(str(path), device=device, compute_type="float16" if device == "cuda" else "int8",
-                                  cpu_threads=2, local_files_only=True)
+                                  cpu_threads=cpu_threads, local_files_only=True)
+        self.cpu_threads = cpu_threads
         self.device = device
         self.name = "whisper-local-" + device
 
@@ -104,9 +115,11 @@ def recognizer(language, device, media_folder, env):
     if device == "cuda" and language == "de" and german and Path(german).is_dir():
         attempts.append(("German Wav2Vec2", ("de", device, german), lambda: GermanCtc(german)))
     if whisper and Path(whisper).is_dir():
-        attempts.append(("Whisper Tiny", ("whisper", device, whisper), lambda: Whisper(whisper, device)))
+        threads = whisper_cpu_threads(env)
         if device == "cuda":
-            attempts.append(("CPU Whisper Tiny", ("whisper", "cpu", whisper), lambda: Whisper(whisper, "cpu")))
+            attempts.append(("Whisper Tiny", ("whisper", "cuda", whisper), lambda: Whisper(whisper, "cuda")))
+        attempts.append(("CPU Whisper Tiny", ("whisper", "cpu", whisper, threads),
+                         lambda: Whisper(whisper, "cpu", threads)))
     errors = []
     for name, key, load in attempts:
         try:
