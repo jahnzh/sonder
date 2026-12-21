@@ -851,6 +851,7 @@ export function sanitizeEnvironment(baseEnv = process.env, extra = {}) {
     "SONDER_",
     "TRANSMISSION_",
     "ALIGNMENT_",
+    "MODAL_",
     "MEDIA_",
     "PROWLARR_",
     "HARDCOVER_",
@@ -1196,4 +1197,46 @@ export function cutOffSummary(log) {
   const stage = `cut off in stage ${header[1]} of ${header[2]}, ${name}`;
   if (!announced) return stage;
   return `${stage}: ${passed + failed + skipped} of ${announced} test runs done (${passed} passed, ${failed} failed, ${skipped} skipped)`;
+}
+
+const all = ["web", "android", "cpu", "wsl", "modal", "contract"];
+const workers = ["web", "cpu", "wsl", "modal", "contract"];
+
+function affected(file) {
+  if (/^(docs\/|README\.md$)/.test(file)) return [];
+  if (/^(android\/|capacitor\.config\.|scripts\/android-|tests\/android)/.test(file)) return ["android"];
+  if (/^(worker\/modal_|tests\/worker\/test_modal_|server\/alignment-modal)/.test(file)) return ["web", "modal", "contract"];
+  if (/^worker\/ctc_gpu\.py$/.test(file)) return ["wsl", "modal", "contract"];
+  if (/^worker\/ctc_sewd\.py$/.test(file)) return ["cpu", "contract"];
+  if (/^worker\/(align|book_job|book_report|book_model|sparse_job)\.py$/.test(file)) return all;
+  if (/^(worker\/|tests\/worker\/|scripts\/alignment\/)/.test(file)) return workers;
+  if (/^public\//.test(file)) return ["web", "android"];
+  if (/^(src|server)\//.test(file)) {
+    if (/align|reader|reading|sync|map|book|schema|types|db\.|protocol|pool|worker|activity|language|storage/.test(file)) return all;
+    if (/^src\/(pages|components|styles)\//.test(file)) return ["web", "android"];
+    if (/^server\/(catalogue|chat|openlibrary|hardcover|transmission)/.test(file)) return ["web"];
+  }
+  return all;
+}
+
+export function targets(files) {
+  if (!files?.length) return all;
+  const selected = new Set(files.flatMap(affected));
+  return all.filter((target) => selected.has(target));
+}
+
+
+export function targetPlan(changed, level) {
+  const files = level === "full" ? [] : changed.files;
+  const selected = targets(files);
+  const browser = selectBrowserScope(files, { full: level === "full" });
+  if (browser.scope === "skip" && files.some((file) => affected(file) === all)) {
+    browser.scope = "full";
+    browser.reason = "shared contract or unclassified change";
+  }
+  return {
+    baseSha: changed.base, targets: selected, browser: browser.scope, reason: browser.reason,
+    skipped: all.filter((id) => !selected.includes(id)),
+    reasons: files.length ? files.map((file) => ({ file, targets: affected(file) })) : [level === "full" ? "full" : "empty diff"],
+  };
 }

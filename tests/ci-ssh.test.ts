@@ -44,6 +44,13 @@ cp -r "$(strip "\${args[0]}")" "$(strip "\${args[1]}")"
 const npmStub = `#!/usr/bin/env bash
 echo "cwd=$PWD args=$* base=$(git rev-parse --verify refs/remotes/origin/main 2>/dev/null) shards=\${SONDER_BROWSER_SHARDS:-} python=\${SONDER_WORKER_PYTHON:-} torch=\${SONDER_WORKER_TORCH:-}" >>"$STUB_NPM_LOG"
 # The real scripts/check-local.mjs, whose first stage (npm ci) is this stub's trivial exit: STUB_CI_EXIT.
+if [[ $1 == test && -n \${STUB_REAL_WORKER_ROOT:-} ]]; then
+  cd "$STUB_REAL_WORKER_ROOT" || exit 1
+  unset NODE_TEST_CONTEXT
+  "$SONDER_WORKER_PYTHON" -B -m unittest discover -s tests/worker -p test_sparse_protocol.py || exit 1
+  node --import tsx --test --test-name-pattern="shared cpu" tests/alignment-release.test.ts || exit 1
+  exit "\${STUB_WORKER_EXIT:-0}"
+fi
 if [[ $1 == ci ]]; then exit "\${STUB_CI_EXIT:-0}"; fi
 if [[ $1 == run && $2 == check ]]; then
   case "\${STUB_NPM_MODE:-pass}" in
@@ -418,9 +425,11 @@ test("SONDER_CI_ALLOW_STALE_SCRIPTS=1 overrides the stale-scripts refusal", (t) 
 
 test("an unreachable host falls back to a local check of the same commit", (t) => {
   const f = fixture(t);
-  const out = f.run(f.second, { STUB_SSH_MODE: "down" });
+  const out = f.run(f.second, { STUB_SSH_MODE: "down", SONDER_CI_REMOTE_PYTHON: "/host-only/python", SONDER_CI_REMOTE_TORCH: "1",
+    SONDER_WORKER_PYTHON: "", SONDER_WORKER_TORCH: "" });
   assert.equal(out.status, 0, out.output);
   const local = f.localCheckCalls();
+  assert.match(local[0], /python= torch=$/);
   assert.equal(local.length, 1);
   assert.match(local[0], new RegExp(`--ref ${f.second} --output-dir `));
   const record = f.result(f.second);
@@ -974,5 +983,43 @@ test("cleanup age filter: cleans sonder-* older than 24h, preserving newer dirs,
   assert.equal(fs.existsSync(runningDir), true, "sonder-ci-running with active check.pid preserved");
   assert.equal(fs.existsSync(f.remote), true, "remote base directory preserved");
 });
+
+for (const scenario of ["unqualified", "qualified", "unit failure"]) {
+  test(`worker plan fallback with ${scenario} local Python`, {
+    skip: scenario !== "unqualified" && !process.env.SONDER_WORKER_PYTHON,
+  }, (t) => {
+    const f = fixture(t);
+    const fallback = useRealCheckLocal(f);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: f.repo, encoding: "utf8" }).trim();
+    const selector = path.join(f.repo, "scripts/ci-targets.mjs");
+    fs.copyFileSync(path.resolve("scripts/ci-targets.mjs"), selector);
+    git("add", ".");
+    git("commit", "-qm", "runner with target plans");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    fs.mkdirSync(path.join(f.repo, "worker"));
+    fs.writeFileSync(path.join(f.repo, "worker/ctc_sewd.py"), "# worker change");
+    git("add", "worker");
+    git("commit", "-qm", "CPU change");
+    const sha = git("rev-parse", "HEAD");
+    const plan = execFileSync(process.execPath, [selector, sha, "--compact"], { cwd: f.repo, encoding: "utf8" });
+    assert.deepEqual(JSON.parse(plan).targets, ["cpu", "contract"]);
+    const bin = path.join(f.base, "bin");
+    if (scenario === "unqualified") fs.writeFileSync(path.join(bin, "python3"), "#!/bin/sh\nexit 1\n", {mode: 0o755});
+    else fs.writeFileSync(path.join(bin, "python3"), `#!/bin/sh\nexec "${process.env.SONDER_WORKER_PYTHON}" "$@"\n`, {mode: 0o755});
+    const out = f.run(sha, { ...fallback, SONDER_CI_PLAN: plan, STUB_REAL_WORKER_ROOT: process.cwd(),
+      STUB_WORKER_EXIT: scenario === "unit failure" ? "1" : "0" });
+    const record = f.result(sha);
+    assert.equal(record.result, scenario === "unqualified" ? "local_setup_failed" :
+      scenario === "qualified" ? "passed" : "failed", out.output);
+    assert.equal(out.status === 0, scenario === "qualified");
+    const root = path.join(f.repo, "artifacts", "ci", sha);
+    const dir = path.join(root, fs.readdirSync(root)[0]);
+    assert.equal(fs.existsSync(path.join(dir, "stage-started")), scenario !== "unqualified");
+    if (scenario !== "unqualified") {
+      const report = JSON.parse(fs.readFileSync(path.join(dir, "check-report.json"), "utf8"));
+      assert.deepEqual(report.workerChecks.results, {cpu: "passed", contract: "passed"});
+    }
+  });
+}
 
 });

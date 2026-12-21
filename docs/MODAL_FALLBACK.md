@@ -37,6 +37,8 @@ Modal's Starter plan includes **$30/month** in free compute credits, and require
 
 ## Safe setup steps (owner activation)
 
+For updates use the [release runbook](ALIGNMENT_RELEASE.md). Once selected, the persistent image ID takes precedence over the bootstrap name for new jobs. Reconnected jobs keep their original Sandbox.
+
 1. In the Modal dashboard, configure your dedicated Starter workspace with a **$0 net spend limit** and **$25 usage budget**.
 2. Authenticate locally (never paste tokens into chat or commit them):
    ```bash
@@ -47,7 +49,9 @@ Modal's Starter plan includes **$30/month** in free compute credits, and require
    ```bash
    ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED=1 \
    ALIGNMENT_MODAL_WORKSPACE=<your-starter-workspace> \
-   python3 worker/modal_image.py
+   ALIGNMENT_MODAL_ENVIRONMENT=<environment> \
+   DATA_DIR=/absolute/path/to/sonder/data \
+   npm run deploy:workers -- --target modal --revision HEAD --apply
    ```
 4. Add the opt-in settings to `.env` (requires `ALIGNMENT_POOL_ENABLED=1` and `ALIGNMENT_BOOK_JOBS=1`):
    ```env

@@ -33,7 +33,8 @@ const NEEDED = ["numpy", "fastapi", "uvicorn", "httpx", "rapidfuzz", "pypinyin",
 const NEEDLESS_SKIP = withTorch
   ? /numpy is not installed|numpy is optional outside the worker environment|fastapi and uvicorn are needed|fastapi is not installed|numpy, rapidfuzz and ffmpeg are required|sparse test dependency is not installed|torch and ffmpeg are needed|torch and numpy are optional|TestClient are needed|ffmpeg is not installed/
   : /numpy is not installed|numpy is optional outside the worker environment|fastapi and uvicorn are needed|fastapi is not installed|numpy, rapidfuzz and ffmpeg are required|sparse test dependency is not installed/;
-const available = spawnSync(interpreter, ["--version"]).status === 0;
+const workerSelected = process.env.SONDER_CHECK_TARGETS?.split(",").includes("contract") ?? true;
+const available = workerSelected && spawnSync(interpreter, ["--version"]).status === 0;
 const root = fileURLToPath(new URL("..", import.meta.url));
 const workerTests = fileURLToPath(new URL("./worker/", import.meta.url));
 const HEAVY = ["test_book_align"];
@@ -70,7 +71,7 @@ function nothingSkippedNeedlessly(output: string) {
   if (required) assert.doesNotMatch(output, NEEDLESS_SKIP, `a test was skipped for want of a module this check host must have: ${SETUP}`);
 }
 
-describe("worker deadline tests pass", { concurrency: true, skip: !available && !required && "python3 is not installed" }, () => {
+describe("worker deadline tests pass", { concurrency: true, skip: !workerSelected || (!available && !required && "python3 is not installed") }, () => {
   const light = modules.filter((module) => !HEAVY.includes(module));
   test("the stdin installer uses the same lightweight requirements as a checkout", () => {
     const folder = tempDir("sonder-python-setup-");

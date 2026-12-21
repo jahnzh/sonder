@@ -26,6 +26,8 @@ Why the VPN restarts: between 2026-10-27 and 2026-11-14 the Docker daemon restar
 
 The app container binds to loopback. Put an HTTPS reverse proxy in front of it for phone access and set `COOKIE_SECURE=true`. PWA installation, OPFS, and service workers require HTTPS or localhost. On first use, add your TorBox key in Settings › Connections to enable cached streaming; without it, magnet links use the local client.
 
+See [alignment CI, benchmarks and independent releases](docs/ALIGNMENT_RELEASE.md) for changes to workers and their shared contracts.
+
 ## Local checks and backups
 
 `npm run check` checks the committed `HEAD` in a disposable directory: dependency installation, build/typecheck, unit tests, then browser tests, including extra runs of specs changed against `origin/main`. Uncommitted changes are recorded in the report and are excluded from the snapshot. Use `npm run check -- --ref <commit>` to check another revision. Each invocation has its own logs and reports under `artifacts/ci/`.

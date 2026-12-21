@@ -1,3 +1,4 @@
+import { selectedModalImage } from "./alignment-release.ts";
 /**
  * Credit-limited Modal GPU fallback for whole-book alignment (#1001).
  *
@@ -174,7 +175,8 @@ const realModalTransport: ModalTransport = {
         ...(config.environment ? { environment: config.environment } : {}),
         createIfMissing: true,
       });
-      const image = await client.images.fromName(config.imageName, {
+      const pin = selectedModalImage(config);
+      const image = pin ? await client.images.fromId(pin) : await client.images.fromName(config.imageName, {
         ...(config.environment ? { environment: config.environment } : {}),
       });
       const sandbox = await client.sandboxes.create(app, image, {

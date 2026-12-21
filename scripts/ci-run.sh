@@ -257,6 +257,14 @@ fi
 # 30 minutes; one that would not says so now instead of being cut off later). A host it would run over the bar on
 # takes no part, so the check goes to a host it fits; when it fits on no host that has figures, it is refused here
 # with the figures. SONDER_CI_OVER_BAR=1, set by whoever decides that, runs it all the same.
+unset SONDER_CI_PLAN
+# Older revisions predate plan receipts. Keep their check protocol intact.
+if git cat-file -e "$FULL_SHA:scripts/ci-targets.mjs" 2>/dev/null; then
+  SONDER_CI_PLAN=$(node "$ROOT/scripts/ci-targets.mjs" "$FULL_SHA" --compact) || exit 2
+  export SONDER_CI_PLAN
+  export SONDER_CI_STATUS_CONTEXT=${SONDER_CI_STATUS_CONTEXT:-ci/ssh}
+  echo "plan $SONDER_CI_PLAN"
+fi
 CI_OVER_BAR_EXIT=9
 ESTIMATE_HOSTS=${SONDER_CI_HOSTS:-}
 if ESTIMATE=$(cd "$ROOT" && node "$ROOT/scripts/check-estimate.mjs" "$FULL_SHA" "$ESTIMATE_HOSTS" --level "$LEVEL" 2>/dev/null) && [[ -n $ESTIMATE ]]; then
@@ -357,6 +365,11 @@ rc=0
 # times it (#904); without one the check stops it at 40 minutes.
 if [[ -z ${SONDER_BROWSER_ESTIMATE_SECONDS:-} && ${ESTIMATE:-} =~ (^|$'\n')estimate\ ${ADMITTED}\ [^$'\n']*browser=([0-9]+)s ]]; then
   export SONDER_BROWSER_ESTIMATE_SECONDS="${BASH_REMATCH[2]}"
+fi
+# Preserve the selected fleet entry even when an SSH alias overrides its host.
+if [[ -n ${SONDER_CI_PLAN:-} && -n $DISPATCH_PYTHON ]]; then
+  export SONDER_CI_REMOTE_PYTHON=$DISPATCH_PYTHON
+  export SONDER_CI_REMOTE_TORCH=$DISPATCH_TORCH
 fi
 # Distinct loopback ports so two checks admitted on one host do not share
 # Playwright's readiness probe (prototype used 4400+).

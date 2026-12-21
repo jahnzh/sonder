@@ -5,12 +5,16 @@ workspace and authenticating with `modal token new`:
 
     ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED=1 \
     ALIGNMENT_MODAL_WORKSPACE=<workspace> \
-    python3 worker/modal_image.py
+    npm run deploy:workers -- --target modal --revision HEAD --apply
 
 The published image contains only the pinned PyTorch/torchaudio CUDA stack, ffmpeg, Sonder's worker modules,
 and the SHA-256-verified Wav2Vec2 Base weights under `/opt/sonder-models`. No user media is ever included.
 """
 import argparse
+import hashlib
+import json
+import re
+import shlex
 import os
 import sys
 from pathlib import Path
@@ -40,6 +44,8 @@ WORKER_FILES = (
     "download_model.py",
     "modal_book_runner.py",
     "revision.py",
+    "sparse_text.py",
+    "sparse_recognizer.py",
 )
 
 
@@ -121,13 +127,34 @@ def build_image(worker_dir):
     )
 
 
+def release_image(image, folder, revision):
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("invalid revision")
+    hashes = {name: hashlib.sha256((folder/name).read_bytes()).hexdigest()
+              for name in WORKER_FILES + NATIVE_VITERBI_FILES}
+    check = "from pathlib import Path; import hashlib, modal_book_runner, sparse_text; " + (
+        f"assert all(hashlib.sha256(Path(n).read_bytes()).hexdigest() == h for n,h in {hashes!r}.items())")
+    # The existing synthetic runner exercises the dense result path and cleanup without starting a Sandbox.
+    test = (folder.parent/"tests/worker/test_modal_book_runner.py").read_text()
+    manifest = hashlib.sha256(json.dumps([revision, hashes], sort_keys=True).encode()).hexdigest()
+    return image.run_commands(
+        "python3 -c " + shlex.quote(check),
+        "python3 -c " + shlex.quote(test)
+        + " ModalBookRunnerTests.test_happy_path_writes_gzipped_result_and_wipes_temporary_audio",
+        f"echo {revision} > REVISION",
+    ), manifest
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Publish the pinned Sonder Modal alignment worker image.")
+    parser.add_argument("--release", required=True)
     parser.add_argument("--app", default=os.environ.get("ALIGNMENT_MODAL_APP", "sonder-alignment"))
-    parser.add_argument("--image", default=os.environ.get("ALIGNMENT_MODAL_IMAGE", "sonder-alignment-worker:latest"))
+    parser.add_argument("--image", required=True)
     parser.add_argument("--environment", default=os.environ.get("ALIGNMENT_MODAL_ENVIRONMENT") or None)
     args = parser.parse_args(argv)
 
+    if not re.fullmatch("[0-9a-f]{40}", args.release) or args.image != "sonder-alignment-worker:" + args.release:
+        parser.error("the image tag must be the full release commit")
     if os.environ.get("ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED") != "1":
         print(
             "Refusing to build: confirm you have set a $0 net spend limit in Modal billing settings "
@@ -159,9 +186,14 @@ def main(argv=None):
 
     app = modal.App.lookup(args.app, create_if_missing=True, environment_name=args.environment)
     image = build_image(Path(__file__).resolve().parent)
-    built = image.build(app)
-    built.publish(args.image, environment_name=args.environment)
-    print(f"Published Modal alignment image '{args.image}' in app '{args.app}' (image_id={built.object_id}).")
+    image, manifest = release_image(image, Path(__file__).resolve().parent, args.release)
+    image.build(app)
+    image.publish(args.image, environment_name=args.environment)
+    published = modal.Image.from_name(args.image, environment_name=args.environment)
+    published.hydrate()
+    if published.object_id != image.object_id:
+        raise ValueError("published image id mismatch")
+    print(json.dumps(dict(imageId=image.object_id, manifest=manifest, revision=args.release)))
     return 0
 
 

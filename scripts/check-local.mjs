@@ -11,7 +11,7 @@ import {
   resolveGitRevision,
   findChangedE2eSpecs,
   findChangedFiles,
-  selectBrowserScope,
+  targetPlan,
   specWeight,
   gainedProjects,
   dealChangedSpecs,
@@ -76,6 +76,24 @@ export function changedBrowserStages(files, parts = [{ files, projects: null }])
   const gained = parts.filter((part) => part.projects).reduce((sum, part) => sum + part.files.length, 0);
   const note = split ? ` (in ${parts.length} part${parts.length === 1 ? "" : "s"}${gained ? `; ${gained} spec(s) only in the projects they gained` : ""})` : "";
   return [{ name: "browser-changed-repeat", command: "npm", args, env, fullCommand: `npm ${args.map((arg) => JSON.stringify(arg)).join(" ")}${note}` }];
+}
+
+// An SSH fallback cannot use the remote host's interpreter or torch setting.
+// Qualify the local PATH (or an explicit local interpreter) before stage-started.
+function localWorkerPython(env) {
+  const python = env.SONDER_WORKER_PYTHON || "python3";
+  const modules = "numpy, fastapi, uvicorn, httpx, rapidfuzz, pypinyin, opencc" +
+    (env.SONDER_WORKER_TORCH === "1" ? ", torch" : "");
+  const options = { env: sanitizeEnvironment(env, { CUDA_VISIBLE_DEVICES: "" }),
+    stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 30000 };
+  try {
+    const executable = execFileSync(python, ["-IB", "-c", `import sys, ${modules}; print(sys.executable)`], options).trim();
+    if (!path.isAbsolute(executable)) throw new Error("missing Python executable");
+    execFileSync("ffmpeg", ["-version"], options);
+    return executable;
+  } catch {
+    throw new Error("Local worker checks need ffmpeg and a qualified Python. Set SONDER_WORKER_PYTHON or run scripts/setup-check-python.sh.");
+  }
 }
 
 /**
@@ -551,6 +569,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
   // Run everything inside try/finally to guarantee resource cleanup
   try {
     // 4. Extract git snapshot
+    const baseEnv = { ...process.env, ...overrides.env };
     let changedBrowserSpecs;
     let changedFiles;
     let setupAction = "git archive extraction";
@@ -559,6 +578,11 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       setupAction = "changed browser spec discovery";
       changedBrowserSpecs = findChangedE2eSpecs(callerDir, resolvedSha);
       changedFiles = findChangedFiles(callerDir, resolvedSha);
+      if (baseEnv.SONDER_CHECK_LOCAL_FALLBACK === "1" && baseEnv.SONDER_CI_PLAN &&
+          targetPlan(changedFiles, checkLevel(options, baseEnv)).targets.includes("contract")) {
+        setupAction = "local worker prerequisites";
+        baseEnv.SONDER_WORKER_PYTHON = localWorkerPython(baseEnv);
+      }
     } catch (err) {
       unbindSignals();
       cleanup();
@@ -654,9 +678,14 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     // The browser stage scope follows the changed files (#34); --full or SONDER_CHECK_FULL=1 runs everything.
     // The level (#905): land runs the smoke set in Chromium, full the whole suite in every project.
     const level = checkLevel(options, {...process.env, ...overrides.env});
-    const selection = level === "full"
-      ? {scope: "full", reason: "level full: the whole suite"}
-      : selectBrowserScope(changedFiles.files);
+    const plan = targetPlan(changedFiles, level);
+    const affected = plan.targets;
+    if (affected.includes("android") && fs.existsSync(path.join(disposableDir, "scripts/ci-targets.mjs"))) {
+      stageDefinitions.splice(2, 0, { name: "android", command: "bash", args: ["scripts/check-android.sh"],
+        fullCommand: "bash scripts/check-android.sh" });
+    }
+    if (!options.silent) console.log(`[check-local] Targets: ${affected.join(", ")}`);
+    const selection = {scope: plan.browser, reason: plan.reason};
     if (!options.silent) console.log(`[check-local] Level ${level}; browser stage scope: ${selection.scope} (${selection.reason})`);
     let firstFailedStage = null;
     let toleratedStage = null;
@@ -664,10 +693,6 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     let browserReruns = null;
     const maxReruns = options.maxReruns ?? DEFAULT_MAX_RERUNS;
 
-    const baseEnv = {
-      ...process.env,
-      ...overrides.env,
-    };
     // The stages get no SONDER_ setting of the caller's, with one exception: the number of browser shards, which a
     // runner sets for its host (ci-ssh.sh, from the host's figures). It goes to the browser stages only: the unit
     // stage runs the runners' own tests, which must not inherit it.
@@ -678,7 +703,11 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     // And whether that interpreter has torch: "1" makes the tests that need it fail instead of skip, "0" is a
     // host's stated gap, which the summary below says in one line (#878).
     if (workerPython.SONDER_WORKER_PYTHON && /^[01]$/.test(baseEnv.SONDER_WORKER_TORCH ?? "")) workerPython.SONDER_WORKER_TORCH = baseEnv.SONDER_WORKER_TORCH;
-    const workerTestsLine = workerTestsSummary(workerPython);
+    // Only successful probes in this snapshot can write receipts. Never accept
+    // an interpreter setting or a passing, possibly filtered Node suite as evidence.
+    const workerResults = {};
+    const evidence = fs.mkdtempSync(path.join(disposableDir, ".worker-checks-"));
+    const workerTestsLine = affected.includes("contract") ? workerTestsSummary(workerPython) : "Worker tests skipped by path selection";
     const childEnv = sanitizeEnvironment(baseEnv, {
       PLAYWRIGHT_PORT: String(port),
     });
@@ -768,7 +797,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       const stageArgs = jsonReport
         ? [...stageDef.args, "--", "--reporter=list,json", ...browserLevelArgs(level, selection.scope)]
         : stageDef.args;
-      const stageEnv = {...childEnv, ...(stageDef.name.startsWith("browser") ? shardSetting : {}), ...(stageDef.name === "unit" ? workerPython : {}), ...stageDef.env, NODE_ENV: stageDef.name === "build" ? "production" : "test"};
+      const stageEnv = {...childEnv, ...(stageDef.name.startsWith("browser") ? shardSetting : {}), ...(stageDef.name === "unit" ? { ...workerPython, SONDER_CHECK_TARGETS: affected.join(","), SONDER_WORKER_RESULTS: evidence } : {}), ...stageDef.env, NODE_ENV: stageDef.name === "build" ? "production" : "test"};
       if (jsonReport) stageEnv.PLAYWRIGHT_JSON_OUTPUT_NAME = playwrightReportPath;
 
       let stageRes;
@@ -800,6 +829,18 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
         activeChild = null;
       }
 
+      if (stageDef.name === "unit" && workerPython.SONDER_WORKER_PYTHON &&
+          fs.existsSync(path.join(disposableDir, "scripts/ci-targets.mjs"))) {
+        for (const target of affected.filter((id) => ["cpu", "wsl", "modal", "contract"].includes(id))) {
+          const file = path.join(evidence, target);
+          const passed = fs.existsSync(file) && fs.readFileSync(file, "utf8") === "passed";
+          workerResults[target] = passed ? "passed" : "missing";
+          if (!passed) {
+            stageRes.exitCode ||= 1;
+            console.error(`[check-local] Missing successful worker probe for ${target}`);
+          }
+        }
+      }
       const stagePassed = stageRes.exitCode === 0 && !stageRes.signal && !stageRes.tooSlow;
       const stageRecord = {
         index: stageIndex,
@@ -964,7 +1005,8 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       failedStage: blockingStage ? blockingStage.name : null,
       changedBrowserSpecs: { baseRef: "origin/main", baseSha: changedBrowserSpecs.base, files: changedBrowserSpecs.files },
       level,
-      selection: { browser: selection.scope, reason: selection.reason, baseSha: changedFiles.base, changedFileCount: changedFiles.files.length },
+      workerChecks: { results: workerResults, required: !!workerPython.SONDER_WORKER_PYTHON, summary: workerTestsLine },
+      selection: { ...plan, changedFileCount: changedFiles.files.length },
       browserSlowestTests,
       ...(browserSlowestError ? {browserSlowestError} : {}),
       ...(knownFailures ? {knownFailures: {

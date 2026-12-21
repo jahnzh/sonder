@@ -101,7 +101,7 @@ Agent skills setup follows the main flow from https://www.aihero.dev/skills-setu
 - Before reading or writing a multi-provider dispatch evaluation (`docs/agents/dispatch-evaluation.md`, `scripts/orca-dispatch-eval.mjs`), read that doc first. It never starts workers or sends history to Jev.
 - Before coordinating workers (a heartbeat, a worker's report, a check, a landing, a deploy, host work, stopping a run, closing an issue, reporting to the owner), read `docs/agents/coordinator-checks.md`.
 - Install the git hooks once per clone with `scripts/install-hooks.sh`. What the pre-push hook runs is described under "Changes and Safety".
-- Update the alignment workers on the pool hosts with `scripts/update-ctc-workers.sh <commit>`; `scripts/install-ctc-workers.sh` is for a new host.
+- Release alignment separately per target with `npm run deploy:workers -- --target lisa|wsl|modal|all` (dry by default). Read `docs/ALIGNMENT_RELEASE.md`. Worker-only landings need no app rollout. Use `scripts/install-ctc-workers.sh` only for a new host.
 
 ## Coordinator shell helpers (Orca)
 

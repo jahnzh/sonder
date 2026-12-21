@@ -25,6 +25,7 @@
   },
   "lisa": {
     "host": "lisa",
+    "android": true,
     "remoteBase": "/home/jahn/sonder-ci-tmp",
     "tmpdir": "/home/jahn/sonder-ci-tmp",
     "maxWait": 3600,
@@ -34,6 +35,7 @@
     "workerTorch": false,
     "estimate": {
       "fixedSeconds": 212,
+      "androidSeconds": 90,
       "speed": 1.0,
       "shards": 6,
       "startSeconds": 80

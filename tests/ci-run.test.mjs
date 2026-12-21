@@ -48,6 +48,9 @@ exec bash -c "$*"
 // STUB_RUNNER_EXIT.
 function runnerStubFor(name) {
   return `#!/usr/bin/env bash
+if [[ -n \${SONDER_CI_PLAN:-} ]]; then
+  echo "remote-python=\${SONDER_CI_REMOTE_PYTHON:-} local-python=\${SONDER_WORKER_PYTHON:-} local-torch=\${SONDER_WORKER_TORCH:-}"
+fi
 echo "stub-runner ${name} host=\${SONDER_CI_HOST:-} sha=$1"
 echo "invoked runner=${name} host=\${SONDER_CI_HOST:-} sha=$1 dispatch=\${SONDER_CI_DISPATCH:-} loopback=\${SONDER_CI_LOOPBACK_PORT:-} remoteBase=\${SONDER_CI_REMOTE_BASE:-} tmpdir=\${SONDER_CI_TMPDIR:-} maxWait=\${SONDER_CI_MAX_WAIT:-} hostMaxWait=\${SONDER_CI_HOST_MAX_WAIT:-} browserEstimate=\${SONDER_BROWSER_ESTIMATE_SECONDS:-} level=\${SONDER_CHECK_LEVEL:-}" >>"$STUB_RUNNER_LOG"
 secs=\${STUB_RUNNER_SLEEP:-}
@@ -1382,6 +1385,33 @@ test("a commit without the table of times is judged on no host and runs as befor
     assert.equal(out.status, 0, out.output);
     assert.match(out.stdout, /^estimate none: the commit has no table of times \(tests\/e2e\/spec-seconds\.json\); no host is judged /m);
     assert.equal(f.invocations().length, 1);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("the nightly takes the full target plan through a custom fleet host file", () => {
+  const f = barFixture();
+  try {
+    const scripts = path.join(f.repo, "scripts");
+    fs.copyFileSync(path.join(repoRoot, "scripts/ci-targets.mjs"), path.join(scripts, "ci-targets.mjs"));
+    const git = (...args) => execFileSync("git", args, { cwd: f.repo, encoding: "utf8" }).trim();
+    git("add", "scripts/ci-targets.mjs");
+    git("commit", "-qm", "add target plan");
+    const sha = git("rev-parse", "HEAD");
+    const custom = path.join(f.repo, "nightly.json");
+    const config = JSON.parse(fs.readFileSync(path.join(scripts, "ci-hosts.json")));
+    config.dispatch.order = ["nightly"];
+    config.dispatch.fallback = [];
+    config.nightly = { ...config.lisa, android: true, workerPython: "/opt/test/bin/python3", host: "fleet-lisa" };
+    fs.writeFileSync(custom, JSON.stringify(config));
+    f.setProbe("fleet-lisa", lisaIdleProbe);
+    const out = f.run(["--level", "full"], sha, { SONDER_CI_HOST_CONFIG: custom, SONDER_CI_HOSTS: "nightly", SONDER_WORKER_PYTHON: "", SONDER_WORKER_TORCH: "" });
+    assert.equal(out.status, 0, out.output);
+    assert.match(out.stdout, /"targets":\["web","android","cpu","wsl","modal","contract"\]/);
+    const log = /started nightly [a-f0-9]+ log=(.*)/.exec(out.stdout)[1];
+    assert.match(fs.readFileSync(log, "utf8"), /remote-python=\/opt\/test\/bin\/python3 local-python= local-torch=$/m);
+    assert.deepEqual(f.invocations().map(({host, level}) => [host, level]), [["fleet-lisa", "full"]]);
   } finally {
     f.cleanup();
   }

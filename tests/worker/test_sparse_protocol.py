@@ -27,6 +27,8 @@ class SparseProtocolTests(unittest.TestCase):
                 sparse = align._start_book_job(align.BookJobRequest.model_validate({**request, "sparseSync": True}))
         self.assertNotIn("sparseSync", old)
         self.assertIs(sparse["sparseSync"], True)
+        if evidence := os.environ.get("SONDER_WORKER_RESULTS"):
+            Path(evidence, "contract").write_text("passed")
 
 
 if __name__ == "__main__":

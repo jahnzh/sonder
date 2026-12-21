@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import resource
 import subprocess
 import sys
 import tempfile
@@ -108,6 +109,7 @@ def main():
                     raise RuntimeError(f"BookJobs {status['state']}: {status.get('error')}")
                 result = jobs.result(request["jobId"])
                 runs.append({"wallSeconds": time.monotonic() - start, "sentenceCount": len(sentences),
+                             "peakKiB": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                              "coverage": len(result["intervals"]) / len(sentences), "result": result})
         finally:
             jobs.shutdown()

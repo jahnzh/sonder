@@ -2,6 +2,8 @@
 
 ## Check a committed revision
 
+Inspect the [target plan and its host requirements](ALIGNMENT_RELEASE.md) with `npm run ci:targets -- HEAD`. Android plans add unsigned compile and unit tasks after build. Worker tests run once through the unit stage when selected. Full nightly checks include every target.
+
 ```bash
 npm run check
 npm run check -- --ref <commit>
@@ -10,6 +12,8 @@ npm run check -- --bail
 ```
 
 `--output-dir` must be a directory that does not exist yet (the runner refuses one that holds another run's files and prints why), with one exception: a directory holding only `ci-ssh.pid`, which `scripts/ci-ssh.sh` makes for its own run and hands to its local fallback; one run takes it (it writes `check-local.claim` in it) and a second is refused. Just before its first stage the runner writes `stage-started` into the report directory: a failed run without that file ended in setup and judged nothing, and `scripts/ci-ssh.sh` / `ci-deck.sh` record such a fallback as `result=local_setup_failed` instead of `failed` (#887).
+
+For a dispatched plan with worker checks, local fallback probes ffmpeg and the local Python dependencies before starting any stage. Set `SONDER_WORKER_PYTHON` locally or provide a qualified `python3` on PATH. Missing prerequisites give `local_setup_failed`. Once stages start, worker checks must supply passing receipts for every selected target.
 
 **Levels (#905).** `--level land`, the default and what lands a change on main: install, build, the unit suite and the browser tests tagged `@smoke` (`{ tag: "@smoke" }`, some fifteen core flows) in Chromium, held to the bar, about 10 minutes. `--level full` (or `--full`, `SONDER_CHECK_FULL=1`, `SONDER_CHECK_LEVEL=full`): the whole browser suite in every project, the nightly, held to no bar. `npm run ci:run -- --level full <sha>` passes the level to the host.
 

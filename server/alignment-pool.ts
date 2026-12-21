@@ -1,3 +1,4 @@
+import { releaseDraining } from "./alignment-release.ts";
 // The alignment pool (ADR 0013): it hands out worker leases. A lease is a healthy host with the work's tracks
 // staged on it and the worker's address; health checks, slots, SSH staging, the choice of host, the retry on the
 // next host and the record of where a job staged all happen here. Hosts come from configuration (`ALIGNMENT_POOL_HOSTS`).
@@ -351,7 +352,7 @@ export class AlignmentPoolCoordinator {
   // A worker runs up to `capacity` jobs (its reported slots). Reserve a slot across the
   // whole job, including gaps between its individual HTTP requests.
   tryAcquireCtc(hostId: PoolHostId, jobId: string, recordingId: string, capacity = 1) {
-    if (this.restartHolds.has(hostId)) return false;
+    if (releaseDraining(hostId) || this.restartHolds.has(hostId)) return false;
     if (this.activeOnHost(hostId) >= capacity) return false;
     const lease = this.recordings.get(recordingId);
     if (lease && lease.jobId !== jobId) return false;
@@ -1032,7 +1033,7 @@ async function takeHost(
    */
   const heldBack = (host: PoolHost) => {
     const id = host.id;
-    if (hostDisabled(id) && id !== unstagedOn) {
+    if (releaseDraining(id) || (hostDisabled(id) && id !== unstagedOn)) {
       diagnostics.poolErrors = { ...diagnostics.poolErrors, [id]: "disabled: the administrator disabled this host" };
       busy = true;
       return true;

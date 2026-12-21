@@ -126,6 +126,9 @@ export function loadConfig(file, env = process.env) {
     hosts[id] = {
       id,
       ssh: override || e.host,
+      android: e.android === true,
+      python: e.workerPython || "",
+      torch: e.workerTorch ? "1" : "0",
       runner,
       recentSeconds: e.recentSeconds ?? global.recentSeconds,
       factor: e.factor ?? global.factor,
@@ -146,8 +149,14 @@ export function loadConfig(file, env = process.env) {
 export function tiers(config, env = process.env) {
   // Hosts on which this check would run over the bar (scripts/check-estimate.mjs, set by ci-run.sh) take no part.
   const skip = new Set((env.SONDER_CI_SKIP_HOSTS ?? "").split(",").map((s) => s.trim()).filter(Boolean));
+  if (env.SONDER_CI_PLAN) {
+    const { targets } = JSON.parse(env.SONDER_CI_PLAN);
+    for (const [id, host] of Object.entries(config.hosts)) {
+      if ((targets.includes("android") && !host.android) || (targets.includes("contract") && !host.python)) skip.add(id);
+    }
+  }
   if (skip.size) {
-    const rest = tiers(config, { ...env, SONDER_CI_SKIP_HOSTS: "" });
+    const rest = tiers(config, { ...env, SONDER_CI_SKIP_HOSTS: "", SONDER_CI_PLAN: "" });
     const primary = rest.primary.filter((id) => !skip.has(id));
     const fallback = rest.fallback.filter((id) => !skip.has(id));
     if (!primary.length && !fallback.length) die("SONDER_CI_SKIP_HOSTS: no host is left");
@@ -584,6 +593,8 @@ function hostEnv(id, env) {
   const h = config.hosts[id];
   if (!h) die(`unknown host id '${id}'`);
   console.log(`DISPATCH_HOST_SSH=${shq(h.ssh)}`);
+  console.log(`DISPATCH_PYTHON=${shq(h.python)}`);
+  console.log(`DISPATCH_TORCH=${shq(h.torch)}`);
   console.log(`DISPATCH_RUNNER=${shq(h.runner)}`);
   console.log(`DISPATCH_REMOTE_BASE=${shq(h.remoteBase)}`);
   console.log(`DISPATCH_TMPDIR=${shq(h.tmpdir)}`);

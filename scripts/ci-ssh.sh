@@ -293,8 +293,9 @@ REMOTE
 run_local_check() {
   local exit_code
   log "Running npm run check locally for ${FULL_SHA}"
-  npm run check -- --ref "$FULL_SHA" --output-dir "$LOCAL_REPORT_DIR"
+  SONDER_CHECK_LOCAL_FALLBACK=1 npm run check -- --ref "$FULL_SHA" --output-dir "$LOCAL_REPORT_DIR"
   exit_code=$?
+  if [[ $exit_code == 0 ]] && ! verify_plan; then exit_code=1; fi
   if [[ $exit_code -eq 0 ]]; then
     record_result local_fallback passed 0
   elif [[ ! -f $LOCAL_REPORT_DIR/stage-started ]]; then
@@ -672,8 +673,13 @@ REMOTE
     return 4
   fi
 
-  check_playwright_browsers_on_host
-  rc=$?
+  if [[ ${SONDER_CI_PLAN:-} == *'"browser":"skip"'* ]]; then
+    log "No browser stage in the committed plan"
+    rc=0
+  else
+    check_playwright_browsers_on_host
+    rc=$?
+  fi
   if [[ $rc -ne 0 ]]; then
     cleanup_remote
     return "$rc"
@@ -684,7 +690,7 @@ REMOTE
   # check.exit, or the wait loop can only conclude that the run died.
   # The host's shard count (its `estimate.shards`), unless the caller set one for this run.
   # The dispatcher's estimate of the browser stage (ci-run.sh): past 1.5 times it the check stops that stage as too slow (#904).
-  remote_bash start "$REMOTE_RUN_DIR" "$FULL_SHA" "$KNOWN_FAILURES" "${REMOTE_TMPDIR:-}" "${SONDER_BROWSER_SHARDS:-$CONFIG_SHARDS}" "${SONDER_WORKER_PYTHON:-$CONFIG_WORKER_PYTHON}" "${SONDER_WORKER_TORCH:-$CONFIG_WORKER_TORCH}" "${SONDER_BROWSER_ESTIMATE_SECONDS:-}" "${SONDER_CHECK_LEVEL:-}" <<'REMOTE'
+  remote_bash start "$REMOTE_RUN_DIR" "$FULL_SHA" "$KNOWN_FAILURES" "${REMOTE_TMPDIR:-}" "${SONDER_BROWSER_SHARDS:-$CONFIG_SHARDS}" "${SONDER_WORKER_PYTHON:-${SONDER_CI_REMOTE_PYTHON:-$CONFIG_WORKER_PYTHON}}" "${SONDER_WORKER_TORCH:-${SONDER_CI_REMOTE_TORCH:-$CONFIG_WORKER_TORCH}}" "${SONDER_BROWSER_ESTIMATE_SECONDS:-}" "${SONDER_CHECK_LEVEL:-}" <<'REMOTE'
 run_dir=$2 sha=$3 known_failures=$4 remote_tmpdir=${5:-} shards=${6:-} worker_python=${7:-} worker_torch=${8:-} browser_estimate=${9:-} level=${10:-}
 cd "$run_dir/checkout" || exit 1
 rm -f "$run_dir/check.exit" "$run_dir/check.pid"
@@ -745,6 +751,10 @@ REMOTE
       ;;
   esac
 
+  if [[ $exit_code == 0 ]] && ! verify_plan; then
+    result=remote_check_failed
+    exit_code=1
+  fi
   record_result remote "$result" "$exit_code"
   cleanup_remote
   return "$exit_code"
@@ -760,8 +770,12 @@ FINAL_EXIT=0
 DESCRIPTION=""
 if host_reachable; then
   log "SSH reachable at ${SONDER_CI_HOST}"
-  preflight_loopback
-  rc=$?
+  if [[ ${SONDER_CI_PLAN:-} == *'"browser":"skip"'* ]]; then
+    rc=0
+  else
+    preflight_loopback
+    rc=$?
+  fi
   if [[ $rc -eq 0 ]]; then
     run_remote_check
     FINAL_EXIT=$?
