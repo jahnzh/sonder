@@ -11,7 +11,7 @@ import * as s from "./schema.ts";
 import { ownCover } from "../src/types.ts";
 import { claimWorkAudio } from "./work-library.ts";
 import { accountRemovedWork, shareWork } from "./one-library.ts";
-import { languagesNamed, titleLanguages } from "./release-language.ts";
+import { languageCode, languagesNamed, titleLanguages } from "./release-language.ts";
 import { bareVolumeTitle } from "./series-audio.ts";
 import { packUnits, splitPack, type PackFile, type PackUnit, type PackVolume } from "./series-pack.ts";
 import { autoLinkWorkRecordings } from "./catalogue-links.ts";
@@ -75,7 +75,7 @@ function wrongEdition(): never {
 }
 
 /** Validate an entire merge before changing the download or its accounts, including retries by hash. */
-export function mergedPackVolumes(acquisitionId: string, pack: PackRequest) {
+function mergedPackVolumes(acquisitionId: string, pack: PackRequest) {
   const existing = packOf(acquisitionId);
   if (existing && existing.seriesId !== pack.seriesId) wrongEdition();
   const volumes = existing ? parseJson<PackVolume[]>(existing.volumes, []) : [];
@@ -89,6 +89,60 @@ export function mergedPackVolumes(acquisitionId: string, pack: PackRequest) {
       (known.language && volume.language && known.language !== volume.language)) wrongEdition();
   }
   return volumes.sort((a, b) => a.position - b.position);
+}
+
+/**
+ * A known torrent can arrive as a pack, as a plain release of one work, or as a MAM hash discovered late.
+ * Resolve every work against the selected catalogue ID before any of those paths can attach an account.
+ * An omitted request supplies no edition evidence. Never infer a new pack membership from a title alone.
+ */
+export function packForJoin(
+  release: Pick<Acquisition, "id" | "title" | "language">,
+  userId: number,
+  metadata: { workId?: string; pack?: PackRequest; language?: string | null },
+): PackRequest | undefined {
+  const known = packOf(release.id);
+  if (!known || (!metadata.workId && !metadata.pack)) return metadata.pack;
+  const request = metadata.pack ?? {
+    seriesId: known.seriesId, seriesName: known.seriesName, volumes: [],
+    works: [{ workId: metadata.workId!, position: null, title: "" }],
+  };
+  if (metadata.workId && !request.works.some((work) => work.workId === metadata.workId)) wrongEdition();
+  const volumes = mergedPackVolumes(release.id, request);
+  const held = packVolumes(release.id);
+  const evidence = packLanguages(release, [known.seriesName, ...held.map((volume) => volume.title)]);
+  const incoming = languagesNamed(metadata.language);
+  const served = packWorks(release.id);
+  const selected = sqlite.prepare(`SELECT c.book_id AS bookId,c.position,c.title,c.language,u.language AS preferred FROM series_catalogue_works c
+    LEFT JOIN user_saved_series u ON u.series_id=c.series_id AND u.user_id=?
+    LEFT JOIN user_saved_series_works w ON w.series_id=c.series_id AND w.book_id=c.book_id AND w.user_id=u.user_id
+    WHERE c.series_id=? AND COALESCE(w.work_id,c.work_id)=?`);
+  const works = request.works.map((work) => {
+    const rows = selected.all(userId, known.seriesId, work.workId) as (PackVolume & { preferred: string | null })[];
+    const prior = served.find((row) => row.workId === work.workId);
+    if (!rows.length && prior) return { ...work, title: prior.title, position: prior.position };
+    if (rows.length !== 1) wrongEdition();
+    const [book] = rows;
+    const matches = volumes.filter((volume) => volume.position === book.position);
+    if (matches.length !== 1 || (work.position !== null && work.position !== book.position)) wrongEdition();
+    const [volume] = matches;
+    if (volume.title !== book.title || (volume.bookId && volume.bookId !== book.bookId)) wrongEdition();
+    const requested = request.volumes.find((entry) => entry.position === book.position);
+    if (requested?.bookId && requested.bookId !== book.bookId) wrongEdition();
+    const languages = new Set([...evidence, ...incoming, ...languagesNamed(volume.language), ...languagesNamed(requested?.language)]);
+    const catalogue = languagesNamed(book.language);
+    const preferred = languageCode(book.preferred);
+    if (languages.size > 1) wrongEdition();
+    const [actual] = languages;
+    if (actual && ((preferred && preferred !== actual) || (catalogue.length && !catalogue.includes(actual)))) wrongEdition();
+    if (!actual && !prior && (!volume.bookId || catalogue.length !== 1 || (preferred && preferred !== catalogue[0]))) wrongEdition();
+    if (!volume.bookId && !prior) {
+      const count = sqlite.prepare("SELECT count(*) FROM series_catalogue_works WHERE series_id=? AND position=?").pluck().get(known.seriesId, book.position);
+      if (count !== 1 || catalogue.length !== 1) wrongEdition();
+    }
+    return { ...work, position: book.position, title: book.title };
+  });
+  return { ...request, works };
 }
 
 /**
@@ -357,7 +411,9 @@ export function packCovering(seriesId: string, book: Required<PackVolume>, uniqu
 export async function joinPack(acquisitionId: string, userId: number, book: PackBook) {
   const pack = packOf(acquisitionId);
   if (!pack) throw new Error("This download is not a pack.");
-  recordPack(acquisitionId, { seriesId: pack.seriesId, seriesName: pack.seriesName, volumes: [], works: [book] });
+  const release = db.select().from(s.acquisitions).where(eq(s.acquisitions.id, acquisitionId)).get()!;
+  const request = packForJoin(release, userId, { workId: book.workId, pack: { seriesId: pack.seriesId, seriesName: pack.seriesName, volumes: [], works: [book] } });
+  recordPack(acquisitionId, request!);
   db.insert(s.userAcquisitions).values({ userId, acquisitionId }).onConflictDoNothing().run();
   return settleJoinedBooks(acquisitionId, userId, [book.workId]);
 }

@@ -10,7 +10,7 @@ import { MAM_NAME, mam, mamAudiobookRelease, mamLink, mamUsable, type MamRelease
 import { audiobookDbBook, audiobookDbByAsin, audiobookDbRelease } from "./audiobookdb.ts";
 import { findAsin } from "./catalogue-links.ts";
 import { DEFAULT_SERIES_LANGUAGE } from "../src/series-selection.ts";
-import { languageCode, languagesNamed, namesLanguage, releaseLanguageFits, type LanguageVerdict } from "./release-language.ts";
+import { languageCode, languagesNamed, namesLanguage, releaseLanguageFits, titleLanguages, type LanguageVerdict } from "./release-language.ts";
 import {
   getWorkMediaState,
   markWorkEmptySearch,
@@ -760,8 +760,14 @@ export async function autoAcquireSeriesVolume(
     {
       ...input, pickLanguage, ownTitles: [input.title, input.volume.title, input.seriesName],
       // A narrator/length alone cannot disambiguate translations of a catalogue book.
-      editionFits: (candidate, asinOfBook) => compatible && (!indistinguishable || asinOfBook) && (!(alternatives.length || languages.length > 1) ||
-        candidateLanguageFits(candidate, pickLanguage, [input.title, input.seriesName]) === "fits"),
+      editionFits: (candidate, asinOfBook) => {
+        if (!compatible) return false;
+        if (asinOfBook || (!alternatives.length && languages.length <= 1)) return true;
+        if (indistinguishable) return false;
+        const source = languagesNamed(candidate.language);
+        const named = source.length ? source : titleLanguages(candidate.title, { ownTitles: [input.title, input.seriesName] });
+        return named.length === 1 && named[0] === pickLanguage;
+      },
     },
     candidates,
     acquire,

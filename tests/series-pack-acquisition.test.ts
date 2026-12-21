@@ -595,3 +595,56 @@ test("the ABB and MAM add routes reject English pack metadata for a German serie
     db.delete(s.settings).where(eq(s.settings.key, "mam")).run();
   }
 });
+
+test("same-hash Get checks the selected edition with and without a pack request, including late MAM conflicts", async () => {
+  const { acquire, setAcquireDeps } = await import("../server/acquisitions.ts");
+  const { mam } = await import("../server/sources/myanonamouse.ts");
+  const seriesId = "sr-shared-hash";
+  const title = "Same Saga Books 1-2";
+  seedSeries(seriesId, "Same Saga", 2, (n) => `same-en-${n}`);
+  // A German work has exactly the title and number of the English one. The existing pack predates edition IDs.
+  const workId = "same-de";
+  db.insert(s.works).values({ id: workId, title: "Alpha", author: "Ada Author", description: "", genre: "", year: 2020 }).run();
+  sqlite.prepare("INSERT INTO series_catalogue_works(series_id,book_id,work_id,title,position,unreleased,language) VALUES(?,'bk-de',?,'Alpha',1,0,'de')").run(seriesId, workId);
+  sqlite.prepare("INSERT INTO user_saved_series_works(user_id,series_id,book_id,work_id,introduced) VALUES(1,?,'bk-de',?,1)").run(seriesId, workId);
+  db.insert(s.editions).values({ id: "removed-de", workId, cover: "", narrator: "N", rating: 0, sourceLabel: "Local" }).run();
+  db.insert(s.userHiddenLibrary).values({ userId: 1, bookId: "removed-de" }).run();
+  const torrent = readFileSync(new URL("./fixtures/myanonamouse/892986.torrent", import.meta.url));
+  const { torrentFacts } = await import("../server/sources/torrent.ts");
+  const hash = torrentFacts(torrent).hash;
+  const link = magnet(hash, title);
+  const id = "pack-existing-hash";
+  db.insert(s.acquisitions).values({
+    id, hash, magnet: link, backend: "local", title, author: "Ada Author", cover: "", workId: "same-en-2", language: "English",
+    status: "ready", progress: 1, createdAt: Date.now(), updatedAt: Date.now(),
+  }).run();
+  db.insert(s.userAcquisitions).values({ userId: 1, acquisitionId: id }).run();
+  const legacy = { seriesId, seriesName: "Same Saga", volumes: [{ position: 1, title: "Alpha" }, { position: 2, title: "Beta" }],
+    works: [{ workId: "same-en-2", position: 2, title: "Beta" }] };
+  recordPack(id, legacy);
+  const request = { ...legacy, works: [{ workId, position: 1, title: "Alpha" }] };
+  const snapshot = () => [acquisitionOf(hash), db.select().from(s.acquisitionWorks).all(), db.select().from(s.acquisitionPacks).all(),
+    db.select().from(s.userAcquisitions).all(), db.select().from(s.userLibrary).all(), db.select().from(s.userHiddenLibrary).all()];
+  const before = snapshot();
+  let reads = 0;
+  setAcquireDeps({ mamTorrentFile: async () => { reads++; return torrent; } });
+  try {
+    for (const pack of [request, undefined]) {
+      const metadata = { userId: 1, title, workId, pack };
+      await assert.rejects(acquire(link, metadata), { statusCode: 409 });
+      await assert.rejects(acquireReplacing(link, metadata), { statusCode: 409 });
+      await assert.rejects(acquireReplacing("mam:892986", metadata), { statusCode: 409 });
+      assert.deepEqual(snapshot(), before);
+    }
+    assert.equal(reads, 2);
+    // A prior member and an unambiguous compatible edition can still join this exact release.
+    await acquireReplacing(link, { userId: 1, title, workId: "same-en-2" });
+    sqlite.prepare("UPDATE acquisition_packs SET volumes=? WHERE acquisition_id=?")
+      .run(JSON.stringify(legacy.volumes.map((volume) => ({ ...volume, bookId: `${seriesId}-bk-${volume.position}`, language: "en" }))), id);
+    await acquireReplacing(link, { userId: 1, title, workId: "same-en-1" });
+    assert.equal(packRow(id, "same-en-1")?.position, 1);
+    assert.equal(packRow(id, workId), undefined);
+  } finally {
+    setAcquireDeps({ mamTorrentFile: (torrentId) => mam().torrentFile(torrentId) });
+  }
+});

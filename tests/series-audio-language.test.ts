@@ -398,3 +398,30 @@ test("identical Han titles stay available for manual selection and need language
   assert.equal(magnets.length, 1);
   assert.ok(magnets[0].includes(FRENCH_HASH));
 });
+
+test("a bilingual label on identical titles stays manual until a unique ASIN or language identifies the edition", async () => {
+  const refs = audio.seriesVolumeRefs([
+    { bookId: "three-ja", title: "三体", position: 1, language: "ja" },
+    { bookId: "three-zh", title: "三体", position: 1, language: "zh" },
+  ], "地球往事");
+  for (const [id, language, title, allowed] of [
+    ["mixed", "Japanese/Chinese", "三体", false],
+    ["single", "Chinese", "三体", true],
+    ["asin", "Japanese/Chinese", "三体 [B0DCCENG01]", true],
+    ["other", "Japanese/Chinese", "三体 [B0DM67WR2V]", false],
+  ] as const) {
+    const workId = `han-${id}`;
+    workRow(workId, "三体");
+    const deps = searchDeps({ abb: [{ id, language, title }], prowlarr: [] }, { asinRelease: lookup({
+      B0DCCENG01: { bookId: "three-zh", language: "Chinese" }, B0DM67WR2V: { bookId: "three-ja", language: "Japanese" },
+    }) });
+    const got: string[] = [];
+    let shown: string[] = [];
+    await audio.autoAcquireSeriesVolume(1, {
+      seriesName: "地球往事", author: "刘慈欣", workId, volume: refs[1], allVolumes: refs, title: "三体", bookId: "three-zh", seriesLanguage: "zh",
+      onCandidates: (candidates) => { shown = candidates.map((row) => row.id); },
+    }, async (link) => void got.push(link), deps);
+    assert.deepEqual(shown, [id]);
+    assert.equal(got.length, Number(allowed), id);
+  }
+});
