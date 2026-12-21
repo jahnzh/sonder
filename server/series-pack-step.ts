@@ -6,7 +6,7 @@ import { z } from "zod";
 import { sqlite } from "./db.ts";
 import { languagesNamed } from "./release-language.ts";
 import type { acquire as acquireFn } from "./acquisitions.ts";
-import { choosePackFiles, joinPack, packChoicesForWork, packCovering, packLanguages, packWorks, type PackBook, type PackRequest } from "./acquisition-packs.ts";
+import { choosePackFiles, joinPack, packChoicesForWork, packCovering, packLanguages, packWorks, PackEditionConflict, type PackBook, type PackRequest } from "./acquisition-packs.ts";
 import {
   packCandidateMagnet,
   packCoverage,
@@ -111,8 +111,13 @@ export async function seriesPackStep(
   const unique = catalogue.filter((volume) => volume.position === selected.position).length === 1;
   const shared = packCovering(input.seriesId, { ...selected, language }, unique);
   if (shared) {
-    await joinPack(shared.id, input.userId, book);
-    return true;
+    try {
+      await joinPack(shared.id, input.userId, book);
+      return true;
+    } catch (error) {
+      if (error instanceof PackEditionConflict) return false;
+      throw error;
+    }
   }
   const eligible = new Set(volumes.map((volume) => volume.bookId));
   const waiting = waitingBooks(input.userId, input.seriesId).filter((row) => eligible.has(row.bookId));
@@ -141,6 +146,7 @@ export async function seriesPackStep(
   const pack: PackRequest = {
     seriesId: input.seriesId,
     seriesName: input.seriesName,
+    releaseTitle: choice.candidate.title,
     volumes: volumes.filter((volume) => choice.covered.includes(volume.position)).map(({ position, title, bookId }) => ({ position, title, bookId, language: sourceLanguage })),
     works: books.map((row) => ({ workId: row.workId, position: row.position, title: row.title, cover: row.cover })),
   };
@@ -158,6 +164,8 @@ export async function seriesPackStep(
       pack,
     })) as { id: string } | null;
   } catch (error) {
+    // A rediscovered hash can prove incompatible before any write. Leave the job and choice untouched.
+    if (error instanceof PackEditionConflict) return false;
     // As a book's own pick: an acquire that failed leaves its acquisition failed for the books (their Retry), and one
     // that failed before recording any still tracks the book. The other books keep their own searches.
     (deps?.log ?? console.warn)(`pack acquire: ${(error as Error).message}`);
@@ -265,6 +273,7 @@ export function describePack(userId: number, workId: string, title: string, seri
     const request: PackRequest = {
       seriesId: series.id,
       seriesName: series.name,
+      releaseTitle: title,
       volumes: books.map(({ view, bookId }) => ({ position: view.position, title: view.title, bookId, language: named[0] })),
       works: books
         .filter(({ view }) => view.gets && view.workId)

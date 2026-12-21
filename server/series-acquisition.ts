@@ -1032,6 +1032,8 @@ async function runAudioJob(
     () => seriesAudioJobStillSearching(job.id),
   );
   if (packed || !seriesAudioJobStillSearching(job.id)) return;
+  // An attempted pack may have served only other books, or been refused before claiming anything.
+  sent = false;
   let found: SeriesAudioCandidate[] = [];
   let searched = false;
   try {

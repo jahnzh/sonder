@@ -22,7 +22,7 @@ type PackWork = typeof s.acquisitionWorks.$inferSelect;
 /** A book a pack is asked to serve. */
 export type PackBook = { workId: string; position: number | null; title: string; cover?: string | null };
 /** What makes an acquisition a pack: its series, the volumes it covers and the books it serves. */
-export type PackRequest = { seriesId: string; seriesName: string; volumes: PackVolume[]; works: PackBook[] };
+export type PackRequest = { seriesId: string; seriesName: string; releaseTitle?: string; volumes: PackVolume[]; works: PackBook[] };
 /** A pack's audio file as stored at import: for a local torrent with its absolute path. */
 export type StoredPackFile = PackFile & { path?: string };
 
@@ -70,8 +70,13 @@ export function packLanguages(release: { title: string; language?: string | null
   return named.length ? named : titleLanguages(release.title, { ownTitles });
 }
 
+/** Refused before a download was claimed. A queue search can still look for the book on its own. */
+export class PackEditionConflict extends Error {
+  readonly statusCode = 409;
+}
+
 function wrongEdition(): never {
-  throw Object.assign(new Error("This pack covers another edition."), { statusCode: 409 });
+  throw new PackEditionConflict("This pack covers another edition.");
 }
 
 /** Validate an entire merge before changing the download or its accounts, including retries by hash. */
@@ -110,8 +115,10 @@ export function packForJoin(
   if (metadata.workId && !request.works.some((work) => work.workId === metadata.workId)) wrongEdition();
   const volumes = mergedPackVolumes(release.id, request);
   const held = packVolumes(release.id);
-  const evidence = packLanguages(release, [known.seriesName, ...held.map((volume) => volume.title)]);
-  const incoming = languagesNamed(metadata.language);
+  const ownTitles = [known.seriesName, ...held.map((volume) => volume.title)];
+  const evidence = packLanguages(release, ownTitles);
+  // Only the source's release title may contribute tags, never the work title or picker preference.
+  const incoming = packLanguages({ title: request.releaseTitle ?? "", language: metadata.language }, ownTitles);
   const served = packWorks(release.id);
   const selected = sqlite.prepare(`SELECT c.book_id AS bookId,c.position,c.title,c.language,u.language AS preferred FROM series_catalogue_works c
     LEFT JOIN user_saved_series u ON u.series_id=c.series_id AND u.user_id=?

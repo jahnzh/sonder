@@ -439,6 +439,65 @@ test("the queue skips a shared English pack and searches the selected German boo
   assert.match(got[0], /4444444444/);
 });
 
+test("a refused rediscovered pack falls back to both individual searches while a verified title tag can join", async () => {
+  const { acquire } = await import("../server/acquisitions.ts");
+  const { readSeriesChoice } = await import("../server/series-queue-store.ts");
+  for (const [name, language, tag, stored, digit, served] of [
+    ["Unknown", "en", "", null, "f", false],
+    ["Tagged", "de", " [DE]", null, "2", true],
+    ["Conflict", "de", " [DE]", "English", "3", false],
+  ] as const) {
+    const seriesId = `sr-${name}`;
+    const seriesName = `${name} Saga`;
+    const title = `${seriesName} Books 1-3`;
+    const workId = (n: number) => `${name}-book-${n}`;
+    seedSeries(seriesId, seriesName, 3, workId);
+    sqlite.prepare("UPDATE series_catalogue_works SET language=? WHERE series_id=?").run(language, seriesId);
+    sqlite.prepare("UPDATE user_saved_series SET language=? WHERE series_id=?").run(language, seriesId);
+    const hash = digit.repeat(40);
+    const link = magnet(hash, name);
+    const id = `held-${name}`;
+    db.insert(s.acquisitions).values({
+      id, hash, magnet: link, backend: "local", title, author: "Ada Author", cover: "", workId: workId(1), language: stored,
+      status: "downloading", progress: 0.5, createdAt: Date.now(), updatedAt: Date.now(),
+    }).run();
+    db.insert(s.userAcquisitions).values({ userId: 1, acquisitionId: id }).run();
+    recordPack(id, {
+      seriesId, seriesName,
+      volumes: [1, 2, 3].map((position) => ({ position, title: TITLES[position - 1], bookId: `${seriesId}-bk-${position}` })),
+      works: [{ workId: workId(1), position: 1, title: TITLES[0] }],
+    });
+    const queries: string[] = [];
+    const claims: string[] = [];
+    setSeriesAcquisitionDeps({
+      canAcquireMedia: () => true,
+      acquire: async (magnet, metadata) => {
+        claims.push(magnet);
+        return acquire(magnet, metadata);
+      },
+      seriesAudioDeps: {
+        ...seriesAudioDeps,
+        abbSearch: async (q) => {
+          queries.push(q);
+          return { results: q === seriesName ? [{ id, title: title + tag }] : [], page: 1, nextPage: null };
+        },
+        abbMagnetLink: async () => link,
+      },
+    });
+    const before = db.select().from(s.acquisitions).all();
+    enqueueSeriesAcquisition(1, seriesId, [2, 3].map((n) => ({ bookId: `${seriesId}-bk-${n}`, workId: workId(n), unreleased: false })), { searchAudio: true });
+    await tickSeriesAcquisition();
+    assert.equal(claims.length, 1, name);
+    assert.deepEqual(db.select().from(s.acquisitions).all(), before);
+    for (const n of [2, 3]) {
+      assert.equal(queries.includes(TITLES[n - 1]), !served, name);
+      assert.equal(!!packRow(id, workId(n)), served, name);
+      const job = jobOf(workId(n))!;
+      assert.equal(readSeriesChoice(job.id)?.chosen, served ? hash : null, name);
+    }
+  }
+});
+
 test("a new pack is assigned only to the matching waiting book IDs, leaving the other language alone", async () => {
   const id = "sr-dual";
   seedSeries(id, "Dual Saga", 2, (n) => `dual-en-${n}`);
