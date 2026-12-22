@@ -10,6 +10,7 @@ import { isKeptReaderFile, type ReaderFileRecord } from "./ebook-keep";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { connection, isNoAnswer } from "./connection";
+import { READ_LIMITS, timeLimit, type TimeLimits } from "./within";
 import { chunkValidator, completeChunks } from "./device-chunks";
 import { deviceCopyUrl } from "./device-copy-url";
 import { getOfflineBackend } from "./offline-backend";
@@ -127,7 +128,19 @@ export class ApiError extends Error {
 export async function api<T = unknown>(
   path: string,
   options: RequestInit = {},
+  limits?: TimeLimits,
 ): Promise<T> {
+  if (limits) {
+    const limit = timeLimit(limits);
+    try {
+      return await request<T>(path, { ...options, signal: limit.signal }, limit.answered);
+    } finally {
+      limit.done();
+    }
+  }
+  return request<T>(path, options);
+}
+async function request<T>(path: string, options: RequestInit, onAnswer?: () => void): Promise<T> {
   let response: Response;
   try {
     response = await fetch(apiUrl(`/api${path}`), {
@@ -145,6 +158,7 @@ export async function api<T = unknown>(
     if (isNoAnswer(error)) connection.unanswered();
     throw error;
   }
+  onAnswer?.();
   connection.answered();
   if (response.status === 401)
     window.dispatchEvent(new Event("sonder:unauthorized"));
@@ -430,7 +444,7 @@ export async function syncProgress() {
           method: "POST",
           headers: { "X-Sonder-User-Id": String(owner) },
           body: JSON.stringify(p),
-        });
+        }, READ_LIMITS);
         await progress.db.transaction("rw", progress, async () => {
           const latest = await progress.get(p.recordingId);
           if (latest?.updatedAt === p.updatedAt)
@@ -483,7 +497,7 @@ export async function loadBooks() {
   const { owner, db } = accountDatabase();
   let books: Book[];
   try {
-    books = await api<Book[]>("/books");
+    books = await api<Book[]>("/books", {}, READ_LIMITS);
     const fetched = books;
     await replaceForAccount(owner, db, [db.books], async (stillSignedIn) => {
       await db.books.clear();

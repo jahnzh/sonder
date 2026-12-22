@@ -30,13 +30,16 @@ export type SessionStart = {
 export async function startSession(start: SessionStart, limits = { stored: STORED_ACCOUNT_MS, status: STATUS_ANSWER_MS }): Promise<void> {
   let opened = false;
   let answered = false;
-  const stored = within(limits.stored, start.stored()).catch(() => undefined);
-  // A record that says signed out waits for the server: its session may be valid again.
-  const early = stored.then((state) => {
-    if (answered || !start.live() || !state?.authenticated || !state.user) return;
-    opened = true;
-    start.fromDevice(state);
+  // A record that says signed out waits for the server: its session may be valid again. A device database that answers
+  // after its time still opens the app, unless the server answered first.
+  const read = Promise.resolve(start.stored()).then((state) => {
+    if (state?.authenticated && state.user && !answered && start.live()) {
+      opened = true;
+      start.fromDevice(state);
+    }
+    return state;
   });
+  const stored = within(limits.stored, read).catch(() => undefined);
   const abort = new AbortController();
   try {
     const state = await within(limits.status, start.status(abort.signal));
@@ -45,9 +48,8 @@ export async function startSession(start: SessionStart, limits = { stored: STORE
   } catch {
     // A time-out counts as no answer for the shell's offline line, which an abort of the tab's own does not.
     abort.abort(new DOMException("The server did not answer.", "TimeoutError"));
-    await early;
-    if (opened || !start.live()) return;
     const state = await stored;
+    if (opened || !start.live()) return;
     if (state) start.fromDevice(state);
     else start.unreachable();
   }
