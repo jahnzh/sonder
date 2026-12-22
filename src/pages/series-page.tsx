@@ -6,7 +6,7 @@
 // rules are in series-model.ts; the books in the library come from the library by work on this device (#528).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, userId } from "../lib";
-import { refreshLibraryWorks, useStoredWorksWithPlaces } from "../library-works-store";
+import { refreshLibraryWorks, useLibraryDecided, useStoredWorksWithPlaces } from "../library-works-store";
 import { useAddress } from "../navigation";
 import { BookRow } from "../parts/BookRow";
 import { Button } from "../parts/Button";
@@ -99,6 +99,9 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
   const address = useAddress();
   const p = useTransport();
   const library = useStoredWorksWithPlaces();
+  // Which of the series' books are in the library decides what stands above Remove series (Match all automatically) and
+  // each row's action: until the library is known the page is still loading, so its rows do not move under a tap (#820).
+  const libraryKnown = useLibraryDecided();
   const key = `${userId()}:${id}`;
   // AudiobookDB's id (#721): text; an address from before (a Hardcover number) finds no saved series.
   const seriesId = id;
@@ -239,8 +242,8 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
   }, [counting]);
   const elapsed = Math.max(0, clock - readAt);
   const model = useMemo(
-    () => (series ? seriesPageModel(series, { library, admin, mayGet, language, offline, saved, elapsed }) : null),
-    [series, library, admin, mayGet, language, offline, saved, elapsed],
+    () => (series && libraryKnown ? seriesPageModel(series, { library, admin, mayGet, language, offline, saved, elapsed }) : null),
+    [series, libraryKnown, library, admin, mayGet, language, offline, saved, elapsed],
   );
 
   const run = async (action: () => Promise<void>) => {
