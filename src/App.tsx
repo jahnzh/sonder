@@ -206,12 +206,14 @@ function useServerActivity(enabled: boolean, nowShown: boolean): ServerActivity 
     load();
     const timer = setInterval(load, nowShown ? NOW_POLL_MS : ATTENTION_POLL_MS);
     const visible = () => document.visibilityState === "visible" && load();
-    window.addEventListener("online", visible);
+    // A response cached before the connection changed cannot establish reachability.
+    const online = () => load(true);
+    window.addEventListener("online", online);
     document.addEventListener("visibilitychange", visible);
     return () => {
       cancelled = true;
       clearInterval(timer);
-      window.removeEventListener("online", visible);
+      window.removeEventListener("online", online);
       document.removeEventListener("visibilitychange", visible);
     };
   }, [enabled, nowShown]);
