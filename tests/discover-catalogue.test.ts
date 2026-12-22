@@ -379,8 +379,34 @@ test("a provider miss gets one cached fallback, filtered by the original spellin
   assert.equal(control.calls.length, 7);
 });
 
+test("Discover sends two-character searches to Open Library as phrases and reuses the answer", async () => {
+  const queries: string[] = [];
+  ol.configureOpenLibraryForTests({ clock, fetch: async (input) => {
+    const q = new URL(String(input)).searchParams.get("q")!;
+    queries.push(q);
+    // Open Library search.json, 22 Dec 2026. Its minimum counts Unicode code points.
+    if ([...q].length < 3) return Response.json({ detail: [{ msg: "Value error, Query too short, must be at least 3 characters" }] }, { status: 422 });
+    const docs = q === '"三体"' ? [
+      { key: "/works/OL17267881W", title: "三体", author_name: ["刘慈欣"], language: ["eng", "chi"] },
+    ] : [];
+    return Response.json({ docs });
+  } });
+  try {
+    const books = await search(reader, "openlibrary", "三体");
+    assert.deepEqual(books.map((book) => [book.workId, book.title, book.authors]), [["work-ol-OL17267881W", "三体", ["刘慈欣"]]]);
+    assert.deepEqual(await search(other, "openlibrary", "  三体 "), books);
+    assert.deepEqual((await ol.searchOpenLibrary("三体")).map((book) => book.id), ["OL17267881W"]);
+    await search(reader, "openlibrary", "It");
+    await search(reader, "openlibrary", "𠮷野");
+    await search(reader, "openlibrary", "Dun");
+    assert.deepEqual(queries, ['"三体"', '"It"', '"𠮷野"', "Dun"]);
+  } finally {
+    ol.configureOpenLibraryForTests({ clock, fetch: fixtureFetch(control) });
+  }
+});
+
 test("Chinese and German metadata break ties without hiding multilingual, unknown or ambiguous editions", async () => {
-  const titles = ["三体", "Der Schwarm", "Solaris"];
+  const titles = ["流浪地球", "Der Schwarm", "Solaris"];
   const docs = titles.flatMap((title, i) => [["eng"], [], ["chi", "ger"], ["zho"], ["deu"]].map((language, j) =>
     ({ key: `/works/OL${i + 1}${j}W`, title, language })));
   ol.configureOpenLibraryForTests({ clock, fetch: async (input) => {
@@ -388,7 +414,7 @@ test("Chinese and German metadata break ties without hiding multilingual, unknow
     return Response.json({ docs: docs.filter((doc) => doc.title === q) });
   } });
   try {
-    assert.deepEqual((await search(reader, "openlibrary", "三体")).map((hit) => hit.id), ["OL12W", "OL13W", "OL10W", "OL11W", "OL14W"]);
+    assert.deepEqual((await search(reader, "openlibrary", "流浪地球")).map((hit) => hit.id), ["OL12W", "OL13W", "OL10W", "OL11W", "OL14W"]);
     assert.deepEqual((await search(reader, "openlibrary", "Der Schwarm")).map((hit) => hit.id), ["OL22W", "OL24W", "OL20W", "OL21W", "OL23W"]);
     assert.deepEqual((await search(reader, "openlibrary", "Solaris")).map((hit) => hit.id), ["OL30W", "OL31W", "OL32W", "OL33W", "OL34W"]);
   } finally {

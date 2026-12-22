@@ -92,16 +92,20 @@ export function readOpenLibraryDoc(value: unknown): CatalogueBook | null {
 
 /** `search.json`, cached before filtering, so Discover and the English-only match page share one answer. */
 export async function searchOpenLibrary(query: string, options: { allLanguages?: boolean; priority?: Priority; fresh?: boolean } = {}): Promise<CatalogueBook[]> {
-  const q = normaliseQuery(query);
-  if (q.length < 2) return [];
+  const term = query.trim();
+  const length = [...term].length;
+  if (length < 2) return [];
+  // search.json requires at least three code points in q. A quoted phrase keeps a
+  // two-character query like 三体 intact and still searches titles and authors.
+  const q = length === 2 ? JSON.stringify(term) : term;
   const { data } = await cached({
     provider: "openlibrary",
     kind: "search:books",
-    key: q,
+    key: normaliseQuery(term),
     ttlMs: SEARCH_TTL_MS,
     now: config.clock.now(),
     fresh: options.fresh,
-    live: () => request(`/search.json?${new URLSearchParams({ q: query.trim(), fields: SEARCH_FIELDS, limit: "10" })}`, options.priority ?? "interactive"),
+    live: () => request(`/search.json?${new URLSearchParams({ q, fields: SEARCH_FIELDS, limit: "10" })}`, options.priority ?? "interactive"),
   });
   const docs = isObject(data) && Array.isArray(data.docs) ? data.docs : [];
   return docs
