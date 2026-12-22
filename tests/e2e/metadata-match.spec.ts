@@ -39,6 +39,10 @@ async function search(page: Page, scope: ReturnType<Page["getByTestId"]>) {
   const box = scope.getByRole("searchbox", { name: "Search AudiobookDB, Open Library, Google Books and iTunes" });
   await box.fill("Quiet Harbour Mira Sand");
   await box.press("Enter");
+  // Each provider's group comes with its own answer, above the buttons and the comparison: a click made while one is
+  // still on its way can be pressed on a button and released beside it (#884).
+  await expect(scope.getByTestId(/^match-group-/)).toHaveCount(4);
+  await expect(scope.getByText("Searching", { exact: true })).toHaveCount(0);
 }
 const check = (compare: ReturnType<Page["getByTestId"]>, field: string) => compare.getByTestId(`compare-${field}`).getByRole("checkbox");
 
