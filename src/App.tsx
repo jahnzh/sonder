@@ -9,7 +9,7 @@ import {
 } from "react";
 import { PlayerProvider } from "./player";
 import { OfflineLine, PlaceNav, Toast, useConnection } from "./shell";
-import { offlineLineShown } from "./connection";
+import { connection, offlineLineShown } from "./connection";
 import { SeriesPage } from "./pages/series-page";
 import { placeShown } from "./place-shown";
 import { REMOVED_TOAST as SERIES_REMOVED_TOAST } from "./pages/series-remove-model";
@@ -17,7 +17,7 @@ import { useSavedSeries } from "./pages/library-series";
 import { isSavedSeries, SERIES_CHIP } from "./pages/library-series-model";
 import { EditionLinkFollower } from "./edition-link";
 import { EBOOK_DEVICE_EVENT } from "./reading";
-import { isNativeApp, setAuthToken } from "./api-config";
+import { getServerOrigin, isNativeApp, setAuthToken } from "./api-config";
 import {
   ApiError,
   api,
@@ -51,6 +51,7 @@ import type {
 } from "./types";
 import { SignIn, Unreachable, type Account } from "./components/SignIn";
 import { startSession, type AuthState } from "./session-start";
+import { READ_LIMITS } from "./within";
 import { mayGetMedia } from "./access";
 import { Join } from "./components/Join";
 import { PlayerDock } from "./components/Player";
@@ -81,7 +82,7 @@ import { GetMagnetSheet } from "./pages/get-magnet-sheet";
 import { GetEbookSheet } from "./pages/get-ebook-sheet";
 import { deviceImports } from "./device-import";
 import { isGalleryRoute } from "./gallery/route";
-import { refreshLibraryWorks, startLibraryWorks, useLibraryDecided, useStoredWorksWithPlaces } from "./library-works-store";
+import { refreshLibraryWorks, startLibraryWorks, useLibraryDecided, useLibraryUnread, useStoredWorksWithPlaces } from "./library-works-store";
 import { recordingArrived } from "./library-works-overlay";
 import { toggleFavoriteWork, WORK_FAVORITES_KEY } from "./favorites-by-work";
 import { ALL_CHIP, readChip, readShelf, readSort, readView, type LibraryChip, type LibraryView, type ShelfFilter, type SortOrder } from "./pages/library-filter";
@@ -133,7 +134,8 @@ function App() {
         setNeedsPassword(state.required === true);
         void authDB.preferences.put({ key: "auth", value: state }).catch(() => {});
       },
-      unreachable: () => setUnreachable(true),
+      // An app without a server address has nothing to reach yet: Sign in asks for it.
+      unreachable: () => (isNativeApp() && !getServerOrigin() ? setAuth(false) : setUnreachable(true)),
     });
   }, []);
   useEffect(() => {
@@ -288,6 +290,7 @@ function LibraryApp({
   // follow the work of each entry, so a book read in the reader is In progress (#556).
   const deviceWorks = useStoredWorksWithPlaces();
   const libraryDecided = useLibraryDecided();
+  const libraryUnread = useLibraryUnread();
   // The Library's shelf (#577): one entry per work in the library, never `GET /api/books`.
   const libraryWorks = useMemo(() => [...deviceWorks.values()].filter((work) => work.inLibrary), [deviceWorks]);
   // The address, read by SignedIn once the user is known. The page modules in
@@ -476,8 +479,12 @@ function LibraryApp({
     return () => window.removeEventListener(EBOOK_DEVICE_EVENT, read);
   }, [refreshOfflineEbooks]);
   const refreshSavedEbooks = useCallback(async () => {
+    // What this device keeps shows at once (#1080); the server's list follows.
+    void localDB.preferences.get("ebooks").then((row) => {
+      if (Array.isArray(row?.value)) setSavedEbooks((current) => (current.length ? current : (row.value as SavedEbook[])));
+    }).catch(() => {});
     try {
-      const value = await api<SavedEbook[]>("/ebooks");
+      const value = await api<SavedEbook[]>("/ebooks", {}, READ_LIMITS);
       await localDB.preferences.put({ key: "ebooks", value });
       setSavedEbooks(value);
     } catch {
@@ -570,6 +577,7 @@ function LibraryApp({
     };
     window.addEventListener("online", status);
     window.addEventListener("offline", status);
+    const stopBack = connection.onBack(status);
     window.addEventListener("sonder:library-changed", changed);
     window.addEventListener("sonder:downloads-changed", downloadsChanged);
     document.addEventListener("visibilitychange", visible);
@@ -577,6 +585,7 @@ function LibraryApp({
     return () => {
       window.removeEventListener("online", status);
       window.removeEventListener("offline", status);
+      stopBack();
       window.removeEventListener("sonder:library-changed", changed);
       window.removeEventListener("sonder:downloads-changed", downloadsChanged);
       document.removeEventListener("visibilitychange", visible);
@@ -944,6 +953,11 @@ function LibraryApp({
               <LibraryPage
                 works={libraryWorks}
                 decided={libraryDecided}
+                unread={libraryUnread}
+                onRetry={() => {
+                  void refreshLibraryWorks().catch(() => {});
+                  void refresh(true);
+                }}
                 books={books}
                 query={libraryQuery}
                 setQuery={setLibraryQuery}

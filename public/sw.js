@@ -7,6 +7,8 @@ const SEGMENTS = "sonder-stream-v1";
 // pictures, which the page's <img> asks for. Reset this device leaves it, as it leaves the other kept files.
 const KEPT_TEXT = "sonder-kept-text-v1";
 const PRECACHE = /* PRECACHE */ [];
+// A network without internet leaves a request open for minutes (#1080): the stored page opens after this long.
+const PAGE_ANSWER_MS = 2_000;
 const MAX_SEGMENTS = 24;
 const MAX_SEGMENT_BYTES = 4 * 1024 * 1024;
 self.addEventListener("install", (event) => {
@@ -314,6 +316,16 @@ async function keptText(request) {
   }
   return fetch(request);
 }
+// The page: the server's while it answers in time, so a reload brings a new build; else the stored one.
+async function appPage(request) {
+  const network = fetch(request);
+  network.catch(() => {});
+  let timer;
+  const late = new Promise((resolve) => (timer = setTimeout(resolve, PAGE_ANSWER_MS)));
+  const response = await Promise.race([network, late]).catch(() => undefined);
+  clearTimeout(timer);
+  return response || (await caches.match("/index.html")) || network;
+}
 function reportSource(event, trackId, source) {
   if (
     !event.clientId ||
@@ -352,7 +364,7 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/audio/"))
     return;
   if (request.mode === "navigate") {
-    event.respondWith(fetch(request).catch(() => caches.match("/index.html")));
+    event.respondWith(appPage(request));
     return;
   }
   event.respondWith(

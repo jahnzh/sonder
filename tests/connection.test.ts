@@ -32,6 +32,23 @@ test("the store: a request with no answer shows the line, the next answered one 
   assert.deepEqual(seen, [true, false, true, false]);
 });
 
+test("the store tells when the server answers again and the browser had not noticed (#1080)", () => {
+  const store = connectionStore(true);
+  let back = 0;
+  store.onBack(() => back++);
+  store.answered();
+  store.unanswered();
+  store.answered();
+  assert.equal(back, 1);
+  // The browser's own `online` event is told by the browser; the next request decides whether the server is there.
+  store.browser(false);
+  store.unanswered();
+  store.browser(true);
+  assert.equal(offline(store.get()), false);
+  store.answered();
+  assert.equal(back, 1);
+});
+
 test("an aborted request is not a missing connection; any other failed fetch is", () => {
   const aborted = new Error("The operation was aborted.");
   aborted.name = "AbortError";

@@ -1,4 +1,7 @@
 import { test, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { createServer, type AddressInfo, type Socket } from "node:net";
+import { launchInstalledProfile } from "./installed-profile";
+import { tempDir } from "../temp-dir";
 
 // The start of the app without internet (#1080). Two networks: "airplane", where the browser knows it is offline and
 // every request fails at once, and "silent", where it reports being online and a request is never answered.
@@ -72,7 +75,7 @@ const stored = (page: Page, store: string) =>
       }),
     store,
   );
-const libraryShown = (page: Page, timeout = 10_000) => expect(page.locator(".library-tile-open").first()).toBeVisible({ timeout });
+const libraryShown = (page: Page, timeout = 10_000) => expect(page.getByRole("button", { name: /^About / }).first()).toBeVisible({ timeout });
 
 for (const network of ["airplane", "silent"] as const) {
   test(`the Android app opens to the stored library (${network})`, async ({ browser }) => {
@@ -111,3 +114,91 @@ for (const network of ["airplane", "silent"] as const) {
     await context.close();
   });
 }
+
+test("an account whose library is not on this device says so, and Retry reads it", async ({ browser }) => {
+  const context = await openedOnce(browser);
+  const cleared = await context.newPage();
+  // The app's own icon: a page of its origin that runs none of its code.
+  await cleared.goto("/icon.svg");
+  await cleared.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open("sonder");
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const tx = open.result.transaction(["works", "books", "preferences"], "readwrite");
+          tx.objectStore("works").clear();
+          tx.objectStore("books").clear();
+          tx.objectStore("preferences").delete("library-works-tag");
+          tx.oncomplete = () => {
+            open.result.close();
+            resolve();
+          };
+        };
+      }),
+  );
+  await cleared.close();
+  await lose(context, "airplane");
+  const page = await context.newPage();
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "No connection" })).toBeVisible();
+  await expect(page.getByText("No books yet")).toHaveCount(0);
+  await context.unroute("**/api/**");
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await libraryShown(page);
+  await context.close();
+});
+
+test("an expired session asks to sign in once the server says so, and nothing stored is lost", async ({ browser }) => {
+  const context = await openedOnce(browser);
+  await context.route("**/api/auth/status", (route) => route.fulfill({ json: { required: true, authenticated: false, user: null } }));
+  const page = await context.newPage();
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect(await stored(page, "works")).toBeGreaterThan(0);
+  await context.close();
+});
+
+test("the library is read again when the server answers, with no word from the browser", async ({ browser }) => {
+  const context = await openedOnce(browser);
+  // Refused, while the browser reports being online throughout.
+  await context.route("**/api/**", (route) => route.abort("connectionrefused"));
+  const page = await context.newPage();
+  await page.goto("/");
+  await libraryShown(page, 4_000);
+  await expect(page.locator(".offline-line")).toBeVisible();
+  await context.unroute("**/api/**");
+  const answered = (path: string) => page.waitForResponse((response) => new URL(response.url()).pathname === path, { timeout: 15_000 });
+  await Promise.all([answered("/api/library"), answered("/api/books")]);
+  await expect(page.locator(".offline-line")).toHaveCount(0);
+  await context.close();
+});
+
+test("the installed web app opens to the stored library on a network that never answers", async () => {
+  const profile = tempDir("sonder-offline-start-");
+  // A proxy that takes every connection and says nothing: also the service worker's own requests hang.
+  const sockets = new Set<Socket>();
+  const silent = createServer((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => {});
+  });
+  await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+  try {
+    let context = await launchInstalledProfile(profile);
+    let page = context.pages()[0] ?? (await context.newPage());
+    await page.goto("/");
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await libraryShown(page);
+    await expect.poll(() => stored(page, "books")).toBeGreaterThan(0);
+    await context.close();
+    const { port } = silent.address() as AddressInfo;
+    context = await launchInstalledProfile(profile, [`--proxy-server=http://127.0.0.1:${port}`, "--proxy-bypass-list=<-loopback>"]);
+    page = context.pages()[0] ?? (await context.newPage());
+    await page.goto("/", { waitUntil: "commit", timeout: 6_000 });
+    await libraryShown(page, 5_000);
+    await context.close();
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    silent.close();
+  }
+});

@@ -32,6 +32,14 @@ test("a device database that does not answer or fails never holds the start", as
   assert.deepEqual(await run(() => Promise.reject(new Error("closed")), never), ["unreachable"]);
 });
 
+test("a slow device database opens the app when it answers after all", async () => {
+  const slow = () => new Promise<AuthState>((resolve) => setTimeout(() => resolve(signedIn), 60));
+  const said = await run(slow, async () => { throw new TypeError("Failed to fetch"); });
+  assert.deepEqual(said, ["unreachable"]);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual(said, ["unreachable", "device:true"]);
+});
+
 test("nothing stored and no answer is out of reach; a stored sign-out stays a sign-out", async () => {
   assert.deepEqual(await run(async () => undefined, never), ["unreachable"]);
   assert.deepEqual(await run(async () => ({ required: true, authenticated: false }), never), ["device:false"]);
