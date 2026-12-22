@@ -525,14 +525,19 @@ REMOTE
 # Wait for the remote run. Sets WAIT_RESULT (exited|died|connectivity|timeout),
 # REMOTE_EXIT and WAIT_DETAIL.
 wait_for_remote() {
-  local deadline=$((SECONDS + MAX_WAIT)) failures=0 out rc state
+  local deadline=$((SECONDS + MAX_WAIT)) failures=0 out rc state attempt
   WAIT_RESULT=""
   REMOTE_EXIT=""
   WAIT_DETAIL=""
   while true; do
-    out=$(probe_remote 2>/dev/null)
-    rc=$?
-    state=${out##*$'\n'}
+    # During exec (setsid -> nohup -> bash, or the final mv), /proc can
+    # briefly return an empty cmdline. Confirm a dead PID before cleanup.
+    for attempt in 1 2; do
+      out=$(probe_remote 2>/dev/null)
+      rc=$?
+      state=${out##*$'\n'}
+      [[ $rc -eq 0 && $state == dead ]] || break
+    done
     if [[ $rc -ne 0 || -z $state ]]; then
       failures=$((failures + 1))
       log "Remote status call failed (${failures}/${POLL_FAILURE_LIMIT})"

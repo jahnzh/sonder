@@ -19,6 +19,12 @@ shift
 echo "$*" >>"$STUB_SSH_LOG"
 [[ \${STUB_SSH_MODE:-local} == down ]] && exit 255
 if [[ $* == *" -- probe "* && \${STUB_SSH_PROBE:-} == fail ]]; then cat >/dev/null; exit 255; fi
+if [[ $* == *" -- probe "* && \${STUB_SSH_PROBE:-} == dead-once && ! -e "$STUB_SSH_LOG.probed" ]]; then
+  touch "$STUB_SSH_LOG.probed"
+  cat >/dev/null
+  echo dead
+  exit 0
+fi
 if [[ $* == *" -- probe "* && \${STUB_SSH_PROBE:-} == block ]]; then
   trap 'exit 143' TERM
   exec sleep 300
@@ -524,6 +530,14 @@ test("the remote wrapper writes the exit file when the check fails", (t) => {
   assert.equal(record.exit_code, "7");
   assert.equal(record.result, "remote_check_failed");
   assert.deepEqual(fs.readdirSync(f.remote), [], "remote run directory is removed");
+});
+
+test("a transient dead probe preserves the check's own exit code", (t) => {
+  const f = fixture(t);
+  const out = f.run(f.second, { STUB_SSH_PROBE: "dead-once", STUB_NPM_MODE: "fail", STUB_NPM_EXIT: "7" });
+  assert.equal(out.status, 7, out.output);
+  assert.equal(f.result(f.second).result, "remote_check_failed");
+  assert.equal(f.checkCalls().length, 1, "only the status probe is retried");
 });
 
 test("a dead remote run fails fast instead of waiting for the cap", (t) => {
