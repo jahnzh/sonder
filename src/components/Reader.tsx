@@ -57,7 +57,7 @@ import { createPreparedView, type PreparedTarget, type PreparedView, type TextSe
 import { ReaderLookupCard } from "./ReaderLookupCard";
 import { quoted, earlierMentions, type LookupPassage, type LookupRequest } from "../lookup-card-model";
 import { bandTapToggles } from "../reader-taps";
-import { pinPreparedBook, PREPARED_CHANGED_EVENT, reportRefused, type PreparedBook } from "../prepared-book";
+import { pinPreparedBook, PREPARED_CHANGED_EVENT, PreparedStaleError, reportRefused, type PreparedBook } from "../prepared-book";
 import { createTextRail, type RailSeam, type TextRail } from "../text-rail";
 import { narrationSegments, railSegments, readoutLine, readoutShare, type RailReadout } from "../text-rail-model";
 import { sentencePlaces, type SentencePlaces } from "../reader-places";
@@ -455,11 +455,18 @@ export function ReaderView({
   const staleReloads = useRef(0);
   // Raised by Retry when the book's first part could not be shown: the view is opened again.
   const [openAttempt, setOpenAttempt] = useState(0);
+  // The chapter chosen while the book was opening whose text could not be loaded: Retry shows it.
+  const failedSection = useRef<number | null>(null);
   const retryLoad = () => {
     staleReloads.current = 0;
+    const section = failedSection.current;
+    failedSection.current = null;
     if (!source) {
       setLoading(true);
       void refresh(true);
+    } else if (section !== null && engine.current?.empty()) {
+      source.retry();
+      openSection(section);
     } else if (engine.current?.firstInView() || rendered) engine.current?.retry();
     else {
       source.retry();
@@ -475,6 +482,7 @@ export function ReaderView({
   useEffect(() => {
     if (!book || !source || !viewport.current) return;
     let disposed = false;
+    failedSection.current = null;
     const host = viewport.current;
     const view = createPreparedView(host, source, {
       onRelocated: (sentence) => { dismissControls.current(); preparedMoved.current(sentence); },
@@ -585,7 +593,13 @@ export function ReaderView({
     void view
       .showSection(section)
       .then((first) => { if (first !== false) preparedMoved.current(first ?? view.firstInView()); })
-      .catch(() => {})
+      .catch((error) => {
+        // Chosen while the book was opening, it took the opening's place: with no text on the page its failure is told
+        // here, or the reader stays blank. With text on the page, that text stays. A stale book is read anew (onStale).
+        if (engine.current !== view || !view.empty() || error instanceof PreparedStaleError) return;
+        failedSection.current = section;
+        messages.error(loadError(error));
+      })
       .finally(ended);
   };
   // A link of the book to another of its places is followed like a chapter chosen by hand.

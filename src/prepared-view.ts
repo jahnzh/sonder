@@ -1323,6 +1323,8 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       return await only(part, at);
     } catch (error) {
       failed(error);
+      // Replaced by a newer move, which tells of its own failure.
+      if (at !== epoch) return false;
       throw error;
     }
   };
@@ -1657,6 +1659,8 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       };
     },
     /** The reader asked to try again after a part could not be loaded. */
+    /** Whether no part is in the page: nothing was shown yet, or its loading failed. */
+    empty: () => low < 0,
     retry() {
       book.retry();
       again();

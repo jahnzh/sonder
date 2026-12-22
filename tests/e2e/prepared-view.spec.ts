@@ -535,6 +535,44 @@ test("a book whose manifest, saved place or first part cannot be loaded says so 
   }
 });
 
+test("a chapter chosen while the book is opening whose part cannot be loaded says so, and Retry shows that chapter", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("sonder-follow-narration", "off"));
+  const title = `Chosen and failing ${randomUUID()}`;
+  const { ebook, sentences } = await bookWith(page, title, await longBookFixture({ chapters: 12, sentences: 400, title }));
+  const manifest = await (await page.request.get(`/api/reader/${ebook}/prepared`)).json();
+  const last = manifest.parts.length - 1;
+  expect(last).toBeGreaterThan(1);
+  // The saved place is in the book's first part, the chapter chosen in its last.
+  const [first, chosen] = [sentences.sections[0], sentences.sections.at(-1)];
+  expect((await page.request.put(`/api/reader/${ebook}/progress`, { data: { locator: { section: first.index, paragraphId: first.paragraphs[3].id, quote: first.paragraphs[3].text, progression: 0 }, baseRevision: 0, eventId: `failing-${randomUUID()}`, deviceId: "another-device", updatedAt: Date.now(), origin: "reading" } })).ok()).toBe(true);
+  // Every part is held until the chapter is chosen; then only the chapter's own part fails.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let failing = true;
+  await page.route(/\/prepared\/[0-9a-f]+\/parts\/\d+$/, async (route) => {
+    await held;
+    const fails = failing && route.request().url().endsWith(`/parts/${last}`);
+    await (fails ? route.fulfill({ status: 500, json: { error: "The server's own sentence." } }) : route.continue()).catch(() => {});
+  });
+  const requests = counted(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoRead(page, ebook);
+  await expect.poll(() => partRequests(requests, 0)).toBe(1);
+  const chapter = page.locator(".reader-room").getByLabel("Contents sidebar").getByRole("button", { name: chosen.title.trim(), exact: true });
+  await chapter.click();
+  release();
+  // The opening gave way to the chapter, so nothing is on the page: after its three attempts the foot says so.
+  await expect(footError(page)).toHaveText("This book could not be loaded.", { timeout: 15000 });
+  expect(partRequests(requests, last)).toBe(3);
+  expect(await band(page).getAttribute("data-parts")).toBeFalsy();
+  // Retry shows the chapter chosen, not the saved place.
+  failing = false;
+  await page.locator(".reader-room .reader-message").getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(chapter).toHaveAttribute("aria-current", "location");
+  await expect(band(page).getByRole("heading", { name: chosen.title.trim(), exact: true })).toBeVisible();
+  await expect(footError(page)).toHaveCount(0);
+});
+
 test("without a connection the reader says in its own words that this view needs one", async ({ page, context }) => {
   const { book, ebook } = await bookWith(page, `Offline ${randomUUID()}`, await readerFixture({ title: `Offline ${randomUUID()}` }));
   // The app is loaded and the book chosen; then the connection goes and Read is opened.
