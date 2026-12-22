@@ -91,6 +91,9 @@ async function expectPageFrame(page: Page, title: string, viewport: { width: num
   // the app's own fonts). The fonts are bundled but load on first use, so wait for them: measured on the fallback
   // font the Title can be wider and wrap (#643). A wrapped Title is twice the line height and still fails.
   await page.evaluate(() => document.fonts.ready);
+  // Some hosts round every letter to a whole pixel, and a Title that fits the column (357.5 of 358) then wraps. Phones
+  // place letters at their exact widths, so the Title is measured with those: a wider one still wraps and fails.
+  await h1.evaluate((el) => { el.style.textRendering = "geometricPrecision"; });
   const lineHeight = await h1.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
   expect(lineHeight).toBeGreaterThan(0);
   expect((await box(h1)).height).toBe(lineHeight);
