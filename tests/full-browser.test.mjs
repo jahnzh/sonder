@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { casesOf, reconcile } from "../scripts/lib/full-browser.mjs";
+import { tempDir } from "./temp-dir.ts";
+
+test("two real check-local processes use one install/build/unit and the same immutable input", () => {
+  const cwd = tempDir("sonder-batches-");
+  const out = join(cwd, "report");
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  mkdirSync(join(cwd, "tests/e2e"), { recursive: true });
+  const seconds = {};
+  for (let i = 1; i <= 6; ++i) {
+    const file = "tests/e2e/" + i + ".spec.ts";
+    seconds[file] = i;
+    writeFileSync(join(cwd, file), "");
+  }
+  writeFileSync(join(cwd, "tests/e2e/spec-seconds.json"), JSON.stringify({ seconds }));
+  git("init", "-q");
+  git("add", ".");
+  git("-c", "user.name=test", "-c", "user.email=t@example.org", "commit", "-qm", "specs");
+  const sha = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", sha);
+  const stub = `#!/usr/bin/env node
+import fs from "node:fs";
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.CALLS, args.join(" ") + "\\n");
+if (args[1] === "build") {
+  fs.mkdirSync("dist");
+  fs.writeFileSync("dist/index.html", "build");
+}
+if (args.includes("--list") || args.includes("test:browser")) {
+  const listing = args.includes("--list");
+  const filters = listing ? ["."] : JSON.parse(process.env.SONDER_FULL_PARTS).flat();
+  const specs = Object.keys(${JSON.stringify(seconds)}).filter(f => filters.some(p => new RegExp(p).test(f)))
+    .map(f => ({ file: f.slice(10), id: f, title: f, tests: [{ projectName: "chromium",
+      status: "expected", expectedStatus: "passed", results: [{ retry: 0, status: "passed" }] }] }));
+  const data = JSON.stringify({ suites: [{ specs }], errors: [],
+    stats: { expected: specs.length, unexpected: 0, skipped: 0, flaky: 0, duration: 2 } });
+  if (listing && !process.env.PLAYWRIGHT_JSON_OUTPUT_NAME) console.log(data); else fs.writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, data);
+}`;
+  for (const file of ["npm", "npx"]) writeFileSync(join(cwd, file), stub, { mode: 0o755 });
+  const leases = ["a".repeat(32), "b".repeat(32)];
+  const calls = join(cwd, "calls");
+  const read = file => JSON.parse(readFileSync(join(out, file), "utf8"));
+  for (const index of [1, 2]) {
+    const result = spawnSync(process.execPath, [resolve("scripts/check-local.mjs"), "--ref", sha, "--output-dir", out],
+      { cwd, encoding: "utf8", env: { ...process.env, PATH: cwd + ":" + process.env.PATH, CALLS: calls,
+        SONDER_SPLIT_ANDROID: "1", SONDER_CHECK_LEVEL: "full", SONDER_BROWSER_SHARDS: "3",
+        SONDER_WEB_RUN: "run-fixture", SONDER_WEB_BATCH: index + "/2", SONDER_WEB_LEASES: leases.slice(0, index).join(",") } });
+    assert.equal(result.status, index === 1 ? 77 : 76, result.stdout + result.stderr);
+    assert.equal(existsSync(join(cwd, "sonder-local-check-full")), index === 1);
+  }
+  const log = readFileSync(calls, "utf8").trim().split("\n");
+  assert.deepEqual(log.map(s => s.split(" --")[0]), ["ci", "run build", "test", "playwright test", "run test:browser", "run test:browser"]);
+  const report = read("report.json");
+  assert.deepEqual(report, read("check-report.json"));
+  assert.equal(report.browserComplete, true);
+  const merged = read("playwright-results.json");
+  const manifest = read("browser-manifest.json");
+  assert.equal(casesOf(merged).length, 6);
+  const check = () => reconcile(manifest, report.browserBatches, merged, leases);
+  check();
+  report.browserBatches[1].leaseId = leases[0];
+  assert.throws(check);
+  report.browserBatches[1].leaseId = leases[1];
+  merged.suites.pop();
+  assert.throws(check);
+});
+
+test("case inventory distinguishes projects, skips and retries and rejects missing results", () => {
+  const item = { projectName: "chromium", expectedStatus: "passed", status: "flaky",
+    results: [{ retry: 0, status: "failed" }, { retry: 1, status: "passed" }] };
+  const tests = [item, { projectName: "firefox", status: "skipped", results: [{ retry: 0, status: "skipped" }] }];
+  const suite = { specs: [{ id: "parameterized", file: "book.spec.ts", tests }],
+    stats: { expected: 0, unexpected: 0, skipped: 1, flaky: 1 } };
+  assert.deepEqual(casesOf(suite).map(c => c.attempts), [["failed", "passed"], ["skipped"]]);
+  tests.push(item);
+  assert.throws(() => casesOf(suite));
+  tests.pop();
+  item.results = [];
+  assert.throws(() => casesOf(suite));
+});
+
+test("full retries isolate a single project and parameter, including same-line variants", async () => {
+  const { retryCase, validateRetry } = await import("../scripts/lib/full-browser.mjs");
+  const { planReruns } = await import("../scripts/known-failures.mjs");
+  const variant = (id, projectName = "firefox") => ({ id, file: "gallery.spec.ts", line: 147, title: id,
+    tests: [{ projectName, expectedStatus: "passed", status: "expected", results: [{ retry: 0, status: "passed" }] }] });
+  const specs = [variant("forest"), variant("light"), variant("forest", "chromium")];
+  const inventory = { suites: [{ suites: [{ title: "compact", specs }] }] };
+  const test = { title: "compact › forest", project: "firefox", file: "tests/e2e/gallery.spec.ts", line: 147 };
+  const target = retryCase(inventory, test);
+  assert.equal(target.selector, "[firefox] › gallery.spec.ts › compact › forest");
+  const retry = (specs, result = { exitCode: 0 }, ms = 1000) => validateRetry(target, {
+    specs, stats: { expected: specs.length, unexpected: 0, skipped: 0, flaky: 0 },
+  }, result, ms);
+  retry([specs[0]]);
+  assert.throws(() => retry([specs[1]]));
+  assert.throws(() => retry([specs[2]]));
+  assert.throws(() => retry([]));
+  assert.throws(() => retry(specs.slice(0, 2)));
+  assert.throws(() => retry([specs[0]], { exitCode: 0, tooSlow: true }));
+  assert.throws(() => retry([specs[0]], undefined, 70001));
+  assert.throws(() => retryCase(inventory, { ...test, title: "missing" }));
+  specs.push(variant("forest"));
+  assert.throws(() => retryCase(inventory, test));
+  const plan = n => planReruns({ result: "failed", newFailures: Array(n).fill(test) });
+  assert.equal(plan(12).tests.length, 12);
+  assert.equal(plan(13).tests.length, 0);
+});

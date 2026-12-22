@@ -9,9 +9,12 @@ import { tempDir } from "./temp-dir.ts";
 function fixture(split = false) {
   const cwd = tempDir("sonder-fleet-");
   mkdirSync(join(cwd, "scripts/lib"), { recursive: true });
-  for (const name of ["ci-run.sh", "ci-ssh.sh", "ci-hosts.json", "ci-dispatch.mjs", "lib/ci-disk.sh", "lib/ci-history.sh", "lib/fleet.sh", "lib/ci-native.sh"]) {
+  for (const name of ["ci-run.sh", "ci-ssh.sh", "ci-hosts.json", "ci-dispatch.mjs", "lib/ci-disk.sh", "lib/ci-history.sh", "lib/fleet.sh", "lib/ci-native.sh", "lib/full-budget.mjs", "lib/full-run.sh", "lib/full-browser.mjs", "test-browser.mjs"]) {
     copyFileSync(new URL("../scripts/" + name, import.meta.url), join(cwd, "scripts", name));
   }
+  writeFileSync(join(cwd, "scripts/check-estimate.mjs"),
+    'console.log("estimate ao fixed=600s browser=" + (process.env.ESTIMATE_SECONDS || 100) + "s repeat=0s")');
+  copyFileSync(new URL("./fixtures/full-dispatch.mjs", import.meta.url), join(cwd, "transfer.mjs"));
   if (split) {
     for (const name of ["ci-targets.mjs", "ci-native.mjs", "check-local-support.mjs"]) {
       copyFileSync(new URL("../scripts/" + name, import.meta.url), join(cwd, "scripts", name));
@@ -31,6 +34,15 @@ function fixture(split = false) {
         echo '{"host":"lisa","arch":"x86_64","exclusive":true,"label":"manual:'"$3"'","id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","cpu":1,"mib":2048,"end":4102444800}'
         exit 0
       fi
+      if [[ $3 == *-web-* ]]; then
+        id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        if [[ $3 == *-web-2-* ]]; then
+          [[ $MODE != second-timeout ]] || exit 75
+          id=cccccccccccccccccccccccccccccccc
+        fi
+        echo '{"host":"ao","arch":"aarch64","exclusive":false,"label":"manual:'"$3"'","id":"'"$id"'","cpu":5,"mib":6144,"end":4102444800}'
+        exit 0
+      fi
       echo '{"host":"ao","arch":"aarch64","exclusive":false,"label":"manual:'"$3"'","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cpu":3,"mib":3584,"end":4102444800}' ;;
     verify|release|status) exit 0 ;;
     *) exit 2 ;;
@@ -45,24 +57,17 @@ function fixture(split = false) {
     assert.equal(run("git", ["update-ref", "refs/remotes/origin/main", "HEAD"]).status, 0);
     stub("ssh", `case "\${!#}" in
       *" -- make_run_dir "*) echo /tmp/sonder-ci-fake ;;
-      *" -- probe "*) echo exited 76 ;;
+      *" -- probe "*)
+        if [[ $SONDER_WEB_COUNT == 2 && $SONDER_WEB_LEASES != *,* ]]; then echo exited 77; else echo exited 76; fi ;;
       *"bash -c "*)
         cat >/dev/null
         [[ $MODE != disconnect ]] || exit 255
-        echo "$RECEIPT"
+        node transfer.mjs native
+        echo "\${RECEIPT/run-fixture/$SONDER_WEB_RUN}"
         [[ $MODE != late-* ]] || exit 255 ;;
     esac`);
-    stub("scp", `if [[ "$*" == *"/report/."* ]]; then
-      dir="\${!#}"
-      if [[ $MODE == partial-report ]]; then
-        echo "$PENDING" >"$dir/report.json"
-        exit 1
-      fi
-      echo "$PENDING" >"$dir/check-report.json"
-      [[ $MODE != partial ]] || exit 1
-      echo "$SECOND" >"$dir/report.json"
-      printf build >"$dir/dist.tar"
-      [[ $MODE != partial-dist ]] || exit 1
+    stub("scp", `if [[ "$*" == *"/report/."* || "$*" == *"/check.log "* ]]; then
+      node transfer.mjs "\${!#}"
     fi`);
   }
   return {
@@ -199,6 +204,10 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
   [null, "npm", "npm", 4],
   [null, "failed", null, 1],
   [null, "passed", null, 0],
+  [null, "two", null, 0],
+  [null, "missing-counters", "invalid_input", 4],
+  ["unit", "second-timeout", "invalid_input", 1],
+  [null, "second-timeout", "invalid_input", 75],
 ]) {
   test(`split dispatch with ${failedStage ?? "clean web"} and native ${mode} records the correct retry policy`, () => {
     const f = fixture(true);
@@ -213,7 +222,7 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
         ({ name, status: name === failedStage ? "failed" : "passed" })),
     };
     const phase = ["android", "npm"].includes(mode) ? mode : "tests";
-    const passed = mode === "passed" || mode === "late-passed";
+    const passed = mode === "two" || mode === "passed" || mode === "late-passed";
     const receipt = {
       ...identity, host: "lisa", completedAt: startedAt, exitCode: passed ? 0 : 1, phase,
       junit: { tests: phase === "tests" ? 1 : 0, failures: phase === "tests" && !passed ? 1 : 0, errors: 0, skipped: 0 },
@@ -222,7 +231,7 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
     const args = ["--level", "full", "HEAD"];
     if (mode === "wrong-sha") pending.sha = "0".repeat(40);
     const second = mode === "conflict" ? { ...pending, runId: "run-other" } : pending;
-    const run = f.ci(args, { MODE: mode, PENDING: JSON.stringify(pending),
+    const run = f.ci(args, { MODE: mode, ESTIMATE_SECONDS: ["two", "second-timeout"].includes(mode) ? "7333" : "100", PENDING: JSON.stringify(pending),
       SECOND: mode === "truncated" ? "{" : JSON.stringify(second),
       RECEIPT: mode === "late-malformed" ? "{" : JSON.stringify(receipt) });
     assert.equal(run.status, expectedExit, run.stdout + run.stderr);
@@ -249,10 +258,32 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
     assert.equal(report.ok, expectedExit === 0);
     const result = { 0: "passed", 1: "remote_check_failed", 4: "remote_setup_failed", 5: "host_connectivity_lost", 75: "host_admission_timeout" };
     assert.ok(read("ci-ssh-result.txt").includes("result=" + result[expectedExit] + "\n"));
-    if (mode.startsWith("partial") || mode === "truncated") assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
+    if (mode === "two") {
+      const adapter = JSON.parse(readFileSync(new URL("./fixtures/full-fleet.json", import.meta.url)));
+      const expected = adapter.sequence.map(args => "fleet " + args.join(" ").replace(adapter.sha.slice(0, 12), sha.slice(0, 12)));
+      assert.deepEqual(f.calls().split("\n").filter(line => line.startsWith("fleet ")), expected);
+      assert.equal(report.browserBatches.length, 2);
+      assert.match(f.calls(), /fleet release a{32}\nfleet reserve .*web-2-of-2 .*--host ao .*--cpu 5 --mib 6144 --seconds 5100 --wait 1800/);
+      assert.match(f.calls(), /fleet release c{32}\nfleet reserve .*sonder-native-/);
+      assert.equal(f.calls().match(/ -- setup /g).length, 1);
+    } else if (mode.startsWith("partial") || ["missing-counters", "second-timeout", "truncated"].includes(mode)) assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
     else assert.match(f.calls(), /fleet release a{32}\nfleet reserve .*sonder-native-/);
     const next = f.ci(args, { BUSY: "1" });
     assert.equal(next.status, expectedExit === 1 ? 1 : 75, next.stdout + next.stderr);
     if (expectedExit === 1) assert.match(next.stdout + next.stderr, /already failed/);
   });
 }
+
+test("full refuses an impossible plan or exhausted deadline before contacting fleet", () => {
+  const f = fixture(true);
+  for (const env of [
+    { ESTIMATE_SECONDS: "14000" },
+    { SONDER_FULL_DEADLINE_MS: "1" },
+    { SONDER_CI_MAX_WAIT: "10" },
+    { ESTIMATE_SECONDS: "7333", SONDER_FULL_DEADLINE_MS: String(Number(process.hrtime.bigint() / 1000000n) + 11700000) },
+  ]) {
+    const result = f.ci(["--level", "full", "HEAD"], env);
+    assert.ok([2, 75].includes(result.status), result.stdout + result.stderr);
+  }
+  assert.equal(f.shell("test ! -e calls").status, 0);
+});

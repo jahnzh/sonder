@@ -67,19 +67,25 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o Serve
 if [[ $(hostname -s) == andi && -z ${SONDER_FLEET_TARGET:-} ]]; then
   exec bash "$ROOT/scripts/ci-run.sh" "$REQUESTED_REF"
 fi
+WEB_COUNT=0
+WEB_INDEX=1
 if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
   source "$ROOT/scripts/lib/fleet.sh" || exit 2
   source "$ROOT/scripts/lib/ci-native.sh" || exit 2
-  # 3584 MiB plus the scheduler's 6144 MiB spare fits below 10 GiB.
-  fleet_reserve "sonder-check-${REQUESTED_REF:0:12}" "$SONDER_FLEET_TARGET" 3 3584 7100 || exit $?
+  if [[ ${SONDER_CHECK_LEVEL:-land} == full ]]; then
+    source "$ROOT/scripts/lib/full-run.sh" || exit 2
+    full_init || exit $?
+    full_web_reserve || exit $?
+  else
+    SONDER_BROWSER_SHARDS=2
+    fleet_reserve "sonder-check-${REQUESTED_REF:0:12}" "$SONDER_FLEET_TARGET" 3 3584 7100 || exit $?
+  fi
   SONDER_CI_HOST=$FLEET_HOST
   SSH_OPTS=("${FLEET_SSH[@]}" -o ClearAllForwardings=yes)
   SONDER_CI_HOST_CONFIG="$ROOT/scripts/ci-hosts.json"
-  SONDER_BROWSER_SHARDS=2
   if [[ -z ${SONDER_BROWSER_ESTIMATE_SECONDS:-} && ${SONDER_FLEET_ESTIMATE:-} =~ estimate\ ${FLEET_HOST}\ [^$'\n']*browser=([0-9]+)s ]]; then
     SONDER_BROWSER_ESTIMATE_SECONDS=${BASH_REMATCH[1]}
   fi
-  [[ ${SONDER_CHECK_LEVEL:-land} != full ]] || SONDER_CI_MAX_WAIT=6000
   echo "started $FLEET_HOST $REQUESTED_REF"
 fi
 
@@ -218,6 +224,7 @@ fi
 ARTIFACT_ROOT="$ROOT/artifacts/ci/${FULL_SHA}"
 RUN_ID="sonder-ci-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 LOCAL_REPORT_DIR="$ARTIFACT_ROOT/${RUN_ID}"
+if (( WEB_COUNT )); then export SONDER_WEB_RUN="run-$RUN_ID"; fi
 mkdir -p "$LOCAL_REPORT_DIR"
 echo $$ >"$LOCAL_REPORT_DIR/ci-ssh.pid"
 
@@ -435,8 +442,7 @@ REMOTE
 cleanup_remote() {
   [[ -n $REMOTE_RUN_DIR ]] || return 0
   local dir=$REMOTE_RUN_DIR
-  REMOTE_RUN_DIR=""
-  if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
+  if [[ -n ${SONDER_FLEET_TARGET:-} && ${FLEET_IN_USE:-0} == 1 ]]; then
     fleet_cleanup || return 1
     FLEET_IN_USE=0
   fi
@@ -472,9 +478,10 @@ case "$checkout" in
     ;;
 esac
 rm -rf "$run_dir"
-exit 0
 REMOTE
-  return 0
+  local rc=$?
+  if (( rc == 0 )); then REMOTE_RUN_DIR=""; fi
+  return "$rc"
 }
 
 remove_bundle() {
@@ -588,8 +595,16 @@ REMOTE
   else
     echo "remote report directory missing" >"$LOCAL_REPORT_DIR/remote-error.txt"
   fi
-  timeout "$TRANSFER_TIMEOUT" scp -q "${SSH_OPTS[@]}" "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/check.log" "$LOCAL_REPORT_DIR/remote-check.log" 2>/dev/null \
-    || log "Could not retrieve the remote log"
+  local file="$LOCAL_REPORT_DIR/remote-check.log"
+  if (( WEB_COUNT )); then file="$LOCAL_REPORT_DIR/web-lease-$WEB_INDEX.log"; fi
+  if ! timeout "$TRANSFER_TIMEOUT" scp -q "${SSH_OPTS[@]}" "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/check.log" "$file" 2>/dev/null; then
+    log "Could not retrieve the remote log"
+    if (( WEB_COUNT )); then copied=1; fi
+  fi
+  if (( WEB_COUNT )); then
+    cat "$file" >>"$LOCAL_REPORT_DIR/remote-check.log" || copied=1
+    log "transfer batch=$WEB_INDEX lease=$FLEET_ID report_and_log_exit=$copied"
+  fi
   return "$copied"
 }
 
@@ -645,6 +660,92 @@ for b in "${bases[@]}"; do
 done
 exit 0
 REMOTE
+  return 0
+}
+
+release_web() {
+  if (( WEB_COUNT )); then full_release; else fleet_cli release "$FLEET_ID" >&2; fi
+}
+
+run_web_job() {
+  local rc
+  log "Starting the check on ${SONDER_CI_HOST}"
+  # The wrapper must not run under `set -e`: a failing check still has to write
+  # check.exit, or the wait loop can only conclude that the run died.
+  # The host's shard count (its `estimate.shards`), unless the caller set one for this run.
+  # The dispatcher's estimate of the browser stage (ci-run.sh): past 1.5 times it the check stops that stage as too slow (#904).
+  local limits=""
+  if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
+    limits=$(fleet_command detached)
+    if (( WEB_COUNT )); then
+      local remaining=$((FLEET_END - $(date +%s) - 90))
+      if (( remaining < SONDER_BROWSER_ESTIMATE_SECONDS )); then
+        full_incomplete remote_setup_failed 4
+        return $?
+      fi
+      if (( remaining < MAX_WAIT )); then MAX_WAIT=$remaining; fi
+      limits+=" --setenv=SONDER_WEB_BATCH=$WEB_INDEX/$WEB_COUNT --setenv=SONDER_WEB_RUN=$SONDER_WEB_RUN --setenv=SONDER_WEB_LEASES=$SONDER_WEB_LEASES"
+    fi
+    if [[ ${SONDER_SPLIT_ANDROID:-} == 1 ]]; then
+      [[ $FLEET_HOST == ao ]] || return 2
+      limits+=" --setenv=SONDER_SPLIT_ANDROID=1"
+    fi
+    # The system check interpreters lack our pinned CPU torch wheel.
+    SONDER_WORKER_PYTHON="$REMOTE_RUN_DIR/python/bin/python3"
+    SONDER_WORKER_TORCH=1
+  fi
+  remote_bash start "$REMOTE_RUN_DIR" "$FULL_SHA" "$KNOWN_FAILURES" "${REMOTE_TMPDIR:-}" "${SONDER_BROWSER_SHARDS:-$CONFIG_SHARDS}" "${SONDER_WORKER_PYTHON:-${SONDER_CI_REMOTE_PYTHON:-$CONFIG_WORKER_PYTHON}}" "${SONDER_WORKER_TORCH:-${SONDER_CI_REMOTE_TORCH:-$CONFIG_WORKER_TORCH}}" "${SONDER_BROWSER_ESTIMATE_SECONDS:-}" "${SONDER_CHECK_LEVEL:-}" "$limits" <<'REMOTE'
+run_dir=$2 sha=$3 known_failures=$4 remote_tmpdir=${5:-} shards=${6:-} worker_python=${7:-} worker_torch=${8:-} browser_estimate=${9:-} level=${10:-}
+cd "$run_dir/checkout" || exit 1
+rm -f "$run_dir/check.exit" "$run_dir/check.pid"
+prefix=()
+if [[ -n ${11:-} ]]; then
+  # Generated locally by fleet_command. Expand PATH on the host.
+  read -ra prefix <<<"${11}"
+  prefix+=(--setenv="PATH=$PATH")
+fi
+setsid nohup "${prefix[@]}" bash -c '
+  if [ -n "$5" ]; then export TMPDIR="$5"; fi
+  if [ -n "$6" ]; then export SONDER_BROWSER_SHARDS="$6"; fi
+  if [ -n "$7" ]; then export SONDER_WORKER_PYTHON="$7"; fi
+  if [ -n "$8" ]; then export SONDER_WORKER_TORCH="$8"; fi
+  if [ -n "$9" ]; then export SONDER_BROWSER_ESTIMATE_SECONDS="$9"; fi
+  if [ -n "${10}" ]; then export SONDER_CHECK_LEVEL="${10}"; fi
+  if [[ $7 == "${PWD%/*}/python/bin/python3" ]]; then
+    cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+    echo "cpu.max=$(cat "$cg/cpu.max") memory.max=$(cat "$cg/memory.max") memory.swap.max=$(cat "$cg/memory.swap.max")"
+    source scripts/lib/fleet.sh || exit 4
+    trap fleet_metrics EXIT
+    if [[ -n ${SONDER_WEB_BATCH:-} ]]; then
+      echo "batch=$SONDER_WEB_BATCH run=$SONDER_WEB_RUN sha=$1 lease=${SONDER_WEB_LEASES##*,}"
+    fi
+    [[ ${SONDER_WEB_BATCH:-1/1} != 1/* ]] || bash scripts/setup-fleet-python.sh "${7%/bin/python3}" || {
+      echo 4 >"$3.tmp" && mv "$3.tmp" "$3"
+      exit 4
+    }
+  fi
+  nice -n 10 npm run check -- --ref "$1" --known-failures "$4" --output-dir "$2"
+  rc=$?
+  if [[ -n ${cg:-} ]]; then
+    echo "elapsed=${SECONDS}s"
+    fleet_metrics
+    trap - EXIT
+  fi
+  echo "$rc" >"$3.tmp" && mv "$3.tmp" "$3"
+' _ "$sha" "$run_dir/report" "$run_dir/check.exit" "$known_failures" "$remote_tmpdir" "$shards" "$worker_python" "$worker_torch" "$browser_estimate" "$level" >"$run_dir/check.log" 2>&1 </dev/null &
+echo $! >"$run_dir/check.pid"
+REMOTE
+  rc=$?
+  if [[ $rc -ne 0 ]]; then
+    log "Could not start the check on the host (status ${rc})"
+    cleanup_remote
+    if [[ $rc -eq 255 ]]; then record_result remote host_connectivity_lost 5; return 5; fi
+    record_result remote remote_setup_failed 4
+    return 4
+  fi
+
+  log "Waiting for the check (cap ${MAX_WAIT}s, poll every ${POLL_INTERVAL}s)"
+  wait_for_remote
   return 0
 }
 
@@ -726,84 +827,44 @@ REMOTE
     return "$rc"
   fi
 
-  log "Starting the check on ${SONDER_CI_HOST}"
-  # The wrapper must not run under `set -e`: a failing check still has to write
-  # check.exit, or the wait loop can only conclude that the run died.
-  # The host's shard count (its `estimate.shards`), unless the caller set one for this run.
-  # The dispatcher's estimate of the browser stage (ci-run.sh): past 1.5 times it the check stops that stage as too slow (#904).
-  local limits=""
-  if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
-    limits=$(fleet_command detached)
-    if [[ ${SONDER_SPLIT_ANDROID:-} == 1 ]]; then
-      [[ $FLEET_HOST == ao ]] || return 2
-      limits+=" --setenv=SONDER_SPLIT_ANDROID=1"
-    fi
-    # The system check interpreters lack our pinned CPU torch wheel.
-    SONDER_WORKER_PYTHON="$REMOTE_RUN_DIR/python/bin/python3"
-    SONDER_WORKER_TORCH=1
-  fi
-  remote_bash start "$REMOTE_RUN_DIR" "$FULL_SHA" "$KNOWN_FAILURES" "${REMOTE_TMPDIR:-}" "${SONDER_BROWSER_SHARDS:-$CONFIG_SHARDS}" "${SONDER_WORKER_PYTHON:-${SONDER_CI_REMOTE_PYTHON:-$CONFIG_WORKER_PYTHON}}" "${SONDER_WORKER_TORCH:-${SONDER_CI_REMOTE_TORCH:-$CONFIG_WORKER_TORCH}}" "${SONDER_BROWSER_ESTIMATE_SECONDS:-}" "${SONDER_CHECK_LEVEL:-}" "$limits" <<'REMOTE'
-run_dir=$2 sha=$3 known_failures=$4 remote_tmpdir=${5:-} shards=${6:-} worker_python=${7:-} worker_torch=${8:-} browser_estimate=${9:-} level=${10:-}
-cd "$run_dir/checkout" || exit 1
-rm -f "$run_dir/check.exit" "$run_dir/check.pid"
-prefix=()
-if [[ -n ${11:-} ]]; then
-  # Generated locally by fleet_command. Expand PATH on the host.
-  read -ra prefix <<<"${11}"
-  prefix+=(--setenv="PATH=$PATH")
-fi
-setsid nohup "${prefix[@]}" bash -c '
-  if [ -n "$5" ]; then export TMPDIR="$5"; fi
-  if [ -n "$6" ]; then export SONDER_BROWSER_SHARDS="$6"; fi
-  if [ -n "$7" ]; then export SONDER_WORKER_PYTHON="$7"; fi
-  if [ -n "$8" ]; then export SONDER_WORKER_TORCH="$8"; fi
-  if [ -n "$9" ]; then export SONDER_BROWSER_ESTIMATE_SECONDS="$9"; fi
-  if [ -n "${10}" ]; then export SONDER_CHECK_LEVEL="${10}"; fi
-  if [[ $7 == "${PWD%/*}/python/bin/python3" ]]; then
-    cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
-    echo "cpu.max=$(cat "$cg/cpu.max") memory.max=$(cat "$cg/memory.max") memory.swap.max=$(cat "$cg/memory.swap.max")"
-    source scripts/lib/fleet.sh || exit 4
-    trap fleet_metrics EXIT
-    bash scripts/setup-fleet-python.sh "${7%/bin/python3}" || {
-      echo 4 >"$3.tmp" && mv "$3.tmp" "$3"
-      exit 4
+  while true; do
+    run_web_job || {
+      rc=$?
+      if (( WEB_INDEX > 1 )); then full_incomplete host_connectivity_lost 5; return $?; fi
+      cleanup_remote
+      return "$rc"
     }
-  fi
-  nice -n 10 npm run check -- --ref "$1" --known-failures "$4" --output-dir "$2"
-  rc=$?
-  if [[ -n ${cg:-} ]]; then
-    echo "elapsed=${SECONDS}s"
-    fleet_metrics
-    trap - EXIT
-  fi
-  echo "$rc" >"$3.tmp" && mv "$3.tmp" "$3"
-' _ "$sha" "$run_dir/report" "$run_dir/check.exit" "$known_failures" "$remote_tmpdir" "$shards" "$worker_python" "$worker_torch" "$browser_estimate" "$level" >"$run_dir/check.log" 2>&1 </dev/null &
-echo $! >"$run_dir/check.pid"
-REMOTE
-  rc=$?
-  if [[ $rc -ne 0 ]]; then
-    log "Could not start the check on the host (status ${rc})"
-    cleanup_remote
-    if [[ $rc -eq 255 ]]; then record_result remote host_connectivity_lost 5; return 5; fi
-    record_result remote remote_setup_failed 4
-    return 4
-  fi
-
-  log "Waiting for the check (cap ${MAX_WAIT}s, poll every ${POLL_INTERVAL}s)"
-  wait_for_remote
+    if (( ! WEB_COUNT )); then break; fi
+    retrieve_report
+    report_transfer=$?
+    if [[ $WAIT_RESULT != exited ]]; then break; fi
+    if (( report_transfer != 0 )) || ! full_evidence web "$REMOTE_EXIT"; then
+      full_incomplete remote_setup_failed 4
+      return $?
+    fi
+    if (( WEB_INDEX == WEB_COUNT )); then break; fi
+    full_release || { full_incomplete host_connectivity_lost 5; return $?; }
+    ((WEB_INDEX++))
+    if ! full_web_reserve; then
+      full_incomplete host_admission_timeout 75
+      return $?
+    fi
+  done
 
   case "$WAIT_RESULT" in
     exited)
       exit_code=$REMOTE_EXIT
       result=$([[ $exit_code -eq 0 ]] && echo passed || echo remote_check_failed)
-      retrieve_report
-      report_transfer=$?
+      if (( ! WEB_COUNT )); then
+        retrieve_report
+        report_transfer=$?
+      fi
       ;;
     died)
       log "Host failure: the remote run is gone without writing check.exit (${WAIT_DETAIL})"
       exit_code=4
       result=remote_run_died
-      retrieve_report
+      if (( ! WEB_COUNT )); then retrieve_report; fi
       ;;
     connectivity)
       log "Host failure: lost SSH connectivity while waiting (${WAIT_DETAIL}); the host verdict is unknown and the check is not rerun locally"
@@ -814,7 +875,7 @@ REMOTE
       log "Host failure: timed out waiting for the remote check (${WAIT_DETAIL})"
       exit_code=124
       result=timeout
-      retrieve_report
+      if (( ! WEB_COUNT )); then retrieve_report; fi
       # Which stage was running and how far it had come, from the log just fetched (#845).
       CUT_OFF=$(node --input-type=module -e '
           const { cutOffSummary } = await import(process.argv[1]);
@@ -825,6 +886,10 @@ REMOTE
       ;;
   esac
 
+  if (( WEB_COUNT )) && [[ $WAIT_RESULT != exited ]]; then
+    full_incomplete "$result" "$exit_code"
+    return $?
+  fi
   if [[ ${SONDER_SPLIT_ANDROID:-} == 1 && $exit_code == 0 ]]; then
     log "Missing split Android handoff"
     result=remote_setup_failed
@@ -834,13 +899,19 @@ REMOTE
     local native_error=web_release_failed verdict
     result=host_connectivity_lost
     exit_code=5
-    if cleanup_remote && fleet_cli release "$FLEET_ID" >&2; then
+    if cleanup_remote && release_web; then
       trap - EXIT
       native_error=invalid_input
       rc=4
       if (( report_transfer == 0 )); then
         run_native_stage
         rc=$?
+        if (( WEB_COUNT )) && [[ $FLEET_HOST == lisa && ${FLEET_IN_USE:-0} == 1 ]]; then
+          if ! full_release || { (( rc == 0 )) && ! full_evidence native "$FLEET_ID"; }; then
+            native_error=transfer_failed
+            rc=4
+          fi
+        fi
       fi
       case $rc in
         75) result=host_admission_timeout; exit_code=75; native_error=$result ;;

@@ -347,13 +347,18 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     knownFailures = { file: knownFailuresPath, entries: loaded.entries };
   }
 
-  const runId = overrides.runId || generateRunId();
+  const batch = process.env.SONDER_WEB_BATCH && options.outputDir && process.env.SONDER_SPLIT_ANDROID === "1" &&
+    process.env.SONDER_CHECK_LEVEL === "full"
+    ? (await import("./lib/full-browser.mjs")).openBatch(process.env, path.resolve(callerDir, options.outputDir), options.ref)
+    : null;
+  const previous = batch?.previous;
+  const runId = batch?.runId || overrides.runId || generateRunId();
   const callerDirty = checkCallerDirty(callerDir);
   if (callerDirty.state === "unknown") {
     console.warn(`[check-local] Warning: caller working tree state is unknown (git status failed: ${callerDirty.error})`);
   }
-  const startedAt = new Date().toISOString();
-  const startTime = Date.now();
+  const startedAt = previous?.startedAt ?? new Date().toISOString();
+  const startTime = Date.parse(startedAt);
 
   // 1. Resolve requested git revision
   const setupStart = Date.now();
@@ -419,7 +424,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     ? path.resolve(callerDir, options.outputDir)
     : path.resolve(callerDir, "artifacts", "ci", resolvedSha, runId);
 
-  try { reserveReportDirectory(outputDir); }
+  try { if (!previous) reserveReportDirectory(outputDir); }
   catch (error) {
     console.error(`[check-local] Setup error: ${error.message}`);
     return {ok: false, exitCode: 1, error: error.message};
@@ -477,8 +482,12 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
 
   // 3. Create disposable snapshot directory
   let disposableDir = null;
+  let checkpointed = false;
   try {
-    disposableDir = fs.mkdtempSync(path.join(os.tmpdir(), "sonder-local-check-"));
+    if (batch) {
+      disposableDir = path.join(outputDir, "..", "sonder-local-check-full");
+      if (!previous) fs.mkdirSync(disposableDir);
+    } else disposableDir = fs.mkdtempSync(path.join(os.tmpdir(), "sonder-local-check-"));
     // For a runner that has to stop what this check left running after it was killed itself (ci-ssh.sh).
     try {
       fs.writeFileSync(path.join(outputDir, CHECKOUT_DIR_FILE), `${disposableDir}\n`);
@@ -539,7 +548,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       // What a stopped stage left running in the checkout: Playwright's web servers are in groups of their own.
       const left = stopProcessesUnder(disposableDir);
       if (left.length) console.warn(`[check-local] Stopped ${left.length} process(es) left running in the checkout: ${left.join(", ")}`);
-      cleanupDirectory(disposableDir);
+      if (!checkpointed) cleanupDirectory(disposableDir);
     }
     if (portLease) {
       releasePortLease(portLease);
@@ -574,7 +583,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     let changedFiles;
     let setupAction = "git archive extraction";
     try {
-      await extractSnapshot(callerDir, resolvedSha, disposableDir);
+      if (!previous) await extractSnapshot(callerDir, resolvedSha, disposableDir);
       setupAction = "changed browser spec discovery";
       changedBrowserSpecs = findChangedE2eSpecs(callerDir, resolvedSha);
       changedFiles = findChangedFiles(callerDir, resolvedSha);
@@ -634,7 +643,9 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
 
     // 5. Execute stages sequentially
     const playwrightReportPath = path.join(outputDir, PLAYWRIGHT_REPORT_NAME);
-    const stageResults = [];
+    const stageResults = previous?.stages.filter(stage => stage.name !== "browser") ?? [];
+    let manifestDigest;
+    let batchError;
     // The changed specs dealt into parts of about equal work for the stage that repeats them (#845). A spec whose
     // only change is its `// @projects` line is repeated in the projects it gained, nowhere else.
     const specWeights = new Map();
@@ -692,7 +703,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     if (!options.silent) console.log(`[check-local] Targets: ${affected.join(", ")}`);
     const selection = {scope: plan.browser, reason: plan.reason};
     if (!options.silent) console.log(`[check-local] Level ${level}; browser stage scope: ${selection.scope} (${selection.reason})`);
-    let firstFailedStage = null;
+    let firstFailedStage = stageResults.find(stage => stage.status === "failed") ?? null;
     let toleratedStage = null;
     let gate = null;
     let browserReruns = null;
@@ -710,7 +721,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     if (workerPython.SONDER_WORKER_PYTHON && /^[01]$/.test(baseEnv.SONDER_WORKER_TORCH ?? "")) workerPython.SONDER_WORKER_TORCH = baseEnv.SONDER_WORKER_TORCH;
     // Only successful probes in this snapshot can write receipts. Never accept
     // an interpreter setting or a passing, possibly filtered Node suite as evidence.
-    const workerResults = {};
+    const workerResults = previous?.workerChecks.results ?? {};
     const evidence = fs.mkdtempSync(path.join(disposableDir, ".worker-checks-"));
     const workerTestsLine = affected.includes("contract") ? workerTestsSummary(workerPython) : "Worker tests skipped by path selection";
     const childEnv = sanitizeEnvironment(baseEnv, {
@@ -731,7 +742,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
 
     fs.writeFileSync(path.join(outputDir, STAGE_STARTED_FILE), `${new Date().toISOString()}\n`, "utf8");
 
-    for (let i = 0; i < stageDefinitions.length; i++) {
+    for (let i = stageResults.length; i < stageDefinitions.length; i++) {
       let stageDef = stageDefinitions[i];
       const stageIndex = i + 1;
 
@@ -793,7 +804,8 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
         console.log(`\n=== [Stage ${stageIndex}/${stageDefinitions.length}] ${stageDef.fullCommand} ===`);
       }
 
-      const logFileName = `stage-${stageIndex}-${stageDef.name}.log`;
+      const suffix = batch && stageDef.name === "browser" ? "-" + batch.index : "";
+      const logFileName = `stage-${stageIndex}-${stageDef.name}${suffix}.log`;
       const logFilePath = path.join(outputDir, logFileName);
 
       // The browser stage always writes a JSON report so the check can list the slowest tests;
@@ -807,6 +819,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
 
       let stageRes;
       try {
+        if (jsonReport && batch) batch.prepare(disposableDir, stageEnv);
         stageRes = await runStageProcess({
           command: stageDef.command,
           args: stageArgs,
@@ -846,6 +859,15 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
           }
         }
       }
+      if (jsonReport && batch) {
+        delete stageEnv.SONDER_FULL_PARTS;
+        try { manifestDigest = batch.finish(stageRes); }
+        catch (error) {
+          batchError = error.message;
+          console.error(batchError);
+          stageRes.exitCode ||= 1;
+        }
+      }
       const stagePassed = stageRes.exitCode === 0 && !stageRes.signal && !stageRes.tooSlow;
       const stageRecord = {
         index: stageIndex,
@@ -881,7 +903,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
 
       // A tolerated failure in the full suite must not prevent changed-spec checks.
       // A failed full suite is classified even without a known-failures list, so its failures can be rerun alone.
-      if (jsonReport && (knownFailures || !stagePassed) && !interruptedSignal && !stageRes.tooSlow) {
+      if (!batchError && jsonReport && (knownFailures || !stagePassed) && !interruptedSignal && !stageRes.tooSlow) {
         gate = evaluateBrowserRun({
           entries: knownFailures?.entries ?? [],
           reportPath: playwrightReportPath,
@@ -891,7 +913,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       }
       // Rerun each unlisted failure once, alone, before calling it a failure (#792). Not after an earlier
       // stage failed: the run cannot pass then, so the reruns would only cost time.
-      if (jsonReport && !stagePassed && gate && !interruptedSignal && !firstFailedStage && !stageRes.tooSlow) {
+      if (!batch?.more && jsonReport && !stagePassed && gate && !interruptedSignal && !firstFailedStage && !stageRes.tooSlow) {
         const plan = planReruns(gate, { max: maxReruns });
         browserReruns = { max: maxReruns, skipped: plan.skipped, tests: [] };
         const reruns = [];
@@ -902,11 +924,15 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
           const rerunReportName = `playwright-rerun-${rerunIndex}.json`;
           const rerunArgs = ["run", "test:browser", "--", ...rerunPlaywrightArgs(test, rerunIndex)];
           if (!options.silent) console.log(`\n=== [Rerun ${rerunIndex}/${plan.tests.length} alone] ${test.project} ${test.file} › ${test.title} ===`);
-          let rerunRes;
+          let rerunRes, target;
+          const retryStart = performance.now();
           try {
+            target = batch?.retry(test, rerunIndex, rerunArgs);
             rerunRes = await runStageProcess({
               command: "npm",
               args: rerunArgs,
+              // Include selector setup and leave 2s for terminateProcessTree plus 1s overhead.
+              limitMs: batch ? Math.max(1, 67000 - (performance.now() - retryStart)) : 0,
               cwd: disposableDir,
               env: {...stageEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: path.join(outputDir, rerunReportName)},
               logFilePath: path.join(outputDir, rerunLogName),
@@ -921,8 +947,17 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
             activeChild = null;
           }
           const read = readPlaywrightReport(path.join(outputDir, rerunReportName));
+          if (batch) {
+            try { batch.validateRetry(target, read.report, rerunRes, performance.now() - retryStart); }
+            catch (error) {
+              batchError = error.message;
+              read.report = null;
+              read.reportError = batchError;
+            }
+          }
           reruns.push({ test, ...read });
           browserReruns.tests.push({
+            ...(batch ? { caseId: target?.id, incomplete: !!read.reportError } : {}),
             project: test.project,
             file: test.file,
             title: test.title,
@@ -938,7 +973,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
           gate = applyReruns(gate, reruns);
           const flakyKeys = new Set(gate.flaky.map((f) => JSON.stringify([f.project, f.file, f.title])));
           for (const record of browserReruns.tests) {
-            record.outcome = flakyKeys.has(JSON.stringify([record.project, record.file, record.title])) ? "passed_alone" : "failed_again";
+            record.outcome = record.incomplete ? "incomplete" : flakyKeys.has(JSON.stringify([record.project, record.file, record.title])) ? "passed_alone" : "failed_again";
           }
         }
       }
@@ -961,7 +996,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     await termination;
     let preservedArtifacts = [];
     let artifactError = null;
-    try { preservedArtifacts = preserveArtifacts(disposableDir, outputDir); }
+    try { if (!batch?.more || batchError) preservedArtifacts = preserveArtifacts(disposableDir, outputDir); }
     catch (error) { artifactError = error.message; }
 
     // 6b. Only the full browser suite can be tolerated by the known-failures list.
@@ -1036,7 +1071,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
         known: gate.knownFailures,
       }} : {}),
       ...(browserReruns ? {browserReruns} : {}),
-      setup: {
+      setup: previous?.setup ?? {
         status: "passed",
         startedAt: setupStartedAt,
         completedAt: setupCompletedAt,
@@ -1045,6 +1080,20 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       stages: stageResults,
       artifacts: preservedArtifacts,
     };
+
+    if (batch) {
+      Object.assign(report, { browserBatchCount: batch.count, browserBatches: batch.batches,
+        browserManifestSha256: manifestDigest, browserComplete: !!manifestDigest && !batch.more && !batchError });
+      if (batchError || !manifestDigest || interruptedSignal || artifactError || batch.more) {
+        checkpointed = !!manifestDigest && batch.more && !interruptedSignal && !artifactError;
+        const pending = checkpointed ? "awaiting_browser" : "incomplete";
+        Object.assign(report, { ok: false, result: pending, finalResult: pending, batchError,
+          distSha256: batch.batches.at(-1)?.distSha256 });
+        if (batchError && !manifestDigest && report.failedStage === "browser") report.failedStage = null;
+        writeReportFiles(outputDir, report);
+        return { ok: false, exitCode: checkpointed ? 77 : 4, report, outputDir };
+      }
+    }
 
     // Nightly collects independent Android evidence even when unit or browser failed.
     const failedFull = level === "full" && !interruptedSignal && !artifactError &&

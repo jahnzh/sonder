@@ -1,0 +1,26 @@
+{
+  "clock": "CLOCK_MONOTONIC",
+  "deadlineMs": 15400000,
+  "sha": "1cbb48c3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sequence": [
+    ["reserve", "--label", "sonder-check-1cbb48c3aaaa-web-1-of-2", "--host", "ao", "--arch", "aarch64", "--cpu", "5", "--mib", "6144", "--seconds", "5100", "--wait", "1800"],
+    ["verify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+    ["release", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+    ["reserve", "--label", "sonder-check-1cbb48c3aaaa-web-2-of-2", "--host", "ao", "--arch", "aarch64", "--cpu", "5", "--mib", "6144", "--seconds", "5100", "--wait", "1800"],
+    ["verify", "cccccccccccccccccccccccccccccccc"],
+    ["release", "cccccccccccccccccccccccccccccccc"],
+    ["reserve", "--label", "sonder-native-1cbb48c3aaaa", "--host", "lisa", "--arch", "x86_64", "--cpu", "1", "--mib", "2048", "--exclusive", "--seconds", "900", "--wait", "1800"],
+    ["verify", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+    ["release", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+  ],
+  "admission": [
+    { "nowMs": 1000000, "windows": [5100, 5100, 900], "wait": 1800 },
+    { "nowMs": 6000000, "windows": [5100, 900], "wait": 1800 },
+    { "nowMs": 11000000, "windows": [900], "wait": 1800 },
+    { "nowMs": 3700000, "windows": [5100, 5100, 900], "wait": null },
+    { "nowMs": 3699000, "windows": [5100, 5100, 900], "wait": 1 },
+    { "nowMs": 1900000, "windows": [5100, 5100, 900], "wait": 1800 },
+    { "nowMs": 1901000, "windows": [5100, 5100, 900], "wait": 1799 },
+    { "nowMs": 1000000, "windows": [5100, 5100, 900], "cap": 7200, "wait": 1800 }
+  ]
+}

@@ -6,7 +6,9 @@ run_native_stage() {
   read -r digest run_id <<<"$inputs"
   [[ $digest =~ ^[a-f0-9]{64}$ && $run_id =~ ^run-[a-zA-Z0-9-]+$ ]] || return 4
   native_error=admission_failed
-  fleet_reserve "sonder-native-${FULL_SHA:0:12}" lisa 1 2048 900 || return $?
+  local reserve=fleet_reserve
+  if (( ${WEB_COUNT:-0} )); then reserve=full_reserve; fi
+  "$reserve" "sonder-native-${FULL_SHA:0:12}" lisa 1 2048 900 || return $?
   native_error=transfer_failed
   remote=$(cat <<'REMOTE'
 set -euo pipefail
@@ -25,6 +27,11 @@ tar --ignore-zeros -xf -
 echo "$2  dist.tar" | sha256sum -c - >&2
 cd checkout
 source scripts/lib/fleet.sh
+if [[ -n $4 ]]; then
+  echo "lease=$4 run=$3 sha=$1 dist=$2" >&2
+  cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+  echo "cpu.max=$(cat "$cg/cpu.max")" >&2
+fi
 trap 'fleet_metrics >&2; rm -rf "$work"' EXIT
 tar xf ../dist.tar
 test -f dist/index.html
@@ -59,7 +66,7 @@ print(json.dumps(dict(host="lisa", sha=sha, distSha256=digest, runId=run_id, sta
 PYTHON
 REMOTE
 )
-  printf -v command '%sbash -c %q _ %q %q %q' "$(fleet_command)" "$remote" "$FULL_SHA" "$digest" "$run_id"
+  printf -v command '%sbash -c %q _ %q %q %q %q' "$(fleet_command)" "$remote" "$FULL_SHA" "$digest" "$run_id" "${FLEET_ID:-}"
   FLEET_IN_USE=1
   {
     git archive --prefix=checkout/ "$FULL_SHA" -- . ':!.env*' ':!data' ':!artifacts' ':!*.pem' ':!*.key' ':!*.p12' ':!*.jks' ':!*.keystore' ':!**/keystore.properties' ':!.npmrc' &&

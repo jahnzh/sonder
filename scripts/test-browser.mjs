@@ -360,7 +360,7 @@ export function runTestBrowser({
 // each other's artifacts. Resolves with the worst exit code (null if any shard was signalled).
 function runShardedBrowser({ cwd, args, shards, spawnCommand, createBrowserTemp, env, track, beforeProfiles }) {
   // By time when the table of times is there: each shard is then its own files, none split and none left out.
-  const dealt = dealSpecFiles(cwd, shards);
+  const dealt = env.SONDER_FULL_PARTS ? JSON.parse(env.SONDER_FULL_PARTS) : dealSpecFiles(cwd, shards);
   if (dealt) {
     shards = dealt.length;
     console.log(`[test-browser] ${shards} shards dealt by ${SPEC_SECONDS_FILE}: ${dealt.map((part) => part.length).join(", ")} files`);
