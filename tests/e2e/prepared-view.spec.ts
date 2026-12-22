@@ -364,7 +364,16 @@ test("a place and a bookmark saved here open again, and so does a bookmark the e
   const scrolled = (await state()).checkpoint.locator;
   expect(scrolled.cfi).toBeUndefined();
   expect(scrolled.paragraphId).not.toBe(paragraphs[0].id);
-  expect(await textShown(room, textOf(scrolled.paragraphId))).toBe(true);
+  // A scroll can clip the first line of the top sentence. Check the exact sentence and its
+  // visible lines here. After reopening, its beginning must be visible again.
+  const firstVisible = await band(page).evaluate((host) => {
+    const bounds = host.getBoundingClientRect();
+    const first = [...host.querySelectorAll<HTMLElement>("[data-s]")].find((sentence) =>
+      [...sentence.getClientRects()].some((rect) => rect.bottom > bounds.top + 1 && rect.top < bounds.bottom),
+    );
+    return { id: first?.dataset.s, text: first?.textContent };
+  });
+  expect(firstVisible).toEqual({ id: scrolled.paragraphId, text: textOf(scrolled.paragraphId) });
   // A bookmark, on the sentence at the top of the band.
   await showControls();
   await room.locator(".reader-bookmark-toggle").click();

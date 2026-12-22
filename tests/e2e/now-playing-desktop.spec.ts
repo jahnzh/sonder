@@ -390,17 +390,24 @@ for (const size of SIZES) {
     await page.keyboard.press("Escape");
     await expect(setting).toHaveCount(0);
     await expect(speed).toBeFocused();
-    // A message takes the footer's row, with Play or Pause at its end; the footer keeps its box.
+    // Undo occupies the timeline only. The transport and settings stay in place (ADR 0019).
+    const slider = player.getByRole("slider", { name: /^Seek in / });
+    const timeline = await rect(player.locator(".reader-audio-timeline"));
+    const skip = player.getByRole("button", { name: "Back 30 seconds", exact: true });
+    const sleep = player.getByRole("button", { name: /^Sleep timer: / });
+    const play = player.getByRole("button", { name: /^(Play|Pause) narration$/ });
+    const controls = [skip, play, sleep, speed];
+    const beforeNotice = await Promise.all(controls.map(rect));
     const message = await listenHere(page);
+    await expect(player).toHaveAttribute("data-message-place", "timeline");
+    await expect(message.getByRole("button", { name: "Undo", exact: true })).toBeVisible();
     const shown = await rect(message);
     near(centreY(shown), centreY(foot), 1.5);
-    expect(shown.x).toBeGreaterThanOrEqual(foot.x + 23);
-    // The timeline stays beside the message; the row's other controls give way.
-    expect(shown.x + shown.width).toBeLessThanOrEqual((await rect(player.getByRole("slider", { name: /^Seek in / }))).x);
-    await expect(player.getByRole("button", { name: /^Sleep timer: / })).toBeHidden();
-    const messagePlay = await rect(message.getByRole("button", { name: /^(Play|Pause) narration$/ }));
-    near(messagePlay.x + messagePlay.width, shown.x + shown.width);
-    await expect(player.getByRole("button", { name: "Back 30 seconds", exact: true })).toBeHidden();
+    near(shown.x, timeline.x, 1);
+    near(shown.width, timeline.width, 1);
+    await expect(slider).toBeHidden();
+    for (const control of controls) await expect(control).toBeVisible();
+    expect(await Promise.all(controls.map(rect))).toEqual(beforeNotice);
     expect(await rect(player)).toEqual(foot);
     await expectNothingOverText(page);
     await page.screenshot({ path: `artifacts/now-playing-desktop-message-${size.width}-${test.info().project.name}.png` });

@@ -182,7 +182,7 @@ for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as co
       await page.mouse.click(text.x + text.width / 2, text.y + 40);
       await page.waitForTimeout(450);
       await expect(room).toHaveAttribute("data-controls-visible", "true");
-      await room.getByRole("button", { name: "Done", exact: true }).click();
+      await room.getByRole("button", { name: "Close appearance", exact: true }).click();
       await expect(room).not.toHaveAttribute("data-appearance", "docked");
       // In scroll mode, scrolling by hand hides shown controls even for a small nudge within the same sentence.
       if (mode === "scroll") {

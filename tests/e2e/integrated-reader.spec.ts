@@ -121,6 +121,10 @@ test("a tap on the head shows the controls, one on the text does not, a long pre
  await page.waitForTimeout(300);
  await expect(toast).toHaveCount(0);
  await expect(room.getByRole("button",{name:"Pause narration",exact:true})).toHaveCount(0);
+ // Lookup docks over the foot on a phone. Close it before checking the Undo notice there.
+ const lookup=room.locator(".reader-lookup");
+ await lookup.getByRole("button",{name:"Close",exact:true}).click();
+ await expect(lookup).toHaveCount(0);
  // A double tap plays the narration from that sentence, with Undo.
  await doubleTap(page,at.x,at.y);
  await expect(toast).toBeVisible();
@@ -180,6 +184,8 @@ test("page controls follow the prepared narration",async({page})=>{
  // A tap on the right edge turns the page away from the narration.
  const box=(await room.locator(".reader-viewport").boundingBox())!;
  await page.mouse.click(box.x+box.width*0.9,box.y+box.height/2);
+ await expect(room).toHaveAttribute("data-controls-visible","false");
+ await showControls(page,".inline-reader");
  await expect(backToNarration).toBeEnabled();
  await backToNarration.click();
  await expect(backToNarration).toBeDisabled();

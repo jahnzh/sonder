@@ -447,6 +447,9 @@ async function pageAwayFromNarration(page:Page,dialog:Locator,back:Locator){
  else{
   const pageBox=await boxOf(dialog.locator(".inline-reader .reader-viewport"));
   await page.mouse.click(pageBox.x+pageBox.width*0.9,pageBox.y+pageBox.height/2);
+  const room=dialog.locator(".inline-reader");
+  await expect(room).toHaveAttribute("data-controls-visible","false");
+  await showReaderTopbar(page,room);
  }
  await expect(back).toBeEnabled({timeout:READER_WAIT_MS.followHighlight});
 }
