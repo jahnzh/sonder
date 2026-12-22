@@ -1,7 +1,13 @@
 # Shared andi-ops FIFO. Only trusted Sonder jobs run outside the offline sandbox.
 # A reservation is accounting only. Each consumer must also limit its actual work.
 fleet_cli() {
-  if command -v fleet >/dev/null; then fleet "$@"; else "$HOME/.local/bin/fleet" "$@"; fi
+  local binary=fleet
+  if ! command -v fleet >/dev/null; then binary="$HOME/.local/bin/fleet"; fi
+  if [[ $1 == release && -n ${FULL_ACTIVE:-} && $2 == "$FULL_ACTIVE" ]] && (( ${WEB_COUNT:-0} )); then
+    full_timeout 5 12 "$binary" "$@"
+  else
+    "$binary" "$@"
+  fi
 }
 
 fleet_reserve() {
@@ -55,7 +61,9 @@ fleet_finish() {
 }
 
 fleet_cleanup() {
-  timeout 30 ssh "${FLEET_SSH[@]}" -n "$FLEET_HOST" \
+  local stop=(timeout 30)
+  if (( ${WEB_COUNT:-0} )); then stop=(full_timeout 45 30); fi
+  "${stop[@]}" ssh "${FLEET_SSH[@]}" -n "$FLEET_HOST" \
     "unit=fleet-$FLEET_ID.service; systemctl --user stop \$unit 2>/dev/null || test \"\$(systemctl --user show -p ActiveState --value \$unit)\" = inactive"
 }
 

@@ -264,12 +264,22 @@ remote_command() {
 }
 
 remote_bash() {
-  ssh "${SSH_OPTS[@]}" "$SONDER_CI_HOST" "$(remote_command "$@")"
+  local prefix=()
+  if (( WEB_COUNT )); then prefix=(full_timeout 210 750); fi
+  "${prefix[@]}" ssh "${SSH_OPTS[@]}" "$SONDER_CI_HOST" "$(remote_command "$@")"
 }
 
 # Same, with a hard cap so a hung connection counts as a failed call.
 remote_bash_capped() {
-  timeout "$POLL_CALL_TIMEOUT" ssh "${SSH_OPTS[@]}" "$SONDER_CI_HOST" "$(remote_command "$@")"
+  local prefix=(timeout "$POLL_CALL_TIMEOUT")
+  if (( WEB_COUNT )); then
+    case $1 in
+      cleanup) prefix=(full_timeout 20 20) ;;
+      has_report) prefix=(full_timeout 160 15) ;;
+      *) prefix=(full_timeout 210 "$POLL_CALL_TIMEOUT") ;;
+    esac
+  fi
+  "${prefix[@]}" ssh "${SSH_OPTS[@]}" "$SONDER_CI_HOST" "$(remote_command "$@")"
 }
 
 record_result() {
@@ -288,7 +298,9 @@ EOF
 }
 
 host_reachable() {
-  ssh "${SSH_OPTS[@]}" "$SONDER_CI_HOST" true 2>/dev/null
+  local prefix=()
+  if (( WEB_COUNT )); then prefix=(full_timeout 210 30); fi
+  "${prefix[@]}" ssh "${SSH_OPTS[@]}" "$SONDER_CI_HOST" true 2>/dev/null
 }
 
 # A closed local port must refuse the connection at once. On a host whose
@@ -442,6 +454,10 @@ REMOTE
 cleanup_remote() {
   [[ -n $REMOTE_RUN_DIR ]] || return 0
   local dir=$REMOTE_RUN_DIR
+  if (( WEB_COUNT )) && [[ -z ${FULL_ACTIVE:-} || $FULL_ACTIVE != "$FLEET_ID" || $FLEET_HOST != ao ]]; then
+    log "No active ao lease. Deferring removal of $dir"
+    return 1
+  fi
   if [[ -n ${SONDER_FLEET_TARGET:-} && ${FLEET_IN_USE:-0} == 1 ]]; then
     fleet_cleanup || return 1
     FLEET_IN_USE=0
@@ -497,10 +513,17 @@ remove_pid_file() {
 
 on_signal() {
   log "Interrupted; cleaning up the remote run"
-  cleanup_remote
+  trap '' INT TERM
+  local code=$1
+  if (( WEB_COUNT )); then
+    full_incomplete interrupted "$code"
+    code=$?
+  else
+    cleanup_remote
+  fi
   remove_bundle
   remove_pid_file
-  exit "$1"
+  exit "$code"
 }
 
 # Prints one state line: `exited <code>`, `running`, `gone <what>` or `dead`.
@@ -537,6 +560,11 @@ wait_for_remote() {
   REMOTE_EXIT=""
   WAIT_DETAIL=""
   while true; do
+    if (( WEB_COUNT )) && ! full_limit 210 1 >/dev/null 2>&1; then
+      WAIT_RESULT=timeout
+      WAIT_DETAIL="lease transfer and cleanup reserve reached"
+      return
+    fi
     # During exec (setsid -> nohup -> bash, or the final mv), /proc can
     # briefly return an empty cmdline. Confirm a dead PID before cleanup.
     for attempt in 1 2; do
@@ -575,8 +603,24 @@ wait_for_remote() {
       WAIT_DETAIL="no result after ${MAX_WAIT}s"
       return
     fi
-    sleep "$POLL_INTERVAL" & wait $!
+    local pause=$POLL_INTERVAL
+    if (( WEB_COUNT )); then
+      local left
+      left=$(full_limit 210 15 2>/dev/null) || continue
+      if (( ${pause%%.*} >= left )); then pause=$left; fi
+    fi
+    sleep "$pause" & wait $!
   done
+}
+
+transfer() {
+  local reserve=$1
+  shift
+  if (( WEB_COUNT )); then
+    full_timeout "$reserve" "$TRANSFER_TIMEOUT" scp "$@"
+  else
+    timeout "$TRANSFER_TIMEOUT" scp "$@"
+  fi
 }
 
 retrieve_report() {
@@ -587,7 +631,7 @@ retrieve_report() {
 test -d "$2/report"
 REMOTE
   then
-    if timeout "$TRANSFER_TIMEOUT" scp -q "${SSH_OPTS[@]}" -r "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/report/." "$LOCAL_REPORT_DIR/"; then
+    if transfer 115 -q "${SSH_OPTS[@]}" -r "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/report/." "$LOCAL_REPORT_DIR/"; then
       copied=0
     else
       log "Could not retrieve the report directory"
@@ -597,7 +641,7 @@ REMOTE
   fi
   local file="$LOCAL_REPORT_DIR/remote-check.log"
   if (( WEB_COUNT )); then file="$LOCAL_REPORT_DIR/web-lease-$WEB_INDEX.log"; fi
-  if ! timeout "$TRANSFER_TIMEOUT" scp -q "${SSH_OPTS[@]}" "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/check.log" "$file" 2>/dev/null; then
+  if ! transfer 85 -q "${SSH_OPTS[@]}" "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/check.log" "$file" 2>/dev/null; then
     log "Could not retrieve the remote log"
     if (( WEB_COUNT )); then copied=1; fi
   fi
@@ -678,12 +722,13 @@ run_web_job() {
   if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
     limits=$(fleet_command detached)
     if (( WEB_COUNT )); then
-      local remaining=$((FLEET_END - $(date +%s) - 90))
+      local remaining
+      remaining=$(full_limit 210 "$SONDER_CI_MAX_WAIT") || return 124
       if (( remaining < SONDER_BROWSER_ESTIMATE_SECONDS )); then
         full_incomplete remote_setup_failed 4
         return $?
       fi
-      if (( remaining < MAX_WAIT )); then MAX_WAIT=$remaining; fi
+      MAX_WAIT=$remaining
       limits+=" --setenv=SONDER_WEB_BATCH=$WEB_INDEX/$WEB_COUNT --setenv=SONDER_WEB_RUN=$SONDER_WEB_RUN --setenv=SONDER_WEB_LEASES=$SONDER_WEB_LEASES"
     fi
     if [[ ${SONDER_SPLIT_ANDROID:-} == 1 ]]; then
@@ -792,7 +837,7 @@ REMOTE
   fi
   log "Remote run directory: ${SONDER_CI_HOST}:${REMOTE_RUN_DIR}"
 
-  if ! timeout "$TRANSFER_TIMEOUT" scp -q "${SSH_OPTS[@]}" "$BUNDLE_PATH" "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/${bundle_name}"; then
+  if ! transfer 210 -q "${SSH_OPTS[@]}" "$BUNDLE_PATH" "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/${bundle_name}"; then
     log "Could not copy the bundle to ${SONDER_CI_HOST}"
     cleanup_remote
     record_result remote host_connectivity_lost 5
@@ -907,9 +952,16 @@ REMOTE
         run_native_stage
         rc=$?
         if (( WEB_COUNT )) && [[ $FLEET_HOST == lisa && ${FLEET_IN_USE:-0} == 1 ]]; then
-          if ! full_release || { (( rc == 0 )) && ! full_evidence native "$FLEET_ID"; }; then
+          if ! full_release; then
             native_error=transfer_failed
             rc=4
+          elif ! full_evidence native "$FLEET_ID"; then
+            if (( rc == 255 )); then
+              full_incomplete host_connectivity_lost 5
+            else
+              full_incomplete remote_setup_failed 4
+            fi
+            return $?
           fi
         fi
       fi

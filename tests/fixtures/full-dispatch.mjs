@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { applyReruns, classifyBrowserRun } from "./scripts/known-failures.mjs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
@@ -17,7 +18,7 @@ if (target === "native") {
   console.error("host=lisa arch=x86_64 memory.max=2147483648 " + counters);
 } else if (target.endsWith(".log")) {
   const header = "batch=" + n + "/" + count + " run=" + runId + " sha=" + sha + " lease=" + leases.at(-1);
-  fs.writeFileSync(target, header + "\ncpu.max=500000 100000\nhost=ao arch=aarch64 memory.max=6442450944 " + (mode === "missing-counters" ? "" : counters));
+  fs.writeFileSync(target, header + "\ncpu.max=500000 100000\nhost=ao arch=aarch64 memory.max=6442450944 " + (mode === "missing-counters" ? "" : mode === "unsafe-counters" ? counters.replace("oom=0", "oom=1") : counters));
 } else {
   const write = (name, data) => fs.writeFileSync(join(target, name), JSON.stringify(data));
   const cases = Array.from({ length: count }, (_, i) =>
@@ -25,6 +26,8 @@ if (target === "native") {
   const manifest = { ...identity, count, cases };
   write("browser-manifest.json", manifest);
   const browserManifestSha256 = createHash("sha256").update(JSON.stringify(manifest)).digest("hex");
+  if (mode === "missing-probe") report.workerChecks.results.cpu = "missing";
+  for (const stage of report.stages) stage.exitCode = Number(stage.status === "failed");
   const failed = report.failedStage === "browser";
   const browserBatches = leases.map((leaseId, i) => {
     const { index, ...item } = cases[i];
@@ -33,17 +36,28 @@ if (target === "native") {
   });
   const specs = browserBatches.map(b => {
     const c = b.cases[0];
-    return { id: c.id, file: c.file, tests: [{ projectName: c.project, expectedStatus: "passed", status: c.status,
+    return { id: c.id, title: c.id, line: 137, file: c.file, tests: [{ projectName: c.project, expectedStatus: "passed", status: c.status,
       results: [{ retry: 0, status: c.attempts[0] }] }] };
   });
   for (const [i, spec] of specs.entries()) {
     write("playwright-batch-" + (i + 1) + ".json", { suites: [{ specs: [spec] }], errors: [],
       stats: { expected: failed ? 0 : 1, unexpected: failed ? 1 : 0, skipped: 0, flaky: 0 } });
   }
-  write("playwright-results.json", { suites: [{ specs }], errors: [],
-    stats: { expected: failed ? 0 : n, unexpected: failed ? n : 0, skipped: 0, flaky: 0 } });
+  const merged = { config: { configFile: "/snapshot/playwright.config.ts", rootDir: "/snapshot/tests/e2e" },
+    suites: [{ specs }], errors: [], stats: { expected: failed ? 0 : n, unexpected: failed ? n : 0, skipped: 0, flaky: 0 } };
+  write("playwright-results.json", merged);
+  let gate = classifyBrowserRun({ entries: [], report: merged, stageExitCode: Number(failed) });
+  if (failed && n === count) {
+    const tests = gate.newFailures.map((test, i) => {
+      const reportFile = "playwright-rerun-" + (i + 1) + ".json";
+      write(reportFile, merged);
+      return { ...test, reportFile, caseId: specs[i].id, outcome: "failed_again", exitCode: 1, durationMs: 1000 };
+    });
+    report.browserReruns = { tests };
+    gate = applyReruns(gate, gate.newFailures.map(test => ({ test, report: merged })));
+  }
   Object.assign(report, { runId, browserBatchCount: count, browserComplete: n === count, browserBatches, browserManifestSha256,
-    browserFailures: { new: failed ? [{ project: "chromium" }] : [] } });
+    browserFailures: { result: gate.result, new: gate.newFailures, known: gate.knownFailures, flaky: gate.flaky } });
   if (n < count) report.result = "awaiting_browser";
   if (mode !== "partial-report") write("check-report.json", report);
   if (mode === "truncated") fs.writeFileSync(join(target, "report.json"), "{");

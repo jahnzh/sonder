@@ -20,6 +20,21 @@ export function budget(deadline, windows, { now = nowMs(), cap = 1800, end, epoc
   return Math.min(slack, cap, 1800);
 }
 
+// Freeze the current window in monotonic time. A later wall-clock change
+// may shorten the usable lease, but cannot extend it or consume later jobs.
+export function jobDeadline(deadline, windows, end, now = nowMs(), epoch = Date.now()) {
+  const future = windows.slice(1).reduce((total, seconds) => total + seconds + 120, 360);
+  return Math.min(deadline - future * 1000, now + windows[0] * 1000, now + end * 1000 - epoch);
+}
+
+export function operationLimit(until, end, reserve, cap, now = nowMs(), epoch = Date.now()) {
+  // Leave another three seconds for timeout's kill grace and process startup.
+  const remaining = Math.floor(Math.min(until - now, end * 1000 - epoch) / 1000);
+  const seconds = Math.min(remaining - reserve - 3, Math.floor(cap));
+  if (!Number.isSafeInteger(seconds) || seconds < 1) throw new Error("Full lease operation out of time");
+  return seconds;
+}
+
 // Three browser shards on five CPUs. Scale the old two-shard estimate by
 // measured throughput. On ao (1cbb48c3) 150 of 1901 cases across all three
 // engines took 460s. 460 * 1901 / 150 / 7333 = 0.795 of the old forecast.
@@ -46,8 +61,12 @@ if (import.meta.main) {
   } else if (action === "start") {
     budget(deadline, [900]);
     console.log(deadline, Math.floor((deadline - nowMs()) / 1000) - 120);
+  } else if (action === "limit") {
+    console.log(operationLimit(...args.map(Number)));
   } else {
     const end = action === "verify" ? Number(args.shift()) : undefined;
-    console.log(budget(deadline, args.map(Number), { cap: Number(process.env.SONDER_CI_QUEUE_TIMEOUT ?? 1800), end }));
+    const windows = args.map(Number);
+    const wait = budget(deadline, windows, { cap: Number(process.env.SONDER_CI_QUEUE_TIMEOUT ?? 1800), end });
+    console.log(end === undefined ? wait : jobDeadline(deadline, windows, end));
   }
 }

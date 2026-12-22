@@ -10,6 +10,9 @@
 // systemd user timer on the coordinator host by scripts/install-nightly.sh.
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { hostname } from "node:os";
+import { isDeepStrictEqual } from "node:util";
+import { verifyPublishedGate } from "./lib/full-browser.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -113,6 +116,29 @@ export function latestReport(artifacts, sha, since = 0) {
   return newest;
 }
 
+// Incomplete infrastructure may preserve a blocking test verdict. It does
+// not authorize issue updates from a checkpoint or unverified failure list.
+export function fleetDecision(reportFile, sha, status) {
+  try {
+    const dir = path.dirname(reportFile);
+    const report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
+    const result = fs.readFileSync(path.join(dir, "ci-ssh-result.txt"), "utf8").split("\n");
+    if (report.sha !== sha || report.runId !== "run-" + path.basename(dir) ||
+        ![0, 1].includes(status) || report.ok !== (status === 0) ||
+        (status === 1 ? report.result !== "failed" : !String(report.result).startsWith("passed")) ||
+        !result.includes("commit=" + sha) || !result.includes("exit_code=" + status) ||
+        !result.includes("result=" + (status ? "remote_check_failed" : "passed")) ||
+        !["report.json", "check-report.json"].every(name =>
+          isDeepStrictEqual(report, JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"))))) {
+      throw new Error("unconfirmed fleet result");
+    }
+    verifyPublishedGate(dir, report);
+    return { result: report.result, failures: status === 1 ? failingTests(report) : [] };
+  } catch (error) {
+    return { result: "incomplete", failures: [], issueError: "Issue updates suppressed: " + error.message };
+  }
+}
+
 function main() {
   const artifacts = path.join(ROOT, "artifacts", "ci");
   const out = path.join(artifacts, "nightly");
@@ -131,15 +157,17 @@ function main() {
   } catch {
     // no report to read
   }
-  const failures = report ? failingTests(report) : run.status === 0 ? [] : [{ project: null, file: null, title: `the full check did not run to a report (exit ${run.status})`, line: null, message: "" }];
+  const fleet = hostname().split(".")[0] === "andi" || report?.browserBatchCount;
+  const decision = fleet ? fleetDecision(reportFile, sha, run.status) : null;
+  const failures = decision ? decision.failures : report ? failingTests(report) : run.status === 0 ? [] : [{ project: null, file: null, title: `the full check did not run to a report (exit ${run.status})`, line: null, message: "" }];
   let issues = { filed: [], skipped: [] };
-  let issueError = null;
+  let issueError = decision?.issueError ?? null;
   try {
     if (failures.length) issues = fileIssues({ failures, sha, ledgerPath: path.join(out, "filed.json") });
   } catch (error) {
     issueError = error.message;
   }
-  const latest = { date, sha, exit: run.status, result: report?.result ?? null, report: reportFile, log, failures: failures.map(issueTitle), ...issues, issueError };
+  const latest = { date, sha, exit: run.status, result: decision?.result ?? report?.result ?? null, report: reportFile, log, failures: failures.map(issueTitle), ...issues, issueError };
   fs.writeFileSync(path.join(out, "latest.json"), `${JSON.stringify(latest, null, 2)}\n`);
   console.log(`nightly ${sha.slice(0, 7)}: ${latest.result ?? `exit ${run.status}`}, ${failures.length} failing, ${issues.filed.length} issue(s) filed${issueError ? `; filing failed: ${issueError}` : ""}`);
   if (issueError) process.exitCode = 1;

@@ -40,3 +40,17 @@ test("the adapter clock examples agree with the runner", async () => {
     else assert.equal(compute(), wait);
   }
 });
+
+test("transfers consume one shrinking window and leave later windows intact", async () => {
+  const { jobDeadline, operationLimit } = await import("../scripts/lib/full-budget.mjs");
+  const until = jobDeadline(11700000, [5100, 5100, 900], 5200, 0, 0);
+  assert.equal(until, 5100000);
+  // A delayed wall clock cannot enlarge the window. The report and log
+  // must each leave their own reserves even at the end of polling.
+  assert.equal(operationLimit(until, 5200, 115, 600, 4890000, 4800000), 92);
+  assert.equal(operationLimit(until, 5200, 85, 600, 4982000, 4900000), 30);
+  assert.throws(() => operationLimit(until, 5200, 85, 600, 5012000, 4900000));
+  assert.throws(() => operationLimit(until, 5200, 85, 600, 0, 5112000));
+  assert.equal(jobDeadline(1300000, [900], 885, 0, 0), 885000);
+  assert.equal(operationLimit(885000, 885, 85, 900, 0, 0), 797);
+});

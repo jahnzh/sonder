@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { dealSpecFiles, mergePlaywrightReports } from "../test-browser.mjs";
 
+import { applyReruns, classifyBrowserRun, planReruns, validateKnownFailures } from "../known-failures.mjs";
+import { writeReportFiles } from "../check-local-support.mjs";
+import { verifyWeb } from "../ci-targets.mjs";
+
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const digest = file => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const requireEvidence = (condition, message) => {
@@ -180,10 +184,107 @@ export function checkMetrics(log, host, binding) {
       .every(key => fields[key] === "0"), "missing or unsafe " + host + " counters");
 }
 
+// Reconstruct the gate from the committed policy, original results and the
+// actual retry files. Neither a report flag nor a retry summary is a verdict.
+function originalGate(sha, merged) {
+  const file = process.env.SONDER_CI_KNOWN_FAILURES || "tests/known-failures.wsl-host.json";
+  const policy = validateKnownFailures(JSON.parse(execFileSync("git", ["show", sha + ":" + file], { encoding: "utf8" })));
+  requireEvidence(policy.ok, "invalid known failures");
+  const gate = classifyBrowserRun({ entries: policy.entries, report: merged, stageExitCode: Number(merged.stats.unexpected > 0) });
+  requireEvidence(!gate.error && gate.newFailures.length + gate.knownFailures.length === merged.stats.unexpected,
+    "unclassified unexpected cases");
+  return gate;
+}
+
+export function replayGate(dir, report, merged, last, unitFailed, initial) {
+  const planned = last && !unitFailed ? planReruns(initial).tests : [];
+  const records = report.browserReruns?.tests ?? [];
+  const files = fs.readdirSync(dir).filter(name => /^playwright-rerun-.*\.json$/.test(name));
+  requireEvidence(Array.isArray(records) && records.length === planned.length && files.length === planned.length,
+    "retry cardinality");
+  const reruns = planned.map((test, i) => {
+    const record = records[i];
+    const target = retryCase(merged, test);
+    const file = "playwright-rerun-" + (i + 1) + ".json";
+    requireEvidence(record.reportFile === file && record.caseId === target.id && !record.incomplete &&
+      record.project === test.project && record.file === test.file && record.title === test.title &&
+      Number.isFinite(record.durationMs) && record.durationMs >= 0, "misattributed retry");
+    const retry = read(join(dir, file));
+    validateRetry(target, retry, record, record.durationMs);
+    requireEvidence(retryCase(retry, test).id === target.id &&
+      record.outcome === (record.exitCode === 0 ? "passed_alone" : "failed_again"), "retry outcome");
+    return { test, report: retry };
+  });
+  const gate = reruns.length ? applyReruns(initial, reruns) : initial;
+  const claimed = report.browserFailures;
+  requireEvidence(claimed?.result === gate.result && !claimed.error &&
+    isDeepStrictEqual(claimed.new, gate.newFailures) && isDeepStrictEqual(claimed.known, gate.knownFailures) &&
+    isDeepStrictEqual(claimed.flaky, gate.flaky), "browser failure classification");
+  const failedStage = unitFailed ? "unit" : gate.result === "failed" ? "browser" : null;
+  requireEvidence(report.failedStage === failedStage && (!last || report.webResult === (unitFailed ? "failed" : gate.result)),
+    "browser verdict");
+  return gate;
+}
+
+function validateOriginal(dir, report, plan, leases, count, previous) {
+  const { sha, runId, distSha256 } = report;
+  requireEvidence(sha === plan.sha && report.browserBatchCount === count && report.browserBatches.length === leases.length &&
+    report.workerChecks?.required && ["cpu", "wsl", "modal", "contract"].every(t => report.workerChecks.results?.[t] === "passed"),
+    "missing worker probes or batch identity");
+  if (previous) {
+    requireEvidence(previous.distSha256 === distSha256 && previous.browserManifestSha256 === report.browserManifestSha256 &&
+      isDeepStrictEqual(previous.browserBatches, report.browserBatches.slice(0, -1)) &&
+      isDeepStrictEqual(previous.workerChecks, report.workerChecks) &&
+      isDeepStrictEqual(previous.stages.slice(0, -1), report.stages.slice(0, -1)), "checkpoint changed");
+  }
+  const file = join(dir, "browser-manifest.json");
+  const manifest = read(file);
+  requireEvidence(manifest.runId === runId && manifest.sha === sha && manifest.count === count &&
+    manifest.distSha256 === distSha256 && digest(join(dir, "dist.tar")) === distSha256 &&
+    digest(file) === report.browserManifestSha256, "manifest identity");
+  const merged = read(join(dir, "playwright-results.json"));
+  reconcile(manifest, report.browserBatches, merged, leases);
+  for (const [i, lease] of leases.entries()) {
+    const original = read(join(dir, "playwright-batch-" + (i + 1) + ".json"));
+    requireEvidence(isDeepStrictEqual(casesOf(original), report.browserBatches[i].cases), "batch JSON mismatch");
+    const log = fs.readFileSync(join(dir, "web-lease-" + (i + 1) + ".log"), "utf8");
+    checkMetrics(log, "ao", `batch=${i + 1}/${count} run=${runId} sha=${sha} lease=${lease}`);
+  }
+  const stages = report.stages;
+  requireEvidence(isDeepStrictEqual(stages.map(s => s.name), ["install", "build", "android-input", "unit", "browser"]) &&
+    stages.every(s => !s.signal && Number.isInteger(s.exitCode) && s.exitCode >= 0 && s.exitCode < 128 &&
+      s.status === (s.exitCode === 0 ? "passed" : "failed")) &&
+    stages[4].exitCode === Number(merged.stats.unexpected > 0), "inconsistent stage evidence");
+  const unitFailed = stages[3].status === "failed";
+  const initial = originalGate(sha, merged);
+  const failedStage = unitFailed ? "unit" : initial.result === "failed" ? "browser" : null;
+  requireEvidence(verifyWeb(plan, { ...report, failedStage, result: unitFailed ? "failed" : initial.result },
+    { allowFailedFull: true }), "stage or plan mismatch");
+  return { initial, merged, unitFailed, failedStage };
+}
+
+// Called again immediately before the nightly considers issue actions.
+export function verifyPublishedGate(dir, report) {
+  const pending = read(join(dir, "verified-web.json"));
+  const android = report.stages.at(-1);
+  const failedStage = pending.failedStage ?? (android.status === "failed" ? "android" : null);
+  requireEvidence(android.name === "android" && ["passed", "failed"].includes(android.status) &&
+    report.failedStage === failedStage && report.webResult === pending.webResult &&
+    report.result === (failedStage ? "failed" : pending.webResult) && report.finalResult === report.result &&
+    report.browserComplete && report.androidComplete && !report.webError && !report.nativeError &&
+    pending.runId === report.runId && pending.sha === report.sha && pending.browserComplete &&
+    isDeepStrictEqual(report.browserBatches, pending.browserBatches) &&
+    isDeepStrictEqual(report.browserFailures, pending.browserFailures) &&
+    isDeepStrictEqual(report.browserReruns, pending.browserReruns), "unverified nightly report");
+  const merged = read(join(dir, "playwright-results.json"));
+  const manifest = read(join(dir, "browser-manifest.json"));
+  requireEvidence(digest(join(dir, "browser-manifest.json")) === pending.browserManifestSha256, "changed manifest");
+  reconcile(manifest, pending.browserBatches, merged, pending.browserBatches.map(b => b.leaseId));
+  replayGate(dir, pending, merged, true, pending.failedStage === "unit", originalGate(pending.sha, merged));
+}
+
 if (import.meta.main) {
   const [, , dir, action, value] = process.argv;
-  const { writeReportFiles } = await import("../check-local-support.mjs");
-  const { verifyWeb } = await import("../ci-targets.mjs");
   const plan = JSON.parse(process.env.SONDER_CI_PLAN);
   const leases = process.env.SONDER_WEB_LEASES.split(",");
   const count = Number(process.env.SONDER_WEB_COUNT);
@@ -192,57 +293,56 @@ if (import.meta.main) {
     try { copies.push(read(join(dir, name))); }
     catch (err) { if (action !== "incomplete") throw err; }
   }
-  // Keep a locally validated checkpoint outside the remote copy targets.
-  // A later failed transfer can leave the two aliases at different steps.
   const checkpoint = join(dir, "verified-web.json");
   const earlier = fs.existsSync(checkpoint) ? read(checkpoint) : null;
-  if (action === "incomplete" && earlier && (!copies.length ||
-      !copies.every(copy => isDeepStrictEqual(copy, copies[0])) ||
-      copies[0].browserBatches?.length < earlier.browserBatches.length ||
-      (earlier.failedStage && !copies[0].failedStage && !copies[0].browserComplete))) {
-    copies.splice(0, copies.length, earlier);
-  }
   const report = copies[0];
-  requireEvidence(report && copies.every(copy => isDeepStrictEqual(report, copy)) &&
-    report.sha === plan.sha && report.runId === process.env.SONDER_WEB_RUN, "conflicting or stale reports");
-  const { sha, runId, distSha256 } = report;
-  if (action === "native") {
-    checkMetrics(fs.readFileSync(join(dir, "android.log"), "utf8"), "lisa",
-      `lease=${value} run=${runId} sha=${sha} dist=${distSha256}`);
-  } else if (action === "incomplete") {
-    const failed = report.stages?.some(s => s.name === report.failedStage && s.status === "failed" && !s.signal) &&
-      (["build", "unit"].includes(report.failedStage) ||
-        (report.failedStage === "browser" && report.browserFailures?.new?.length > 0));
-    const result = failed ? "failed" : "incomplete";
-    writeReportFiles(dir, { ...report, ok: false, result, finalResult: result, browserComplete: false,
-      androidComplete: false, nativeError: "invalid_input", webError: value,
-      stages: [...report.stages, { name: "android", status: "incomplete", index: report.stages.length + 1 }] });
+  const consistent = report && copies.every(copy => isDeepStrictEqual(report, copy)) &&
+    report.sha === plan.sha && report.runId === process.env.SONDER_WEB_RUN;
+  const last = count === leases.length;
+  if (action === "incomplete") {
+    // Report flags can be synthesized by missing worker probes or a killed
+    // service. Only independently validated results can block another run.
+    let source = earlier;
+    let failedStage = earlier?.failedStage ?? null;
+    if (consistent && (!earlier || earlier.browserBatches.length < leases.length)) {
+      try {
+        const original = validateOriginal(dir, report, plan, leases, count, earlier);
+        // Discard any unproven flaky classification until retry replay succeeds.
+        const gate = original.initial;
+        const browserFailures = { result: gate.result, error: gate.error ?? null, summary: gate.summary,
+          new: gate.newFailures, known: gate.knownFailures, flaky: gate.flaky ?? [] };
+        source = { ...report, browserFailures, webResult: original.unitFailed ? "failed" : gate.result };
+        if (source.knownFailures) source.knownFailures = { ...source.knownFailures, ...browserFailures };
+        failedStage = original.failedStage;
+        replayGate(dir, report, original.merged, last, original.unitFailed, gate);
+        source = report;
+        failedStage = report.failedStage;
+      } catch (error) {
+        console.error(error.message);
+      }
+    }
+    const result = failedStage ? "failed" : "incomplete";
+    const base = source ?? { sha: plan.sha, level: "full", runId: process.env.SONDER_WEB_RUN, stages: [] };
+    writeReportFiles(dir, { ...base, ok: false, result, finalResult: result, failedStage, browserComplete: false,
+      androidComplete: false, nativeError: value === "host_connectivity_lost" ? value : "invalid_input", webError: value,
+      stages: [...base.stages, { name: "android", status: "incomplete", index: base.stages.length + 1 }] });
     console.log(result);
   } else {
-    const last = count === leases.length;
-    if (earlier) {
-      requireEvidence(earlier.distSha256 === distSha256 && earlier.browserManifestSha256 === report.browserManifestSha256 &&
-        isDeepStrictEqual(earlier.browserBatches, report.browserBatches.slice(0, -1)) &&
-        isDeepStrictEqual(earlier.workerChecks, report.workerChecks) &&
-        isDeepStrictEqual(earlier.stages.slice(0, -1), report.stages.slice(0, -1)), "checkpoint changed");
+    requireEvidence(consistent, "conflicting or stale reports");
+    if (action === "native") {
+      requireEvidence(isDeepStrictEqual(earlier, report), "changed web handoff");
+      checkMetrics(fs.readFileSync(join(dir, "android.log"), "utf8"), "lisa",
+        `lease=${value} run=${report.runId} sha=${report.sha} dist=${report.distSha256}`);
+    } else {
+      requireEvidence(report.browserComplete === last && report.ok === false &&
+        report.result === (last ? "awaiting_android" : "awaiting_browser") && value === (last ? "76" : "77"),
+        "unexpected batch exit");
     }
-    requireEvidence(report.browserBatchCount === count && report.browserBatches.length === leases.length &&
-      report.browserComplete === last && report.ok === false &&
-      report.result === (last ? "awaiting_android" : "awaiting_browser") && value === (last ? "76" : "77") &&
-      verifyWeb(plan, { ...report, result: report.webResult ?? (report.failedStage ? "failed" : report.browserFailures?.result) },
-        { allowFailedFull: true }), "stage or plan mismatch");
-    const file = join(dir, "browser-manifest.json");
-    const manifest = read(file);
-    requireEvidence(manifest.runId === runId && manifest.sha === sha && manifest.count === count &&
-      manifest.distSha256 === distSha256 && digest(join(dir, "dist.tar")) === distSha256 &&
-      digest(file) === report.browserManifestSha256, "manifest identity");
-    reconcile(manifest, report.browserBatches, read(join(dir, "playwright-results.json")), leases);
-    for (const [i, lease] of leases.entries()) {
-      const original = read(join(dir, "playwright-batch-" + (i + 1) + ".json"));
-      requireEvidence(isDeepStrictEqual(casesOf(original), report.browserBatches[i].cases), "batch JSON mismatch");
-      const log = fs.readFileSync(join(dir, "web-lease-" + (i + 1) + ".log"), "utf8");
-      checkMetrics(log, "ao", `batch=${i + 1}/${count} run=${runId} sha=${sha} lease=${lease}`);
+    const { initial, merged, unitFailed } = validateOriginal(dir, report, plan, leases, count, action === "web" ? earlier : null);
+    replayGate(dir, report, merged, last, unitFailed, initial);
+    if (action === "web") {
+      fs.writeFileSync(checkpoint + ".tmp", JSON.stringify(report));
+      fs.renameSync(checkpoint + ".tmp", checkpoint);
     }
-    if (!last) fs.writeFileSync(checkpoint, JSON.stringify(report));
   }
 }

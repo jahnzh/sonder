@@ -68,10 +68,24 @@ REMOTE
 )
   printf -v command '%sbash -c %q _ %q %q %q %q' "$(fleet_command)" "$remote" "$FULL_SHA" "$digest" "$run_id" "${FLEET_ID:-}"
   FLEET_IN_USE=1
-  {
-    git archive --prefix=checkout/ "$FULL_SHA" -- . ':!.env*' ':!data' ':!artifacts' ':!*.pem' ':!*.key' ':!*.p12' ':!*.jks' ':!*.keystore' ':!**/keystore.properties' ':!.npmrc' &&
-    tar cf - -C "$LOCAL_REPORT_DIR" dist.tar
-  } | ssh "${FLEET_SSH[@]}" -o ClearAllForwardings=yes "$FLEET_HOST" "$command" \
+  local wrapper=()
+  if (( ${WEB_COUNT:-0} )); then
+    # Bound archive generation, both tar streams and the remote command
+    # together. A stuck producer must not outlive the SSH consumer.
+    wrapper=(full_timeout 85 900 bash -o pipefail -c "$(declare -f native_transfer); native_transfer \"\$@\"" _)
+  else
+    wrapper=(native_transfer)
+  fi
+  "${wrapper[@]}" "$FULL_SHA" "$LOCAL_REPORT_DIR" "${FLEET_SSH[@]}" -o ClearAllForwardings=yes "$FLEET_HOST" "$command" \
       >"$LOCAL_REPORT_DIR/android.json" 2>"$LOCAL_REPORT_DIR/android.log" || return $?
   native_error=""
+}
+
+native_transfer() {
+  local sha=$1 dir=$2
+  shift 2
+  {
+    git archive --prefix=checkout/ "$sha" -- . ':!.env*' ':!data' ':!artifacts' ':!*.pem' ':!*.key' ':!*.p12' ':!*.jks' ':!*.keystore' ':!**/keystore.properties' ':!.npmrc' &&
+    tar cf - -C "$dir" dist.tar
+  } | ssh "$@"
 }

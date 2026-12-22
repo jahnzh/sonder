@@ -28,7 +28,22 @@ full_reserve() {
   windows+=(900)
   wait=$(node scripts/lib/full-budget.mjs wait "${windows[@]}") || return 75
   SONDER_CI_QUEUE_TIMEOUT=$wait fleet_reserve "$label" "$host" "$cpu" "$mib" "$seconds" || return $?
-  node scripts/lib/full-budget.mjs verify "$FLEET_END" "${windows[@]}" >/dev/null || return 75
+  FULL_UNTIL=$(node scripts/lib/full-budget.mjs verify "$FLEET_END" "${windows[@]}") || return 75
+  FULL_ACTIVE=$FLEET_ID
+}
+
+# All local SSH and SCP calls share one shrinking window. The reserve is
+# the time still needed for later transfers, confirmed stop and release.
+full_limit() {
+  [[ -n ${FULL_ACTIVE:-} && $FULL_ACTIVE == "$FLEET_ID" ]] || return 75
+  node "$ROOT/scripts/lib/full-budget.mjs" limit "$FULL_UNTIL" "$FLEET_END" "$1" "$2"
+}
+
+full_timeout() {
+  local limit
+  limit=$(full_limit "$1" "$2") || return 124
+  shift 2
+  timeout -k 2 "$limit" "$@"
 }
 
 full_web_reserve() {
@@ -45,6 +60,7 @@ full_release() {
     FLEET_IN_USE=0
   fi
   fleet_cli release "$FLEET_ID" >&2 || return 1
+  FULL_ACTIVE=""
   trap - EXIT
   echo "released host=$FLEET_HOST id=$FLEET_ID"
 }

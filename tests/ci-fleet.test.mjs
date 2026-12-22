@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { tempDir } from "./temp-dir.ts";
 
-function fixture(split = false) {
+function fixture(split = false, actual = false) {
   const cwd = tempDir("sonder-fleet-");
   mkdirSync(join(cwd, "scripts/lib"), { recursive: true });
   for (const name of ["ci-run.sh", "ci-ssh.sh", "ci-hosts.json", "ci-dispatch.mjs", "lib/ci-disk.sh", "lib/ci-history.sh", "lib/fleet.sh", "lib/ci-native.sh", "lib/full-budget.mjs", "lib/full-run.sh", "lib/full-browser.mjs", "test-browser.mjs"]) {
@@ -16,7 +16,9 @@ function fixture(split = false) {
     'console.log("estimate ao fixed=600s browser=" + (process.env.ESTIMATE_SECONDS || 100) + "s repeat=0s")');
   copyFileSync(new URL("./fixtures/full-dispatch.mjs", import.meta.url), join(cwd, "transfer.mjs"));
   if (split) {
-    for (const name of ["ci-targets.mjs", "ci-native.mjs", "check-local-support.mjs"]) {
+    mkdirSync(join(cwd, "tests"));
+    writeFileSync(join(cwd, "tests/known-failures.wsl-host.json"), JSON.stringify({ version: 1, entries: [] }));
+    for (const name of ["ci-targets.mjs", "ci-native.mjs", "check-local-support.mjs", "known-failures.mjs", "ci-nightly.mjs"]) {
       copyFileSync(new URL("../scripts/" + name, import.meta.url), join(cwd, "scripts", name));
     }
   } else writeFileSync(join(cwd, "scripts/ci-targets.mjs"), `
@@ -29,27 +31,55 @@ function fixture(split = false) {
   stub("fleet", `case "$1" in
     reserve)
       [[ -z $BUSY ]] || exit 75
+      until_epoch=$(($(date +%s) + 5100))
       if [[ $3 == sonder-native-* ]]; then
         [[ $MODE != timeout ]] || exit 75
-        echo '{"host":"lisa","arch":"x86_64","exclusive":true,"label":"manual:'"$3"'","id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","cpu":1,"mib":2048,"end":4102444800}'
+        until_epoch=$(($(date +%s) + 900))
+        echo '{"host":"lisa","arch":"x86_64","exclusive":true,"label":"manual:'"$3"'","id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","cpu":1,"mib":2048,"end":'"$until_epoch"'}'
         exit 0
       fi
       if [[ $3 == *-web-* ]]; then
         id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         if [[ $3 == *-web-2-* ]]; then
           [[ $MODE != second-timeout ]] || exit 75
+          if [[ $MODE == term-checkpoint ]]; then kill -TERM "$(cat artifacts/ci/*/sonder-ci-*/ci-ssh.pid)"; exit 75; fi
           id=cccccccccccccccccccccccccccccccc
         fi
-        echo '{"host":"ao","arch":"aarch64","exclusive":false,"label":"manual:'"$3"'","id":"'"$id"'","cpu":5,"mib":6144,"end":4102444800}'
+        echo '{"host":"ao","arch":"aarch64","exclusive":false,"label":"manual:'"$3"'","id":"'"$id"'","cpu":5,"mib":6144,"end":'"$until_epoch"'}'
         exit 0
       fi
-      echo '{"host":"ao","arch":"aarch64","exclusive":false,"label":"manual:'"$3"'","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cpu":3,"mib":3584,"end":4102444800}' ;;
-    verify|release|status) exit 0 ;;
+      echo '{"host":"ao","arch":"aarch64","exclusive":false,"label":"manual:'"$3"'","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cpu":3,"mib":3584,"end":'"$until_epoch"'}' ;;
+    verify)
+      if [[ $MODE == near-native && $2 == b* ]]; then touch near-expiry; fi
+      exit 0 ;;
+    release|status) exit 0 ;;
     *) exit 2 ;;
   esac`);
   writeFileSync(join(cwd, "hostname"), "#!/bin/sh\necho andi\n", { mode: 0o755 });
   stub("ssh", "exit 255");
   stub("npm", "exit 1");
+  if (actual) {
+    copyFileSync(new URL("../scripts/check-local.mjs", import.meta.url), join(cwd, "scripts/check-local.mjs"));
+    copyFileSync(new URL("./fixtures/full-remote.mjs", import.meta.url), join(cwd, "runtime.mjs"));
+    mkdirSync(join(cwd, "tests/e2e"));
+    const seconds = {};
+    for (let i = 1; i <= 6; ++i) {
+      const file = "tests/e2e/" + i + ".spec.ts";
+      seconds[file] = 1;
+      writeFileSync(join(cwd, file), "");
+    }
+    writeFileSync(join(cwd, "tests/e2e/spec-seconds.json"), JSON.stringify({ seconds }));
+    for (const name of ["npm", "npx"]) stub(name, 'exec node "$HOME/runtime.mjs" "$@"');
+    // Advance only the wall clock used to compute operation caps. Real
+    // timeout processes must kill the deliberately stalled SCP or SSH.
+    writeFileSync(join(cwd, "clock.cjs"), `
+      if (process.argv[2] === "limit" && require("node:fs").existsSync(process.env.HOME + "/near-expiry")) {
+        const remaining = process.env.MODE === "near-report" ? 119 : 89;
+        Date.now = () => Number(process.argv[4]) * 1000 - remaining * 1000;
+      }
+    `);
+    env.NODE_OPTIONS = "--require=" + join(cwd, "clock.cjs");
+  }
   for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "fixture"]]) {
     assert.equal(run("git", args).status, 0);
   }
@@ -68,6 +98,24 @@ function fixture(split = false) {
     esac`);
     stub("scp", `if [[ "$*" == *"/report/."* || "$*" == *"/check.log "* ]]; then
       node transfer.mjs "\${!#}"
+    fi`);
+  }
+  if (actual) {
+    stub("ssh", `case "\${!#}" in
+      *" -- make_run_dir "*) echo /tmp/sonder-ci-fake ;;
+      *" -- start "*) cat >/dev/null; node runtime.mjs start ;;
+      *" -- probe "*) echo exited "$(cat remote/exit)" ;;
+      *" -- has_report "*) if [[ $MODE == near-report ]]; then touch near-expiry; fi ;;
+      *"bash -c "*)
+        cat >/dev/null
+        if [[ $MODE == near-native ]]; then sleep 15; fi
+        node runtime.mjs native ;;
+    esac`);
+    stub("scp", `if [[ "$*" == *"/report/."* || "$*" == *"/check.log "* ]]; then
+      if [[ $MODE == near-report && $* == *"/report/."* ]]; then sleep 15; fi
+      if [[ $MODE == near-log && $* == *"/check.log "* ]]; then sleep 15; fi
+      if [[ $MODE == near-log && $* == *"/report/."* ]]; then touch near-expiry; fi
+      node runtime.mjs transfer "\${!#}"
     fi`);
   }
   return {
@@ -207,6 +255,9 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
   [null, "two", null, 0],
   [null, "missing-counters", "invalid_input", 4],
   ["unit", "second-timeout", "invalid_input", 1],
+  ["unit", "term-checkpoint", "invalid_input", 1],
+  ["unit", "missing-probe", "invalid_input", 4],
+  ["unit", "unsafe-counters", "invalid_input", 4],
   [null, "second-timeout", "invalid_input", 75],
 ]) {
   test(`split dispatch with ${failedStage ?? "clean web"} and native ${mode} records the correct retry policy`, () => {
@@ -231,7 +282,7 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
     const args = ["--level", "full", "HEAD"];
     if (mode === "wrong-sha") pending.sha = "0".repeat(40);
     const second = mode === "conflict" ? { ...pending, runId: "run-other" } : pending;
-    const run = f.ci(args, { MODE: mode, ESTIMATE_SECONDS: ["two", "second-timeout"].includes(mode) ? "7333" : "100", PENDING: JSON.stringify(pending),
+    const run = f.ci(args, { MODE: mode, ESTIMATE_SECONDS: ["two", "second-timeout", "term-checkpoint"].includes(mode) ? "7333" : "100", PENDING: JSON.stringify(pending),
       SECOND: mode === "truncated" ? "{" : JSON.stringify(second),
       RECEIPT: mode === "late-malformed" ? "{" : JSON.stringify(receipt) });
     assert.equal(run.status, expectedExit, run.stdout + run.stderr);
@@ -240,7 +291,7 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
     if (mode === "conflict" || mode === "wrong-sha") {
       assert.match(read("ci-ssh-result.txt"), /result=remote_setup_failed/);
       assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
-      assert.equal(JSON.parse(read("check-report.json")).result, "awaiting_android");
+      assert.equal(JSON.parse(read("check-report.json")).result, "incomplete");
       assert.equal(f.ci(args, { BUSY: "1" }).status, 75);
       return;
     }
@@ -249,7 +300,12 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
     assert.equal(report.androidComplete, !nativeError);
     assert.equal(report.nativeError, nativeError);
     const nativeFailed = mode === "failed" || mode === "late-failed";
-    assert.equal(report.failedStage, failedStage ?? (nativeFailed ? "android" : null));
+    const unsafe = ["missing-probe", "unsafe-counters"].includes(mode);
+    assert.equal(report.failedStage, unsafe ? null : failedStage ?? (nativeFailed ? "android" : null));
+    if (["second-timeout", "term-checkpoint"].includes(mode)) {
+      assert.doesNotMatch(f.calls().split("fleet release " + "a".repeat(32)).at(-1), /ssh |scp /);
+      if (mode === "term-checkpoint") assert.equal(report.webError, "interrupted");
+    }
     const android = report.stages.at(-1);
     assert.equal(android.status, nativeFailed ? "failed" : nativeError ? "incomplete" : "passed");
     if (mode === "late-failed" || mode === "late-passed") assert.deepEqual(android.junit, receipt.junit);
@@ -266,7 +322,7 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
       assert.match(f.calls(), /fleet release a{32}\nfleet reserve .*web-2-of-2 .*--host ao .*--cpu 5 --mib 6144 --seconds 5100 --wait 1800/);
       assert.match(f.calls(), /fleet release c{32}\nfleet reserve .*sonder-native-/);
       assert.equal(f.calls().match(/ -- setup /g).length, 1);
-    } else if (mode.startsWith("partial") || ["missing-counters", "second-timeout", "truncated"].includes(mode)) assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
+    } else if (mode.startsWith("partial") || ["missing-counters", "unsafe-counters", "missing-probe", "second-timeout", "term-checkpoint", "truncated"].includes(mode)) assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
     else assert.match(f.calls(), /fleet release a{32}\nfleet reserve .*sonder-native-/);
     const next = f.ci(args, { BUSY: "1" });
     assert.equal(next.status, expectedExit === 1 ? 1 : 75, next.stdout + next.stderr);
@@ -287,3 +343,59 @@ test("full refuses an impossible plan or exhausted deadline before contacting fl
   }
   assert.equal(f.shell("test ! -e calls").status, 0);
 });
+
+// Run the real check-local and dispatcher through the nightly decision.
+// The fake transport corrupts only the transferred retry, after the remote
+// process has already classified a passing retry. No issue command runs.
+for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id", "wrong-outcome",
+  "wrong-gate", "lost-probe", "unsafe-counters", "second-timeout", "term-checkpoint",
+  "near-report", "near-log", "near-native"]) {
+  test("full dispatch and issue decision: " + mode, () => {
+    const f = fixture(true, true);
+    const checkpoint = ["second-timeout", "term-checkpoint"].includes(mode);
+    const run = f.ci(["--level", "full", "HEAD"], { MODE: mode, ESTIMATE_SECONDS: checkpoint ? "7333" : "100" });
+    const dir = f.shell('echo artifacts/ci/*/sonder-ci-*/').stdout.trim();
+    const log = run.stdout + run.stderr;
+    const decision = () => {
+      const result = f.shell("node runtime.mjs decision " + dir + " " + run.status);
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    if (mode.startsWith("near-")) {
+      assert.equal(run.status, 4, log);
+      assert.match(f.calls(), /systemctl --user stop/);
+      assert.match(f.calls(), mode === "near-native" ? /ssh .*lisa .*systemd-run/ : /scp .*check.log/);
+      assert.match(f.calls(), mode === "near-native" ? /fleet release b{32}/ : /fleet release a{32}/);
+      assert.equal(decision().result, "incomplete");
+      return;
+    }
+    const report = JSON.parse(readFileSync(join(f.cwd, dir, "report.json")));
+    const valid = ["clean-retry", "failed-again"].includes(mode);
+    const unsafe = ["unsafe-counters", "lost-probe"].includes(mode);
+    assert.equal(run.status, mode === "clean-retry" ? 0 : unsafe ? 4 : 1, log);
+    if (checkpoint) {
+      assert.equal(report.webError, mode === "term-checkpoint" ? "interrupted" : "host_admission_timeout");
+      assert.equal(report.failedStage, "browser");
+      assert.doesNotMatch(f.calls().split("fleet release " + "a".repeat(32)).at(-1), /ssh |scp /);
+    }
+    if (unsafe) assert.equal(report.failedStage, null);
+    assert.equal(report.browserComplete, valid, log);
+    assert.equal(report.androidComplete, valid, log);
+    const issues = decision();
+    if (valid) {
+      assert.equal(issues.result, mode === "clean-retry" ? "passed_with_flaky" : "failed", JSON.stringify(issues));
+      assert.equal(issues.failures.length, mode === "clean-retry" ? 0 : 1);
+      // Even with an intact native receipt the nightly must recheck the files.
+      writeFileSync(join(f.cwd, dir, "playwright-rerun-1.json"), "{}");
+    } else {
+      assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
+      if (!unsafe) {
+        if (!checkpoint) assert.equal(report.webResult, "failed");
+        assert.equal(report.browserFailures.new.length, 1);
+        assert.deepEqual(report.browserFailures.flaky, []);
+      }
+    }
+    assert.equal(decision().result, "incomplete");
+    assert.deepEqual(decision().failures, []);
+  });
+}

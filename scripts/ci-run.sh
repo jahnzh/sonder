@@ -102,6 +102,7 @@ Environment:
 EOF
 }
 
+original_args=("$@")
 DISPATCH=${SONDER_CI_DISPATCH:-}
 LEVEL=land
 REQUESTED_REF=""
@@ -128,7 +129,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DISPATCHER="$ROOT/scripts/ci-dispatch.mjs"
 # shellcheck source=lib/ci-disk.sh
 source "$ROOT/scripts/lib/ci-disk.sh" || { echo "[ci-run] cannot read scripts/lib/ci-disk.sh" >&2; exit 2; }
@@ -147,9 +148,15 @@ if [[ $(hostname -s) == andi ]]; then
   source "$ROOT/scripts/lib/fleet.sh" || exit 2
   fleet_mode=1
   if [[ $LEVEL == full && $STATUS == 0 ]]; then
-    deadline=$(node scripts/lib/full-budget.mjs start) || exit 2
+    deadline=$(node "$ROOT/scripts/lib/full-budget.mjs" start) || exit 2
     read -r SONDER_FULL_DEADLINE_MS full_timeout <<<"$deadline"
     export SONDER_FULL_DEADLINE_MS
+    # Supervise planning and pruning too. Source once under timeout so that
+    # the same supervisor follows the final exec into ci-ssh.
+    if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+      exec timeout --preserve-status -k 90 "$full_timeout" bash -c \
+        'runner=$1; shift; source "$runner"' ci-supervisor "$ROOT/scripts/ci-run.sh" "${original_args[@]}"
+    fi
   fi
 fi
 
@@ -177,7 +184,7 @@ fi
 
 # Check the coordinator side of the split protocol before planning or reserving.
 if (( fleet_mode )) && [[ $LEVEL == full ]]; then
-  if ! git diff --quiet "$FULL_SHA" -- scripts/ci-{run.sh,ssh.sh,targets.mjs,native.mjs,hosts.json} \
+  if ! git diff --quiet "$FULL_SHA" -- scripts/ci-{run.sh,ssh.sh,targets.mjs,native.mjs,nightly.mjs,hosts.json} \
       scripts/check-{local.mjs,local-support.mjs,estimate.mjs} scripts/lib scripts/test-browser.mjs \
       scripts/known-failures.mjs scripts/setup-fleet-python.sh scripts/check-android.sh; then
     echo "[ci-run] Stale full runner scripts. Use a checkout of $FULL_SHA." >&2
@@ -364,12 +371,6 @@ if (( fleet_mode )); then
     new_log_file || exit 1
     export SONDER_CI_DISPATCH=$DISPATCH SONDER_FLEET_TARGET=$host SONDER_FLEET_ESTIMATE="${ESTIMATE:-}"
     echo "queued $FULL_SHA host=$host log=$LOG_FILE"
-    if [[ $LEVEL == full ]]; then
-      deadline=$(node scripts/lib/full-budget.mjs start) || exit 2
-      read -r _ full_timeout <<<"$deadline"
-      # Leave time for TERM cleanup even if SSH or a transfer hangs.
-      exec timeout -k 90 "$full_timeout" bash "$ROOT/scripts/ci-ssh.sh" "$FULL_SHA" > >(tee -a "$LOG_FILE") 2>&1
-    fi
     exec bash "$ROOT/scripts/ci-ssh.sh" "$FULL_SHA" > >(tee -a "$LOG_FILE") 2>&1
   done
   echo "no eligible fleet host" >&2
