@@ -1,10 +1,11 @@
 // @projects firefox, mobile-iphone-slice13
 import { test, expect } from "@playwright/test";
 import type { AudiobookRelease } from "../../src/types";
-import { prowlarrFixtureUrl } from "../prowlarr-browser-fixture";
+import { aliceInfoHash, prowlarrFixtureUrl } from "../prowlarr-browser-fixture";
 
 const abbRelease: AudiobookRelease = {
   id: "alice-abb",
+  infoHash: aliceInfoHash,
   title: "Alice’s Adventures in Wonderland",
   author: "Lewis Carroll",
   url: "https://audiobookbay.lu/abss/alice-abb/",
