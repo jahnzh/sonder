@@ -1658,9 +1658,9 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
         },
       };
     },
-    /** The reader asked to try again after a part could not be loaded. */
     /** Whether no part is in the page: nothing was shown yet, or its loading failed. */
     empty: () => low < 0,
+    /** The reader asked to try again after a part could not be loaded. */
     retry() {
       book.retry();
       again();

@@ -573,6 +573,47 @@ test("a chapter chosen while the book is opening whose part cannot be loaded say
   await expect(footError(page)).toHaveCount(0);
 });
 
+for (const how of ["Retry", "a choice once the server answers"] as const)
+  test(`after an opening that failed, a chapter shown by ${how} leaves the reader open: the narration is followed and marked`, async ({ page }) => {
+    const title = `Failed opening ${randomUUID()}`;
+    const { book, ebook, sentences, map } = await bookWith(page, title, await longBookFixture({ chapters: 4, sentences: 60, title }), (sections, recording) => [
+      { section: sections.sections[0].index, trackId: recording.tracks[0].id, start: 0, duration: 300 },
+    ]);
+    // The text is prepared before the reader opens, and a failed part is asked for again at once: what is waited for
+    // below is the reader, not the server's work or the time between the attempts.
+    expect((await page.request.get(`/api/reader/${ebook}/prepared`)).ok()).toBe(true);
+    await page.addInitScript(() => { (window as any).__sonderLoadWaits = [50, 50]; });
+    const narrated = map.intervals.filter((interval: any) => interval.section === sentences.sections[0].index).sort((a: any, b: any) => a.start - b.start)[20];
+    await narrateAt(page, book, narrated.start + 0.5);
+    let failing = true;
+    await page.route(/\/prepared\/[0-9a-f]+\/parts\/\d+$/, (route) => (failing ? route.fulfill({ status: 500, json: { error: "The server's own sentence." } }) : route.continue()));
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await gotoRead(page, ebook);
+    const room = page.locator(".reader-room");
+    const message = room.locator(".reader-message");
+    await expect(footError(page)).toHaveText("This book could not be loaded.", { timeout: 15000 });
+    const chosen = sentences.sections.at(-1);
+    const chapter = room.getByLabel("Contents sidebar").getByRole("button", { name: chosen.title.trim(), exact: true });
+    if (how === "Retry") {
+      // The message of the opening is put away, so that the next one is the chapter's.
+      await message.getByRole("button", { name: "Dismiss", exact: true }).click();
+      await expect(footError(page)).toHaveCount(0);
+      await chapter.click();
+      await expect(footError(page)).toHaveText("This book could not be loaded.", { timeout: 15000 });
+      failing = false;
+      await message.getByRole("button", { name: "Retry", exact: true }).click();
+    } else {
+      failing = false;
+      await chapter.click();
+    }
+    await expect(band(page).getByRole("heading", { name: chosen.title.trim(), exact: true })).toBeVisible();
+    await expect(footError(page)).toHaveCount(0);
+    // Back to narration shows the narrated sentence and marks it, as in a book that opened at once.
+    await room.locator(".reader-back-narration").click();
+    await expect(room).toHaveAttribute("data-current-passage", narrated.paragraphId);
+    await expect.poll(() => highlightShown(room)).toBe(true);
+  });
+
 test("without a connection the reader says in its own words that this view needs one", async ({ page, context }) => {
   const { book, ebook } = await bookWith(page, `Offline ${randomUUID()}`, await readerFixture({ title: `Offline ${randomUUID()}` }));
   // The app is loaded and the book chosen; then the connection goes and Read is opened.

@@ -465,9 +465,8 @@ export function ReaderView({
       setLoading(true);
       void refresh(true);
     } else if (section !== null && engine.current?.empty()) {
-      source.retry();
       openSection(section);
-    } else if (engine.current?.firstInView() || rendered) engine.current?.retry();
+    } else if (engine.current && !engine.current.empty() && (engine.current.firstInView() || rendered)) engine.current.retry();
     else {
       source.retry();
       setLoading(true);
@@ -590,9 +589,18 @@ export function ReaderView({
     const view = engine.current;
     if (!view) return;
     const ended = following.beginNavigation();
+    // On an empty page the choice asks the server anew, also for the parts that failed before it.
+    const blank = view.empty();
+    if (blank) source?.retry();
     void view
       .showSection(section)
-      .then((first) => { if (first !== false) preparedMoved.current(first ?? view.firstInView()); })
+      .then((first) => {
+        if (first === false || engine.current !== view) return;
+        preparedMoved.current(first ?? view.firstInView());
+        // The opening may have failed, or given way to this chapter: with its text on the page the book is open.
+        setRendered(true);
+        if (blank) for (const failed of ["book-load", "book-offline"] as const) messages.clearError(failed);
+      })
       .catch((error) => {
         // Chosen while the book was opening, it took the opening's place: with no text on the page its failure is told
         // here, or the reader stays blank. With text on the page, that text stays. A stale book is read anew (onStale).
