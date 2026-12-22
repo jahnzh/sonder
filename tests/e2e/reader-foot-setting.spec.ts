@@ -164,7 +164,7 @@ async function expectPopup(page: Page, foot: Locator, button: Locator, name: "Sp
   expect(popupBox.x + popupBox.width).toBeCloseTo(Math.max(16 + popupBox.width, Math.min(buttonBox.x + buttonBox.width, width - 16)), 0);
   const choices = popup.locator("button[aria-pressed]");
   await expect(choices).toHaveText(name === "Speed" ? ["1×", "1.25×", "1.5×", "2×"] :
-    ["Off", "5 min", "15 min", "30 min", "45 min", "60 min", "End of chapter"]);
+    ["Off", "5 min", "15 min", "30 min", "45 min", "60 min", "End of chapter", "Fade out"]);
   for (const choice of await choices.all()) {
     const rect = await box(choice);
     expect(rect.width).toBeGreaterThanOrEqual(44);
