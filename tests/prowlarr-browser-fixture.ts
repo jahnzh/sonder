@@ -1,8 +1,8 @@
 // Test-only Prowlarr transport. Never bundled into the production server.
 export const prowlarrFixtureUrl = "http://prowlarr.fixture.test:9696";
-export const aliceInfoHash = "1".repeat(40);
 export function installProwlarrFixture() {
   const original = globalThis.fetch;
+  const hash = "1".repeat(40);
   const item = (title: string, indexer: string, extra: object) => ({
     guid: `https://${indexer.toLowerCase().replace(/\W/g, "")}.test/${encodeURIComponent(title)}`,
     indexerId: indexer.length,
@@ -31,12 +31,12 @@ export function installProwlarrFixture() {
         item("Alice’s Adventures in Wonderland", "Fixture Tracker", {
           size: 419430400,
           seeders: 25,
-          infoHash: aliceInfoHash,
+          infoHash: hash,
         }),
         item("Alice's Adventures in Wonderland (Unabridged)", "Second Tracker", {
           size: 419430400,
           seeders: 40,
-          infoHash: aliceInfoHash.toUpperCase(),
+          infoHash: hash.toUpperCase(),
         }),
         item("Lewis Carroll - Alice in Wonderland [M4B] 64kbps", "Fixture Tracker", {
           size: 268435456,

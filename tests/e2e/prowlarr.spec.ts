@@ -1,11 +1,10 @@
 // @projects firefox, mobile-iphone-slice13
 import { test, expect } from "@playwright/test";
 import type { AudiobookRelease } from "../../src/types";
-import { aliceInfoHash, prowlarrFixtureUrl } from "../prowlarr-browser-fixture";
+import { prowlarrFixtureUrl } from "../prowlarr-browser-fixture";
 
 const abbRelease: AudiobookRelease = {
   id: "alice-abb",
-  infoHash: aliceInfoHash,
   title: "Alice’s Adventures in Wonderland",
   author: "Lewis Carroll",
   url: "https://audiobookbay.lu/abss/alice-abb/",
@@ -23,7 +22,7 @@ test.afterEach(async ({ request }) => {
     data: { prowlarr: "", prowlarrUrl: "" },
   });
 });
-test("Prowlarr is configured on Connections and merges with AudioBookBay, isolating a failing source", async ({
+test("Prowlarr is configured on Connections and lists its recordings beside AudioBookBay's, isolating a failing source", async ({
   page,
 }) => {
   let abbFails = false;
@@ -81,19 +80,22 @@ test("Prowlarr is configured on Connections and merges with AudioBookBay, isolat
   await page.getByRole("button", { name: "Get another recording", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "Get audiobook", exact: true });
   const rows = sheet.getByRole("radio");
-  // The AudioBookBay release and both indexer copies of the same torrent collapse into one row, with the most seeders.
-  await expect(rows).toHaveCount(2);
-  await expect(rows.first()).toContainText("Kara Shallenberg");
+  // Both indexer copies of the same torrent are one row, with the most seeders. AudioBookBay names no torrent hash, so
+  // its release keeps a row of its own (#988): a like title and size do not make it the same download.
+  await expect(rows).toHaveCount(3);
   await expect(rows.first()).toContainText("40 seeders");
-  await expect(rows.nth(1)).toContainText("Lewis Carroll - Alice in Wonderland [M4B] 64kbps");
-  await expect(rows.nth(1)).toContainText("12 seeders");
+  await expect(rows.first()).not.toContainText("Kara Shallenberg");
+  await expect(rows.nth(1)).toContainText("Kara Shallenberg");
+  await expect(rows.nth(1)).not.toContainText("seeders");
+  await expect(rows.nth(2)).toContainText("Lewis Carroll - Alice in Wonderland [M4B] 64kbps");
+  await expect(rows.nth(2)).toContainText("12 seeders");
   await expect(sheet.getByText("From AudioBookBay and Prowlarr.", { exact: true })).toBeVisible();
   await expect(sheet.getByText(/could not be searched/)).toHaveCount(0);
   expect(await page.content()).not.toContain("fixture-download-key");
 
   // A pending ABB detail request is no longer part of choosing: choosing sends nothing, and a Prowlarr row can be got.
-  await rows.first().click();
   await rows.nth(1).click();
+  await rows.nth(2).click();
   await expect(sheet.getByRole("button", { name: "Get this recording", exact: true })).toBeEnabled();
   releaseDetails();
 
