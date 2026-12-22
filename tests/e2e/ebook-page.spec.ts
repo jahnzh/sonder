@@ -217,11 +217,14 @@ test("the administrator's Ebook page: editions and checks, shared default and Re
     };
   }), matching)).toBe(false);
 
-  // The reader then reads the edition from the server: its prepared text (#806).
+  // The reader then reads the edition from the server: its prepared text (#806). The page still holds the manifest the
+  // first Read loaded and uses it again for five minutes, so the page is loaded afresh first.
   const fetched = page.waitForRequest((request) => new URL(request.url()).pathname === `/api/reader/${encodeURIComponent(matching)}/prepared`);
+  await page.reload();
   await page.getByRole("button", { name: "Back to the book", exact: true }).click();
   await details(page).getByRole("button", { name: "Read", exact: true }).click();
-  await fetched;
+  expect((await (await fetched).response())?.ok()).toBe(true);
+  await expect(page.locator(".reader-room")).toHaveAttribute("data-ebook", matching);
   await expect(page).toHaveURL(new RegExp(`#read/${escape(encodeURIComponent(book.workId))}$`));
 });
 
