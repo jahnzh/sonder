@@ -680,7 +680,12 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     const level = checkLevel(options, {...process.env, ...overrides.env});
     const plan = targetPlan(changedFiles, level);
     const affected = plan.targets;
-    if (affected.includes("android") && fs.existsSync(path.join(disposableDir, "scripts/ci-targets.mjs"))) {
+    // A split run must never produce a green report until lisa returns its receipt.
+    const splitAndroid = affected.includes("android") && baseEnv.SONDER_SPLIT_ANDROID === "1";
+    if (splitAndroid) {
+      stageDefinitions.splice(2, 0, { name: "android-input", command: "tar",
+        args: ["cf", path.join(outputDir, "dist.tar"), "dist"], fullCommand: "tar cf dist.tar dist" });
+    } else if (affected.includes("android") && fs.existsSync(path.join(disposableDir, "scripts/ci-targets.mjs"))) {
       stageDefinitions.splice(2, 0, { name: "android", command: "bash", args: ["scripts/check-android.sh"],
         fullCommand: "bash scripts/check-android.sh" });
     }
@@ -1041,6 +1046,13 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       artifacts: preservedArtifacts,
     };
 
+    if (splitAndroid && isOverallSuccess) {
+      const digest = execFileSync("sha256sum", [path.join(outputDir, "dist.tar")], { encoding: "utf8" }).split(" ")[0];
+      Object.assign(report, { ok: false, result: "awaiting_android", finalResult: "awaiting_android",
+        webResult: result, distSha256: digest });
+      writeReportFiles(outputDir, report);
+      return { ok: false, exitCode: 76, report, outputDir };
+    }
     writeReportFiles(outputDir, report);
 
     if (!options.silent) {

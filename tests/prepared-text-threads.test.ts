@@ -5,6 +5,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { setEnvironmentData } from "node:worker_threads";
 import { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { tempDir } from "./temp-dir.ts";
@@ -238,22 +239,42 @@ test("the sweep removes only the folders of editions that left the library", asy
   assert.deepEqual(folders(), afterwards.filter((name) => !name.startsWith(prefixes.get("s-drive")!)));
 });
 
-/**
- * Waits until the thread line is `expected`, at most five seconds, then asserts it. The calls that fill the queue
- * read the database and the file first, so on a loaded host they arrive later than a fixed pause allows (a check on
- * lisa read the line 50 ms after the calls and found two of six books not yet in it); a line that never comes still
- * fails, with what it was.
- */
+// Pause a real preparation before it reads its messages. A release that
+// happens before the worker reaches Atomics.wait is remembered as well.
+function holdPreparation(id: string) {
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  setEnvironmentData(id, gate);
+  const worker = new URL("../server/prepared-text-worker.ts", import.meta.url);
+  faults.set(id, fault(id, `
+    import { getEnvironmentData } from "node:worker_threads";
+    const gate = getEnvironmentData(${JSON.stringify(id)});
+    if (Atomics.wait(gate, 0, 0, 30000) === "timed-out") throw new Error("Preparation was never released: ${id}");
+    await import(${JSON.stringify(worker.href)});
+  `));
+  return () => {
+    Atomics.store(gate, 0, 1);
+    Atomics.notify(gate, 0);
+    faults.delete(id);
+    setEnvironmentData(id, undefined);
+  };
+}
+
+// File lookups precede queue admission, and a granted slot still has to start its worker.
 async function threadLineReaches(expected: ReturnType<typeof threadLine>, message: string) {
-  const until = Date.now() + 5000;
-  while (Date.now() < until && JSON.stringify(threadLine()) !== JSON.stringify(expected)) await new Promise((resolve) => setTimeout(resolve, 2));
+  const until = performance.now() + 5000;
+  const ready = () => preparedCounts.running === expected.running && JSON.stringify(threadLine()) === JSON.stringify(expected);
+  while (!ready() && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 2));
   assert.deepEqual(threadLine(), expected, message);
+  assert.equal(preparedCounts.running, expected.running, message);
 }
 
 test("at most two threads at once, one of them kept for readers; a reader's book is taken ahead of the waiting ones", async () => {
-  const long = (words: string) => book(`${words} It goes on for a while, sentence after sentence, to keep a thread busy.`, 7000);
-  for (const id of ["q-ahead-1", "q-ahead-2", "q-ahead-3"]) await edition(id, long(`Prepared ahead: ${id}.`));
-  for (const id of ["q-read-1", "q-read-2", "q-read-3"]) await edition(id, long(`A reader opens ${id}.`));
+  const ids = ["q-ahead-1", "q-ahead-2", "q-ahead-3", "q-read-1", "q-read-2", "q-read-3", "q-read-4", "q-read-5"];
+  for (const id of ids) await edition(id);
+  const releaseAhead = holdPreparation("q-ahead-1");
+  const releaseReader = holdPreparation("q-read-1");
+  const releaseFourth = holdPreparation("q-read-4");
+  const releaseFifth = holdPreparation("q-read-5");
   preparedCounts.mostAtOnce = 0;
   let mostAhead = 0;
   let mostRunning = 0;
@@ -265,15 +286,42 @@ test("at most two threads at once, one of them kept for readers; a reader's book
   const done = (id: string) => () => void order.push(id);
   process.env.PREPARED_TEXT_AHEAD = "1";
   try {
-    // Three books are handed over to be prepared ahead (as an ebook search that saves three editions does).
-    const ahead = ["q-ahead-1", "q-ahead-2", "q-ahead-3"].map((id) => ensurePrepared(id, log, { ahead: true }).then(done(id)));
+    // Establish the actual queue order, independent of which file lookup finishes first.
+    const ahead = (id: string) => ensurePrepared(id, log, { ahead: true }).then(done(id));
+    const first = ahead("q-ahead-1");
+    await threadLineReaches({ running: 1, ahead: 1, waiting: 0 }, "the first book owns the background slot");
+    const second = ahead("q-ahead-2");
+    await threadLineReaches({ running: 1, ahead: 1, waiting: 1 }, "the second book waits first");
+    const third = ahead("q-ahead-3");
     await threadLineReaches({ running: 1, ahead: 1, waiting: 2 }, "one thread works ahead, the other is kept for a reader");
-    // Three readers open three other books; then one opens the last of the waiting books.
-    const readers = ["q-read-1", "q-read-2", "q-read-3"].map((id) => ensurePrepared(id, log).then(done(id)));
+    const read = (id: string) => ensurePrepared(id, log).then(done(id));
+    const reader = read("q-read-1");
+    await threadLineReaches({ running: 2, ahead: 1, waiting: 2 }, "the first reader owns the reserved thread");
+    const readers = [reader, read("q-read-2"), read("q-read-3")];
     await threadLineReaches({ running: 2, ahead: 1, waiting: 4 }, "a reader's book has the second thread; two readers' books and two books ahead wait");
     const jumped = ensurePrepared("q-ahead-3", log).then(done("q-ahead-3 for its reader"));
-    await Promise.all([...ahead, ...readers, jumped]);
+    // Keep one background book active. All four reader requests must make
+    // progress in the other slot, including the last book promoted over the second.
+    releaseReader();
+    await Promise.all([...readers, jumped, third]);
+    assert.deepEqual(threadLine(), { running: 1, ahead: 1, waiting: 1 });
+    // Make the waiting background book eligible too. When its slot opens
+    // the queued reader must win it, even though the reserved slot is busy.
+    const fourth = read("q-read-4");
+    await threadLineReaches({ running: 2, ahead: 1, waiting: 1 }, "the reserved slot is busy");
+    const fifth = read("q-read-5");
+    await threadLineReaches({ running: 2, ahead: 1, waiting: 2 }, "both books are waiting");
+    releaseAhead();
+    await first;
+    await threadLineReaches({ running: 2, ahead: 0, waiting: 1 }, "the reader takes the freed slot before the background book");
+    releaseFourth();
+    releaseFifth();
+    await Promise.all([second, fourth, fifth]);
   } finally {
+    releaseReader();
+    releaseAhead();
+    releaseFourth();
+    releaseFifth();
     clearInterval(watch);
     delete process.env.PREPARED_TEXT_AHEAD;
   }
@@ -284,7 +332,7 @@ test("at most two threads at once, one of them kept for readers; a reader's book
   const at = (id: string) => order.indexOf(id);
   for (const id of ["q-read-1", "q-read-2", "q-read-3", "q-ahead-3"]) assert.ok(at(id) < at("q-ahead-2"), `${id} before q-ahead-2: ${order.join(", ")}`);
   settled();
-  for (const id of ["q-ahead-1", "q-ahead-2", "q-ahead-3", "q-read-1", "q-read-2", "q-read-3"]) remove(id);
+  for (const id of ids) remove(id);
 });
 
 test("the server's own first sweep waits fifteen minutes after a start, then runs hourly, and only while the switch is on", async () => {

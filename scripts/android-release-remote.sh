@@ -101,7 +101,14 @@ done
 # Keep all build steps inside one scope, including npm and source synchronization,
 # so a lost SSH connection cannot leave an untracked child before Gradle starts.
 build_workload() {
-start=$(date +%s%3N)
+# Linux reports uptime in centiseconds, independent of wall-clock corrections.
+uptime_ms() {
+  local up
+  read -r up _ </proc/uptime
+  echo $(( 10#${up/./} * 10 ))
+}
+
+start=$(uptime_ms)
 # Do not copy archive timestamps: even unchanged files get the new commit's timestamp.
 rsync -rlp --checksum --delete \
   --exclude='/node_modules/' --exclude='/dist/' \
@@ -120,30 +127,30 @@ rsync -rlp --checksum --delete \
   "$STAGE/source/" "$WORK/"
 cd "$WORK"
 [[ ! -e android/keystore.properties && ! -L android/keystore.properties ]] || { echo 'Unexpected Android signing properties in build cache' >&2; exit 1; }
-printf '[android-release] source sync: %s ms\n' "$(( $(date +%s%3N) - start ))"
+printf '[android-release] source sync: %s ms\n' "$(( $(uptime_ms) - start ))"
 
 # npm ci is required for a changed lockfile or runtime, but need not run for each edit.
 install_key=$({ sha256sum package.json package-lock.json; [[ ! -f .npmrc ]] || sha256sum .npmrc; node --version; npm --version; uname -sm; } | sha256sum | cut -d' ' -f1)
 if [[ ! -d node_modules || ! -f "$CACHE/npm-key" || $(cat "$CACHE/npm-key") != "$install_key" ]]; then
-  start=$(date +%s%3N)
+  start=$(uptime_ms)
   rm -f "$CACHE/npm-key"
   npm ci --no-audit --no-fund --loglevel=error 9>&-
   printf '%s\n' "$install_key" > "$CACHE/npm-key"
-  printf '[android-release] npm ci: %s ms\n' "$(( $(date +%s%3N) - start ))"
+  printf '[android-release] npm ci: %s ms\n' "$(( $(uptime_ms) - start ))"
 else
   echo '[android-release] npm dependencies unchanged'
 fi
 
-start=$(date +%s%3N)
+start=$(uptime_ms)
 npm run build 9>&-
-printf '[android-release] web build: %s ms\n' "$(( $(date +%s%3N) - start ))"
-start=$(date +%s%3N)
+printf '[android-release] web build: %s ms\n' "$(( $(uptime_ms) - start ))"
+start=$(uptime_ms)
 npx cap sync android 9>&-
-printf '[android-release] Capacitor sync: %s ms\n' "$(( $(date +%s%3N) - start ))"
-start=$(date +%s%3N)
+printf '[android-release] Capacitor sync: %s ms\n' "$(( $(uptime_ms) - start ))"
+start=$(uptime_ms)
 cd android
 SONDER_VERSION_CODE="$VERSION_CODE" nice -n 10 bash ./gradlew --no-daemon --max-workers=2 assembleRelease
-printf '[android-release] Gradle: %s ms\n' "$(( $(date +%s%3N) - start ))"
+printf '[android-release] Gradle: %s ms\n' "$(( $(uptime_ms) - start ))"
 APK=app/build/outputs/apk/release/app-release-unsigned.apk
 [[ -f $APK ]] || { echo 'Expected an unsigned release APK' >&2; exit 1; }
 cp "$APK" "$STAGE/unsigned.apk"

@@ -4,6 +4,8 @@
 # Usage: scripts/ci-run.sh [--level land|full] [--dispatch <id>] <commit-sha>
 #        scripts/ci-run.sh --status
 #
+# On andi use the shared fleet queue for ao and lisa. The dispatcher
+# described below remains available on other machines.
 # Every committed check starts here (npm run ci:run, scripts/ci-push.sh, and the
 # pre-push hook for a plain `git push`, #504);
 # scripts/ci-ssh.sh and scripts/ci-deck.sh are the low-level runners this
@@ -86,8 +88,8 @@ Options:
   -h, --help        show this help
 
 Environment:
-  SONDER_CI_HOSTS          host ids in priority order (default wsl,lisa; the
-                           Deck only as fallback when both have no room)
+  SONDER_CI_HOSTS          on andi, ao or lisa (Android requires lisa).
+                           Elsewhere wsl,lisa with Deck fallback.
   SONDER_CI_STATE_DIR      shared queue/state dir
   SONDER_CI_POLL_INTERVAL  queue poll in seconds (default 5)
   SONDER_CI_QUEUE_TIMEOUT  queue wait cap in seconds (default 3600)
@@ -139,8 +141,16 @@ export SONDER_CHECK_LEVEL=$LEVEL
 [[ -z $DISPATCH || $DISPATCH =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] \
   || { echo "invalid --dispatch id: ${DISPATCH}" >&2; exit 2; }
 
+# On the coordinator, a single fleet lease owns placement and enforcement.
+fleet_mode=0
+if [[ $(hostname -s) == andi ]]; then
+  source "$ROOT/scripts/lib/fleet.sh" || exit 2
+  fleet_mode=1
+fi
+
 if [[ $STATUS -eq 1 ]]; then
   [[ -z $REQUESTED_REF ]] || { echo "--status takes no commit" >&2; exit 2; }
+  if (( fleet_mode )); then fleet_cli status; exit $?; fi
   exec node "$DISPATCHER" status
 fi
 
@@ -266,7 +276,30 @@ if git cat-file -e "$FULL_SHA:scripts/ci-targets.mjs" 2>/dev/null; then
   echo "plan $SONDER_CI_PLAN"
 fi
 CI_OVER_BAR_EXIT=9
+unset SONDER_SPLIT_ANDROID
 ESTIMATE_HOSTS=${SONDER_CI_HOSTS:-}
+if (( fleet_mode )); then
+  case "$ESTIMATE_HOSTS" in
+    ""|auto) ESTIMATE_HOSTS=ao,lisa ;;
+    ao|lisa|ao,lisa|lisa,ao) ;;
+    *) echo "Fleet checks require ao or lisa" >&2; exit 2 ;;
+  esac
+  # The skipped list also contains target names. Only selected targets constrain placement.
+  if [[ -n ${SONDER_CI_PLAN:-} ]]; then
+    android=$(node -e 'console.log(JSON.parse(process.env.SONDER_CI_PLAN).targets.includes("android"))') || exit 2
+  else
+    android=false
+  fi
+  if [[ $android == true ]]; then
+    [[ $ESTIMATE_HOSTS != ao ]] || { echo "Android checks require lisa" >&2; exit 2; }
+    if [[ $LEVEL == land && $ESTIMATE_HOSTS == ao,lisa ]]; then
+      export SONDER_SPLIT_ANDROID=1
+      ESTIMATE_HOSTS=ao
+    else
+      ESTIMATE_HOSTS=lisa
+    fi
+  fi
+fi
 if ESTIMATE=$(cd "$ROOT" && node "$ROOT/scripts/check-estimate.mjs" "$FULL_SHA" "$ESTIMATE_HOSTS" --level "$LEVEL" 2>/dev/null) && [[ -n $ESTIMATE ]]; then
   while IFS= read -r line; do echo "$line ${FULL_SHA:0:7}"; done <<<"$ESTIMATE"
   verdict=$(grep '^bar ' <<<"$ESTIMATE" | tail -n 1)
@@ -301,6 +334,18 @@ new_log_file() {
   LOG_FILE="$ARTIFACT_ROOT/ci-run-$(date -u +%Y%m%dT%H%M%SZ)-$$.log"
   : >"$LOG_FILE"
 }
+
+if (( fleet_mode )); then
+  for host in ${ESTIMATE_HOSTS//,/ }; do
+    [[ ,${SONDER_CI_SKIP_HOSTS:-}, != *",$host,"* ]] || continue
+    new_log_file || exit 1
+    export SONDER_CI_DISPATCH=$DISPATCH SONDER_FLEET_TARGET=$host SONDER_FLEET_ESTIMATE="${ESTIMATE:-}"
+    echo "queued $FULL_SHA host=$host log=$LOG_FILE"
+    exec bash "$ROOT/scripts/ci-ssh.sh" "$FULL_SHA" > >(tee -a "$LOG_FILE") 2>&1
+  done
+  echo "no eligible fleet host" >&2
+  exit 9
+fi
 
 release_slot() {
   node "$DISPATCHER" release --pid "$$" >/dev/null 2>&1 || true

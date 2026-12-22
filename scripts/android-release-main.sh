@@ -157,20 +157,27 @@ fi
 echo "[android-release] commit $SHA, versionCode $VERSION_CODE, build host $HOST"
 STAGE=$("${SSH[@]}" "mkdir -p -- '$REMOTE_BASE' && mktemp -d '$REMOTE_BASE/android-stage.XXXXXXXX'")
 [[ $STAGE == "$REMOTE_BASE"/android-stage.* && $STAGE =~ ^/[a-zA-Z0-9._/-]+$ ]] || { STAGE=''; echo 'Unexpected remote staging path' >&2; exit 1; }
-start=$(date +%s%3N)
+# Linux reports uptime in centiseconds, independent of wall-clock corrections.
+uptime_ms() {
+  local up
+  read -r up _ </proc/uptime
+  echo $(( 10#${up/./} * 10 ))
+}
+
+start=$(uptime_ms)
 REMOTE_SECONDS=$((5400 - SECONDS - 120))
 (( REMOTE_SECONDS > 0 )) || { echo 'No time remains to transfer Android source' >&2; exit 1; }
 REMOTE_PHASE=transfer
 git archive --format=tar "$SHA" | "${SSH[@]}" "mkdir -p '$STAGE/source' && timeout --signal=TERM --kill-after=30s ${REMOTE_SECONDS}s tar -xf - -C '$STAGE/source'; rc=\$?; touch '$STAGE/transfer-finished'; exit \$rc"
 REMOTE_PHASE=none
-echo "[android-release] source transfer: $(( $(date +%s%3N) - start )) ms"
+echo "[android-release] source transfer: $(( $(uptime_ms) - start )) ms"
 # Reserve two minutes for the remote daemon cleanup before the outer 90-minute cap.
 REMOTE_SECONDS=$((5400 - SECONDS - 120))
 (( REMOTE_SECONDS > 0 )) || { echo 'No time remains for the Android build' >&2; exit 1; }
 REMOTE_PHASE=build
 "${SSH[@]}" "timeout --signal=TERM --kill-after=60s ${REMOTE_SECONDS}s bash -s -- '$STAGE' '$CACHE' '$VERSION_CODE'" < "$ROOT/scripts/android-release-remote.sh"
 REMOTE_PHASE=none
-start=$(date +%s%3N)
+start=$(uptime_ms)
 REMOTE_SECONDS=$((5400 - SECONDS - 120))
 (( REMOTE_SECONDS > 0 )) || { echo 'No time remains to transfer the Android APK' >&2; exit 1; }
 REMOTE_PHASE=download
@@ -179,11 +186,11 @@ REMOTE_PHASE=none
 EXPECTED=$(timeout 45s "${SSH[@]}" "timeout --signal=TERM --kill-after=5s 20s sha256sum '$STAGE/unsigned.apk'" | cut -d' ' -f1)
 ACTUAL=$(sha256sum "$TMP/unsigned.apk" | cut -d' ' -f1)
 [[ $EXPECTED =~ ^[0-9a-f]{64}$ && $ACTUAL == "$EXPECTED" ]] || { echo 'Transferred Android APK did not match the remote file' >&2; exit 1; }
-echo "[android-release] APK transfer: $(( $(date +%s%3N) - start )) ms"
+echo "[android-release] APK transfer: $(( $(uptime_ms) - start )) ms"
 ARGS=("$TMP/unsigned.apk" "$SIGNED_APK" "$SIGNING_DIR/keystore.properties" "$BUILD_TOOLS" "$VERSION_CODE")
-start=$(date +%s%3N)
+start=$(uptime_ms)
 node "$ROOT/scripts/android-sign-release.mjs" "${ARGS[@]}"
-echo "[android-release] local signing and verification: $(( $(date +%s%3N) - start )) ms"
+echo "[android-release] local signing and verification: $(( $(uptime_ms) - start )) ms"
 if (( INSTALL )); then
   # Publication and verification of the legacy mirror and stable channel share the channel lock.
   publish_signed
