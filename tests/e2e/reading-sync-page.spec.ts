@@ -105,6 +105,9 @@ const captions = (page: Page) => shownPage(page).locator(".part-group-caption").
 
 test("every state names itself as its board does; the steps show the running one; Unsynced passages last", async ({ page }) => {
   const book = await importBook(page, unique("Synced book"));
+  // Keep the real four-second polling interval. Nine cycles exceed the test deadline
+  // in wall time, so advance the browser clock once per state and await its rendering.
+  await page.clock.install();
   const states = STATES(book);
   let shown: unknown = states.preparing;
   await routeListing(page, book, () => shown);
@@ -138,11 +141,13 @@ test("every state names itself as its board does; the steps show the running one
 
   // The listing is read again every 4 seconds while the page is visible: the run moves on by itself.
   shown = { ...states.preparing, bookJob: worker("aligning", { tracksTotal: 43, groupsTotal: 8, groupsDone: 3 }) };
+  await page.clock.fastForward(4_000);
   await expect(stepsOf(page).nth(5)).toHaveText("Aligning text3 of 8 parts", { timeout: 9000 });
   await expect(stepsOf(page).nth(5)).toHaveAttribute("data-state", "running");
 
   // Ready (ReadingSyncReady.dc.html).
   shown = states.ready;
+  await page.clock.fastForward(4_000);
   await expect(region).toHaveAttribute("data-state", "ready", { timeout: 9000 });
   expect(await captions(page)).toEqual(["STATUS", "UNSYNCED PASSAGES · 2"]);
   await expect(region.locator(".reading-sync-caption-value")).toHaveText("Today 14:02 · 38 min on wsl");
@@ -161,12 +166,14 @@ test("every state names itself as its board does; the steps show the running one
 
   // Partly ready (ReadingSyncPartial.dc.html).
   shown = states.partial;
+  await page.clock.fastForward(4_000);
   await expect(region).toHaveAttribute("data-state", "partial", { timeout: 9000 });
   await expect(statusRows(page)).toHaveText([/^Partly ready.*Timings are estimated$/, /^Text mapped.*61%$/]);
   await expect(region.locator(":scope > *").last().getByRole("list", { name: "Unsynced passages · 9", exact: true }).getByRole("listitem")).toHaveCount(9);
 
   // No text matched (ReadingSyncNoMatch.dc.html): no passage list.
   shown = states.noMatch;
+  await page.clock.fastForward(4_000);
   await expect(region).toHaveAttribute("data-state", "no-match", { timeout: 9000 });
   await expect(statusRows(page)).toHaveText(["No text matchedThe narration does not match this edition"]);
   await expect(region.getByText("Choose another recording or edition above.", { exact: true })).toBeVisible();
@@ -176,6 +183,7 @@ test("every state names itself as its board does; the steps show the running one
 
   // Not available (ReadingSyncLanguage.dc.html): no passage list, no buttons, no Details.
   shown = states.language;
+  await page.clock.fastForward(4_000);
   await expect(region).toHaveAttribute("data-state", "not-available", { timeout: 9000 });
   await expect(statusRows(page)).toHaveText(["Not availableReading sync works with English books only"]);
   await expect(region.getByText(/Unsynced passages/)).toHaveCount(0);
@@ -183,6 +191,7 @@ test("every state names itself as its board does; the steps show the running one
 
   // Paused (ReadingSyncPaused.dc.html).
   shown = states.paused;
+  await page.clock.fastForward(4_000);
   await expect(region).toHaveAttribute("data-state", "paused", { timeout: 9000 });
   await expect(statusRows(page)).toHaveText(["PausedResume starts this book over"]);
   await expect(region.locator(".reading-sync-caption-value")).toHaveText("Today 14:20");
@@ -190,12 +199,14 @@ test("every state names itself as its board does; the steps show the running one
 
   // Cancelled (ReadingSyncCancelled.dc.html).
   shown = states.cancelled;
+  await page.clock.fastForward(4_000);
   await expect(region).toHaveAttribute("data-state", "cancelled", { timeout: 9000 });
   await expect(statusRows(page)).toHaveText(["Cancelled"]);
   await expect(region.locator(".reading-sync-buttons").getByRole("button")).toHaveText(["Prepare again"]);
 
   // Stopped (ReadingSyncStopped.dc.html): the step, the reason for each worker, Retry, the pool's count.
   shown = states.stopped;
+  await page.clock.fastForward(4_000);
   await expect(region).toHaveAttribute("data-state", "stopped", { timeout: 9000 });
   await expect(region.locator(".reading-sync-caption-line").first()).toContainText("Stopped");
   await expect(region.getByRole("button", { name: "About Stopped", exact: true })).toBeVisible();
@@ -210,6 +221,7 @@ test("every state names itself as its board does; the steps show the running one
 
   // The older engine: "Preparing · N%" and its line, no steps.
   shown = states.older;
+  await page.clock.fastForward(4_000);
   await expect(region).toHaveAttribute("data-state", "preparing", { timeout: 9000 });
   await expect(statusRows(page)).toHaveText(["Preparing · 43%1 of 2 sections"]);
   await expect(stepsOf(page)).toHaveCount(0);
