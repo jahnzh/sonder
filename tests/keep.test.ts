@@ -41,9 +41,9 @@ test("merge: a change made offline is sent later, and stays pending until answer
 });
 
 test("merge: newer wins either way", () => {
-  // The server's newer off (another device removed the book from the library) beats the device's older on.
+  // The server's newer off (another device removed the book from the library) beats the device's older on. Its files are to go (#860).
   const theirs = mergeKeep([local("w1", true, 10, { pending: true })], [server("w1", false, 20)]);
-  assert.deepEqual(theirs.records, [{ workId: "w1", on: false, at: 20, completeAt: null, pending: false }]);
+  assert.deepEqual(theirs.records, [{ workId: "w1", on: false, at: 20, completeAt: null, pending: false, removing: true }]);
   assert.deepEqual(theirs.send, []);
   // The device's newer choice beats the server's older one and is sent.
   const mine = mergeKeep([local("w1", false, 30)], [server("w1", true, 20)]);
