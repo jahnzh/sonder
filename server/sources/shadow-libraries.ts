@@ -1,12 +1,9 @@
-// The shadow libraries besides the libgen.li family (#901): Anna's Archive with the member key in Settings, Z-Library
+// The shadow libraries besides the libgen.li family (#901): Z-Library
 // with the account in Settings, and the other Library Genesis family (libgen.is/.rs/.st). Each is asked through its
 // own client with Library Genesis's manners (server/sources/libgen-client.ts: one at a time, spaced, a limiting
 // answer retried with growing waits, then rested), and a browser check a later try would not pass is said plainly.
 //
 // What each answered on 2026-11-25 (tests/fixtures):
-// - Anna's Archive: a search without a member session is redirected to `?check=1`, a DDoS-Guard browser check (403);
-//   `/dyn/api/fast_download.json` answers 401 `{"download_url": null, "error": "Invalid secret key"}` for a bad key.
-//   A free key never passed the check (#8); the owner's stored key was not tried from the test host.
 // - Z-Library: `/eapi/user/login` answers 400 `{"success":0,"error":"Incorrect email or password"}`,
 //   `/eapi/user/profile` 400 `{"success":0,"error":"Please login"}`, and an anonymous `/eapi/book/search` DiamWall's
 //   browser check (513). Searching and downloading signed in follow its app API (`/eapi/book/search`,
@@ -15,11 +12,10 @@
 import { createHash } from "node:crypto";
 import { getSecret, getSetting } from "../services.ts";
 import { publicFetch } from "../public-fetch.ts";
-import { parseSearchPage as parseAnnas } from "./annas-archive-parse.ts";
 import { LIBGEN_RS_MIRRORS, parseLibgenRsSearch } from "./libgen-rs-parse.ts";
 import { createSourceClient, sourceTiming, SourceVerificationError } from "./libgen-client.ts";
 
-export type ShadowSource = "annas" | "zlib" | "libgenrs";
+export type ShadowSource = "zlib" | "libgenrs";
 
 /** A result in the shape of server/ebooks.ts `EbookResult`. */
 export type ShadowResult = {
@@ -37,127 +33,6 @@ export type ShadowResult = {
 
 const fetchPublic = (url: string, init: RequestInit) => publicFetch(url, init);
 const ebookOnly = (extension: string | null | undefined) => extension === "epub" || extension === "pdf";
-
-// ---------------------------------------------------------------------------------------------- Anna's Archive
-
-export const ANNAS_DEFAULT_URL = "https://annas-archive.gl";
-export const ANNAS_NAME = "Anna’s Archive";
-export const ANNAS_NO_KEY = "Add your Anna’s Archive key in Settings first.";
-export const ANNAS_REFUSED = "Anna’s Archive refused the key in Settings.";
-export const ANNAS_CHECK = "Anna’s Archive asks for browser verification, which only a member key passes.";
-
-export const annasConfigured = () => !!getSetting("annas");
-const annasBase = () => getSetting("annasUrl") || ANNAS_DEFAULT_URL;
-
-export const annas = createSourceClient({
-  name: ANNAS_NAME,
-  mirrors: [ANNAS_DEFAULT_URL],
-  mirror: () => getSetting("annasUrl"),
-  fetch: fetchPublic,
-  timing: sourceTiming(),
-  // Its check is a redirect to `?check=1`, then DDoS-Guard's page.
-  verification: (response, body) =>
-    /[?&]check=1/.test(response.headers.get("location") ?? "") ||
-    /<title[^>]*>\s*(ddos-guard|just a moment|checking your browser)/i.test(body ?? "")
-      ? new SourceVerificationError(ANNAS_CHECK)
-      : null,
-});
-
-let annasSession: { signature: string; cookie: string; expires: number } | null = null;
-
-/** The member session's cookies, signed in with the key in Settings (kept 30 minutes). */
-async function annasCookie(force = false) {
-  const key = getSecret("annas");
-  if (!key) throw new Error(ANNAS_NO_KEY);
-  const signature = createHash("sha256").update(annasBase() + key).digest("hex");
-  if (!force && annasSession?.signature === signature && annasSession.expires > Date.now()) return annasSession.cookie;
-  const { response } = await annas.request("search", "account/", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "text/html" },
-    body: new URLSearchParams({ key }),
-    redirect: "manual",
-    accept: (status) => status < 400,
-    timeoutMs: 20000,
-  });
-  const cookie = response.headers
-    .getSetCookie()
-    .map((value) => value.split(";")[0])
-    .filter((value) => value.startsWith("aa_"))
-    .join("; ");
-  if (!cookie) throw new Error(ANNAS_REFUSED);
-  annasSession = { signature, cookie, expires: Date.now() + 30 * 60_000 };
-  return cookie;
-}
-
-export async function searchAnnas(q: string): Promise<{ files: ShadowResult[]; website: string }> {
-  const path = `search?${new URLSearchParams([["q", q], ["content", "book_any"], ["ext", "epub"], ["ext", "pdf"]])}`;
-  const cached = !!annasSession;
-  const ask = (cookie: string) =>
-    annas.request("search", path, {
-      headers: { Cookie: cookie, Accept: "text/html" },
-      redirect: "manual",
-      timeoutMs: 20000,
-    });
-  let answer: Awaited<ReturnType<typeof ask>>;
-  try {
-    answer = await ask(await annasCookie());
-  } catch (error) {
-    // A member session may have expired: it is signed in again once.
-    if (!(error instanceof SourceVerificationError) || !cached) throw error;
-    answer = await ask(await annasCookie(true));
-  }
-  // The links name the mirror that answered.
-  const base = answer.mirror;
-  const html = answer.body ?? "";
-  return {
-    files: parseAnnas(html, base)
-      .filter((file) => ebookOnly(file.extension))
-      .slice(0, 50)
-      .map((file) => ({
-        md5: file.md5,
-        source: "annas" as const,
-        title: file.title,
-        authors: file.authors,
-        extension: file.extension,
-        language: file.language,
-        size: file.size,
-        year: file.year,
-        coverUrl: file.coverUrl,
-        url: `${base}/md5/${file.md5}`,
-      })),
-    website: `${base}/${path}`,
-  };
-}
-
-/** The file's fast-download address, from the member API; a refusal says why (a bad key, no membership, no quota). */
-export async function annasDownload(md5: string) {
-  const key = getSecret("annas");
-  if (!key) throw new Error(ANNAS_NO_KEY);
-  const { response, body } = await annas.request("download", `dyn/api/fast_download.json?${new URLSearchParams({ md5, key })}`, {
-    headers: { Accept: "application/json" },
-    accept: (status) => status >= 400 && status < 500,
-    timeoutMs: 20000,
-  });
-  let answer: { download_url?: string | null; error?: string };
-  try {
-    answer = JSON.parse(body ?? "") as typeof answer;
-  } catch (error) {
-    throw new Error(`${ANNAS_NAME} answered something other than its download API.`, { cause: error });
-  }
-  if (answer.error === "Invalid secret key") throw new Error(ANNAS_REFUSED);
-  if (!response.ok || !answer.download_url)
-    throw new Error(
-      `${ANNAS_NAME} gave no fast download${answer.error ? ` (${answer.error})` : ""}. Fast downloads need a membership with downloads left.`,
-    );
-  return answer.download_url.replace(/^http:/i, "https:");
-}
-
-/** Settings' check of the key: signed in and searched once; the answer says what Anna's Archive said. */
-export async function testAnnas() {
-  annasSession = null;
-  await searchAnnas("the");
-  return { ok: true as const };
-}
 
 // ---------------------------------------------------------------------------------------------------- Z-Library
 

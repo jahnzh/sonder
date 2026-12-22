@@ -31,7 +31,7 @@ import {
   type ProbeSession,
 } from "./ebook-set-ctc-session.ts";
 import { normalizeReaderText } from "../src/reading-types.ts";
-import { ebookEditionId, searchEbooks, saveEbook, type EbookResult, type EbookSource } from "./ebooks.ts";
+import { EBOOK_SOURCES, ebookEditionId, searchEbooks, saveEbook, type EbookResult, type EbookSource } from "./ebooks.ts";
 import { namesLanguage } from "./release-language.ts";
 import { publicDomainAge } from "./sources/public-domain.ts";
 import { iso3 } from "./language.ts";
@@ -795,20 +795,18 @@ export function reevaluateEbookSetForWork(workId: string) {
   });
 }
 
-/** Which sources are set up in Settings: Anna's Archive's key, Z-Library's account, Prowlarr. */
-export type ConfiguredSources = { annas: boolean; zlib: boolean; prowlarr: boolean; mam?: boolean };
+export type ConfiguredSources = { zlib: boolean; prowlarr: boolean; mam?: boolean };
 
 /**
  * The sources the series ebook search asks, in order (#901): MyAnonamouse when its session is saved (the owner's order,
- * #911: after a release TorBox has cached, which `fetchTopKIntoEbookSet` takes first), Library Genesis, Anna's Archive
- * and Z-Library when set up, the other Library Genesis family, Prowlarr's book indexers when connected, then Standard
+ * #911: after a release TorBox has cached, which `fetchTopKIntoEbookSet` takes first), Library Genesis,
+ * Z-Library when set up, the other Library Genesis family, Prowlarr's book indexers when connected, then Standard
  * Ebooks and Project Gutenberg for a book old enough to be in the public domain.
  */
 export function seriesEbookSources(work: { year: number | null }, configured: ConfiguredSources, now = new Date()): EbookSource[] {
   return [
     ...(configured.mam ? (["mam"] as const) : []),
     "libgen",
-    ...(configured.annas ? (["annas"] as const) : []),
     ...(configured.zlib ? (["zlib"] as const) : []),
     "libgenrs",
     ...(configured.prowlarr ? (["prowlarr"] as const) : []),
@@ -895,6 +893,7 @@ export async function fetchTopKIntoEbookSet(
   };
   const found = () => downloaded.some((member) => member.status !== "rejected");
   const sources = options.sources ?? [source];
+  if (sources.some((from) => !EBOOK_SOURCES.includes(from))) throw new Error("Unsupported ebook source.");
   // The owner's order (#911): a release TorBox has cached comes first, from any source. Of the series sources only
   // Prowlarr's torrents can be cached, so Prowlarr is asked first; its answer is kept for its own turn, and only a
   // cached release is got before the others.

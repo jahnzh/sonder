@@ -35,7 +35,7 @@ export const POPUP_REACH = 120;
  * The rule (ADR 0019, spec #586 "The rule, asserted once"): the boxes of the head, the foot and a docked panel do
  * not intersect the box of the text. Returns the boxes it measured. A panel docked in the foot's place on a phone
  * (Appearance, a Lookup card) hides the foot, and the panel is measured in its place; the desktop's side slot beside
- * the text (the Guide's browser, a Lookup card) is measured too.
+ * the text (a Lookup card) is measured too.
  *
  * With a setting pop-up open (Speed or the sleep timer, the amendment of 2026-11-24) it allows that pop-up and nothing
  * else (`expectPopupAllowed`). With none open it is as strict as before.
@@ -50,7 +50,7 @@ export async function expectTextUncovered(room: Locator) {
   if (await popups.count()) await expectPopupAllowed(room, boxes.text);
   const covering: Record<string, Box> = { head: boxes.head };
   if (boxes.foot) covering.foot = boxes.foot;
-  // The desktop's side slot beside the text (the Guide's browser, a Lookup card; ADR 0019 amended 2026-12-01).
+  // The desktop's side slot beside the text (a Lookup card; ADR 0019 amended 2026-12-01).
   for (const panel of await room.locator(".reader-body > aside").all()) {
     const value = await panel.boundingBox();
     if (value && value.height > 0) covering[`side ${await panel.getAttribute("aria-label")}`] = value;

@@ -1,5 +1,7 @@
 # Generate a shared Guide in single-pass prefix chunks of the selected EPUB
 
+**Retired in #1054.** Reader lookup now searches the open book for earlier mentions.
+
 A work's Guide is tied to the EPUB edition it was prepared from, with generated entries shared across all users of the server and cached offline under Keep on this device; choosing another edition requires preparing its Guide so citations and cutoffs stay meaningful. Pre-processing walks the edition's prepared text forward in **500-word sub-chapter chunks** using a **single-pass fast generative LLM**, exposing each step only to the current chunk and prior snapshots, and storing progressive milestone snapshots rather than generating full-book biographies and stripping spoilers afterward.
 
 Pre-processing is explicitly started per book by the administrator (never auto-run on import), reports progress through Activity › Server, and makes completed chapters usable while later chapters are still being prepared. Optional live-AI lookups (off by default until admin-enabled with a spend cap) use strict closed-world prefix prompting and cache answers per `(edition, query, cutoff)` across users.

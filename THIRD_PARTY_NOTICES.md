@@ -1,4 +1,4 @@
-The HTML parsers in `server/sources/annas-archive-parse.ts` and `server/sources/libgen-parse.ts` are adapted from [Vaka](https://github.com/vaka-hq/mobile), retrieved 2026-10-26, under its MIT license. Vaka is an independent project; Sonder is not affiliated with it.
+The HTML parser in `server/sources/libgen-parse.ts` is adapted from [Vaka](https://github.com/vaka-hq/mobile), retrieved 2026-10-26, under its MIT license. Vaka is an independent project; Sonder is not affiliated with it.
 
 MIT License
 

@@ -355,11 +355,7 @@ CREATE TABLE IF NOT EXISTS acquisition_packs(acquisition_id TEXT PRIMARY KEY REF
 CREATE TABLE IF NOT EXISTS acquisition_works(acquisition_id TEXT NOT NULL REFERENCES acquisitions(id),work_id TEXT NOT NULL REFERENCES works(id),position REAL,title TEXT NOT NULL,cover TEXT,status TEXT NOT NULL DEFAULT 'waiting' CHECK(status IN ('waiting','ready','choose')),files TEXT,book_id TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(acquisition_id,work_id));
 CREATE INDEX IF NOT EXISTS acquisition_works_work ON acquisition_works(work_id);
 `);
-// The Guide (#934, ADR 0008 and 0009): one row per preparation of an EPUB edition (`build_id`), and what it found. An
-// edition's readers see its active build; Prepare again makes a new build that becomes active only once it is ready.
-// Each chunk's entries, aliases, snapshots, mentions and spend are written in one transaction with the job's counters,
-// so a restart goes on from `completed_chunks`. `guide_spend_log` holds every paid call, for the monthly spend cap.
-// Removing an edition removes its Guide (CASCADE); its spend stays in the ledger without the edition (SET NULL).
+// Legacy Guide schema stays in place for existing databases. No current feature writes these tables.
 sqlite.exec(`
 CREATE TABLE IF NOT EXISTS guide_jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,build_id TEXT NOT NULL UNIQUE,ebook_edition_id TEXT NOT NULL REFERENCES ebook_editions(id) ON DELETE CASCADE,is_active INTEGER NOT NULL DEFAULT 0 CHECK(is_active IN (0,1)),status TEXT NOT NULL CHECK(status IN ('queued','preparing','ready','stopped','failed','cancelled')),total_chunks INTEGER NOT NULL DEFAULT 0,completed_chunks INTEGER NOT NULL DEFAULT 0,completed_end_ordinal INTEGER NOT NULL DEFAULT -1,model_id TEXT,prompt_version TEXT NOT NULL,fingerprint TEXT,input_tokens INTEGER NOT NULL DEFAULT 0,output_tokens INTEGER NOT NULL DEFAULT 0,estimated_cost_usd REAL NOT NULL DEFAULT 0,error TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS guide_jobs_edition ON guide_jobs(ebook_edition_id,is_active);
@@ -377,6 +373,37 @@ CREATE TABLE IF NOT EXISTS guide_live_cache(id INTEGER PRIMARY KEY AUTOINCREMENT
 CREATE UNIQUE INDEX IF NOT EXISTS guide_live_cache_key ON guide_live_cache(ebook_edition_id,normalized_query,mode,cutoff_ordinal);
 CREATE TABLE IF NOT EXISTS guide_section_triage(build_id TEXT NOT NULL REFERENCES guide_jobs(build_id) ON DELETE CASCADE,section_index INTEGER NOT NULL,is_body INTEGER NOT NULL,PRIMARY KEY(build_id,section_index));
 `);
+// A database restored from before retirement can still contain a complete Guide. Keep this
+// idempotent on every open, including after a rollback to a build that wrote these rows again.
+export const retiredGuideSettings = new Set([
+  "guideProvider", "guideBaseUrl", "guideModel", "guideMonthlySpendCap", "guideLiveAiEnabled",
+  "guideKey", "jevKey", "activityPaused:guide",
+]);
+sqlite.transaction(() => {
+  sqlite.exec(`
+    DELETE FROM user_guide_state;
+    DELETE FROM guide_section_triage;
+    DELETE FROM guide_live_cache;
+    DELETE FROM guide_spend_log;
+    DELETE FROM guide_mentions;
+    DELETE FROM guide_snapshots;
+    DELETE FROM guide_aliases;
+    DELETE FROM guide_entries;
+    DELETE FROM guide_jobs;
+  `);
+  const remove = sqlite.prepare("DELETE FROM settings WHERE key = ?");
+  for (const key of retiredGuideSettings) remove.run(key);
+  // Only rewrite valid appearance documents containing the retired field. Preserve unknown
+  // options, malformed saves and unrelated account preferences verbatim.
+  for (const table of ["settings", "user_settings"]) {
+    sqlite.exec(`
+      UPDATE ${table} SET value = json_remove(value, '$.reader.termHighlights')
+      WHERE key = 'appearance' AND CASE WHEN json_valid(value)
+        THEN json_type(value, '$.reader.termHighlights') IS NOT NULL ELSE 0 END
+    `);
+  }
+})();
+
 // One-time copy of the single-account Hardcover key, state and queues to the admin (#15). The old rows stay for rollback.
 export function migrateHardcoverToUsers(): void {
   sqlite.transaction(() => {

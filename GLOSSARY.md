@@ -246,39 +246,8 @@ _Avoid_: Page bookmark, marker
 The action that moves the narration to a chosen sentence in the ebook.
 _Avoid_: Jump audio, seek to text
 
-## Guide
-
-**Guide**:
-The pre-processed, spoiler-safe index of people, places, groups, concepts, terms, events and objects in an ebook edition, browsed as a page or consulted inline while reading.
-_Avoid_: Book knowledge, reading notes, reference, book chat, wiki
-
-**Guide entry**:
-One indexed person, place, group, concept, term, event or object in a work's Guide, with its milestone snapshots, aliases revealed so far and supporting passages.
-_Avoid_: Knowledge entity, node, character (when places, concepts or terms are included)
-
-**Milestone snapshot**:
-A short summary of a Guide entry recorded at a specific point in the text when something meaningful about it is introduced or changes, available only once the knowledge cutoff reaches that point.
-_Avoid_: Knowledge fact, full-book biography, static bio
-
 **Lookup card**:
-The compact docked panel below the text band on a phone, or beside it on a desktop, that displays a Guide entry, fallback suggestions or an optional cached AI explanation while keeping playback running.
-_Avoid_: Popover, modal, sheet, tooltip, drawer
-
-**Knowledge cutoff**:
-The position a user explicitly chooses as the end of the text available to the Guide in spoiler-free mode. It stays fixed while a Lookup card or the Guide is open until explicitly changed, and can move backward independently of the furthest position reached.
-_Avoid_: Progress (when the chosen limit is meant), furthest read
-
-**Spoiler-free mode**:
-The default Guide mode, showing only entries, aliases and milestone snapshots established at or before the user's chosen knowledge cutoff.
-_Avoid_: Progress mode, up-to-position mode
-
-**Complete mode**:
-Guide mode with access to the whole selected ebook edition, regardless of the user's knowledge cutoff.
-_Avoid_: Whole-book mode
-
-**Term highlight**:
-An optional subtle underline on a Guide entry's name or term in the reader's text band (`Off`, `Smart` or `All`) that opens its Lookup card on a tap, subject to the selected mode and knowledge cutoff.
-_Avoid_: Narration highlight (which marks the narrated sentence), link, blue link
+A panel that lists up to five earlier mentions of a word or phrase in the open book. It docks below the text on a phone and beside it on a desktop.
 
 ## Background work
 

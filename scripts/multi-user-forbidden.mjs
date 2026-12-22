@@ -13,12 +13,9 @@
 export const FORBIDDEN = Object.freeze([
   // Settings › Connections and every key: the writes and each connection's test.
   ["PATCH", "/api/settings", { torbox: 5 }],
-  ["POST", "/api/settings/guide/test", {}],
-  ["POST", "/api/settings/jev/test", {}],
   ["POST", "/api/audiobookdb/test", {}],
   ["POST", "/api/prowlarr/test", {}],
   ["POST", "/api/torbox/test", {}],
-  ["POST", "/api/annas/test", {}],
   ["POST", "/api/zlib/test", {}],
   ["POST", "/api/mam/test", {}],
   ["POST", "/api/local/test", {}],
@@ -67,9 +64,6 @@ export const FORBIDDEN = Object.freeze([
   ["POST", "/api/alignments/recover", {}],
   ["POST", "/api/alignments/qa-none/anchors", {}],
   ["GET", "/api/prepared-text"],
-  // Preparing the Guide.
-  ["POST", "/api/ebooks/qa-none/guide/prepare", {}],
-  ["POST", "/api/ebooks/qa-none/guide/cancel", {}],
   // Accounts.
   ["GET", "/api/users"],
   ["POST", "/api/users", {}],
@@ -129,7 +123,6 @@ export const ACCOUNT_SETTINGS_FIELDS = Object.freeze([
   "torboxConfigured",
   "prowlarrConfigured",
   "mamConfigured",
-  "annasConfigured",
   "zlibConfigured",
   "libgenUrl",
 ]);

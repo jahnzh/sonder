@@ -27,7 +27,7 @@ import { parseFile } from "music-metadata";
 import { audioParseOptions, normalizeChapters, type Chapter } from "./chapters.ts";
 import { z } from "zod";
 import { eq, and, gt } from "drizzle-orm";
-import { db, sqlite, dataDir } from "./db.ts";
+import { db, sqlite, dataDir, retiredGuideSettings } from "./db.ts";
 import * as s from "./schema.ts";
 import { seed } from "./seed.ts";
 import { removeUserLibraryRow, setLibraryOrigin } from "./library-origin.ts";
@@ -91,10 +91,7 @@ import { getTorrentStates, transmission, transmissionConfigured } from "./transm
 import { accountTorrentHealth, getTorrentHealth } from "./torrent-health.ts";
 import { searchEbooks, saveEbook, listEbooks, importEbook, EBOOK_SOURCES } from "./ebooks.ts";
 import {
-  ANNAS_DEFAULT_URL,
-  annasConfigured,
   parseZlibToken,
-  testAnnas,
   testZlib,
   ZLIB_DEFAULT_URL,
   zlibConfigured,
@@ -108,13 +105,6 @@ import {
   listServerDownloads,
 } from "./downloads.ts";
 import { encrypt, passwordMatches, hashToken } from "./security.ts";
-import { createGuideProvider, type GuideModelProvider, type GuideProvider } from "./guide-provider.ts";
-import { guideLoop, registerGuide } from "./guide-jobs.ts";
-import { registerGuideState } from "./guide-state.ts";
-import { registerGuideLookup } from "./guide-lookup.ts";
-import { registerGuideLive } from "./guide-live.ts";
-import { registerGuideRead } from "./guide-read.ts";
-import { cancelGuideBuild, resumeGuideBuild } from "./guide-store.ts";
 import {
   getSetting,
   getSecret,
@@ -239,8 +229,6 @@ export async function createApp(options?: {
   background?: BackgroundOptions;
   /** Tests: the media drive's check and sizes for `GET /api/settings` (see `server/server-storage.ts`). */
   storage?: StorageProbe;
-  /** Tests and Guide features share this one outbound provider boundary. */
-  guideProvider?: GuideProvider;
   /** Tests: observe an APK after it has been opened. */
   openAndroidApk?: (path: string) => Promise<FileHandle>;
 }) {
@@ -277,7 +265,6 @@ export async function createApp(options?: {
     }
   }, 2000).unref();
   app.addHook("onClose", async () => { clearInterval(releases); });
-  const guideProvider = options?.guideProvider ?? createGuideProvider();
   const parseJson = app.getDefaultJsonParser("error", "error");
   app.removeContentTypeParser("application/json");
   app.addContentTypeParser(
@@ -416,7 +403,7 @@ export async function createApp(options?: {
     // library, MAM's seeding list), the alignment pool, Save to server, linking an ebook, fault marks and starting
     // Reading sync. The routes that check for themselves (`requireAdmin` in their handler) are not listed here.
     if (
-      /^\/api\/(prowlarr|torbox|annas|zlib|mam)(?:\/|$)/.test(path) ||
+      /^\/api\/(prowlarr|torbox|zlib|mam)(?:\/|$)/.test(path) ||
       path === "/api/alignments/pool" ||
       path === "/api/alignments/pool/staging" ||
       path === "/api/alignments/pool/staging/remove" ||
@@ -617,7 +604,6 @@ export async function createApp(options?: {
       setDisabled: setHostDisabled,
       restarts: hostRestartStates,
     },
-    guide: { resume: (buildId: string) => resumeGuideBuild(buildId), cancel: (buildId: string) => cancelGuideBuild(buildId) },
   };
   registerActivity(app, activityDeps);
   background.add(activitySamplerLoop(app, activityDeps));
@@ -769,7 +755,6 @@ export async function createApp(options?: {
     torboxConfigured: !!getSetting("torbox"),
     prowlarrConfigured: !!prowlarrConfig(),
     mamConfigured: mamConfigured(),
-    annasConfigured: annasConfigured(),
     zlibConfigured: zlibConfigured(),
     libgenUrl: getSetting("libgenUrl") || "https://libgen.li",
   }) : ({
@@ -784,22 +769,12 @@ export async function createApp(options?: {
     audiobookdbSource: audiobookDbKey().source,
     abbUrl: getSetting("abbUrl") || "https://audiobookbay.lu",
     libgenUrl: getSetting("libgenUrl") || "https://libgen.li",
-    // Anna’s Archive and Z-Library (#901): their addresses, and whether a key or an account is saved (never the values).
-    annasUrl: getSetting("annasUrl") || ANNAS_DEFAULT_URL,
-    annasConfigured: annasConfigured(),
     zlibUrl: getSetting("zlibUrl") || ZLIB_DEFAULT_URL,
     zlibConfigured: zlibConfigured(),
     // Which of Z-Library's logins is saved, so each field says so of itself.
     zlibSaved: { email: !!getSetting("zlibEmail"), password: !!getSetting("zlibPassword"), token: !!getSetting("zlibToken") },
     prowlarrUrl: getSetting("prowlarrUrl") || "",
     prowlarrConfigured: !!prowlarrConfig(),
-    guideProvider: getSetting("guideProvider") || "gemini",
-    guideBaseUrl: getSetting("guideBaseUrl") || "",
-    guideModel: getSetting("guideModel") || (getSetting("guideProvider") && getSetting("guideProvider") !== "gemini" ? "" : "gemini-4-hydrogen-low"),
-    guideMonthlySpendCap: getSetting("guideMonthlySpendCap") ? Number(getSetting("guideMonthlySpendCap")) : null,
-    guideLiveAiEnabled: getSetting("guideLiveAiEnabled") === "true",
-    guideConfigured: !!getSetting("guideKey"),
-    jevConfigured: !!getSetting("jevKey"),
     // MyAnonamouse (#911): whether its session is saved (never the value), and when MAM last refused it.
     mamConfigured: mamConfigured(),
     mamRefusedAt: mamRefusedAt(),
@@ -814,6 +789,8 @@ export async function createApp(options?: {
     // and ignored, since Hardcover is removed (#721 part d); an empty save from the reduced Settings form is a no-op (r6#5).
     const fields = Object.keys((req.body ?? {}) as Record<string, unknown>);
     if (fields.length > 0 && !(fields.length === 1 && fields[0] === "hardcover")) requireAdmin(req);
+    if (fields.some((field) => retiredGuideSettings.has(field))) throw new Error("Guide settings are no longer supported.");
+    if (fields.includes("annas") || fields.includes("annasUrl")) throw new Error("This ebook source is no longer supported.");
     const input = z
       .object({
         name: z.string().min(1).max(60).optional(),
@@ -822,9 +799,6 @@ export async function createApp(options?: {
         hardcover: z.string().max(2000).optional(),
         abbUrl: z.url().optional(),
         libgenUrl: z.url().optional(),
-        // Anna’s Archive (#901): its member key, and its address.
-        annasUrl: z.union([z.url(), z.literal("")]).optional(),
-        annas: z.string().max(1000).optional(),
         // Z-Library (#901): its address, and the account (email and password, or a remember-me token).
         zlibUrl: z.union([z.url(), z.literal("")]).optional(),
         zlibEmail: z.string().max(300).optional(),
@@ -832,13 +806,6 @@ export async function createApp(options?: {
         zlibToken: z.string().max(1000).optional(),
         prowlarrUrl: z.union([z.url(), z.literal("")]).optional(),
         prowlarr: z.string().max(200).optional(),
-        guideProvider: z.enum(["gemini", "openai-compatible", "anthropic"]).optional(),
-        guideBaseUrl: z.union([z.url(), z.literal("")]).optional(),
-        guideModel: z.string().trim().max(300).optional(),
-        guideMonthlySpendCap: z.number().positive().finite().nullable().optional(),
-        guideLiveAiEnabled: z.boolean().optional(),
-        guideKey: z.string().trim().max(4000).optional(),
-        jevKey: z.string().trim().max(4000).optional(),
         // MyAnonamouse's session (#911): the `mam_id` a member makes in MAM's preferences, pasted alone or as `mam_id=…`.
         mam: z.string().max(4000).optional(),
       })
@@ -849,26 +816,16 @@ export async function createApp(options?: {
       input.mam = session;
     }
     if (input.mam !== undefined) clearMamRefused();
-    for (const [field, hosts] of [
-      ["annasUrl", /^([a-z0-9-]+\.)?annas-archive\.[a-z]{2,8}$/],
-      ["zlibUrl", /^([a-z0-9-]+\.)?(z-library|z-lib|zlibrary|1lib|singlelogin)\.[a-z]{2,8}$/],
-    ] as const) {
-      const value = input[field];
-      if (!value) continue;
-      const url = new URL(value);
+    if (input.zlibUrl) {
+      const url = new URL(input.zlibUrl);
+      const hosts = /^([a-z0-9-]+\.)?(z-library|z-lib|zlibrary|1lib|singlelogin)\.[a-z]{2,8}$/;
       if (url.protocol !== "https:" || !hosts.test(url.hostname) || url.username || url.password || url.port)
-        throw new Error(field === "annasUrl" ? "Use an HTTPS address of Anna’s Archive." : "Use an HTTPS address of Z-Library.");
-      input[field] = url.origin;
+        throw new Error("Use an HTTPS address of Z-Library.");
+      input.zlibUrl = url.origin;
     }
     if (input.zlibToken && !parseZlibToken(input.zlibToken))
       throw new Error("Paste the remember-me token as remix_userid=…; remix_userkey=… or as id:key.");
     if (input.prowlarrUrl) input.prowlarrUrl = normalizeBaseUrl(input.prowlarrUrl);
-    if (input.guideBaseUrl) {
-      const url = new URL(input.guideBaseUrl);
-      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
-        throw new Error("Use an HTTP or HTTPS Guide address without credentials, a query or a fragment.");
-      input.guideBaseUrl = url.toString().replace(/\/+$/, "");
-    }
     if (input.abbUrl) {
       const u = new URL(input.abbUrl);
       if (
@@ -899,7 +856,7 @@ export async function createApp(options?: {
         db.delete(s.settings).where(eq(s.settings.key, key)).run();
         continue;
       }
-      const v = ["torbox", "prowlarr", "audiobookdb", "annas", "zlibEmail", "zlibPassword", "zlibToken", "mam", "guideKey", "jevKey"].includes(key)
+      const v = ["torbox", "prowlarr", "audiobookdb", "zlibEmail", "zlibPassword", "zlibToken", "mam"].includes(key)
         ? encrypt(String(value))
         : String(value);
       db.insert(s.settings)
@@ -908,35 +865,6 @@ export async function createApp(options?: {
         .run();
     }
     return { ok: true };
-  });
-  app.post("/api/settings/guide/test", async (req) => {
-    requireAdmin(req);
-    const apiKey = getSecret("guideKey");
-    const provider = (getSetting("guideProvider") || "gemini") as GuideModelProvider;
-    const model = getSetting("guideModel") || (provider === "gemini" ? "gemini-4-hydrogen-low" : "");
-    if (!apiKey || !model) throw new Error("Enter the Guide API key and model first.");
-    try {
-      await guideProvider.completeJson({ provider, model, apiKey, baseUrl: getSetting("guideBaseUrl"), prompt: 'Reply with the JSON object {"ok":true}.', maxOutputTokens: 512 });
-      return { ok: true };
-    } catch (cause) {
-      throw new Error("The Guide connection could not be tested. Check the address, model and API key.", { cause });
-    }
-  });
-  app.post("/api/settings/jev/test", async (req) => {
-    requireAdmin(req);
-    const apiKey = getSecret("jevKey");
-    if (!apiKey) throw new Error("Enter the TypeSafe Jev key first.");
-    try {
-      await guideProvider.assessJev({ apiKey, model: "jev-1.14.0", state: { text: "The connection is working." }, questions: { health: { type: "noul", instructions: "Is the connection working?" } } });
-      return { ok: true };
-    } catch (cause) {
-      throw new Error("The TypeSafe Jev connection could not be tested. Check the API key.", { cause });
-    }
-  });
-  // Settings' checks of Anna’s Archive's key and Z-Library's account (#901): what each said, plainly.
-  app.post("/api/annas/test", async () => {
-    if (!annasConfigured()) throw new Error("Enter the Anna’s Archive key first.");
-    return testAnnas();
   });
   app.post("/api/zlib/test", async () => {
     if (!zlibConfigured()) throw new Error("Enter the Z-Library account first.");
@@ -1246,7 +1174,6 @@ export async function createApp(options?: {
     magnetOf: ({ source, key }) => (source === "abb" ? abbMagnet(key) : prowlarrMagnet(key)),
     userOf: currentUserId,
   });
-  // An older client sends "libgen" only; "annas" is a source again (#901), refused plainly without a key.
   const sourceSchema = z.enum(EBOOK_SOURCES);
   app.get("/api/discover/ebooks", async (req) => {
     const { source, q, page } = (z
@@ -1387,14 +1314,6 @@ export async function createApp(options?: {
   background.add(seriesResaveLoop((message) => app.log.warn(message)));
   // Prepared text is made ahead (#827): a sweep after the start and every hour; preparing runs off this thread.
   background.add(preparedTextLoop(app.log));
-  // A book's Guide is prepared only when the administrator asks (#934): one 500-word chunk a round.
-  registerGuide(app);
-  // A reader's Guide mode and knowledge cutoff, the Guide page's reads (#935) and the Lookup card's answer (#936).
-  registerGuideState(app);
-  registerGuideRead(app);
-  registerGuideLookup(app, guideProvider);
-  registerGuideLive(app, guideProvider);
-  background.add(guideLoop(guideProvider));
   app.post("/api/import", async (req) => {
     ensureMediaStorage();
     let title = "";

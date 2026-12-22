@@ -64,7 +64,9 @@ function keptOf(data: unknown, workId: string): Kept | null {
   const search = value.search as EbookSearch & { results?: unknown };
   // An entry of the one-source sheet keeps its rows at the top; settledEbookSearch reads them as Library Genesis's.
   if ((!search.sources && !Array.isArray(search.results)) || typeof search.token !== "number") return null;
-  return { words: value.words, search, chosen: typeof value.chosen === "string" ? value.chosen : null };
+  // A removed source can share an edition id with a current one. Never transfer its selection.
+  const obsolete = Object.keys(search.sources ?? {}).some((source) => !Object.hasOwn(EBOOK_SOURCE_NAMES, source));
+  return { words: value.words, search, chosen: !obsolete && typeof value.chosen === "string" ? value.chosen : null };
 }
 
 /** The first sheet shown since the document loaded (a reload, a link): it searches again whatever its entry kept. */
@@ -79,15 +81,13 @@ type Props = {
   prowlarrConfigured?: boolean | null;
   /** MyAnonamouse's session is saved (#911): its ebooks are searched first. */
   mamConfigured?: boolean;
-  /** Anna’s Archive's key and Z-Library's account are saved in Settings: they are asked too (#901). */
-  annasConfigured?: boolean;
   zlibConfigured?: boolean;
   notify: (text: string) => void;
   /** The library changed: the shell reads the books again. */
   onChanged: () => Promise<void> | void;
 };
 
-export function GetEbookSheet({ workId, online, libgenUrl, prowlarrConfigured, mamConfigured = false, annasConfigured, zlibConfigured, notify, onChanged }: Props) {
+export function GetEbookSheet({ workId, online, libgenUrl, prowlarrConfigured, mamConfigured = false, zlibConfigured, notify, onChanged }: Props) {
   const address = useAddress();
   const route: Route = { name: "get", workId, kind: "ebook" };
   const parent: Route = { name: "book", workId };
@@ -118,7 +118,7 @@ export function GetEbookSheet({ workId, online, libgenUrl, prowlarrConfigured, m
     [],
   );
 
-  const sources = () => ebookSources({ prowlarr: !!prowlarrConfigured, annas: !!annasConfigured, zlib: !!zlibConfigured, mam: mamConfigured });
+  const sources = () => ebookSources({ prowlarr: !!prowlarrConfigured, zlib: !!zlibConfigured, mam: mamConfigured });
   const ask = (next: EbookSearch, requests: EbookAsk[]) => {
     searchRef.current = next;
     setSearch(next);

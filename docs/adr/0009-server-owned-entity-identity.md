@@ -1,5 +1,7 @@
 # The server owns Guide entry identity and deterministic guards
 
+**Retired in #1054.** Reader lookup now searches the open book for earlier mentions.
+
 Extraction never creates Guide entry identifiers. For each 500-word chunk, the server supplies the known prefix Guide entries whose canonical names or approved aliases occur in that chunk's text. The model either reuses a supplied identifier or proposes a new entry; the server validates every reference, rejects unknown ones and assigns a stable identifier to each new entry. Earlier milestone snapshots are never rewritten when later chunks add information (ADR 0008).
 
 Three deterministic server-side guards run on every chunk (validated in Phase 1 E6 across fiction, non-fiction and technical textbooks):
