@@ -39,6 +39,12 @@ export type KeepEntry = {
   recordings?: { recordingId: string; narrator: string }[];
   /** The EPUBs saved for this book on this device (#553): Off finds them after the book left the stored library. */
   ebookIds?: string[];
+  /**
+   * The server turned this book off and its files are still to be removed from this device (#860). Stored with the
+   * off itself, so a run that was cut off between the two (a reload, a closed tab) is finished by the next one. Kept
+   * on this device only; the server's record has no such field.
+   */
+  removing?: boolean;
 };
 
 /** A record of `GET /api/device/keep` (`server/device-keep.ts`). */
@@ -77,6 +83,9 @@ export function mergeKeep(local: readonly KeepEntry[], server: readonly ServerKe
     // The recordings saved here are this device's too (#553): an earlier copy keeps its name.
     const paused = (record: KeepEntry): KeepEntry => {
       const named = { ...record, ...(entry.recordings ? { recordings: entry.recordings } : {}), ...(entry.ebookIds ? { ebookIds: entry.ebookIds } : {}) };
+      // Turned off from the server (Remove from library, here or on another device): its files go (#553), and the
+      // record says so until they are gone (#860).
+      if (!named.on && (entry.on || entry.removing)) return { ...named, removing: true };
       return named.on && entry.pausedAt ? { ...named, pausedAt: entry.pausedAt } : named;
     };
     if (theirs.at > entry.at || theirs.on !== entry.on) {
