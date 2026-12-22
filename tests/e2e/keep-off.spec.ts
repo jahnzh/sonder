@@ -99,6 +99,15 @@ const earlierRemove = (page: Page) => region(page).getByRole("button", { name: "
 const earlierQuestion = (page: Page) => region(page).getByRole("group", { name: "Remove the earlier recording from this device", exact: true });
 const address = (workId: string) => `/#book/${encodeURIComponent(workId)}`;
 
+/**
+ * Off is this device's own first and is sent to the server by the saver's run after it (`tapKeep`), so the server's
+ * record follows the switch: read until it has arrived (#871).
+ */
+const expectOffOnServer = (page: Page, workId: string) =>
+  expect
+    .poll(async () => ((await (await page.request.get("/api/device/keep")).json()).records as { workId: string; on: boolean }[]).find((r) => r.workId === workId)?.on)
+    .toBe(false);
+
 async function settled(page: Page) {
   await page.evaluate(() => document.fonts.ready.then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
 }
@@ -275,9 +284,7 @@ test("Off asks in place with the size; Cancel keeps everything; Remove leaves no
   const reader = await (await page.request.get(`/api/reader/${book.ebookId}`)).json();
   expect(reader.bookmarks.map((b: { id: string }) => b.id)).toContain(bookmark.id);
   // The server's record is off.
-  const records = (await (await page.request.get("/api/device/keep")).json()).records as { workId: string; on: boolean }[];
-  expect(records.find((r) => r.workId === book.workId)?.on).toBe(false);
-
+  await expectOffOnServer(page, book.workId);
 });
 
 test("with nothing on the device, Off turns off without asking", async ({ page }) => {
@@ -481,8 +488,7 @@ test("This device's Remove does what Off does: no file of the book is left, and 
   await expect.poll(() => held(page, [book.recordingId], book.ebookId)).toEqual({ downloads: 0, parts: 0, chunks: 0, epub: 0, text: 0, maps: 0, records: 0, opfs: 0 });
   await page.goto(address(book.workId));
   await expect(keep(page)).toHaveAttribute("aria-checked", "false");
-  const records = (await (await page.request.get("/api/device/keep")).json()).records as { workId: string; on: boolean }[];
-  expect(records.find((r) => r.workId === book.workId)?.on).toBe(false);
+  await expectOffOnServer(page, book.workId);
 });
 
 test("Remove from library on another device turns Keep off from the server: the files go at this device's next run", async ({ page }) => {
