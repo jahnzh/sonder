@@ -833,6 +833,15 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
           },
           limitMs: jsonReport ? browserLimitMs : 0,
         });
+        // Record a real process exit before probe checks can synthesize a
+        // failure. A browser manifest might never be produced after this.
+        if (batch && ["build", "unit"].includes(stageDef.name) && !stageRes.signal &&
+            stageRes.exitCode > 0 && stageRes.exitCode < 126 && !stageRes.stderr.includes("Log write failed:")) {
+          fs.writeFileSync(path.join(outputDir, "stage-failure.json"), JSON.stringify({
+            runId, sha: resolvedSha, name: stageDef.name, exitCode: stageRes.exitCode,
+            startedAt: stageRes.startedAt, completedAt: stageRes.completedAt,
+          }));
+        }
       } catch (err) {
         stageRes = {
           exitCode: 1,

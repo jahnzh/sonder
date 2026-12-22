@@ -3,6 +3,14 @@
 const nowMs = () => Number(process.hrtime.bigint() / 1000000n);
 const serviceMs = 14400000;
 
+// The tracked service execs Node directly. Include module loading and startup
+// in the launcher's window, and never replace an adapter-supplied deadline.
+export function serviceDeadline(inherited = process.env.SONDER_FULL_DEADLINE_MS) {
+  const deadline = inherited === undefined ? nowMs() - Math.ceil(process.uptime() * 1000) + serviceMs : Number(inherited);
+  budget(deadline, [900]);
+  return deadline;
+}
+
 export function budget(deadline, windows, { now = nowMs(), cap = 1800, end, epoch = Date.now() } = {}) {
   if (!Number.isSafeInteger(deadline) || deadline > now + serviceMs ||
       !Number.isSafeInteger(cap) || cap < 1 || !windows.length ||
@@ -53,13 +61,12 @@ export function planWeb(estimate) {
 
 if (import.meta.main) {
   const [, , action, ...args] = process.argv;
-  const deadline = Number(process.env.SONDER_FULL_DEADLINE_MS ?? nowMs() + serviceMs);
+  const deadline = action === "start" ? serviceDeadline() : Number(process.env.SONDER_FULL_DEADLINE_MS);
   if (action === "plan") {
     const { count, browser, longest } = planWeb(Number(args[0]));
     console.error("full longest estimated job including margin=" + longest + "s");
     console.log(count, 3, browser, 5100);
   } else if (action === "start") {
-    budget(deadline, [900]);
     console.log(deadline, Math.floor((deadline - nowMs()) / 1000) - 120);
   } else if (action === "limit") {
     console.log(operationLimit(...args.map(Number)));

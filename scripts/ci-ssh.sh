@@ -512,8 +512,9 @@ remove_pid_file() {
 }
 
 on_signal() {
-  log "Interrupted; cleaning up the remote run"
   trap '' INT TERM
+  if (( WEB_COUNT )); then exec >>"$LOCAL_REPORT_DIR/interrupted.log" 2>&1; fi
+  log "Interrupted; cleaning up the remote run"
   local code=$1
   if (( WEB_COUNT )); then
     full_incomplete interrupted "$code"
@@ -748,6 +749,9 @@ if [[ -n ${11:-} ]]; then
   # Generated locally by fleet_command. Expand PATH on the host.
   read -ra prefix <<<"${11}"
   prefix+=(--setenv="PATH=$PATH")
+  if [[ -n ${PLAYWRIGHT_FIREFOX_PULSE_SERVER:-} ]]; then
+    prefix+=("--setenv=PLAYWRIGHT_FIREFOX_PULSE_SERVER=$PLAYWRIGHT_FIREFOX_PULSE_SERVER")
+  fi
 fi
 setsid nohup "${prefix[@]}" bash -c '
   if [ -n "$5" ]; then export TMPDIR="$5"; fi
@@ -955,7 +959,9 @@ REMOTE
           if ! full_release; then
             native_error=transfer_failed
             rc=4
-          elif ! full_evidence native "$FLEET_ID"; then
+          fi
+          # A failed release cannot authorize an unchecked JUnit verdict.
+          if ! full_evidence native "$FLEET_ID"; then
             if (( rc == 255 )); then
               full_incomplete host_connectivity_lost 5
             else

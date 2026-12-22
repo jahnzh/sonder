@@ -12,6 +12,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { hostname } from "node:os";
 import { isDeepStrictEqual } from "node:util";
+import { serviceDeadline } from "./lib/full-budget.mjs";
 import { verifyPublishedGate } from "./lib/full-browser.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -139,12 +140,26 @@ export function fleetDecision(reportFile, sha, status) {
   }
 }
 
+export function fetchMain(root, deadline) {
+  // Limit the entire git process group, including SSH and credential helpers.
+  function git(args) {
+    const remaining = Math.floor((deadline - Number(process.hrtime.bigint() / 1000000n)) / 1000);
+    const limit = Math.min(120, remaining - 240);
+    if (limit < 1) throw new Error("Nightly deadline exhausted before fetch");
+    return execFileSync("timeout", ["-k", "2", String(limit), "git", ...args],
+      { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  }
+  git(["fetch", "--quiet", "origin", "main"]);
+  return git(["rev-parse", "refs/remotes/origin/main"]).trim();
+}
+
 function main() {
+  const deadline = serviceDeadline();
+  process.env.SONDER_FULL_DEADLINE_MS = String(deadline);
   const artifacts = path.join(ROOT, "artifacts", "ci");
   const out = path.join(artifacts, "nightly");
   fs.mkdirSync(out, { recursive: true });
-  execFileSync("git", ["fetch", "--quiet", "origin", "main"], { cwd: ROOT, stdio: "inherit" });
-  const sha = execFileSync("git", ["rev-parse", "refs/remotes/origin/main"], { cwd: ROOT, encoding: "utf8" }).trim();
+  const sha = fetchMain(ROOT, deadline);
   const date = new Date().toISOString().slice(0, 10);
   const log = path.join(out, `${date}-${sha.slice(0, 7)}.log`);
   const started = Date.now();

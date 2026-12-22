@@ -47,21 +47,25 @@ if (action === "start") {
   }
 } else if (action === "native") {
   const { sha, distSha256 } = read("remote/report/report.json");
+  const failure = Number(mode === "release-unsafe");
   const time = new Date().toISOString();
-  console.error(`lease=${"b".repeat(32)} run=${runId} sha=${sha} dist=${distSha256}\ncpu.max=100000 100000\nhost=lisa arch=x86_64 memory.max=2147483648 ${counters}`);
+  console.error(`lease=${"b".repeat(32)} run=${runId} sha=${sha} dist=${distSha256}\ncpu.max=100000 100000\nhost=lisa arch=x86_64 memory.max=2147483648 ${failure ? "" : counters}`);
   console.log(JSON.stringify({ sha, distSha256, runId, host: "lisa", startedAt: time, completedAt: time,
-    phase: "tests", exitCode: 0, junit: { tests: 1, failures: 0, skipped: 0, errors: 0 } }));
+    phase: "tests", exitCode: failure, junit: { tests: 1, failures: failure, skipped: 0, errors: 0 } }));
 } else if (action === "decision") {
   const file = join(arg, "report.json");
   console.log(JSON.stringify(fleetDecision(file, read(file).sha, Number(process.argv[4]))));
 } else if (action === "run" && arg === "build") {
+  if (mode === "build-failure") process.exit(1);
   fs.mkdirSync("dist");
   fs.writeFileSync("dist/index.html", "web");
 } else if (action === "test") {
+  if (mode === "unit-no-browser") process.exitCode = 1;
   for (const target of ["cpu", "wsl", "modal", "contract"]) {
     if (mode !== "lost-probe" || target !== "cpu") fs.writeFileSync(join(process.env.SONDER_WORKER_RESULTS, target), "passed");
   }
 } else if (action === "playwright" || arg === "test:browser") {
+  if (mode === "unit-no-browser") process.exit(1);
   const retry = process.argv.some(s => s.startsWith("--test-list="));
   const failed = !retry || mode === "failed-again";
   const listed = action === "playwright" && count === 2 ? 6 : 3;

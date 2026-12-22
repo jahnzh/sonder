@@ -133,3 +133,38 @@ test("install-nightly.sh --print renders from a copy that is no git checkout, at
   assert.equal(install.status, 1);
   assert.match(install.stderr, /is not a git checkout/);
 });
+
+test("nightly starts the service budget before bounded fetch and preserves an inherited deadline", () => {
+  const cwd = tempDir("sonder-nightly-clock-");
+  const clock = () => Number(process.hrtime.bigint() / 1000000n);
+  const inherited = clock() + 2000000;
+  // Fail inside fake fetch so no checkout, issue action or dispatch can run.
+  fs.writeFileSync(path.join(cwd, "git"), `#!/bin/sh
+echo "$SONDER_FULL_DEADLINE_MS $*" >"$HOME/seen"
+exit 17
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(cwd, "timeout"), `#!/bin/sh
+echo "$*" >"$HOME/limit"
+shift 3
+exec "$@"
+`, { mode: 0o755 });
+  fs.cpSync(path.join(repository, "scripts"), path.join(cwd, "scripts"), { recursive: true });
+  for (const deadline of [null, inherited, 1]) {
+    const env = { ...process.env, PATH: cwd + ":" + process.env.PATH, HOME: cwd };
+    delete env.SONDER_FULL_DEADLINE_MS;
+    if (deadline) env.SONDER_FULL_DEADLINE_MS = String(deadline);
+    fs.rmSync(path.join(cwd, "seen"), { force: true });
+    const before = clock();
+    const result = spawnSync(process.execPath, ["scripts/ci-nightly.mjs"], { cwd, env, encoding: "utf8" });
+    assert.notEqual(result.status, 0);
+    if (deadline === 1) {
+      assert.equal(fs.existsSync(path.join(cwd, "seen")), false);
+      continue;
+    }
+    const [actual, command] = fs.readFileSync(path.join(cwd, "seen"), "utf8").split(" ");
+    assert.equal(command, "fetch");
+    if (deadline) assert.equal(+actual, deadline);
+    else assert.ok(+actual >= before + 14399998 && +actual <= clock() + 14400000);
+    assert.match(fs.readFileSync(path.join(cwd, "limit"), "utf8"), /^-k 2 120 git fetch /);
+  }
+});

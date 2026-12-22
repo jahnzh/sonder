@@ -7,6 +7,7 @@ import { dealSpecFiles, mergePlaywrightReports } from "../test-browser.mjs";
 
 import { applyReruns, classifyBrowserRun, planReruns, validateKnownFailures } from "../known-failures.mjs";
 import { writeReportFiles } from "../check-local-support.mjs";
+import { complete } from "../ci-native.mjs";
 import { verifyWeb } from "../ci-targets.mjs";
 
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -226,6 +227,32 @@ export function replayGate(dir, report, merged, last, unitFailed, initial) {
   return gate;
 }
 
+function verifyEarlyFailure(dir, report, plan, leases, count) {
+  const { runId, sha, selection, stages, failedStage } = report;
+  const index = failedStage === "build" ? 1 : 3;
+  requireEvidence(["build", "unit"].includes(failedStage) && report.level === "full" &&
+    report.browserBatchCount === count && selection.baseSha === plan.baseSha &&
+    selection.browser === plan.browser && isDeepStrictEqual(selection.targets, plan.targets) &&
+    isDeepStrictEqual(stages.map(s => s.name), ["install", "build", "android-input", "unit", "browser"]) &&
+    stages.slice(0, index).every(s => s.status === "passed" && s.exitCode === 0 && !s.signal),
+    "unverified early stage");
+  const stage = stages[index];
+  const { name, exitCode, startedAt, completedAt } = stage;
+  requireEvidence(stage.status === "failed" && !stage.signal && Number.isInteger(exitCode) &&
+    exitCode > 0 && exitCode < 126 && Date.parse(completedAt) >= Date.parse(startedAt) &&
+    isDeepStrictEqual(read(join(dir, "stage-failure.json")), { runId, sha, name, exitCode, startedAt, completedAt }) &&
+    stage.logFile === "stage-" + (index + 1) + "-" + name + ".log" && fs.statSync(join(dir, stage.logFile)).isFile(),
+    "missing early process evidence");
+  if (index === 1) {
+    requireEvidence(stages.slice(2).every(s => s.status === "skipped" && s.exitCode === null), "build stage order");
+  } else {
+    requireEvidence(report.workerChecks?.required === true &&
+      ["cpu", "wsl", "modal", "contract"].every(t => report.workerChecks.results?.[t] === "passed"), "missing probes");
+  }
+  checkMetrics(fs.readFileSync(join(dir, "web-lease-1.log"), "utf8"), "ao",
+    `batch=1/${count} run=${runId} sha=${sha} lease=${leases[0]}`);
+}
+
 function validateOriginal(dir, report, plan, leases, count, previous) {
   const { sha, runId, distSha256 } = report;
   requireEvidence(sha === plan.sha && report.browserBatchCount === count && report.browserBatches.length === leases.length &&
@@ -244,12 +271,19 @@ function validateOriginal(dir, report, plan, leases, count, previous) {
     digest(file) === report.browserManifestSha256, "manifest identity");
   const merged = read(join(dir, "playwright-results.json"));
   reconcile(manifest, report.browserBatches, merged, leases);
+  let suiteOffset = 0;
   for (const [i, lease] of leases.entries()) {
     const original = read(join(dir, "playwright-batch-" + (i + 1) + ".json"));
-    requireEvidence(isDeepStrictEqual(casesOf(original), report.browserBatches[i].cases), "batch JSON mismatch");
+    // mergePlaywrightReports concatenates suites in lease order. Compare the
+    // source titles and diagnostics too, since those become issue content.
+    requireEvidence(isDeepStrictEqual(casesOf(original), report.browserBatches[i].cases) &&
+      isDeepStrictEqual(original.suites, merged.suites.slice(suiteOffset, suiteOffset + original.suites.length)),
+      "batch JSON mismatch");
+    suiteOffset += original.suites.length;
     const log = fs.readFileSync(join(dir, "web-lease-" + (i + 1) + ".log"), "utf8");
     checkMetrics(log, "ao", `batch=${i + 1}/${count} run=${runId} sha=${sha} lease=${lease}`);
   }
+  requireEvidence(suiteOffset === merged.suites.length, "unattributed suites");
   const stages = report.stages;
   requireEvidence(isDeepStrictEqual(stages.map(s => s.name), ["install", "build", "android-input", "unit", "browser"]) &&
     stages.every(s => !s.signal && Number.isInteger(s.exitCode) && s.exitCode >= 0 && s.exitCode < 128 &&
@@ -266,21 +300,23 @@ function validateOriginal(dir, report, plan, leases, count, previous) {
 // Called again immediately before the nightly considers issue actions.
 export function verifyPublishedGate(dir, report) {
   const pending = read(join(dir, "verified-web.json"));
-  const android = report.stages.at(-1);
-  const failedStage = pending.failedStage ?? (android.status === "failed" ? "android" : null);
-  requireEvidence(android.name === "android" && ["passed", "failed"].includes(android.status) &&
-    report.failedStage === failedStage && report.webResult === pending.webResult &&
-    report.result === (failedStage ? "failed" : pending.webResult) && report.finalResult === report.result &&
-    report.browserComplete && report.androidComplete && !report.webError && !report.nativeError &&
-    pending.runId === report.runId && pending.sha === report.sha && pending.browserComplete &&
-    isDeepStrictEqual(report.browserBatches, pending.browserBatches) &&
-    isDeepStrictEqual(report.browserFailures, pending.browserFailures) &&
-    isDeepStrictEqual(report.browserReruns, pending.browserReruns), "unverified nightly report");
-  const merged = read(join(dir, "playwright-results.json"));
-  const manifest = read(join(dir, "browser-manifest.json"));
-  requireEvidence(digest(join(dir, "browser-manifest.json")) === pending.browserManifestSha256, "changed manifest");
-  reconcile(manifest, pending.browserBatches, merged, pending.browserBatches.map(b => b.leaseId));
-  replayGate(dir, pending, merged, true, pending.failedStage === "unit", originalGate(pending.sha, merged));
+  const { plan, leases, nativeLease, count } = read(join(dir, "verified-leases.json"));
+  requireEvidence(report.browserComplete && report.androidComplete && !report.webError && !report.nativeError &&
+    pending.browserComplete && pending.result === "awaiting_android" && pending.runId === report.runId &&
+    pending.sha === report.sha && count === leases.length && /^[a-f0-9]{32}$/.test(nativeLease) &&
+    !leases.includes(nativeLease), "unverified nightly report");
+  const { initial, merged, unitFailed } = validateOriginal(dir, pending, plan, leases, count);
+  replayGate(dir, pending, merged, true, unitFailed, initial);
+  verifyNativeMetrics(dir, pending, nativeLease);
+  const replay = complete(plan, pending, pending.distSha256, read(join(dir, "android.json")));
+  // Aggregation timestamps depend on when this replay runs.
+  requireEvidence(isDeepStrictEqual(report, { ...replay, completedAt: report.completedAt, durationMs: report.durationMs }),
+    "changed native or web evidence");
+}
+
+function verifyNativeMetrics(dir, report, lease) {
+  checkMetrics(fs.readFileSync(join(dir, "android.log"), "utf8"), "lisa",
+    `lease=${lease} run=${report.runId} sha=${report.sha} dist=${report.distSha256}`);
 }
 
 if (import.meta.main) {
@@ -305,6 +341,15 @@ if (import.meta.main) {
     let source = earlier;
     let failedStage = earlier?.failedStage ?? null;
     if (consistent && (!earlier || earlier.browserBatches.length < leases.length)) {
+      if (!earlier && leases.length === 1 && ["build", "unit"].includes(report.failedStage)) {
+        try {
+          verifyEarlyFailure(dir, report, plan, leases, count);
+          failedStage = report.failedStage;
+          source = report;
+        } catch (error) {
+          console.error(error.message);
+        }
+      }
       try {
         const original = validateOriginal(dir, report, plan, leases, count, earlier);
         // Discard any unproven flaky classification until retry replay succeeds.
@@ -331,8 +376,7 @@ if (import.meta.main) {
     requireEvidence(consistent, "conflicting or stale reports");
     if (action === "native") {
       requireEvidence(isDeepStrictEqual(earlier, report), "changed web handoff");
-      checkMetrics(fs.readFileSync(join(dir, "android.log"), "utf8"), "lisa",
-        `lease=${value} run=${report.runId} sha=${report.sha} dist=${report.distSha256}`);
+      verifyNativeMetrics(dir, report, value);
     } else {
       requireEvidence(report.browserComplete === last && report.ok === false &&
         report.result === (last ? "awaiting_android" : "awaiting_browser") && value === (last ? "76" : "77"),
@@ -343,6 +387,8 @@ if (import.meta.main) {
     if (action === "web") {
       fs.writeFileSync(checkpoint + ".tmp", JSON.stringify(report));
       fs.renameSync(checkpoint + ".tmp", checkpoint);
+    } else if (action === "native") {
+      fs.writeFileSync(join(dir, "verified-leases.json"), JSON.stringify({ plan, leases, count, nativeLease: value }));
     }
   }
 }

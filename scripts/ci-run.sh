@@ -371,6 +371,11 @@ if (( fleet_mode )); then
     new_log_file || exit 1
     export SONDER_CI_DISPATCH=$DISPATCH SONDER_FLEET_TARGET=$host SONDER_FLEET_ESTIMATE="${ESTIMATE:-}"
     echo "queued $FULL_SHA host=$host log=$LOG_FILE"
+    if [[ $LEVEL == full ]]; then
+      # The supervisor signals the whole process group. Keep the drain alive
+      # until the runner closes its pipe after checkpoint recovery.
+      exec bash "$ROOT/scripts/ci-ssh.sh" "$FULL_SHA" > >(trap '' TERM INT; exec tee -a "$LOG_FILE") 2>&1
+    fi
     exec bash "$ROOT/scripts/ci-ssh.sh" "$FULL_SHA" > >(tee -a "$LOG_FILE") 2>&1
   done
   echo "no eligible fleet host" >&2

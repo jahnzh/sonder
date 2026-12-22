@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { tempDir } from "./temp-dir.ts";
@@ -42,7 +42,15 @@ function fixture(split = false, actual = false) {
         id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         if [[ $3 == *-web-2-* ]]; then
           [[ $MODE != second-timeout ]] || exit 75
-          if [[ $MODE == term-checkpoint ]]; then kill -TERM "$(cat artifacts/ci/*/sonder-ci-*/ci-ssh.pid)"; exit 75; fi
+          if [[ $MODE == term-checkpoint ]]; then
+            runner=$(cat artifacts/ci/*/sonder-ci-*/ci-ssh.pid)
+            supervisor=$(ps -o ppid= -p "$runner" | tr -d ' ')
+            [[ $(ps -o comm= -p "$supervisor") == timeout ]] || exit 2
+            ps -eo pgid,comm | grep -Eq "^ *$supervisor +tee$" || exit 2
+            # GNU timeout forwards this TERM to its whole process group.
+            kill -TERM "$supervisor"
+            exit 75
+          fi
           id=cccccccccccccccccccccccccccccccc
         fi
         echo '{"host":"ao","arch":"aarch64","exclusive":false,"label":"manual:'"$3"'","id":"'"$id"'","cpu":5,"mib":6144,"end":'"$until_epoch"'}'
@@ -52,7 +60,8 @@ function fixture(split = false, actual = false) {
     verify)
       if [[ $MODE == near-native && $2 == b* ]]; then touch near-expiry; fi
       exit 0 ;;
-    release|status) exit 0 ;;
+    release) [[ $MODE != release-unsafe || $2 != b* ]] ;;
+    status) exit 0 ;;
     *) exit 2 ;;
   esac`);
   writeFileSync(join(cwd, "hostname"), "#!/bin/sh\necho andi\n", { mode: 0o755 });
@@ -349,7 +358,7 @@ test("full refuses an impossible plan or exhausted deadline before contacting fl
 // process has already classified a passing retry. No issue command runs.
 for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id", "wrong-outcome",
   "wrong-gate", "lost-probe", "unsafe-counters", "second-timeout", "term-checkpoint",
-  "near-report", "near-log", "near-native"]) {
+  "near-report", "near-log", "near-native", "build-failure", "unit-no-browser", "release-unsafe"]) {
   test("full dispatch and issue decision: " + mode, () => {
     const f = fixture(true, true);
     const checkpoint = ["second-timeout", "term-checkpoint"].includes(mode);
@@ -370,6 +379,18 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
       return;
     }
     const report = JSON.parse(readFileSync(join(f.cwd, dir, "report.json")));
+    if (["build-failure", "unit-no-browser", "release-unsafe"].includes(mode)) {
+      const release = mode === "release-unsafe";
+      assert.equal(run.status, release ? 4 : 1, log);
+      assert.equal(report.failedStage, release ? null : mode === "build-failure" ? "build" : "unit", log);
+      assert.equal(report.browserComplete, false);
+      assert.equal(report.androidComplete, false);
+      if (release) assert.match(f.calls(), /fleet release b{32}/);
+      else assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
+      assert.equal(decision().result, "incomplete");
+      assert.deepEqual(decision().failures, []);
+      return;
+    }
     const valid = ["clean-retry", "failed-again"].includes(mode);
     const unsafe = ["unsafe-counters", "lost-probe"].includes(mode);
     assert.equal(run.status, mode === "clean-retry" ? 0 : unsafe ? 4 : 1, log);
@@ -385,6 +406,21 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
     if (valid) {
       assert.equal(issues.result, mode === "clean-retry" ? "passed_with_flaky" : "failed", JSON.stringify(issues));
       assert.equal(issues.failures.length, mode === "clean-retry" ? 0 : 1);
+      if (mode === "failed-again") {
+        for (const name of ["playwright-batch-1.json", "android.json", "android.log", "web-lease-1.log"]) {
+          const file = join(f.cwd, dir, name);
+          const original = readFileSync(file, "utf8");
+          unlinkSync(file);
+          assert.equal(decision().result, "incomplete", name);
+          const changed = name.endsWith(".log") ? original.replace("oom=0", "oom=1") :
+            name === "android.json" ? original.replace('"failures":0', '"failures":1').replace('"exitCode":0', '"exitCode":1') :
+            original.replace('"title":"first"', '"title":"other"');
+          assert.notEqual(original, changed);
+          writeFileSync(file, changed);
+          assert.deepEqual(decision().failures, [], name);
+          writeFileSync(file, original);
+        }
+      }
       // Even with an intact native receipt the nightly must recheck the files.
       writeFileSync(join(f.cwd, dir, "playwright-rerun-1.json"), "{}");
     } else {
@@ -399,3 +435,24 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
     assert.deepEqual(decision().failures, []);
   });
 }
+
+test("detached web launcher forwards only a nonempty remote Firefox pulse server in each batch", () => {
+  const script = readFileSync(new URL("../scripts/ci-ssh.sh", import.meta.url), "utf8");
+  const body = script.split("remote_bash start ")[1].split("<<'REMOTE'\n")[1].split("\nREMOTE\n")[0];
+  const dir = tempDir("sonder-firefox-launch-");
+  mkdirSync(join(dir, "checkout"));
+  for (const batch of ["1/2", "2/2"]) for (const value of [undefined, "", "unix:/remote pulse/$socket"]) {
+    const env = { PATH: process.env.PATH };
+    // Some hosts set the real socket during shell startup.
+    if (value !== undefined) env.FIXTURE_SERVER = value;
+    const setup = value === undefined ? "unset PLAYWRIGHT_FIREFOX_PULSE_SERVER" : "export PLAYWRIGHT_FIREFOX_PULSE_SERVER=$FIXTURE_SERVER";
+    const run = spawnSync("bash", ["--norc", "-c", setup + '\nsetsid() { printf "%s\\n" "$@"; }\n' + body + "\nwait",
+      "_", "start", dir, "sha", "known", "", "", "", "", "", "full", "systemd-run --setenv=SONDER_WEB_BATCH=" + batch],
+    { env, encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    const args = readFileSync(join(dir, "check.log"), "utf8").split("\n");
+    assert.ok(args.includes("--setenv=SONDER_WEB_BATCH=" + batch));
+    assert.deepEqual(args.filter(arg => arg.startsWith("--setenv=PLAYWRIGHT_FIREFOX_PULSE_SERVER=")),
+      value ? ["--setenv=PLAYWRIGHT_FIREFOX_PULSE_SERVER=" + value] : []);
+  }
+});

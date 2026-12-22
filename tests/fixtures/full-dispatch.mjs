@@ -44,7 +44,7 @@ if (target === "native") {
       stats: { expected: failed ? 0 : 1, unexpected: failed ? 1 : 0, skipped: 0, flaky: 0 } });
   }
   const merged = { config: { configFile: "/snapshot/playwright.config.ts", rootDir: "/snapshot/tests/e2e" },
-    suites: [{ specs }], errors: [], stats: { expected: failed ? 0 : n, unexpected: failed ? n : 0, skipped: 0, flaky: 0 } };
+    suites: specs.map(spec => ({ specs: [spec] })), errors: [], stats: { expected: failed ? 0 : n, unexpected: failed ? n : 0, skipped: 0, flaky: 0 } };
   write("playwright-results.json", merged);
   let gate = classifyBrowserRun({ entries: [], report: merged, stageExitCode: Number(failed) });
   if (failed && n === count) {
