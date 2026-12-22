@@ -160,7 +160,8 @@ for (const book of BOOKS)
         // The legs have a generator of their own, so a seed walks the same legs in every layout.
         const next = random(seed * 7919 + book.chapters), aside = random(seed * 104729 + 1);
         // Opened near the book's start, so that the walk can reach the book's first page.
-        const start = (seed ? manifest.parts[2 + Math.floor(next() * 2)].last : manifest.parts.at(-1).first) as string;
+        const opened = seed ? 2 + Math.floor(next() * 2) : manifest.parts.length - 1;
+        const start = (seed ? manifest.parts[opened].last : manifest.parts[opened].first) as string;
         const section = sentences.sections.find((entry: any) => entry.paragraphs.some((paragraph: any) => paragraph.id === start));
         expect((await page.request.put(`/api/reader/${ebook}/progress`, { data: { locator: { section: section.index, paragraphId: start, quote: section.paragraphs.find((entry: any) => entry.id === start).text, progression: 0.5 }, baseRevision: 0, eventId: `walk-${randomUUID()}`, deviceId: "another-device", updatedAt: Date.now(), origin: "reading" } })).ok()).toBe(true);
         await gotoRead(page, ebook);
@@ -184,7 +185,7 @@ for (const book of BOOKS)
         const joints = { back: 0, forward: 0 }, dropped = { behind: 0, beyond: 0 };
         const ends = (now: Shown) => ({ first: order.get(now.ids[0]!) ?? -1, last: order.get(now.ids.at(-1)!) ?? -1 });
         /** Counts the parts that came into the page and went out of it, from one read of the page to the next. */
-        let parts = shown.parts;
+        let parts = String(opened);
         const came = (now: string) => {
           const first = (list: string) => Number(list.split(",")[0]), final = (list: string) => Number(list.split(",").at(-1));
           if (first(now) < first(parts)) joints.back++;
@@ -193,6 +194,10 @@ for (const book of BOOKS)
           if (final(now) < final(parts)) dropped.beyond++;
           parts = now;
         };
+        // The book opens on one part, and those beside it come in around it: counted from that part, whether they came
+        // before the first read above or after it. A host that had them in by then used to leave them out, and its walk
+        // was one joint short (#986).
+        came(shown.parts);
         /** One turn, and everything that must be true after it. False at the book's first and last page. */
         const turn = async (direction: 1 | -1) => {
           const here = ends(shown);
