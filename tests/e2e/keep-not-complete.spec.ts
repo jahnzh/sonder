@@ -91,7 +91,7 @@ const danger = (page: Page) =>
     return value;
   });
 
-test("a save refused by the source: Not complete in the failed colour, the reason and Retry; the dot and Needs attention; Retry finishes it", async ({ page }) => {
+test("a save refused by the source: Not complete in the failed colour, the reason and Retry; a foreground return does not try again", async ({ page }) => {
   skipWithoutBlobStore();
   const book = await importBook(page, unique("Refused"));
   const refuse = await refuseSaves(page, book.trackId);
@@ -128,7 +128,16 @@ test("a save refused by the source: Not complete in the failed colour, the reaso
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await page.waitForTimeout(500);
   expect(refuse.refused).toBe(refused);
+});
 
+test("a refused save is under Needs attention and first on This device, with the dot; Retry on the Book page finishes it", async ({ page }) => {
+  skipWithoutBlobStore();
+  const book = await importBook(page, unique("Refused again"));
+  const refuse = await refuseSaves(page, book.trackId);
+  await page.goto(address(book.workId));
+  await keep(page).click();
+  await expect(line(page)).toHaveText("Not complete · 0 of 1 files", { timeout: 20_000 });
+  await expect(dot(page)).toBeVisible();
   // Now: under Needs attention with Retry.
   await page.goto("/#activity");
   await expect(group(page, "Needs attention")).toContainText(book.title);
@@ -191,7 +200,7 @@ test("a full device: This device is full on the book, and the note under Storage
   await expect(kept).toContainText("Audiobook · 5.1 MB", { timeout: 30_000 });
 });
 
-test("a paused save waits with Resume after a reload and resumes on Resume; a book missing a file is not under On device", async ({ page }) => {
+test("a paused save waits with Resume after a reload and resumes on Resume; only then it is under On device", async ({ page }) => {
   skipWithoutBlobStore();
   const book = await importBook(page, unique("Paused"));
   const done = await importBook(page, unique("Complete"));
@@ -206,6 +215,57 @@ test("a paused save waits with Resume after a reload and resumes on Resume; a bo
     const response = await route.fetch().catch(() => null);
     if (response) await route.fulfill({ response }).catch(() => {});
   });
+  // A complete kept book first.
+  await page.goto(address(done.workId));
+  await keep(page).click();
+  await expect(line(page)).toHaveText(/^Audiobook · 5\.1 MB$/, { timeout: 30_000 });
+  await page.goto(address(book.workId));
+  await keep(page).click();
+  await expect(line(page)).toHaveText("Saving · 0 of 1 files");
+  await page.goto("/#activity/device");
+  const saving = group(page, "Saving now");
+  await saving.getByRole("button", { name: `Pause saving ${book.title}` }).click();
+  await expect(saving).toHaveCount(0);
+  hold = false;
+  for (const resolve of waiting.splice(0)) resolve();
+
+  // A reload: the pause stands; nothing is fetched, Now lists it under Waiting with Resume.
+  const before = requests;
+  await page.reload();
+  await page.goto("/#activity");
+  const waitingGroup = group(page, "Waiting");
+  await expect(waitingGroup).toContainText(book.title);
+  await expect(waitingGroup).toContainText("Not complete · 0 of 1 files");
+  await expect(waitingGroup.getByRole("button", { name: `Resume ${book.title}` })).toBeVisible();
+  // A pause asks for nothing: the book is not under Needs attention.
+  await expect(group(page, "Needs attention").filter({ hasText: book.title })).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await page.waitForTimeout(500);
+  expect(requests).toBe(before);
+
+  // The paused book is not under On device; the complete one is.
+  await page.goto("/#library");
+  const onDevice = page.getByRole("group", { name: "Filter your library", exact: true }).getByRole("button", { name: "On device", exact: true });
+  await onDevice.click();
+  await expect(onDevice).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel(`About ${done.title}`)).toBeVisible();
+  await expect(page.getByLabel(`About ${book.title}`)).toHaveCount(0);
+
+  // Resume on the Book page saves it.
+  await page.goto(address(book.workId));
+  await expect(line(page)).toHaveText("Not complete · 0 of 1 files");
+  await region(page).getByRole("button", { name: "Resume" }).click();
+  await expect(line(page)).toHaveText(/^Audiobook · 5\.1 MB$/, { timeout: 30_000 });
+  expect(requests).toBeGreaterThan(before);
+  // Complete: now under On device (the chip is remembered).
+  await page.goto("/#library");
+  await expect(onDevice).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel(`About ${book.title}`)).toBeVisible();
+});
+
+test("a kept book missing a file is under Needs attention and not under On device", async ({ page }) => {
+  skipWithoutBlobStore();
+  const done = await importBook(page, unique("Complete"));
   // A complete kept book first.
   await page.goto(address(done.workId));
   await keep(page).click();
@@ -226,51 +286,14 @@ test("a paused save waits with Resume after a reload and resumes on Resume; a bo
   await keep(page).click();
   await expect(line(page)).toHaveText("Not complete · 1 of 2 files", { timeout: 30_000 });
   await expect(reason(page)).toHaveText("The server could not supply 1 file.");
-
-  await page.goto(address(book.workId));
-  await keep(page).click();
-  await expect(line(page)).toHaveText("Saving · 0 of 1 files");
-  await page.goto("/#activity/device");
-  const saving = group(page, "Saving now");
-  await saving.getByRole("button", { name: `Pause saving ${book.title}` }).click();
-  await expect(saving).toHaveCount(0);
-  hold = false;
-  for (const resolve of waiting.splice(0)) resolve();
-
-  // A reload: the pause stands; nothing is fetched, Now lists it under Waiting with Resume.
-  const before = requests;
-  await page.reload();
   await page.goto("/#activity");
-  const waitingGroup = group(page, "Waiting");
-  await expect(waitingGroup).toContainText(book.title);
-  await expect(waitingGroup).toContainText("Not complete · 0 of 1 files");
-  await expect(waitingGroup.getByRole("button", { name: `Resume ${book.title}` })).toBeVisible();
-  // A pause asks for nothing: the book is not under Needs attention (the refused text of the other book is).
   await expect(group(page, "Needs attention")).toContainText(partial.title);
-  await expect(group(page, "Needs attention")).not.toContainText(book.title);
-  await page.evaluate(() => window.dispatchEvent(new Event("online")));
-  await page.waitForTimeout(500);
-  expect(requests).toBe(before);
-
-  // The book missing its file is not under On device; the complete one is.
   await page.goto("/#library");
   const onDevice = page.getByRole("group", { name: "Filter your library", exact: true }).getByRole("button", { name: "On device", exact: true });
   await onDevice.click();
   await expect(onDevice).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel(`About ${done.title}`)).toBeVisible();
-  await expect(page.getByLabel(`About ${book.title}`)).toHaveCount(0);
   await expect(page.getByLabel(`About ${partial.title}`)).toHaveCount(0);
-
-  // Resume on the Book page saves it.
-  await page.goto(address(book.workId));
-  await expect(line(page)).toHaveText("Not complete · 0 of 1 files");
-  await region(page).getByRole("button", { name: "Resume" }).click();
-  await expect(line(page)).toHaveText(/^Audiobook · 5\.1 MB$/, { timeout: 30_000 });
-  expect(requests).toBeGreaterThan(before);
-  // Complete: now under On device (the chip is remembered).
-  await page.goto("/#library");
-  await expect(onDevice).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByLabel(`About ${book.title}`)).toBeVisible();
 });
 
 test("a signed-out account: the save fails with the sign-in reason and Retry", async ({ page }) => {

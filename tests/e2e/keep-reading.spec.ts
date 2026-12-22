@@ -126,11 +126,10 @@ async function routeWork(page: Page, workId: string, strip: (work: any) => any) 
   });
 }
 
-test("a kept book with an audiobook, an EPUB and a ready reading sync is complete with all three, and reads and follows offline", async ({ page, context }) => {
+test("a kept book with an audiobook, an EPUB and a ready reading sync is complete with all three", async ({ page }) => {
   // The recording is kept as Blob chunks, which Playwright's ephemeral WebKit context refuses (#618).
   skipWithoutBlobStore();
   const book = await fixture(page, unique("Kept whole"));
-  const interval = book.interval!;
   // Not the player's book yet: the hidden reader of Now playing would cache its map by itself.
   const epubFile: string[] = [];
   page.on("request", (request) => request.url().includes(`/api/ebooks/${book.ebookId}/file`) && epubFile.push(request.url()));
@@ -158,6 +157,16 @@ test("a kept book with an audiobook, an EPUB and a ready reading sync is complet
   await settled(page);
   await page.screenshot({ path: `${OUT}/keep-reading-complete-desktop.png` });
   await page.setViewportSize({ width: 390, height: 844 });
+});
+
+test("a kept book with a ready reading sync reads and follows offline", async ({ page, context }) => {
+  skipWithoutBlobStore();
+  const book = await fixture(page, unique("Kept offline"));
+  const interval = book.interval!;
+  // Not the player's book yet: the hidden reader of Now playing would cache its map by itself.
+  await page.goto(address(book.workId));
+  await keep(page).click();
+  await expect(line(page)).toHaveText(KEPT_BOTH, { timeout: 30_000 });
 
   // Without a connection after a reload: the reader opens the kept text at the player's place and follows the narration.
   // The player's book becomes this one, at a narrated sentence, while there is a connection.

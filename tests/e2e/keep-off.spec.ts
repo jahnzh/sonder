@@ -195,14 +195,8 @@ async function saveState(page: Page, saveId: string) {
 /** The complete files of one recording on this device. */
 const files = async (page: Page, recordingId: string) => (await held(page, [recordingId], null)).downloads;
 
-test("Off asks in place with the size; Cancel keeps everything; Remove leaves no file of the book and keeps the place and bookmarks", async ({ page }) => {
+test("Off asks in place with the size; Cancel keeps everything", async ({ page }) => {
   const book = await fixture(page, unique("Off"), { ebook: true });
-  const place = { recordingId: book.recordingId, trackId: book.trackId, position: 33, duration: 60, updatedAt: Date.now() };
-  expect((await page.request.post("/api/progress", { data: place })).ok()).toBe(true);
-  const manifest = await (await page.request.get(`/api/reader/${book.ebookId}`)).json();
-  const section = manifest.sections.find((s: { paragraphs: unknown[] }) => s.paragraphs.length > 0);
-  const bookmark = { id: `bookmark-${randomUUID()}`, label: "Kept mark", locator: { section: section.index, paragraphId: section.paragraphs[0].id, progression: 0.1 } };
-  expect((await page.request.post(`/api/reader/${book.ebookId}/bookmarks`, { data: bookmark })).ok()).toBe(true);
   await page.goto(address(book.workId));
   await keep(page).click();
   await expect(line(page)).toHaveText(/^Audiobook and ebook · [\d.]+ MB$/, { timeout: 30_000 });
@@ -259,6 +253,20 @@ test("Off asks in place with the size; Cancel keeps everything; Remove leaves no
   await expect(offQuestion(page)).toHaveCount(0);
   await expect(keep(page)).toHaveAttribute("aria-checked", "true");
   expect(await held(page, [book.recordingId], book.ebookId)).toEqual(before);
+});
+
+test("Off, then Remove, leaves no file of the book and keeps the place and bookmarks", async ({ page }) => {
+  const book = await fixture(page, unique("Off for good"), { ebook: true });
+  const place = { recordingId: book.recordingId, trackId: book.trackId, position: 33, duration: 60, updatedAt: Date.now() };
+  expect((await page.request.post("/api/progress", { data: place })).ok()).toBe(true);
+  const manifest = await (await page.request.get(`/api/reader/${book.ebookId}`)).json();
+  const section = manifest.sections.find((s: { paragraphs: unknown[] }) => s.paragraphs.length > 0);
+  const bookmark = { id: `bookmark-${randomUUID()}`, label: "Kept mark", locator: { section: section.index, paragraphId: section.paragraphs[0].id, progression: 0.1 } };
+  expect((await page.request.post(`/api/reader/${book.ebookId}/bookmarks`, { data: bookmark })).ok()).toBe(true);
+  await page.goto(address(book.workId));
+  await keep(page).click();
+  await expect(line(page)).toHaveText(/^Audiobook and ebook · [\d.]+ MB$/, { timeout: 30_000 });
+  await expect.poll(async () => (await held(page, [book.recordingId], book.ebookId)).maps, { timeout: 20_000 }).toBe(1);
 
   // Remove leaves no file of the book: no download, section, chunk, EPUB, kept text, map or save record.
   await keep(page).click();
@@ -345,7 +353,7 @@ test("Off while a run waits for the server: the run saves nothing, writes no rec
 });
 const heldBook = (page: Page, recordingId: string) => held(page, [recordingId], null).then((h) => h.records + h.downloads + h.parts);
 
-test("a book with two recordings switched on the Audiobook page saves the new one and lists the earlier copy; choosing it again keeps it; Remove frees it", async ({ page }) => {
+test("a book with two recordings switched on the Audiobook page saves the new one and lists the earlier copy", async ({ page }) => {
   const book = await fixture(page, unique("Two recordings"), { second: true });
   await page.goto(address(book.workId));
   await keep(page).click();
@@ -385,10 +393,24 @@ test("a book with two recordings switched on the Audiobook page saves the new on
   await settled(page);
   await page.screenshot({ path: `${OUT}/keep-earlier-desktop.png` });
   await page.setViewportSize({ width: 390, height: 844 });
+});
+
+test("choosing the earlier recording again keeps it and lists the other as the earlier copy; Remove frees that one", async ({ page }) => {
+  const book = await fixture(page, unique("Two again"), { second: true });
+  const choose = async (recordingId: string) => {
+    expect((await page.request.put(`/api/works/${encodeURIComponent(book.workId)}/recording`, { data: { recordingId } })).ok()).toBe(true);
+    await page.reload();
+  };
+  await page.goto(address(book.workId));
+  await keep(page).click();
+  await expect(line(page)).toHaveText(/^Audiobook · [\d.]+ MB$/, { timeout: 30_000 });
+  await choose(book.second!);
+  await expect.poll(() => files(page, book.second!), { timeout: 30_000 }).toBe(1);
+  const earlier = region(page).locator(".book-page-earlier");
+  await expect(earlier).toContainText(/^Earlier recordingKeep QA · [\d.]+ MBRemove$/);
 
   // Choosing it again makes it the kept one: nothing is fetched, and the other recording is now the earlier copy.
-  expect((await page.request.put(`/api/works/${encodeURIComponent(book.workId)}/recording`, { data: { recordingId: book.recordingId } })).ok()).toBe(true);
-  await page.reload();
+  await choose(book.recordingId);
   await expect(earlier).toContainText(/^Earlier recordingSecond Narrator · [\d.]+ MBRemove$/, { timeout: 20_000 });
   await expect(line(page)).toHaveText(/^Audiobook · [\d.]+ MB$/);
 

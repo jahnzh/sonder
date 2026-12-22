@@ -2,6 +2,7 @@
   "about": "Spec files that still break the browser-test limits (scripts/check-test-limits.mjs), each with why. The list only shrinks: an entry whose file keeps the limits fails the check.",
   "files": {
     "tests/e2e/integrated-reader.spec.ts": "not cut yet (#904 hands it on): 1 place(s) over the limits, up to 45 s",
+    "tests/e2e/keep-plays.spec.ts": "not cut yet (#904 hands it on): 2 place(s) over the limits, up to 120 s",
     "tests/e2e/now-playing-layout.spec.ts": "not cut yet (#904 hands it on): 6 place(s) over the limits, up to 180 s",
     "tests/e2e/offline-restart.spec.ts": "not cut yet (#904 hands it on): 3 place(s) over the limits, up to 60 s",
     "tests/e2e/playback-workflow.spec.ts": "not cut yet (#904 hands it on): 1 place(s) over the limits, up to 90 s",

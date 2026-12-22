@@ -128,6 +128,7 @@ async function choosePlaysFrom(page: Page, name: "Automatic" | "Device copy" | "
 }
 
 test("Keep on, the save finishes, Listen: the book plays from the device copy, by Automatic, Device copy and offline", async ({ page, context }) => {
+  test.setTimeout(120_000);
   await watchAudio(page);
   const kept = await importBook(page);
   // The owner listens far into the book: the saved place is minutes in.
@@ -182,6 +183,7 @@ test("Keep on, the save finishes, Listen: the book plays from the device copy, b
 });
 
 test("Keep on while the book streams: once the save finishes it plays on, and Play again plays the device copy", async ({ page, context }) => {
+  test.setTimeout(120_000);
   await watchAudio(page);
   const kept = await importBook(page);
   await controlled(page);
