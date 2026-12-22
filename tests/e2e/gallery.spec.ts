@@ -42,6 +42,8 @@ async function openWith(page: Page, appearance: Appearance, address = "/#gallery
       }),
     )
     .toEqual([appearance.preset, appearance.density, palette.surface, appearance.accent]);
+  // The appearance can be applied while the lazy Gallery is still mounting.
+  await expect(page.getByRole("main", { name: address === "/#gallery/child" ? "Child page" : "Gallery", exact: true })).toBeVisible();
   return palette;
 }
 
