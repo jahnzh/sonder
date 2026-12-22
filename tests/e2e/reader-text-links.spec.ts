@@ -26,7 +26,7 @@ test.afterEach(async ({ page }) => {
 // In prepared text a link to another place of the book has no address at all, only where it goes (`data-part`,
 // `data-anchor`), and the text's root is the prepared text itself.
 const NOTE_LINK = 'a[data-anchor="filepos9000"]';
-const CONTENTS_LINK = "a[data-part]:not([data-anchor]):not(:has(p))";
+const CONTENTS_LINK = 'a[data-anchor="filepos5000"]';
 const WRAPPING_LINK = "a[data-part]:has(p)";
 // The page's plain text: the sentences of a paragraph.
 const PLAIN = "span[data-s]";
@@ -41,14 +41,15 @@ async function openBook(page: Page) {
   const uploaded = await page.request.post(`/api/ebooks/import?workId=${book.workId}`, { multipart: { file: { name: "Calibre.epub", mimeType: "application/epub+zip", buffer: await calibreLinkFixture({ title }) } } });
   expect(uploaded.ok()).toBe(true);
   const ebook = (await uploaded.json()).id as string;
+  // The import prepares a map by itself. These taps are about a book without one, so the reader is told of none.
+  await page.route((url) => url.pathname === "/api/alignments" && url.searchParams.get("ebookId") === ebook, (route) =>
+    route.fulfill({ json: { available: true, localOnly: true, jobs: [] } }));
   await gotoRead(page, ebook);
   const room = page.locator(".reader-room");
   const frame = bookText(page);
-  await expect(frame.getByText("A calibre book jacket.")).toBeVisible();
-  // Past the book jacket with a tap on the right edge.
-  const viewport = (await room.locator(".reader-viewport").boundingBox())!;
-  await page.mouse.click(viewport.x + viewport.width * 0.9, viewport.y + viewport.height / 2);
-  await expect(frame.getByText(CALIBRE_FIRST, { exact: false })).toBeVisible();
+  // The book jacket is short and in the same part as the text, so both are on the page the book opens on.
+  await expect(frame.getByText("A calibre book jacket.")).toBeInViewport();
+  await expect(frame.getByText(CALIBRE_FIRST, { exact: false })).toBeInViewport();
   return { room, frame };
 }
 

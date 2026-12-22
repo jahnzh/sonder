@@ -128,7 +128,8 @@
 .prepared-text .t-r { text-align: right; }
 .prepared-text .t-i { font-style: italic; }
 .prepared-text .t-b { font-weight: 700; }
-.prepared-text .t-u { text-decoration: underline; }
+/* A book may underline every anchor. Only inline links get the decoration above. */
+.prepared-text .t-u:not(a) { text-decoration: underline; }
 .prepared-text .t-sc { font-variant-caps: small-caps; }
 .prepared-text .t-up { text-transform: uppercase; }
 .prepared-text .t-ni { text-indent: 0; }
