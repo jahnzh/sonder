@@ -143,7 +143,15 @@ test("no persist() without a tap: the reader loading the book in the mini player
     data: { recordingId: book.recordingId, trackId: book.trackId, position: 5, duration: track.duration, updatedAt: Date.now() },
   });
   expect(progress.ok()).toBe(true);
+  // The mini player warms the selected manifest. Only opening Read loads the user's saved state.
+  const warmed = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === `/api/reader/${encodeURIComponent(ebookId)}/prepared`,
+  );
   await page.goto("/#library");
+  expect((await warmed).ok()).toBe(true);
+  expect(await persistCalls(page)).toBe(0);
+  await page.goto(`/#read/${encodeURIComponent(book.workId)}`);
+  await expect(page.locator(".reader-room")).toHaveAttribute("data-ebook", ebookId);
   // The reader's write of the book's saved state happened (a write to the device, as its EPUB cache once was, which asked).
   await expect
     .poll(() =>
