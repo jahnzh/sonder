@@ -43,9 +43,12 @@ function fixture() {
   command("agent", `printf '%s\\n' '${cursorModels}'`);
   command("claude", "printf 'Commands:\\n  agents  Manage background agents\\n'");
   command("codex", "printf 'Commands:\\n  exec  Run Codex non-interactively\\n'");
+  // What one test sets beyond the fixture's own environment.
+  const env = {};
   return {
     root,
     command,
+    env,
     run: (...args) => spawnSync(process.execPath, [script, ...args], {
       cwd: root,
       env: {
@@ -53,8 +56,7 @@ function fixture() {
         HOME: root,
         PATH: bin,
         ORCA_USAGE_STATE_DIR: path.join(root, "state"),
-        // Short injected deadline so the hung-provider test stays fast; production keeps 30s.
-        ORCA_MODELS_PROVIDER_TIMEOUT_MS: "1000",
+        ...env,
       },
       encoding: "utf8",
     }),
@@ -256,6 +258,9 @@ test("a hung provider hits the per-provider timeout while others still report", 
   try {
     // PATH contains only the stubs. Sleep directly so a missing command cannot spin and starve the other providers.
     f.command("agy", "exec /bin/sleep 60");
+    // A short deadline for this test only, so it stays fast. The others are not about it and keep production's 30 s:
+    // with the short one a stub that started late on a loaded host was reported as a provider without models (#961).
+    f.env.ORCA_MODELS_PROVIDER_TIMEOUT_MS = "1000";
     const started = Date.now();
     const result = f.run("list", "--json");
     const elapsed = Date.now() - started;

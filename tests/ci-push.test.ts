@@ -42,13 +42,14 @@ exit 1
 `;
 
 // Runner stub: logs argv and the dispatch env, prints a line, optionally
-// sleeps and then appends a finishing line to its own stdout.
+// waits for the file STUB_RUNNER_GATE (at most 30 s, so none outlives a failed
+// test for long) and then appends a finishing line to its own stdout.
 const runnerStub = `#!/usr/bin/env bash
 echo "invoked argv=$*" >>"$STUB_RUNNER_LOG"
 echo "stub-runner sha=$1"
-if [[ -n \${STUB_RUNNER_SLEEP:-} ]]; then
+if [[ -n \${STUB_RUNNER_GATE:-} ]]; then
   echo "$$" >"$STUB_DIR/runner.pid"
-  sleep "$STUB_RUNNER_SLEEP"
+  for ((i = 0; i < 600; i++)); do [[ -e $STUB_RUNNER_GATE ]] && break; sleep 0.05; done
   echo "stub-runner done"
 fi
 `;
@@ -98,13 +99,12 @@ function setup(before: Array<[string, string]>, after: Array<[string, string]>):
 }
 
 function run(fx: Fixture, args: string[] = [], extra: NodeJS.ProcessEnv = {}) {
-  const start = Date.now();
   const r = spawnSync("bash", [script, ...args], {
     env: { ...fx.env, ...extra },
     encoding: "utf8",
     cwd: fx.dir,
   });
-  return { status: r.status, stdout: r.stdout, stderr: r.stderr, ms: Date.now() - start };
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
 function invocations(fx: Fixture): string[] {
@@ -277,9 +277,11 @@ test("a failing post-push snapshot still pushes, warns on stderr and dispatches 
 
 test("the check is detached: the wrapper returns while the runner keeps running and logging", async () => {
   const fx = setup([[SHA_A, "main"]], [[SHA_B, "main"]]);
-  const r = run(fx, [], { STUB_RUNNER_SLEEP: "1" });
+  // The runner ends only when this test says so, after the wrapper has returned. How long the wrapper itself takes
+  // is the host's load, not whether it waited for the runner (#961).
+  const gate = path.join(fx.dir, "runner-may-end");
+  const r = run(fx, [], { STUB_RUNNER_GATE: gate });
   assert.equal(r.status, 0);
-  assert.ok(r.ms < 900, `wrapper took ${r.ms} ms`);
   const log = r.stdout.match(/log=(.+)$/m)![1];
   const pidFile = path.join(fx.dir, "runner.pid");
   assert.ok(await waitFor(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").trim() !== ""));
@@ -288,6 +290,7 @@ test("the check is detached: the wrapper returns while the runner keeps running 
   try { process.kill(pid, 0); } catch { alive = false; }
   assert.ok(alive, "runner should outlive the wrapper");
   assert.ok(!fs.readFileSync(log, "utf8").includes("done"));
+  fs.writeFileSync(gate, "");
   assert.ok(await waitFor(() => fs.readFileSync(log, "utf8").includes("stub-runner done")));
 });
 
