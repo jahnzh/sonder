@@ -17,11 +17,12 @@ import { useSavedSeries } from "./pages/library-series";
 import { isSavedSeries, SERIES_CHIP } from "./pages/library-series-model";
 import { EditionLinkFollower } from "./edition-link";
 import { EBOOK_DEVICE_EVENT } from "./reading";
-import { setAuthToken } from "./api-config";
+import { isNativeApp, setAuthToken } from "./api-config";
 import {
   ApiError,
   api,
   loadBooks,
+  storedBooks,
   localDB,
   authDB,
   selectUserStorage,
@@ -48,7 +49,8 @@ import type {
   DownloadPart,
   SavedEbook,
 } from "./types";
-import { SignIn, type Account } from "./components/SignIn";
+import { SignIn, Unreachable, type Account } from "./components/SignIn";
+import { startSession, type AuthState } from "./session-start";
 import { mayGetMedia } from "./access";
 import { Join } from "./components/Join";
 import { PlayerDock } from "./components/Player";
@@ -100,27 +102,44 @@ function App() {
   const [user, setUser] = useState<Account | null>(null);
   const [auth, setAuth] = useState<boolean | null>(null);
   const [needsPassword, setNeedsPassword] = useState(false);
+  // Nothing is stored on this device and the server did not answer (#1080).
+  const [unreachable, setUnreachable] = useState(false);
+  // Every decision about the session takes a new turn, so a late answer of an earlier one changes nothing.
+  const turn = useRef(0);
+  const start = useCallback(() => {
+    const mine = ++turn.current;
+    let opened: number | null = null;
+    const enter = (state: AuthState) => {
+      if (state.user) {
+        selectUserStorage(state.user.id, state.user.role);
+        if (opened !== state.user.id) window.dispatchEvent(new Event("sonder:authenticated"));
+        opened = state.user.id;
+        setUser(state.user);
+      }
+      setUnreachable(false);
+      setAuth(state.authenticated === true);
+    };
+    setUnreachable(false);
+    void startSession({
+      stored: () => authDB.preferences.get("auth").then((row) => row?.value as AuthState | undefined),
+      status: (signal) => api<AuthState>("/auth/status", { signal }),
+      live: () => mine === turn.current,
+      fromDevice: (state) => {
+        enter(state);
+        setNeedsPassword(state.required !== false);
+      },
+      fromServer: (state) => {
+        enter(state);
+        setNeedsPassword(state.required === true);
+        void authDB.preferences.put({ key: "auth", value: state }).catch(() => {});
+      },
+      unreachable: () => setUnreachable(true),
+    });
+  }, []);
   useEffect(() => {
-    void api<{ authenticated: boolean; required: boolean; user: Account | null }>("/auth/status")
-      .then((r) => {
-        if (r.user) selectUserStorage(r.user.id, r.user.role);
-        if (r.user) window.dispatchEvent(new Event("sonder:authenticated"));
-        setUser(r.user);
-        setAuth(r.authenticated);
-        setNeedsPassword(r.required);
-        void authDB.preferences.put({ key: "auth", value: r });
-      })
-      .catch(() => {
-        void authDB.preferences.get("auth").then((row) => {
-          const state = row?.value as
-            | { required?: boolean; authenticated?: boolean; user?: Account }
-            | undefined;
-          if (state?.user) { selectUserStorage(state.user.id, state.user.role); setUser(state.user); }
-          setAuth(state?.authenticated === true);
-          setNeedsPassword(state?.required !== false);
-        });
-      });
+    start();
     const unauthorized = () => {
+      turn.current++;
       setAuthToken(null);
       setAuth(false);
       setNeedsPassword(true);
@@ -132,13 +151,19 @@ function App() {
     window.addEventListener("sonder:unauthorized", unauthorized);
     return () =>
       window.removeEventListener("sonder:unauthorized", unauthorized);
-  }, []);
+  }, [start]);
+  useEffect(() => {
+    if (!unreachable) return;
+    window.addEventListener("online", start);
+    return () => window.removeEventListener("online", start);
+  }, [unreachable, start]);
   // The invite activation page is its own route: a signed-out applicant lands
   // here from the emailed link, so it renders before the auth state resolves.
   if (location.pathname.replace(/\/+$/, "") === "/join")
     return (
       <Join
         onActivated={(account) => {
+          turn.current++;
           setUser(account);
           setAuth(true);
           // Claiming leaves the invite URL behind: the app's home is "/", and
@@ -147,6 +172,8 @@ function App() {
         }}
       />
     );
+  if (auth === null && unreachable)
+    return <Unreachable onRetry={start} onSignIn={isNativeApp() ? () => setAuth(false) : undefined} />;
   if (auth === null)
     return (
       <div className="app-loading">
@@ -154,9 +181,9 @@ function App() {
         <span>Loading…</span>
       </div>
     );
-  if (!auth) return <SignIn needsPassword={needsPassword} onLogin={(account) => { setUser(account); setAuth(true); }} />;
+  if (!auth) return <SignIn needsPassword={needsPassword} onLogin={(account) => { turn.current++; setUser(account); setAuth(true); }} />;
   return (
-    <SignedIn user={user || { id: 1, username: "admin", role: "admin" }} needsPassword={needsPassword} onLogout={() => setAuth(false)} />
+    <SignedIn key={user?.id ?? 1} user={user || { id: 1, username: "admin", role: "admin" }} needsPassword={needsPassword} onLogout={() => { turn.current++; setAuth(false); }} />
   );
 }
 const ATTENTION_POLL_MS = 60_000;
@@ -509,6 +536,10 @@ function LibraryApp({
   );
   // startLibraryWorks handles the same startup, foreground, online and change events.
   useEffect(() => {
+    // The books this device keeps show and play at once; the server's follow (#1080).
+    void storedBooks()
+      .then((stored) => setBooks((current) => (current.length ? current : stored)))
+      .catch(() => {});
     void refresh(true);
     void refreshDownloads();
     void refreshSavedEbooks();

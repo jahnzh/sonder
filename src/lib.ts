@@ -224,7 +224,8 @@ export async function cleanRetiredGuide() {
 const sharedDB = new SonderDB();
 let personalDB = sharedDB;
 export function selectUserStorage(id: number, role: "admin" | "user" = "admin") {
-  personalDB = id === 1 ? sharedDB : new SonderDB(`sonder-user-${id}`);
+  // The start names the account twice, from the device and from the server: its open database stays (#1080).
+  if (id !== currentUserId) personalDB = id === 1 ? sharedDB : new SonderDB(`sonder-user-${id}`);
   currentUserId = id;
   userKnown = true;
   currentRole = role;
@@ -493,6 +494,15 @@ export async function loadBooks() {
     books = await db.books.toArray();
     if (!books.length) throw error;
   }
+  return withDevicePlaces(books, db);
+}
+/** The books this device keeps for the signed-in account, without asking the server (#1080). */
+export async function storedBooks() {
+  const { db } = accountDatabase();
+  return withDevicePlaces(await db.books.toArray(), db);
+}
+/** Lays this device's newer places over the books. */
+async function withDevicePlaces(books: Book[], db: SonderDB) {
   const progress = new Map((await db.progress.toArray()).map((p) => [p.recordingId, p]));
   return books.map((b) => {
     const local = progress.get(b.recordingId);
