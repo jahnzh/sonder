@@ -28,6 +28,7 @@ test.afterEach(async ({ page }) => {
 const NOTE_LINK = 'a[data-anchor="filepos9000"]';
 const CONTENTS_LINK = 'a[data-anchor="filepos5000"]';
 const WRAPPING_LINK = "a[data-part]:has(p)";
+const NO_LINK = 'a[data-id="watch"]:not([href], [data-part])';
 // The page's plain text: the sentences of a paragraph.
 const PLAIN = "span[data-s]";
 
@@ -85,12 +86,17 @@ test("a calibre page keeps the text colour, its real links look like links, and 
       // The underline a link draws under its paragraphs, and that a note keeps.
       wrappedLine: getComputedStyle(body.querySelector(select.wrapping)!).textDecorationLine,
       noteLine: getComputedStyle(body.querySelector(select.note)!).textDecorationLine,
+      // Words the book underlines in an anchor that leads nowhere stay underlined, in the text's colour.
+      noLink: colour(body.querySelector(select.noLink)),
+      noLinkLine: getComputedStyle(body.querySelector(select.noLink)!).textDecorationLine,
     };
-  }, { plain: PLAIN, note: NOTE_LINK, contents: CONTENTS_LINK, wrapping: WRAPPING_LINK });
+  }, { plain: PLAIN, note: NOTE_LINK, contents: CONTENTS_LINK, wrapping: WRAPPING_LINK, noLink: NO_LINK });
   expect(colours.anchors).toEqual([colours.body]);
   expect(colours.wrapped).toBe(colours.body);
   expect(colours.wrappedLine).toBe("none");
   expect(colours.noteLine).toBe("underline");
+  expect(colours.noLink).toBe(colours.body);
+  expect(colours.noLinkLine).toBe("underline");
   expect(colours.body).not.toBe(CALIBRE_LINK_COLOUR);
   // Real links keep the link colour, and it differs from the text's.
   expect(colours.note).not.toBe(colours.body);

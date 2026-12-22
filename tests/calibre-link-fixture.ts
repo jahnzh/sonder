@@ -42,6 +42,8 @@ export async function calibreLinkFixture(options: { title?: string } = {}) {
   const first = Array.from({ length: 14 }, (_, n) => paragraph(n, n === 0 ? CALIBRE_FIRST : "The crew kept their watch."));
   // A note reference to a paragraph of this page that exists, in the third paragraph.
   first[2] = first[2]!.replace("goes on about the ship", `goes on about the ship<a href="#filepos9000" class="calibre2"><sup class="calibre3">1</sup></a>`);
+  // Underlined words in an anchor that leads nowhere: the book's own underline, not a link's.
+  first[4] = first[4]!.replace("kept their watch", 'kept <a id="watch" class="calibre2">their watch</a>');
   // A link around a whole paragraph, as some conversions write a chapter's opening.
   first[1] = `<a href="index_split_001.html" class="calibre2"><p class="calibre1">${CALIBRE_WRAPPED} It runs on for a while so that it fills two lines.</p></a>`;
   zip.file(

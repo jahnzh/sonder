@@ -128,8 +128,8 @@
 .prepared-text .t-r { text-align: right; }
 .prepared-text .t-i { font-style: italic; }
 .prepared-text .t-b { font-weight: 700; }
-/* A book may underline every anchor. Only inline links get the decoration above. */
-.prepared-text .t-u:not(a) { text-decoration: underline; }
+/* Not on a link with a place to go: the rule above decides its line, and one around whole paragraphs has none. */
+.prepared-text .t-u:not(a:is([href], [data-part])) { text-decoration: underline; }
 .prepared-text .t-sc { font-variant-caps: small-caps; }
 .prepared-text .t-up { text-transform: uppercase; }
 .prepared-text .t-ni { text-indent: 0; }
