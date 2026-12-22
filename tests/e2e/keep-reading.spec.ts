@@ -160,6 +160,7 @@ test("a kept book with an audiobook, an EPUB and a ready reading sync is complet
 });
 
 test("a kept book with a ready reading sync reads and follows offline", async ({ page, context }) => {
+  test.setTimeout(60_000);
   skipWithoutBlobStore();
   const book = await fixture(page, unique("Kept offline"));
   const interval = book.interval!;

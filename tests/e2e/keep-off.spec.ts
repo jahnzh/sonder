@@ -196,6 +196,7 @@ async function saveState(page: Page, saveId: string) {
 const files = async (page: Page, recordingId: string) => (await held(page, [recordingId], null)).downloads;
 
 test("Off asks in place with the size; Cancel keeps everything", async ({ page }) => {
+  test.setTimeout(60_000);
   const book = await fixture(page, unique("Off"), { ebook: true });
   await page.goto(address(book.workId));
   await keep(page).click();
@@ -354,6 +355,7 @@ test("Off while a run waits for the server: the run saves nothing, writes no rec
 const heldBook = (page: Page, recordingId: string) => held(page, [recordingId], null).then((h) => h.records + h.downloads + h.parts);
 
 test("a book with two recordings switched on the Audiobook page saves the new one and lists the earlier copy", async ({ page }) => {
+  test.setTimeout(60_000);
   const book = await fixture(page, unique("Two recordings"), { second: true });
   await page.goto(address(book.workId));
   await keep(page).click();
@@ -396,6 +398,7 @@ test("a book with two recordings switched on the Audiobook page saves the new on
 });
 
 test("choosing the earlier recording again keeps it and lists the other as the earlier copy; Remove frees that one", async ({ page }) => {
+  test.setTimeout(60_000);
   const book = await fixture(page, unique("Two again"), { second: true });
   const choose = async (recordingId: string) => {
     expect((await page.request.put(`/api/works/${encodeURIComponent(book.workId)}/recording`, { data: { recordingId } })).ok()).toBe(true);

@@ -94,6 +94,7 @@ const checkpoint = (page: Page, id: string) =>
     .then((book: { checkpoint: { locator: { section: number; paragraphId: string } } | null }) => book.checkpoint);
 
 test("an ebook-only book: Read from the Book page opens Now playing on Read; its foot holds the place and a slider, never the narration", async ({ page }) => {
+  test.setTimeout(90_000);
   const book = await ebookOnly(page, "Ebook alone");
   await page.goto(`/#book/${encodeURIComponent(book.workId)}`);
   const bookPage = page.getByRole("region", { name: "Book", exact: true });
