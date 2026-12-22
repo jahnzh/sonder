@@ -1409,7 +1409,13 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     },
     /** Opens the book at a sentence, or at its start. */
     async open(id: string | null): Promise<void> {
-      if (id && index.partOf(id) >= 0 && (await this.show(id))) return;
+      if (id && index.partOf(id) >= 0) {
+        const opening = epoch + 1;
+        if (await this.show(id)) return;
+        // Replaced by a newer move (a chapter chosen while the text was on its way), not a sentence that could not be
+        // shown: the start of the book must not take that move's place.
+        if (disposed || epoch !== opening) return;
+      }
       const at = ++epoch;
       if (await present(0, at)) await settle(at);
     },

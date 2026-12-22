@@ -294,6 +294,30 @@ test("Contents navigation during a follow jump wins and is saved", async ({page}
  expect(saved.origin).toBe("reading");
 });
 
+test("a chapter chosen while the book is still opening at its saved place wins", async ({page}) => {
+ skipOnMobile(true,"desktop layout (min-width: 900px) is not reachable on a phone profile");
+ const {book,ebook,manifest}=await fixture(page,"Chosen while opening");
+ // A saved place in chapter one; the text itself is held back until chapter two has been chosen.
+ const first=manifest.sections[0],second=manifest.sections[1];
+ const place=first.paragraphs[0];
+ expect((await page.request.put(`/api/reader/${ebook}/progress`,{data:{locator:{section:first.index,paragraphId:place.id,quote:place.text,progression:0},baseRevision:0,eventId:`opening-${randomUUID()}`,deviceId:"another-device",updatedAt:Date.now(),origin:"reading"}})).ok()).toBe(true);
+ await page.addInitScript(()=>localStorage.setItem("sonder-follow-narration","off"));
+ let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
+ let asked=0;
+ await page.route(/\/api\/reader\/[^/]+\/prepared\/[0-9a-f]{16}\/parts\//,async route=>{asked++;await held;await route.continue().catch(()=>{});});
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto(`/#read/${encodeURIComponent(book.workId)}`);
+ const sidebar=page.locator(".inline-reader").getByLabel("Contents sidebar");
+ await expect.poll(()=>asked).toBeGreaterThan(0);
+ const chapter=sidebar.getByRole("button",{name:second.title.trim(),exact:true});
+ await chapter.click();
+ release();
+ await expect(chapter).toHaveAttribute("aria-current","location");
+ // The opening gave way: it does not bring the start of the book back, and chapter two is the place saved.
+ await expect.poll(async()=>(await(await page.request.get(`/api/reader/${ebook}`)).json()).checkpoint?.locator.section).toBe(second.index);
+ await expect(chapter).toHaveAttribute("aria-current","location");
+});
+
 test("back to narration right after a Contents navigation keeps following", async ({page}) => {
  skipOnMobile(true,"desktop layout (min-width: 900px) is not reachable on a phone profile");
  const {book,map}=await fixture(page,"Follow resumed","en-NZ");
