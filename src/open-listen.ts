@@ -12,7 +12,8 @@ import type { Book } from "./types";
 export function useOpenListen(): (book: Book) => void {
   const { navigate } = useAddress();
   const p = useTransport();
-  // `ended`: the player answered without taking the book (it cannot be played); Now playing opens and says why.
+  // `ended`: the player answered without taking the book (its device copy is incomplete, say); Now playing opens all the
+  // same, as it did before, but shows the player's error only for the book the player has.
   const [opening, setOpening] = useState<{ book: Book; ended: boolean } | null>(null);
   const taken = !!opening && (opening.ended || p.book?.recordingId === opening.book.recordingId);
   useEffect(() => {
