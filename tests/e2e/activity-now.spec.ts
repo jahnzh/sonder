@@ -466,7 +466,7 @@ test("Now reads the server every 15 seconds while it is visible, and every minut
   let asked = 0;
   await page.route("**/api/activity", (route) => {
     asked++;
-    return route.fulfill({ json: answer([]) });
+    return route.fulfill({ json: asked === 3 ? outage() : answer([]) });
   });
   await page.goto("/#activity");
   await expect(nowPart(page)).toContainText("Nothing running");
@@ -475,6 +475,9 @@ test("Now reads the server every 15 seconds while it is visible, and every minut
   await expect.poll(() => asked).toBe(2);
   await page.clock.runFor(15_000);
   await expect.poll(() => asked).toBe(3);
+  await expect(group(page, "Needs attention")).toContainText("Ender in Exile");
+  // Leave after the shared answer’s 1.5 second lifetime, before the next Now poll.
+  await page.clock.runFor(2_000);
   await tabBar(page).getByRole("button", { name: "Library", exact: true }).click();
   // Leaving Now reads once with the slower pace; then nothing for most of a minute.
   await expect.poll(() => asked).toBe(4);
