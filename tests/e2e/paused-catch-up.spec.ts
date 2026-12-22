@@ -28,11 +28,18 @@ async function instrument(page: Page) {
     (window as any).__audioElements = elements;
     const NativeAudio = window.Audio;
     window.Audio = class extends NativeAudio {
-      constructor(src?: string) { super(src); elements.push(this); }
+      constructor(src?: string) {
+        super(src);
+        elements.push(this);
+        this.addEventListener("playing", () => heard.push({ src: this.src, position: this.currentTime }));
+      }
     };
     // When play() is called and from where: a resume's wait is measured from the press to this call.
     const plays: { at: number; position: number }[] = [];
     (window as any).__plays = plays;
+    // Where each file's sound begins: the place at every `playing`, with the file it is in.
+    const heard: { src: string; position: number }[] = [];
+    (window as any).__heard = heard;
     // When the player read the server's place for a recording (GET /api/progress/<id>), for a resume's order check.
     const progressReads: number[] = [];
     (window as any).__progressReads = progressReads;
@@ -201,6 +208,14 @@ test("Media Session play on paused device A starts from B's later place on anoth
   await remotePlay(page);
   await expect.poll(async () => (await audioState(page)).src).toContain(`/api/media/${encodeURIComponent(release.tracks[1])}`);
   await expect.poll(async () => (await audioState(page)).paused).toBe(false);
+  // `paused` is false from the call to play(), before the file has loaded: until then the element is at 0, silent, and
+  // the player seeks it to B's place when the file's length is known (#838). What must hold is where the sound begins.
+  const heardOnB = () =>
+    page.evaluate((path) => ((window as any).__heard as { src: string; position: number }[]).filter((h) => h.src.includes(path)), `/api/media/${encodeURIComponent(release.tracks[1])}`);
+  await expect.poll(async () => (await heardOnB()).length).toBeGreaterThan(0);
+  const first = (await heardOnB())[0];
+  expect(first.position).toBeGreaterThanOrEqual(49);
+  expect(first.position).toBeLessThan(60);
   expect((await audioState(page)).position).toBeGreaterThanOrEqual(49);
   expect((await audioState(page)).position).toBeLessThan(60);
   // The place left on the first file is the jump to undo.
@@ -379,13 +394,15 @@ test("with a slow server, or offline, play resumes from the local place within a
     await new Promise((resolve) => setTimeout(resolve, 5000));
     await route.continue().catch(() => {});
   });
-  const pressed = await page.evaluate(() => performance.now());
+  // The press as the page gets it: the time Playwright takes to reach the button (over a second in Firefox on a busy
+  // host) is not the resume's wait (#986).
+  await page.evaluate(() => addEventListener("click", () => ((window as any).__pressed = performance.now()), { capture: true, once: true }));
   await dock(page).getByRole("button", { name: "Play", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__plays.length)).toBeGreaterThan(0);
   await expect.poll(async () => (await audioState(page)).paused).toBe(false);
   const play = await page.evaluate(() => ((window as any).__plays as { at: number; position: number }[]).at(-1)!);
   expect(reads.length).toBe(1);
-  expect(play.at - pressed).toBeLessThan(2000);
+  expect(play.at - (await page.evaluate(() => (window as any).__pressed as number))).toBeLessThan(2000);
   expect(play.position).toBeCloseTo(100, 0);
   // The queued save is the device's own, not replaced by the server's place.
   const outbox = (await localRow(page, release.recordingId))!;
