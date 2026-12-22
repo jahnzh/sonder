@@ -158,7 +158,7 @@ test("the merge keeps the recordings this device saved for the book when the ser
 const track = (recordingId: string, index: number): NeededTrack => ({ id: `${recordingId}-${index}`, recordingId, title: "", index, duration: 60, source: "", sourceType: "local" });
 
 /** `cutOff`: how many removals end before they removed anything. */
-function saverWith(options: { server: ServerKeep[]; keep: KeepEntry[]; chosen?: string; cutOff?: number }) {
+function saverWith(options: { server: ServerKeep[]; keep: KeepEntry[]; chosen?: string; cutOff?: number; sendKeep?: SaverDeps["sendKeep"]; isKept?: SaverDeps["isKept"] }) {
   let cutOff = options.cutOff ?? 0;
   const works: KeepWork[] = [
     {
@@ -188,7 +188,8 @@ function saverWith(options: { server: ServerKeep[]; keep: KeepEntry[]; chosen?: 
       for (const r of records) keep.set(r.workId, { ...keep.get(r.workId), ...r });
     },
     fetchKeep: async () => options.server,
-    sendKeep: async (send) => ({ workId: send.workId, on: send.kind !== "off", at: "at" in send ? send.at : clock, completeAt: null }),
+    sendKeep: options.sendKeep ?? (async (send) => ({ workId: send.workId, on: send.kind !== "off", at: "at" in send ? send.at : clock, completeAt: null })),
+    isKept: options.isKept,
     rolloutDone: async () => true,
     markRolloutDone: async () => {},
     saveTrack: async (t) => {
@@ -250,6 +251,64 @@ test("a removal cut off after the off was stored is finished at the next run", a
   assert.deepEqual(s.removed, ["w1"]);
   assert.equal(s.downloads.length, 0);
   // Once they are gone, no later run removes anything.
+  await s.saver.trigger("foreground");
+  await settle();
+  assert.deepEqual(s.removed, ["w1"]);
+});
+
+// The book is removed on another device after this run's GET: the off comes as the answer to this device's own write.
+test("an off that answers the completion report removes the files at the next run", async () => {
+  const server: ServerKeep[] = [{ workId: "w1", on: true, at: 5, completeAt: null }];
+  const s = saverWith({
+    chosen: "r2",
+    keep: [{ workId: "w1", on: true, at: 5, completeAt: null, pending: false }],
+    server,
+    sendKeep: async (send) => {
+      assert.equal(send.kind, "complete");
+      return (server[0] = { workId: "w1", on: false, at: 9, completeAt: null });
+    },
+  });
+  s.saver.start();
+  await settle();
+  assert.deepEqual(s.saved, ["r2-0"]);
+  assert.equal(s.keep.get("w1")!.on, false);
+  assert.deepEqual(s.removed, []);
+  await s.saver.trigger("foreground");
+  await settle();
+  assert.deepEqual(s.removed, ["w1"]);
+  assert.equal(s.downloads.length, 0);
+});
+
+test("an off that answers a merge's write removes the files", async () => {
+  const server: ServerKeep[] = [{ workId: "w1", on: true, at: 5, completeAt: null }];
+  const s = saverWith({
+    keep: [{ workId: "w1", on: true, at: 5, completeAt: 6, pending: false, completePending: true }],
+    server,
+    sendKeep: async () => (server[0] = { workId: "w1", on: false, at: 9, completeAt: null }),
+  });
+  s.saver.start();
+  await settle();
+  await s.saver.trigger("foreground");
+  await settle();
+  assert.deepEqual(s.removed, ["w1"]);
+  assert.equal(s.downloads.length, 0);
+});
+
+test("a book whose Keep record cannot be read is not removed; a later run finishes it", async () => {
+  let unreadable = true;
+  const s = saverWith({
+    keep: [{ workId: "w1", on: true, at: 5, completeAt: 6, pending: false }],
+    server: [{ workId: "w1", on: false, at: 9, completeAt: null }],
+    isKept: async () => {
+      if (unreadable) throw new Error("the device database did not answer");
+      return false;
+    },
+  });
+  s.saver.start();
+  await settle();
+  assert.deepEqual(s.removed, []);
+  assert.equal(s.downloads.length, 1);
+  unreadable = false;
   await s.saver.trigger("foreground");
   await settle();
   assert.deepEqual(s.removed, ["w1"]);

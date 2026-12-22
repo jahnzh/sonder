@@ -104,6 +104,17 @@ export function mergeKeep(local: readonly KeepEntry[], server: readonly ServerKe
 }
 
 /**
+ * The device's record after the server answered a write with the record it now holds. The book may have been turned
+ * off there since this run read the records (Remove from library on another device, while this one finished its save):
+ * the off then comes with this answer and not with a merge, so its files are marked as still to be removed here too
+ * (#860). An off this device made itself has removed them already.
+ */
+export function keepAnswered(before: Pick<KeepEntry, "on" | "removing"> | undefined, answer: ServerKeep): KeepEntry {
+  const removing = !answer.on && !!(before?.on || before?.removing);
+  return { ...answer, pending: false, ...(removing ? { removing } : {}) };
+}
+
+/**
  * What a merge's record leaves stored (#707): a record this device wrote later than the one the run read (a tap on the
  * switch while the run waited for the server) stays, so a run never undoes Off or On; it is sent at the run's next
  * pass. Otherwise the merge's record.
