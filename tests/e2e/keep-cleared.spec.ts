@@ -121,7 +121,6 @@ async function settled(page: Page) {
 }
 
 test("cleared files are saved again without a tap, and This device says so until they are complete", async ({ context }) => {
-  test.setTimeout(120_000);
   // Protected storage is Off; persist() is counted and granted.
   await context.addInitScript(() => {
     const w = window as unknown as { __persistCalls: number; __granted: boolean };

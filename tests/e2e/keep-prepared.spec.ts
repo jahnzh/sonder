@@ -77,7 +77,6 @@ const keptPaths = (page: Page, ebookId: string) =>
   }, ebookId);
 
 test("a kept book reads offline at its place, with its pictures; Off removes its kept text", async ({ page, context }) => {
-  test.setTimeout(120_000);
   const title = `Kept text ${randomUUID().slice(0, 8)}`;
   const second = `The second chapter opens offline ${randomUUID().slice(0, 8)}.`;
   const epub = await preparedFixture({
@@ -164,7 +163,6 @@ test("a kept book reads offline at its place, with its pictures; Off removes its
 });
 
 test("an EPUB kept before #806 is replaced by its prepared text", async ({ page }) => {
-  test.setTimeout(30_000);
   const title = `Kept before ${randomUUID().slice(0, 8)}`;
   const epub = await preparedFixture({ chapters: { "one.xhtml": `<h1>${title}</h1><p>A sentence kept as an EPUB before. Another one follows.</p>` } });
   const { ebookId, workId } = await importEbookOnly(page, epub, `${title}.epub`);

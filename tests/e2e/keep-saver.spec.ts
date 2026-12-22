@@ -93,7 +93,6 @@ async function serverKeep(page: Page, workId: string) {
 }
 
 test("the switch on a book with a recording saves it: the line goes from Saving to its size", async ({ page }) => {
-  test.setTimeout(90_000);
   await countPersist(page);
   const book = await importBook(page, unique("Kept"));
   const gate = await gateSaves(page, book.trackId, () => true);
@@ -127,7 +126,6 @@ test("the switch on a book with a recording saves it: the line goes from Saving 
 });
 
 test("no persist() without a tap: the reader loading the book in the mini player does not ask", async ({ page }) => {
-  test.setTimeout(60_000);
   await countPersist(page);
   // The most recently listened book has an EPUB: the mini player shows it and the reader loads it, storing what the
   // user saved of the book on the device (it keeps no copy of the EPUB since #806).
@@ -174,7 +172,6 @@ test("no persist() without a tap: the reader loading the book in the mini player
 });
 
 test("on for a book with nothing yet reads Nothing to save yet; the recording arriving is saved without a tap", async ({ page }) => {
-  test.setTimeout(90_000);
   const book = await importBook(page, unique("Coming"));
   // The library answers the work without a recording, as while its audiobook is downloading to the server.
   let withoutAudio = true;
@@ -216,7 +213,6 @@ test("on for a book with nothing yet reads Nothing to save yet; the recording ar
 });
 
 test("a reload in the middle of a save resumes it by itself, from the sections it kept", async ({ page }) => {
-  test.setTimeout(90_000);
   const book = await importBook(page, unique("Reloaded"));
   // The second range does not arrive before the reload.
   const gate = await gateSaves(page, book.trackId, (start) => start > 0);
@@ -235,7 +231,6 @@ test("a reload in the middle of a save resumes it by itself, from the sections i
 });
 
 test("a stalled range is aborted after 30 seconds and fetched again", async ({ page }) => {
-  test.setTimeout(120_000);
   const book = await importBook(page, unique("Stalled"));
   const attempts = new Map<number, number>();
   await page.route(`**/api/media/${encodeURIComponent(book.trackId)}`, async (route) => {
@@ -249,19 +244,24 @@ test("a stalled range is aborted after 30 seconds and fetched again", async ({ p
     const response = await route.fetch().catch(() => null);
     if (response) await route.fulfill({ response }).catch(() => {});
   });
+  // The page's clock is moved on over the 30 seconds, so the test does not sit them out (#908).
+  await page.clock.install();
   await page.goto(address(book.workId));
   await keep(page).click();
   await expect(line(page)).toHaveText("Saving · 0 of 1 files");
   await expect.poll(() => attempts.get(CHUNK) ?? 0, { timeout: 20_000 }).toBe(1);
-  const stalledAt = Date.now();
-  await expect(line(page)).toHaveText(/^Audiobook · 5\.1 MB$/, { timeout: 60_000 });
-  expect(Date.now() - stalledAt).toBeGreaterThanOrEqual(29_000);
+  // Five seconds short of the limit the range is still waited for.
+  await page.clock.fastForward(25_000);
+  await page.waitForTimeout(500);
+  expect(attempts.get(CHUNK)).toBe(1);
+  await expect(line(page)).toHaveText("Saving · 0 of 1 files");
+  await page.clock.fastForward(5_000);
+  await expect(line(page)).toHaveText(/^Audiobook · 5\.1 MB$/, { timeout: 30_000 });
   expect(attempts.get(CHUNK)).toBe(2);
   expect(attempts.get(0)).toBe(1);
 });
 
 test("a second tab does not save the same book; it shows the same line", async ({ page, context }) => {
-  test.setTimeout(90_000);
   const book = await importBook(page, unique("Two tabs"));
   await page.goto("/#library");
   await expect(page.getByRole("heading", { name: "Library", exact: true, level: 1 })).toBeVisible();
@@ -294,7 +294,6 @@ test("a second tab does not save the same book; it shows the same line", async (
 });
 
 test("the rollout turns Keep on for a recording saved before the upgrade, without asking for storage", async ({ page }) => {
-  test.setTimeout(90_000);
   await countPersist(page);
   await page.goto("/#library");
   await expect(page.getByRole("heading", { name: "Library", exact: true, level: 1 })).toBeVisible();

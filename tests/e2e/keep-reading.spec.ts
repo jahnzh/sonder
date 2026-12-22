@@ -129,7 +129,6 @@ async function routeWork(page: Page, workId: string, strip: (work: any) => any) 
 test("a kept book with an audiobook, an EPUB and a ready reading sync is complete with all three, and reads and follows offline", async ({ page, context }) => {
   // The recording is kept as Blob chunks, which Playwright's ephemeral WebKit context refuses (#618).
   skipWithoutBlobStore();
-  test.setTimeout(150_000);
   const book = await fixture(page, unique("Kept whole"));
   const interval = book.interval!;
   // Not the player's book yet: the hidden reader of Now playing would cache its map by itself.
@@ -139,7 +138,7 @@ test("a kept book with an audiobook, an EPUB and a ready reading sync is complet
   await expect(keep(page)).toHaveAttribute("aria-checked", "false");
   await keep(page).click();
   await expect(keep(page)).toHaveAttribute("aria-checked", "true");
-  await expect(line(page)).toHaveText(KEPT_BOTH, { timeout: 60_000 });
+  await expect(line(page)).toHaveText(KEPT_BOTH, { timeout: 30_000 });
   // All three are on the device: the tracks, the EPUB's prepared text (of the server's file) and the pair's map. The
   // EPUB itself is neither asked for nor kept.
   const kept = await stored(page, `reader-text:${book.ebookId}`);
@@ -185,7 +184,6 @@ test.describe("routed library answers", () => {
   test.use({ serviceWorkers: "block" });
 
   test("an ebook arriving for a kept audiobook has its text saved without a tap", async ({ page }) => {
-    test.setTimeout(120_000);
     const book = await fixture(page, unique("Ebook later"), { map: false });
     let withoutEbook = true;
     await routeWork(page, book.workId, (work) => (withoutEbook ? { ...work, ebooks: [], chosenEbookId: null, readingSync: [] } : { ...work, readingSync: [] }));
@@ -212,7 +210,6 @@ test.describe("routed library answers", () => {
   });
 
   test("a map becoming ready is saved without a tap; until then the book is complete without it", async ({ page }) => {
-    test.setTimeout(150_000);
     const book = await fixture(page, unique("Map later"));
     let notReady = true;
     // Only this book's jobs count: another book left in the player by an earlier spec may warm its own map.
@@ -228,7 +225,7 @@ test.describe("routed library answers", () => {
     });
     await page.goto(address(book.workId));
     await keep(page).click();
-    await expect(line(page)).toHaveText(KEPT_BOTH, { timeout: 60_000 });
+    await expect(line(page)).toHaveText(KEPT_BOTH, { timeout: 30_000 });
     expect(await stored(page, `reader-map:${book.ebookId}:${book.recordingId}`)).toBeUndefined();
     expect(maps).toEqual([]);
     // The map becomes ready: the next library read says so and the saver saves it, with no tap.
@@ -240,7 +237,6 @@ test.describe("routed library answers", () => {
   });
 
   test("opening a book in the reader does not call persist()", async ({ page }) => {
-    test.setTimeout(60_000);
     await page.addInitScript(() => {
       (window as any).__persistCalls = 0;
       if (navigator.storage) navigator.storage.persist = async () => ((window as any).__persistCalls++, true);

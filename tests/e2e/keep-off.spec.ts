@@ -196,7 +196,6 @@ async function saveState(page: Page, saveId: string) {
 const files = async (page: Page, recordingId: string) => (await held(page, [recordingId], null)).downloads;
 
 test("Off asks in place with the size; Cancel keeps everything; Remove leaves no file of the book and keeps the place and bookmarks", async ({ page }) => {
-  test.setTimeout(120_000);
   const book = await fixture(page, unique("Off"), { ebook: true });
   const place = { recordingId: book.recordingId, trackId: book.trackId, position: 33, duration: 60, updatedAt: Date.now() };
   expect((await page.request.post("/api/progress", { data: place })).ok()).toBe(true);
@@ -347,7 +346,6 @@ test("Off while a run waits for the server: the run saves nothing, writes no rec
 const heldBook = (page: Page, recordingId: string) => held(page, [recordingId], null).then((h) => h.records + h.downloads + h.parts);
 
 test("a book with two recordings switched on the Audiobook page saves the new one and lists the earlier copy; choosing it again keeps it; Remove frees it", async ({ page }) => {
-  test.setTimeout(120_000);
   const book = await fixture(page, unique("Two recordings"), { second: true });
   await page.goto(address(book.workId));
   await keep(page).click();
@@ -409,7 +407,6 @@ test("a book with two recordings switched on the Audiobook page saves the new on
 });
 
 test("another chosen recording learned from a routed library answer is saved and the earlier copy listed; its Remove frees it", async ({ page }) => {
-  test.setTimeout(120_000);
   const book = await fixture(page, unique("Chosen elsewhere"), { second: true });
   await page.goto(address(book.workId));
   await keep(page).click();
@@ -440,7 +437,6 @@ test("another chosen recording learned from a routed library answer is saved and
 });
 
 test("Remove from library names the size on this device and leaves no file of the book", async ({ page }) => {
-  test.setTimeout(120_000);
   const book = await fixture(page, unique("Leaving"), { ebook: true });
   await page.goto(address(book.workId));
   await keep(page).click();
@@ -465,7 +461,6 @@ test("a book with nothing on this device: Remove from library does not mention t
 });
 
 test("This device's Remove does what Off does: no file of the book is left, and Keep is off", async ({ page }) => {
-  test.setTimeout(120_000);
   const book = await fixture(page, unique("Device remove"), { ebook: true });
   await page.goto(address(book.workId));
   await keep(page).click();
@@ -486,7 +481,6 @@ test("This device's Remove does what Off does: no file of the book is left, and 
 });
 
 test("Remove from library on another device turns Keep off from the server: the files go at this device's next run", async ({ page }) => {
-  test.setTimeout(120_000);
   const book = await fixture(page, unique("Removed elsewhere"), { ebook: true });
   await page.goto(address(book.workId));
   await keep(page).click();

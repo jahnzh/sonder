@@ -93,7 +93,6 @@ const danger = (page: Page) =>
 
 test("a save refused by the source: Not complete in the failed colour, the reason and Retry; the dot and Needs attention; Retry finishes it", async ({ page }) => {
   skipWithoutBlobStore();
-  test.setTimeout(90_000);
   const book = await importBook(page, unique("Refused"));
   const refuse = await refuseSaves(page, book.trackId);
   await page.goto(address(book.workId));
@@ -152,7 +151,6 @@ test("a save refused by the source: Not complete in the failed colour, the reaso
 
 test("a full device: This device is full on the book, and the note under Storage on This device", async ({ page }) => {
   skipWithoutBlobStore();
-  test.setTimeout(90_000);
   await quotaWhenAsked(page);
   const book = await importBook(page, unique("Full"));
   await page.goto(address(book.workId));
@@ -195,7 +193,6 @@ test("a full device: This device is full on the book, and the note under Storage
 
 test("a paused save waits with Resume after a reload and resumes on Resume; a book missing a file is not under On device", async ({ page }) => {
   skipWithoutBlobStore();
-  test.setTimeout(120_000);
   const book = await importBook(page, unique("Paused"));
   const done = await importBook(page, unique("Complete"));
   // The first range of the paused book is held, so the save is running when Pause is tapped.
@@ -277,7 +274,6 @@ test("a paused save waits with Resume after a reload and resumes on Resume; a bo
 });
 
 test("a signed-out account: the save fails with the sign-in reason and Retry", async ({ page }) => {
-  test.setTimeout(60_000);
   const book = await importBook(page, unique("Signed out"));
   await page.route(`**/api/media/${encodeURIComponent(book.trackId)}`, (route) =>
     isSave(route.request()) ? route.fulfill({ status: 401, contentType: "application/json", body: "{}" }) : route.continue(),

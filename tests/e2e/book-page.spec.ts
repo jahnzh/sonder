@@ -351,7 +351,6 @@ test("the heart and the Favorites chip agree", async ({ page }) => {
 
 test("the This device switch: on saves the recording and the EPUB; off asks with the size and keeps the place", async ({ page }) => {
   skipWithoutBlobStore();
-  test.setTimeout(90_000);
   const book = await importBook(page, unique("Kept book"));
   const place = { recordingId: book.recordingId, trackId: book.tracks[0].id, position: 33, duration: book.tracks[0].duration, updatedAt: Date.now() };
   expect((await page.request.post("/api/progress", { data: place })).ok()).toBe(true);
