@@ -89,6 +89,7 @@ type Props = {
   online: boolean;
   /** The preferred language; the sheet changes it for the page too. */
   language: string;
+  languageOverride?: string;
   onLanguage: (language: string) => void;
   loadError?: string;
   onRetry?: () => void;
@@ -96,7 +97,7 @@ type Props = {
   onAdded: (result: SeriesAddResult) => void;
 };
 
-export function SeriesAddSheet({ seriesId, series, saved, mayGet, online, language, onLanguage, loadError, onRetry, onAdded }: Props) {
+export function SeriesAddSheet({ seriesId, series, saved, mayGet, online, language, languageOverride, onLanguage, loadError, onRetry, onAdded }: Props) {
   const library = useStoredWorksWithPlaces();
   const quickPickHelp = useId();
   const [opening] = useState(() => openingOf(seriesId));
@@ -110,9 +111,9 @@ export function SeriesAddSheet({ seriesId, series, saved, mayGet, online, langua
   const model = useMemo(
     () =>
       series
-        ? seriesAddModel(series, { saved, library, mayGet, language, deviceLanguage: deviceLanguage(), opening, manual, getAudio, getEbooks })
+        ? seriesAddModel(series, { saved, library, mayGet, language, languageOverride, deviceLanguage: deviceLanguage(), opening, manual, getAudio, getEbooks })
         : null,
-    [series, saved, library, mayGet, language, opening, manual, getAudio, getEbooks],
+    [series, saved, library, mayGet, language, languageOverride, opening, manual, getAudio, getEbooks],
   );
   const hasQuickPickBooks = model?.choices.some((choice) => choice.quickPick);
   const showHelp = model?.choices.some((choice) => !choice.quickPick);

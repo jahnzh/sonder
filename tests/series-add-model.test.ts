@@ -189,3 +189,14 @@ test("a book not released yet is not chosen on opening even when the answer mark
   assert.equal(model.choices.find((choice) => choice.bookId === "4")!.chosen, false);
   assert.deepEqual(model.body.bookIds, ["21", "5"]);
 });
+
+test("a saved language wins on another device until the picker explicitly overrides it", () => {
+  const french = { ...culture, preferredLanguage: "fr" };
+  const saved = seriesAddModel(french, facts());
+  assert.equal(saved.language, "fr");
+  assert.equal(saved.body.language, "fr");
+  assert.deepEqual(saved.body.bookIds, ["22", "5"]);
+  const changed = seriesAddModel(french, facts({ languageOverride: "en" }));
+  assert.equal(changed.body.language, "en");
+  assert.deepEqual(changed.body.bookIds, ["21", "5"]);
+});

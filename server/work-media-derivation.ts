@@ -102,7 +102,7 @@ function latestUserAcquisitions(database: Database, userId: number, workIds: Ite
  * of which the user has a library row. The work shows as queued for the user too, so no account starts it a second
  * time. A database from before `user_library` or `kind` (one the rollback script reads) has none.
  */
-function sharedDownloads(database: Database, userId: number, workIds: Iterable<string>) {
+function sharedDownloads(database: Database, userId: number, workIds: Iterable<string>, joining: string | null = null) {
   // The downloads on their way that the user has no part in are few: they are read first, then matched to the works.
   const shared = (link: string) => `WITH running AS MATERIALIZED (
          SELECT q.rowid AS n,q.id,q.work_id,q.status,q.updated_at FROM acquisitions q
@@ -114,7 +114,7 @@ function sharedDownloads(database: Database, userId: number, workIds: Iterable<s
          SELECT json_each.value AS workId,running.id,running.status,running.updated_at AS updatedAt,
            ROW_NUMBER() OVER (PARTITION BY json_each.value ORDER BY running.updated_at DESC,running.n DESC) AS n
          FROM running JOIN json_each(?) ON ${link}
-         WHERE EXISTS(SELECT 1 FROM user_library l JOIN audio_editions e ON e.id=l.book_id
+         WHERE json_each.value=? OR EXISTS(SELECT 1 FROM user_library l JOIN audio_editions e ON e.id=l.book_id
                       WHERE l.user_id=? AND e.work_id=json_each.value)
        ) WHERE n=1`;
   let rows: LatestAcquisition[];
@@ -124,12 +124,17 @@ function sharedDownloads(database: Database, userId: number, workIds: Iterable<s
       shared(`(running.work_id=json_each.value AND NOT EXISTS(SELECT 1 FROM acquisition_works p WHERE p.acquisition_id=running.id))
                OR EXISTS(SELECT 1 FROM acquisition_works p WHERE p.acquisition_id=running.id AND p.work_id=json_each.value)`),
       shared("running.work_id=json_each.value"),
-    ).all(JSON.stringify(ACTIVE_ACQUISITION_STATUSES), userId, ids(workIds), userId) as LatestAcquisition[];
+    ).all(JSON.stringify(ACTIVE_ACQUISITION_STATUSES), userId, ids(workIds), joining, userId) as LatestAcquisition[];
   } catch (error) {
     if (!/no such (table: user_library|column: q\.kind)/.test((error as Error).message)) throw error;
     rows = [];
   }
   return new Map(rows.map((row) => [row.workId, row]));
+}
+
+/** Only for an explicit Get after checking visibility and removal. Ordinary reads stay library-scoped. */
+export function sharedDownloadForGet(database: Database, userId: number, workId: string) {
+  return sharedDownloads(database, userId, [workId], workId).get(workId)?.id;
 }
 
 function deriveState(

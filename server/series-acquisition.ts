@@ -941,10 +941,10 @@ async function runAudioJob(
   const refs = seriesVolumeRefs(
     catalogue
       .filter((row) => row.position != null)
-      .map((row) => ({ position: row.position as number, title: row.title })),
+      .map((row) => ({ bookId: row.bookId, position: row.position as number, title: row.title, language: row.language })),
     meta.name,
   );
-  const ref = refs.find((entry) => entry.position === volume.position);
+  const ref = refs.find((entry) => entry.bookId === job.bookId);
   if (!ref) throw new Error("This volume could not be matched in the series.");
   const edition = db
     .select()
@@ -990,9 +990,13 @@ async function runAudioJob(
   ) => {
     if (!enterSeriesWorkAcquire(job.userId, job.workId))
       throw new Error("cancelled");
-    sent = true;
+    // Pack choices are recorded by the pack step. A refused individual release is no choice either.
+    sent = !metadata?.pack;
     try {
       return await acquire(magnet, metadata);
+    } catch (error) {
+      if ((error as { statusCode?: number } | undefined)?.statusCode === 409) sent = false;
+      throw error;
     } finally {
       leaveSeriesWorkAcquire(job.userId, job.workId);
     }
@@ -1006,6 +1010,7 @@ async function runAudioJob(
       author,
       jobId: job.id,
       workId: job.workId,
+      bookId: job.bookId,
       position: ref.position,
       title: volume.title,
       cover: volume.cover ?? edition?.cover,

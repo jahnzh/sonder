@@ -17,7 +17,12 @@ const EBOOK_ONLY_NOTE = " For books without an audiobook, Sonder searches for th
 
 /** One work of `GET /api/series/<id>` as the sheet reads it: the page's, with the server's default choice. */
 export type SeriesAddWork = SeriesPageWork & { selected?: boolean };
-export type SeriesAddSeries = Omit<SeriesPageSeries, "works"> & { works: SeriesAddWork[] };
+export type SeriesAddSeries = Omit<SeriesPageSeries, "works"> & { works: SeriesAddWork[]; preferredLanguage?: string | null };
+
+/** A choice made in this sheet wins over the series saved on another device, then the device default. */
+export function preferredSeriesLanguage(series: SeriesAddSeries | null, fallback: string, override?: string) {
+  return normalizeSeriesLanguage(override || series?.preferredLanguage || fallback) || DEFAULT_SERIES_LANGUAGE;
+}
 
 /**
  * How the sheet was opened: from a row's Add (that book is chosen), or by its address (Save series, a reload or a
@@ -129,6 +134,7 @@ export function seriesAddModel(
     /** The account may Get (src/access.ts): the two Get switches. */
     mayGet: boolean;
     language: string;
+    languageOverride?: string;
     deviceLanguage: string;
     opening: SeriesAddOpening;
     manual: SeriesAddManual;
@@ -136,7 +142,8 @@ export function seriesAddModel(
     getEbooks: boolean;
   },
 ): SeriesAddModel {
-  const { library, mayGet, language, opening, manual } = facts;
+  const { library, mayGet, opening, manual } = facts;
+  const language = preferredSeriesLanguage(series, facts.language, facts.languageOverride);
   const saved = facts.saved ?? true;
   const held = new Set(series.works.filter((work) => inLibrary(work, library)).map((work) => work.id));
   const { numbers, related } = seriesBooks(series.works, held, language);

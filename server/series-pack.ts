@@ -3,7 +3,8 @@ import { bareVolumeTitle, normalizeSeriesAudioTitle } from "./series-audio.ts";
 
 /** One audio file of a pack: its key (TorBox's file id, or its index in the torrent) and its name in the torrent. */
 export type PackFile = { key: string; name: string };
-export type PackVolume = { position: number; title: string };
+/** Older packs stored only the number and title. New packs also identify the edition they cover. */
+export type PackVolume = { position: number; title: string; bookId?: string; language?: string };
 
 /**
  * A unit of a pack: a folder below the folder every file shares (with every file under it), or a file directly in

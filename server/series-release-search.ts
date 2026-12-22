@@ -208,15 +208,17 @@ export async function selectSeriesWorkRelease(
     );
   // A release chosen by hand (#968): a book the user removed is in their library again, and a download another
   // account started for it is joined, so no second one starts (`joinWorkDownload`).
-  if (accountRemovedWork(userId, work.workId)) addWorkToLibrary(userId, work.workId);
+  const restore = accountRemovedWork(userId, work.workId);
   const joined = previous ? null : joinWorkDownload(userId, work.workId);
-  if (joined)
+  if (joined) {
+    if (restore) addWorkToLibrary(userId, work.workId);
     return {
       acquisition: joined,
       mediaState: getWorkMediaState(userId, work.workId) as WorkMediaState,
       seriesAcquisition: seriesWorkAcquisitions(userId, seriesId, bookId, work.workId, false),
       replaceResult: null,
     };
+  }
   if (workHasPlayableAudio(work.workId) && !input.confirmExistingAudio)
     throw Object.assign(
       new Error(
@@ -280,6 +282,7 @@ export async function selectSeriesWorkRelease(
       userId,
     });
     acquireSucceeded = true;
+    if (restore) addWorkToLibrary(userId, work.workId);
 
     let replaceResult: ReplacePreviousResult | null = null;
     if (previous && input.replaceActive) {

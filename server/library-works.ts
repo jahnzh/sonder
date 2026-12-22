@@ -29,7 +29,8 @@ import { deliveredTracks, recordingMedia } from "./media-library.ts";
 import { chapterOverrides } from "./recording-chapters.ts";
 import { choiceKey, chosenCover, chosenRecordingId, editionCovers, fallbackCovers, idList, listedRecordings, storedChoices, workCovers } from "./work-cover.ts";
 import { readerPlaces, workCompletions } from "./work-completion.ts";
-import { applyTitleEdits, applyWorkEdits, metadataOf, registerWorkMetadataRoutes } from "./work-metadata.ts";
+import { rankDiscover } from "./discover-search.ts";
+import { workOverrides, applyTitleEdits, applyWorkEdits, metadataOf, registerWorkMetadataRoutes } from "./work-metadata.ts";
 import { ebookFile } from "./ebooks.ts";
 import { listEbookSetMembers } from "./ebook-set.ts";
 import { CONSENSUS_EBOOK_PREFIX, consensusEbookId, defaultEbookIds } from "./ebook-set-consensus.ts";
@@ -532,19 +533,6 @@ async function workToAdd(userId: number, workId: string): Promise<string | null>
 /** At most this many works answer `GET /api/works`. */
 export const WORK_RESULTS_LIMIT = 30;
 
-/**
- * Text as Discover's search compares it: case and accents ignored. Letters that Unicode does not
- * decompose into a base letter and a mark (ø, æ, ß, …) are written as the letters they are typed as.
- */
-export function searchText(text: string) {
-  return text
-    .normalize("NFKD")
-    .replace(/\p{M}/gu, "")
-    .toLowerCase()
-    .replace(/[øæœßđłþ]/g, (letter) => ({ ø: "o", æ: "ae", œ: "oe", ß: "ss", đ: "d", ł: "l", þ: "th" })[letter]!)
-    .replace(/[\u2018\u2019]/g, "'");
-}
-
 /** What `GET /api/works` reads of each work on the server, for one user. */
 type CatalogueRow = {
   seq: number;
@@ -580,9 +568,7 @@ const titleOrder = new Intl.Collator("en", { sensitivity: "base", numeric: true 
 
 /**
  * Discover's read of the server's works (#573; spec #572, "What the server answers and accepts").
- * With `query`: the works the user may see (`workVisibleByRule`) whose title or author holds every
- * word of the query (`searchText`; a word may be in either), the ones in the user's library first,
- * then by title. Without: the works the user may see that are not in their library and that have a
+ * With `query`: visible matches by relevance, then library membership and title. Without: the works the user may see that are not in their library and that have a
  * file (a recording with a track, or an ebook edition), the newest work on the server first. A book
  * with a file that an account has is in every account's library unless the account removed it
  * (`one-library.ts`, #968), so these are the books no account has and the ones the user removed; adding
@@ -596,14 +582,20 @@ export function serverWorks(userId: number, query: string | null): WorkResult[] 
   );
   let chosen: CatalogueRow[];
   if (query) {
-    const words = searchText(query).split(/\s+/).filter(Boolean);
-    chosen = visible
-      .filter((row) => {
-        const title = searchText(row.title);
-        const author = searchText(row.author);
-        return words.every((word) => title.includes(word) || author.includes(word));
-      })
-      .sort((a, b) => b.inLibrary - a.inLibrary || titleOrder.compare(a.title, b.title) || a.seq - b.seq);
+    const ids = visible.map((row) => row.id);
+    const series = workSeriesByWork(userId, ids);
+    const overrides = workOverrides(ids);
+    const languages = new Map<string, string[]>();
+    for (const edition of sqlite.prepare("SELECT id,work_id,language FROM audio_editions WHERE language IS NOT NULL").all() as { id: string; work_id: string; language: string }[]) {
+      if (!hidden.has(edition.id)) languages.set(edition.work_id, [...(languages.get(edition.work_id) ?? []), edition.language]);
+    }
+    chosen = rankDiscover(query, visible, (row) => {
+      const edited = overrides.get(row.id)?.series;
+      const entries = Array.isArray(edited) ? edited : series.get(row.id) ?? [];
+      return { names: [row.title, row.author, ...entries.map((entry) => entry.name)], languages: languages.get(row.id) ?? [] };
+    }, {
+      tieBreak: (a, b) => b.inLibrary - a.inLibrary || titleOrder.compare(a.title, b.title) || a.seq - b.seq,
+    });
   } else
     chosen = visible
       .filter((row) => !row.inLibrary && (row.hasAudiobook || row.hasEbook))

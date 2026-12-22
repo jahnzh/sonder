@@ -592,3 +592,24 @@ test("another account's removal does not keep the administrator from removing a 
   await ok(keeper.cookie, "POST", "/api/progress", { recordingId: "recording-ed-kept", trackId: "ed-kept-0", position: 5, duration: 60, updatedAt: Date.now() });
   assert.match(previewSeriesRemoval(1, "sr-one-library").works.find((entry) => entry.workId === "w-kept")!.audioEditions[0].retainReason ?? "", /listening progress/);
 });
+
+test("Get on a removed visible ebook joins the running audio once without leaking the release", async () => {
+  const id = "join-after-removal";
+  work(id, "Another Ebook");
+  await importEbook(Readable.from([Buffer.from("%PDF-1.4 another visible ebook")]), "another.pdf", id);
+  await ok(admin, "PUT", `/api/works/${id}/library`);
+  await ok(listener.cookie, "DELETE", `/api/works/${id}/library`);
+  assert.equal(accountRemovedWork(listener.id, id), true);
+  download("join-running", "4", [1], id);
+  const before = (await ok(listener.cookie, "GET", `/api/works/${id}`)).json();
+  assert.doesNotMatch(JSON.stringify(before), /join-running|passkey|4444|srv\/torrents|magnet/);
+  const count = jobs().length;
+  fetched.length = 0;
+  const joined = (await ok(listener.cookie, "POST", "/api/acquire", { magnet: magnet("3"), workId: id })).json();
+  assert.equal(joined.id, "join-running");
+  assert.doesNotMatch(JSON.stringify(joined), /passkey|4444|srv\/torrents|magnet/);
+  assert.equal(accountRemovedWork(listener.id, id), false);
+  assert.deepEqual(usersOf("join-running"), [1, listener.id].sort());
+  assert.equal(jobs().length, count);
+  assert.deepEqual(fetched, []);
+});

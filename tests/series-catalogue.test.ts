@@ -1,5 +1,5 @@
 // Series on AudiobookDB ids (#721 part b), against recorded answers (tests/audiobookdb-fixture.ts): Discover's series
-// search, the page of a series that is not saved, Save series with its books (English only, structured positions,
+// search, the page of a series that is not saved, Save series with its books (all languages, structured positions,
 // Open Library's books with no audiobook yet), the saved series, refresh and the new-book notice, the audiobook picked
 // up once AudiobookDB lists a book, older clients' request shapes, and what a second account sees.
 import { test, after, beforeEach } from "node:test";
@@ -95,16 +95,17 @@ test("Discover's series search is AudiobookDB's; `saved` is the asking account's
   assert.equal(control.calls.length, 0);
 });
 
-test("a series that is not saved: English members only, AudiobookDB's labels, Open Library's books with no audiobook yet", async () => {
+test("a series that is not saved: all languages, AudiobookDB's labels, Open Library's books with no audiobook yet", async () => {
   const r = await call(admin, "GET", "/api/discover/series/sr-expanse?language=en");
   assert.equal(r.statusCode, 200, r.body);
   const series = r.json() as { saved: boolean; works: Work[] };
   assert.equal(series.saved, false);
   const rows = series.works.map((work) => [work.id, work.positionLabel, work.audiobook]);
-  // The German translation is left out; Cibola Burn (4), Nemesis Games (5) and Persepolis Rising (7) come from Open Library.
+  // The German translation remains available; Cibola Burn (4), Nemesis Games (5) and Persepolis Rising (7) come from Open Library.
   assert.deepEqual(rows, [
     ["bk-drive", "0.1", true],
     ["bk-leviathan", "1", true],
+    ["bk-leviathan-de", "1", true],
     ["bk-butcher", "1.5", true],
     ["bk-calibans-war", "2", true],
     ["bk-abaddons-gate", "3", true],
@@ -211,7 +212,7 @@ test("the saved series: the list, the page, and nothing of it for another accoun
   // The guest's preview shows no book as the reader's: not added, not theirs.
   const preview = (await call(guest, "GET", "/api/discover/series/sr-expanse")).json() as { works: (Work & { owned: boolean })[] };
   const butcherRow = preview.works.find((work) => work.id === "bk-butcher")!;
-  assert.deepEqual([butcherRow.added, butcherRow.owned], [undefined, false]);
+  assert.deepEqual([butcherRow.added, butcherRow.owned, butcherRow.workId], [undefined, false, null]);
   // The reader's Library lists the work's series.
   const works = (await call(reader, "GET", "/api/works/work-abdb-bk-butcher")).json() as { series: unknown[] };
   assert.deepEqual(works.series, [{ id: "sr-expanse", name: "The Expanse", position: 1.5, positionLabel: "1.5", saved: true }]);
@@ -315,4 +316,71 @@ test("the audio search ranks a candidate read by the release's narrator, or as l
   // Without what AudiobookDB says, no narrator is preferred (the old Jeff Hays rule is gone).
   assert.equal(audio.pickAutoAcquireCandidate([candidate("a", "Someone Else"), candidate("b", "Jeff Hays")])?.id, "a");
   assert.equal(audio.narratorMatches("Jefferson Mays & Someone", ["Jefferson Mays"]), true);
+});
+
+test("a misspelled series opens in Chinese with its Open Library gap and keeps the chosen edition on refresh", async () => {
+  const series = { id: "sr-stars", name: "Distant Stars", books: [
+    seriesMember("stars-1", "星际", "张三", "1", 1, { language: "zho" }),
+  ] };
+  control.series.set(series.id, series);
+  control.openLibrarySeries.set("distant stars", [
+    { key: "/works/OL8701W", title: "另一部", author_name: ["李四"], language: ["chi"], series_name: [series.name], series_position: ["2"] },
+    { key: "/works/OL8700W", title: "Orbit", author_name: ["张三"], language: ["chi"], series_name: [series.name], series_position: ["2"] },
+  ]);
+  const found = await call(reader, "GET", "/api/discover/series?q=Distant%20Satrs");
+  assert.deepEqual(found.json().map((hit: { id: string }) => hit.id), [series.id]);
+  assert.deepEqual(control.calls.map((call) => call.body), [{ q: "Distant Satrs", type: "series" }, { q: "distant", type: "series" }]);
+  const preview = await call(reader, "GET", "/api/discover/series/sr-stars");
+  assert.deepEqual(preview.json().works.map((work: Work & { language: string }) => [work.id, work.language]), [["stars-1", "zh"], ["openlibrary:OL8700W", "zh"]]);
+  const save = await call(reader, "POST", "/api/series", { id: series.id, language: "zh", bookIds: ["openlibrary:OL8700W"] });
+  assert.equal(save.statusCode, 200, save.body);
+  series.books.push(seriesMember("stars-de", "Orbit", "张三", "2", 2, { language: "de" }));
+  const refreshed = await call(reader, "GET", "/api/series/sr-stars?refresh=1");
+  assert.deepEqual(refreshed.json().works.filter((work: Work) => work.added).map((work: Work) => work.id), ["openlibrary:OL8700W"]);
+  assert.equal(sqlite.prepare("SELECT count(*) FROM series_acquisition_jobs WHERE series_id='sr-stars'").pluck().get(), 0);
+});
+
+test("same-number Open Library editions remain selectable and mixed German and Chinese never adopt English audio", async () => {
+  const series = { id: "sr-suns", name: "Distant Suns", books: [
+    seriesMember("suns-1", "The Sun", "Ada Writer", "1", 1),
+  ] };
+  control.series.set(series.id, series);
+  control.openLibrarySeries.set("distant suns", [
+    { key: "/works/OL8710W", title: "Flare", author_name: ["Ada Writer"], language: ["eng"], series_name: [series.name], series_position: ["2"] },
+    { key: "/works/OL8711W", title: "Sonne", author_name: ["Ada Writer"], language: ["ger", "chi"], series_name: [series.name], series_position: ["2"] },
+  ]);
+  const preview = (await call(reader, "GET", "/api/discover/series/sr-suns?language=de")).json();
+  assert.deepEqual(preview.works.map((work: Work) => work.id), ["suns-1", "openlibrary:OL8710W", "openlibrary:OL8711W"]);
+  assert.deepEqual(preview.works[2].editionLanguages, ["de", "zh"]);
+  assert.equal(preview.works[2].selected, true);
+  const save = await call(reader, "POST", "/api/series", { id: series.id, language: "de", bookIds: ["openlibrary:OL8711W"] });
+  assert.equal(save.statusCode, 200, save.body);
+  series.books.push(seriesMember("suns-en", "Sonne", "Ada Writer", "2", 2, { language: "eng" }));
+  const refreshed = (await call(reader, "GET", "/api/series/sr-suns?refresh=1")).json();
+  assert.equal(refreshed.preferredLanguage, "de");
+  assert.deepEqual(refreshed.works.filter((work: Work) => work.added).map((work: Work) => work.id), ["openlibrary:OL8711W"]);
+  assert.deepEqual(refreshed.works.find((work: Work) => work.added).editionLanguages, ["de", "zh"]);
+  assert.equal(sqlite.prepare("SELECT count(*) FROM series_acquisition_jobs WHERE series_id='sr-suns'").pluck().get(), 0);
+});
+
+test("two saved Open Library editions cannot collapse into one audiobook on refresh", async () => {
+  const series = { id: "sr-twins", name: "Twin Worlds", books: [
+    seriesMember("twins-first", "One", "Ada Writer", "1", 1),
+  ] };
+  control.series.set(series.id, series);
+  const ids = ["OL8720W", "OL8721W"];
+  control.openLibrarySeries.set("twin worlds", ids.map((id) => ({
+    key: `/works/${id}`, title: "Two", author_name: ["Ada Writer"], language: ["eng"], series_name: [series.name], series_position: ["2"],
+  })));
+  const chosen = ids.map((id) => `openlibrary:${id}`);
+  const saved = await call(reader, "POST", "/api/series", { id: series.id, language: "en", bookIds: chosen });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const rows = () => sqlite.prepare("SELECT book_id,work_id FROM user_saved_series_works WHERE series_id=? ORDER BY book_id").all(series.id) as { book_id: string }[];
+  const before = rows();
+  assert.deepEqual(before.map((row) => row.book_id), chosen);
+  series.books.push(seriesMember("twins-second", "Two", "Ada Writer", "2", 2));
+  const refreshed = await call(reader, "GET", "/api/series/sr-twins?refresh=1");
+  assert.equal(refreshed.statusCode, 200, refreshed.body);
+  assert.deepEqual(rows(), before);
+  assert.equal(sqlite.prepare("SELECT count(*) FROM series_acquisition_jobs WHERE series_id=?").pluck().get(series.id), 0);
 });

@@ -12,6 +12,7 @@
     "name": "The Tides",
     "author": "Mara Coast",
     "count": 7,
+    "preferredLanguage": null,
     "saved": true,
     "works": [
       {
@@ -376,6 +377,7 @@
     "name": "The Tides",
     "author": "Mara Coast",
     "count": 7,
+    "preferredLanguage": null,
     "saved": true,
     "works": [
       {
@@ -1032,6 +1034,7 @@
     "name": "The Tides",
     "author": "Mara Coast",
     "count": 7,
+    "preferredLanguage": null,
     "saved": true,
     "works": [
       {
@@ -1043,7 +1046,7 @@
         "unreleased": false,
         "language": "en",
         "releaseDate": "2001-01-01",
-        "workId": "work-abdb-201",
+        "workId": null,
         "added": false,
         "introduced": false,
         "owned": false,
@@ -1160,7 +1163,7 @@
         "unreleased": false,
         "language": "en",
         "releaseDate": "2004-01-01",
-        "workId": "work-abdb-222",
+        "workId": null,
         "added": false,
         "introduced": false,
         "owned": false,
@@ -1299,7 +1302,7 @@
         "unreleased": false,
         "language": "en",
         "releaseDate": "2006-01-01",
-        "workId": "work-abdb-205",
+        "workId": null,
         "added": false,
         "introduced": false,
         "owned": false,
@@ -1352,6 +1355,7 @@
     "name": "The Tides",
     "author": "Mara Coast",
     "count": 7,
+    "preferredLanguage": null,
     "saved": true,
     "works": [
       {
@@ -1363,7 +1367,7 @@
         "unreleased": false,
         "language": "en",
         "releaseDate": "2001-01-01",
-        "workId": "work-abdb-201",
+        "workId": null,
         "added": false,
         "introduced": false,
         "owned": false,
@@ -1480,7 +1484,7 @@
         "unreleased": false,
         "language": "en",
         "releaseDate": "2004-01-01",
-        "workId": "work-abdb-222",
+        "workId": null,
         "added": false,
         "introduced": false,
         "owned": false,
@@ -1619,7 +1623,7 @@
         "unreleased": false,
         "language": "en",
         "releaseDate": "2006-01-01",
-        "workId": "work-abdb-205",
+        "workId": null,
         "added": false,
         "introduced": false,
         "owned": false,
@@ -1680,7 +1684,7 @@
         "position": 1,
         "positionLabel": "1",
         "cover": "https://images.audiobookdb.org/201.jpg",
-        "workId": "work-abdb-201",
+        "workId": null,
         "owned": false,
         "unreleased": false,
         "needsAdmin": false,
@@ -1729,7 +1733,7 @@
         ],
         "popularity": null,
         "releaseDate": "2002-01-01",
-        "selected": false
+        "selected": true
       },
       {
         "id": "222",
@@ -1737,7 +1741,7 @@
         "position": 2,
         "positionLabel": "2",
         "cover": "https://images.audiobookdb.org/222.jpg",
-        "workId": "work-abdb-222",
+        "workId": null,
         "owned": false,
         "unreleased": false,
         "needsAdmin": false,
@@ -1748,7 +1752,7 @@
         ],
         "popularity": null,
         "releaseDate": "2004-01-01",
-        "selected": true
+        "selected": false
       },
       {
         "id": "203",
@@ -1794,7 +1798,7 @@
         "position": null,
         "positionLabel": null,
         "cover": "https://images.audiobookdb.org/205.jpg",
-        "workId": "work-abdb-205",
+        "workId": null,
         "owned": false,
         "unreleased": false,
         "needsAdmin": false,
@@ -1822,7 +1826,7 @@
         "position": 1,
         "positionLabel": "1",
         "cover": "https://images.audiobookdb.org/201.jpg",
-        "workId": "work-abdb-201",
+        "workId": null,
         "owned": false,
         "unreleased": false,
         "needsAdmin": false,
@@ -1871,7 +1875,7 @@
         ],
         "popularity": null,
         "releaseDate": "2002-01-01",
-        "selected": false
+        "selected": true
       },
       {
         "id": "222",
@@ -1879,7 +1883,7 @@
         "position": 2,
         "positionLabel": "2",
         "cover": "https://images.audiobookdb.org/222.jpg",
-        "workId": "work-abdb-222",
+        "workId": null,
         "owned": false,
         "unreleased": false,
         "needsAdmin": false,
@@ -1890,7 +1894,7 @@
         ],
         "popularity": null,
         "releaseDate": "2004-01-01",
-        "selected": true
+        "selected": false
       },
       {
         "id": "203",
@@ -1936,7 +1940,7 @@
         "position": null,
         "positionLabel": null,
         "cover": "https://images.audiobookdb.org/205.jpg",
-        "workId": "work-abdb-205",
+        "workId": null,
         "owned": false,
         "unreleased": false,
         "needsAdmin": false,

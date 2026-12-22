@@ -6,7 +6,7 @@
 // local pack's files are real WAV files under MEDIA_ROOT. No live request is made.
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./temp-dir.ts";
 
@@ -26,7 +26,7 @@ const { enqueueSeriesAcquisition, tickSeriesAcquisition, setSeriesAcquisitionDep
   "../server/series-acquisition.ts"
 );
 const { getWorkMediaState } = await import("../server/work-media-state.ts");
-const { packEditionId, recordPack, importPack } = await import("../server/acquisition-packs.ts");
+const { packCovering, packEditionId, recordPack, importPack } = await import("../server/acquisition-packs.ts");
 const { purgeEditionForTests, removeSavedSeries } = await import("../server/series-removal.ts");
 const { describePack, packRequestFor } = await import("../server/series-pack-step.ts");
 const { acquireReplacing } = await import("../server/acquisitions.ts");
@@ -380,6 +380,176 @@ test("replacing a pack on its way from one book's Get sheet lets only that book 
   assert.notEqual(getWorkMediaState(1, book(1))?.state, "queued");
 });
 
+test("the queue skips a shared English pack and searches the selected German book even at the same number", async () => {
+  const id = "sr-expanse";
+  const german = "w-leviathan-de";
+  seedSeries(id, "The Expanse", 2, (n) => `expanse-${n}`);
+  sqlite.prepare("UPDATE series_catalogue_works SET title='Leviathan Wakes',book_id='bk-leviathan' WHERE series_id=? AND position=1").run(id);
+  sqlite.prepare("UPDATE user_saved_series_works SET book_id='bk-leviathan' WHERE series_id=? AND work_id='expanse-1'").run(id);
+  sqlite.prepare("UPDATE user_saved_series SET language='de' WHERE series_id=?").run(id);
+  db.insert(s.works).values({ id: german, title: "Leviathan erwacht", author: "Ada Author", description: "", genre: "", year: 2020 }).run();
+  sqlite.prepare("INSERT INTO series_catalogue_works(series_id,book_id,work_id,title,position,unreleased,language) VALUES(?,'bk-leviathan-de',?,'Leviathan erwacht',1,0,'de')").run(id, german);
+  sqlite.prepare("INSERT INTO user_saved_series_works(user_id,series_id,book_id,work_id,introduced) VALUES(1,?,'bk-leviathan-de',?,1)").run(id, german);
+  const hash = "6".repeat(40);
+  const pack = "english-expanse";
+  db.insert(s.acquisitions).values({
+    id: pack, hash, magnet: magnet(hash, "Expanse"), backend: "local", title: "The Expanse Books 1-2",
+    language: "English", author: "Ada Author", cover: "", workId: "expanse-2", status: "downloading", progress: 0, createdAt: Date.now(), updatedAt: Date.now(),
+  }).run();
+  recordPack(pack, {
+    seriesId: id, seriesName: "The Expanse",
+    volumes: [{ position: 1, title: "Leviathan Wakes" }, { position: 2, title: "Beta" }],
+    works: [{ workId: "expanse-2", position: 2, title: "Beta" }],
+  });
+
+  const sameTitle = { position: 1, title: "Leviathan Wakes", bookId: "bk-leviathan-de", language: "de" };
+  assert.equal(packCovering(id, sameTitle, true), null, "even an identical title cannot override the pack language");
+  assert.equal(packCovering(id, { ...sameTitle, language: "en" }, false), null, "the legacy pack cannot resolve duplicate numbers");
+  db.update(s.acquisitions).set({ language: null }).where(eq(s.acquisitions.id, pack)).run();
+  assert.equal(packCovering(id, { ...sameTitle, language: "en" }, true), null, "an unnamed pack cannot prove its language");
+  db.update(s.acquisitions).set({ language: "English" }).where(eq(s.acquisitions.id, pack)).run();
+  const queries: string[] = [];
+  const got: string[] = [];
+  setSeriesAcquisitionDeps({
+    canAcquireMedia: () => true,
+    seriesAudioDeps: {
+      ...seriesAudioDeps,
+      abbSearch: async (query) => {
+        queries.push(query);
+        return { page: 1, nextPage: null, results: [
+          { id: "wrong", title: "Leviathan Wakes", language: "German" },
+          { id: "ambiguous", title: "The Expanse Book 1", language: "German" },
+          { id: "english", title: "Leviathan erwacht", language: "English" },
+          { id: "right", title: "Leviathan erwacht", language: "German" },
+        ] };
+      },
+      abbMagnetLink: async (source) => magnet(({ wrong: "1", ambiguous: "2", english: "3", right: "4" }[source] ?? "5").repeat(40), source),
+    },
+    acquire: async (link) => {
+      got.push(link);
+      return { ...acquisitionOf(hash)!, id: "selected-release", workId: german, magnet: link };
+    },
+  });
+  enqueueSeriesAcquisition(1, id, [{ bookId: "bk-leviathan-de", workId: german, unreleased: false }], { searchAudio: true });
+  await tickSeriesAcquisition();
+  assert.equal(packRow(pack, german), undefined);
+  assert.equal(queries[0], "Leviathan erwacht");
+  assert.equal(queries.some((query) => query.includes("Leviathan Wakes")), false);
+  assert.equal(got.length, 1);
+  assert.match(got[0], /4444444444/);
+});
+
+test("a refused rediscovered pack falls back to both individual searches while a verified title tag can join", async () => {
+  const { acquire } = await import("../server/acquisitions.ts");
+  const { readSeriesChoice } = await import("../server/series-queue-store.ts");
+  for (const [name, language, tag, stored, digit, served] of [
+    ["Unknown", "en", "", null, "f", false],
+    ["Tagged", "de", " [DE]", null, "2", true],
+    ["Conflict", "de", " [DE]", "English", "3", false],
+    ["Alternative", "de", " [DE]", "English", "4", false],
+    ["Refused", "de", " [DE]", "English", "5", false],
+  ] as const) {
+    const seriesId = `sr-${name}`;
+    const seriesName = `${name} Saga`;
+    const title = `${seriesName} Books 1-3`;
+    const workId = (n: number) => `${name}-book-${n}`;
+    seedSeries(seriesId, seriesName, 3, workId);
+    sqlite.prepare("UPDATE series_catalogue_works SET language=? WHERE series_id=?").run(language, seriesId);
+    sqlite.prepare("UPDATE user_saved_series SET language=? WHERE series_id=?").run(language, seriesId);
+    const hash = digit.repeat(40);
+    const link = magnet(hash, name);
+    const singleHash = "1".repeat(40);
+    const single = magnet(singleHash, "Beta");
+    const hasSingle = name === "Alternative" || name === "Refused";
+    const id = `held-${name}`;
+    db.insert(s.acquisitions).values({
+      id, hash, magnet: link, backend: "local", title, author: "Ada Author", cover: "", workId: workId(1), language: stored,
+      status: "downloading", progress: 0.5, createdAt: Date.now(), updatedAt: Date.now(),
+    }).run();
+    db.insert(s.userAcquisitions).values({ userId: 1, acquisitionId: id }).run();
+    recordPack(id, {
+      seriesId, seriesName,
+      volumes: [1, 2, 3].map((position) => ({ position, title: TITLES[position - 1], bookId: `${seriesId}-bk-${position}` })),
+      works: [{ workId: workId(1), position: 1, title: TITLES[0] }],
+    });
+    const queries: string[] = [];
+    const claims: string[] = [];
+    setSeriesAcquisitionDeps({
+      canAcquireMedia: () => true,
+      acquire: async (magnet, metadata) => {
+        claims.push(magnet);
+        if (magnet === single) {
+          if (name === "Refused") throw Object.assign(new Error("Already in use"), { statusCode: 409 });
+          return { ...acquisitionOf(hash)!, id: "single", hash: singleHash, workId: workId(2), magnet };
+        }
+        return acquire(magnet, metadata);
+      },
+      seriesAudioDeps: {
+        ...seriesAudioDeps,
+        abbSearch: async (q) => {
+          queries.push(q);
+          // The same range is returned for the pack and individual queries. It cannot serve as book 2.
+          const results = [{ id, title: `${seriesName} #2-3${tag}` }];
+          if (hasSingle && q === "Beta") results.push({ id: "single", title: "Beta [DE]" });
+          return { results, page: 1, nextPage: null };
+        },
+        abbMagnetLink: async (source) => source === "single" ? single : link,
+      },
+    });
+    const before = db.select().from(s.acquisitions).all();
+    enqueueSeriesAcquisition(1, seriesId, [2, 3].map((n) => ({ bookId: `${seriesId}-bk-${n}`, workId: workId(n), unreleased: false })), { searchAudio: true });
+    await tickSeriesAcquisition();
+    assert.deepEqual(claims, hasSingle ? [link, single] : [link], name);
+    assert.deepEqual(db.select().from(s.acquisitions).all(), before);
+    for (const n of [2, 3]) {
+      assert.equal(queries.includes(TITLES[n - 1]), !served, name);
+      assert.equal(!!packRow(id, workId(n)), served, name);
+      const job = jobOf(workId(n))!;
+      const chosen = served ? hash : name === "Alternative" && n === 2 ? singleHash : null;
+      assert.equal(readSeriesChoice(job.id)?.chosen, chosen, name);
+    }
+  }
+});
+
+test("a new pack is assigned only to the matching waiting book IDs, leaving the other language alone", async () => {
+  const id = "sr-dual";
+  seedSeries(id, "Dual Saga", 2, (n) => `dual-en-${n}`);
+  sqlite.prepare("UPDATE user_saved_series SET language='de' WHERE series_id=?").run(id);
+  for (const position of [1, 2]) {
+    const workId = `dual-de-${position}`;
+    const title = position === 1 ? "Anfang" : "Ende";
+    db.insert(s.works).values({ id: workId, title, author: "Ada Author", description: "", genre: "", year: 2020 }).run();
+    sqlite.prepare("INSERT INTO series_catalogue_works(series_id,book_id,work_id,title,position,unreleased,language) VALUES(?,?,?,?,?,0,'de')")
+      .run(id, workId, workId, title, position);
+    sqlite.prepare("INSERT INTO user_saved_series_works(user_id,series_id,book_id,work_id,introduced) VALUES(1,?,?,?,1)").run(id, workId, workId);
+  }
+  for (const [bookId, workId] of [["dual-de-1", "dual-de-1"], ["dual-de-2", "dual-de-2"], ["sr-dual-bk-1", "dual-en-1"]])
+    db.insert(s.seriesAcquisitionJobs)
+      .values({ id: workId, userId: 1, seriesId: id, bookId, workId, kind: "audio", status: "pending", updatedAt: Date.now() }).run();
+  const { seriesPackStep } = await import("../server/series-pack-step.ts");
+  const requests: Parameters<typeof recordPack>[1][] = [];
+  await seriesPackStep(
+    { userId: 1, seriesId: id, seriesName: "Dual Saga", author: "Ada Author", jobId: "dual-de-1", bookId: "dual-de-1", workId: "dual-de-1", position: 1, title: "Anfang" },
+    async (_link, metadata) => {
+      if (metadata?.language === "German" && metadata.pack) requests.push(metadata.pack);
+      return acquisitionOf(PACK_HASH)!;
+    },
+    {
+      ...seriesAudioDeps,
+      abbSearch: async () => ({ results: [
+        { id: "en", title: "Dual Saga Books 1-2", language: "English" },
+        { id: "ambiguous", title: "Dual Saga Books 1-2" },
+        { id: "de", title: "Dual Saga Books 1-2", language: "German" },
+      ], page: 1, nextPage: null }),
+      abbMagnetLink: async (source) => magnet((source === "de" ? "1" : source === "en" ? "2" : "3").repeat(40), source),
+    },
+  );
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].volumes.map(({ bookId, language }) => [bookId, language]), [["dual-de-1", "de"], ["dual-de-2", "de"]]);
+  assert.deepEqual(requests[0].works.map(({ workId }) => workId).sort(), ["dual-de-1", "dual-de-2"]);
+  assert.equal(jobOf("dual-en-1")?.status, "pending");
+});
+
 test("a pack that is a torrent imported whole before, as one book's, does not end the other books' searches", async () => {
   const { seriesPackStep } = await import("../server/series-pack-step.ts");
   const WHOLE = "sr-whole-saga";
@@ -395,7 +565,7 @@ test("a pack that is a torrent imported whole before, as one book's, does not en
       .run();
   const { acquire } = await import("../server/acquisitions.ts");
   const served = await seriesPackStep(
-    { userId: 1, seriesId: WHOLE, seriesName: "Whole Saga", author: "Ada Author", jobId: "whole-job-2", workId: book(2), position: 2, title: TITLES[1] },
+    { userId: 1, seriesId: WHOLE, seriesName: "Whole Saga", author: "Ada Author", jobId: "whole-job-2", bookId: `${WHOLE}-bk-2`, workId: book(2), position: 2, title: TITLES[1] },
     acquire,
     {
       ...seriesAudioDeps,
@@ -417,4 +587,152 @@ test("Get on a pack for a book it made already puts that book back in the librar
   await acquireReplacing(magnet(PACK_HASH, "Pack"), { workId: work(1), title: "Pack Saga Books 1-4 [M4B]", pack: pack1, userId: 1 });
   assert.ok(db.select().from(s.userLibrary).where(eq(s.userLibrary.bookId, edition)).get());
   assert.equal(db.select().from(s.userHiddenLibrary).where(eq(s.userHiddenLibrary.bookId, edition)).get(), undefined);
+});
+
+test("manual Get uses release language, never the preference as evidence, and rejects incompatible metadata", () => {
+  const id = "sr-manual";
+  seedSeries(id, "Manual Saga", 2, (n) => `manual-${n}`);
+  sqlite.prepare("UPDATE user_saved_series SET language='en' WHERE series_id=?").run(id);
+  const title = "Manual Saga Books 1-2";
+  assert.throws(() => packRequestFor(1, "manual-1", title, "German"), { statusCode: 409 });
+  assert.throws(() => packRequestFor(1, "manual-1", title, "German, English"), { statusCode: 409 });
+  assert.throws(() => packRequestFor(1, "manual-1", title + " [DE]"), { statusCode: 409 });
+  assert.deepEqual(packRequestFor(1, "manual-1", title).volumes.map((row) => row.language), [undefined, undefined]);
+  assert.deepEqual(packRequestFor(1, "manual-1", title, "English").volumes.map((row) => row.language), ["en", "en"]);
+});
+
+test("a conflicting pack join or retry changes no download, account or pack rows", async () => {
+  const id = "sr-atomic";
+  seedSeries(id, "Atomic Saga", 2, (n) => `atomic-${n}`);
+  db.insert(s.users).values({ id: 82, username: "other-reader", role: "user", createdAt: Date.now() }).run();
+  const hash = "0".repeat(40);
+  const title = "Atomic Saga Books 1-2";
+  const link = magnet(hash, title);
+  const pack = packRequestFor(1, "atomic-1", title, "English");
+  db.insert(s.acquisitions).values({
+    id, hash, magnet: link, backend: "local", title, author: "Ada Author", cover: "", workId: "atomic-1", language: "English",
+    status: "downloading", progress: 0.6, createdAt: Date.now(), updatedAt: Date.now(),
+  }).run();
+  db.insert(s.userAcquisitions).values({ userId: 1, acquisitionId: id }).run();
+  recordPack(id, pack);
+  const wrong = { ...pack, volumes: pack.volumes.map((volume) => ({ ...volume, bookId: volume.bookId + "-other" })) };
+  const snapshot = () => [
+    acquisitionOf(hash),
+    sqlite.prepare("SELECT * FROM user_acquisitions WHERE acquisition_id=?").all(id),
+    sqlite.prepare("SELECT * FROM acquisition_packs WHERE acquisition_id=?").all(id),
+    sqlite.prepare("SELECT * FROM acquisition_works WHERE acquisition_id=?").all(id),
+  ];
+  const { acquire } = await import("../server/acquisitions.ts");
+  for (const status of ["downloading", "error", "cancelled"] as const) {
+    db.update(s.acquisitions).set({ status }).where(eq(s.acquisitions.id, id)).run();
+    const before = snapshot();
+    const request = { userId: 82, title, workId: "atomic-2", pack: wrong };
+    await assert.rejects(acquire(link, request), { statusCode: 409 });
+    await assert.rejects(acquireReplacing(link, request), { statusCode: 409 });
+    assert.deepEqual(snapshot(), before);
+  }
+});
+
+test("the ABB and MAM add routes reject English pack metadata for a German series before fetching files", async () => {
+  const id = "sr-routes";
+  seedSeries(id, "Route Saga", 2, (n) => `route-${n}`);
+  sqlite.prepare("UPDATE user_saved_series SET language='de' WHERE series_id=?").run(id);
+  sqlite.prepare("UPDATE series_catalogue_works SET language='de' WHERE series_id=?").run(id);
+  const { setMamClient, createMamClient } = await import("../server/sources/myanonamouse.ts");
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/myanonamouse/audio-search.json", import.meta.url), "utf8"));
+  fixture.data[0].title = "Route Saga Books 1-2";
+  const previous = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async () => {
+    requests++;
+    return new Response('<div class="postTitle"><h1>Route Saga Books 1-2</h1></div><div class="postInfo">Language: English</div><div class="postContent">An audiobook</div>');
+  };
+  db.insert(s.settings).values({ key: "mam", value: encrypt("a-session-of-twenty-chars") }).run();
+  setMamClient(createMamClient({ fetch: async () => {
+    requests++;
+    return Response.json(fixture);
+  }, session: () => "a-session-of-twenty-chars" }));
+  try {
+    const before = db.select().from(s.acquisitions).all();
+    for (const [source, fields] of [["abb", { slug: "route-saga" }], ["mam", { id: "mam-1097985" }]] as const) {
+      const result = await app.inject({ method: "POST", url: `/api/discover/${source}/add`, payload: { ...fields, workId: "route-1", pack: true } });
+      assert.equal(result.statusCode, 409, result.body);
+      assert.match(result.json().error, /selected editions/);
+    }
+    assert.equal(requests, 2);
+    assert.deepEqual(db.select().from(s.acquisitions).all(), before);
+  } finally {
+    globalThis.fetch = previous;
+    setMamClient(null);
+    db.delete(s.settings).where(eq(s.settings.key, "mam")).run();
+  }
+});
+
+test("same-hash Get checks the selected edition with and without a pack request, including late MAM conflicts", async () => {
+  const { acquire, setAcquireDeps } = await import("../server/acquisitions.ts");
+  const { mam } = await import("../server/sources/myanonamouse.ts");
+  const seriesId = "sr-shared-hash";
+  const title = "Same Saga Books 1-2";
+  seedSeries(seriesId, "Same Saga", 2, (n) => `same-en-${n}`);
+  // A German work has exactly the title and number of the English one. The existing pack predates edition IDs.
+  const workId = "same-de";
+  db.insert(s.works).values({ id: workId, title: "Alpha", author: "Ada Author", description: "", genre: "", year: 2020 }).run();
+  sqlite.prepare("INSERT INTO series_catalogue_works(series_id,book_id,work_id,title,position,unreleased,language) VALUES(?,'bk-de',?,'Alpha',1,0,'de')").run(seriesId, workId);
+  sqlite.prepare("INSERT INTO user_saved_series_works(user_id,series_id,book_id,work_id,introduced) VALUES(1,?,'bk-de',?,1)").run(seriesId, workId);
+  db.insert(s.editions).values({ id: "removed-de", workId, cover: "", narrator: "N", rating: 0, sourceLabel: "Local" }).run();
+  db.insert(s.userHiddenLibrary).values({ userId: 1, bookId: "removed-de" }).run();
+  const torrent = readFileSync(new URL("./fixtures/myanonamouse/892986.torrent", import.meta.url));
+  const { torrentFacts } = await import("../server/sources/torrent.ts");
+  const hash = torrentFacts(torrent).hash;
+  const link = magnet(hash, title);
+  const id = "pack-existing-hash";
+  db.insert(s.acquisitions).values({
+    id, hash, magnet: link, backend: "local", title, author: "Ada Author", cover: "", workId: "same-en-2", language: "English",
+    status: "ready", progress: 1, createdAt: Date.now(), updatedAt: Date.now(),
+  }).run();
+  db.insert(s.userAcquisitions).values({ userId: 1, acquisitionId: id }).run();
+  const legacy = { seriesId, seriesName: "Same Saga", volumes: [{ position: 1, title: "Alpha" }, { position: 2, title: "Beta" }],
+    works: [{ workId: "same-en-2", position: 2, title: "Beta" }] };
+  recordPack(id, legacy);
+  const request = { ...legacy, works: [{ workId, position: 1, title: "Alpha" }] };
+  const snapshot = () => [acquisitionOf(hash), db.select().from(s.acquisitionWorks).all(), db.select().from(s.acquisitionPacks).all(),
+    db.select().from(s.userAcquisitions).all(), db.select().from(s.userLibrary).all(), db.select().from(s.userHiddenLibrary).all()];
+  const before = snapshot();
+  let reads = 0;
+  setAcquireDeps({ mamTorrentFile: async () => { reads++; return torrent; } });
+  try {
+    for (const pack of [request, undefined]) {
+      const metadata = { userId: 1, title, workId, pack };
+      await assert.rejects(acquire(link, metadata), { statusCode: 409 });
+      await assert.rejects(acquireReplacing(link, metadata), { statusCode: 409 });
+      await assert.rejects(acquireReplacing("mam:892986", metadata), { statusCode: 409 });
+      assert.deepEqual(snapshot(), before);
+    }
+    const selected = await app.inject({
+      method: "POST", url: `/api/series/${seriesId}/works/bk-de/releases/select`, payload: { source: "mam", id: "mam-892986" },
+    });
+    assert.equal(selected.statusCode, 409, selected.body);
+    assert.deepEqual(snapshot(), before, "the Series picker also leaves a removed work hidden");
+    assert.equal(reads, 3);
+    // A prior member and an unambiguous compatible edition can still join this exact release.
+    await acquireReplacing(link, { userId: 1, title, workId: "same-en-2" });
+    sqlite.prepare("UPDATE acquisition_packs SET volumes=? WHERE acquisition_id=?")
+      .run(JSON.stringify(legacy.volumes.map((volume) => ({ ...volume, bookId: `${seriesId}-bk-${volume.position}`, language: "en" }))), id);
+    db.update(s.acquisitions).set({ language: null }).where(eq(s.acquisitions.id, id)).run();
+    const unnamed = snapshot();
+    await assert.rejects(acquireReplacing(link, { userId: 1, title, workId: "same-en-1" }), { statusCode: 409 });
+    assert.deepEqual(snapshot(), unnamed, "a catalogue ID and stored expected language cannot identify the files");
+    db.update(s.acquisitions).set({ language: "English" }).where(eq(s.acquisitions.id, id)).run();
+    await acquireReplacing(link, { userId: 1, title, workId: "same-en-1" });
+    assert.equal(packRow(id, "same-en-1")?.position, 1);
+    assert.equal(packRow(id, workId), undefined);
+    const { controlAcquisition } = await import("../server/acquisitions.ts");
+    db.update(s.acquisitions).set({ status: "cancelled" }).where(eq(s.acquisitions.id, id)).run();
+    sqlite.prepare("UPDATE user_saved_series SET language='de' WHERE series_id=?").run(seriesId);
+    const cancelled = snapshot();
+    await assert.rejects(controlAcquisition(id, "retry", 1), { statusCode: 409 });
+    assert.deepEqual(snapshot(), cancelled, "retry checks the current preference before resetting a cancelled pack");
+  } finally {
+    setAcquireDeps({ mamTorrentFile: (torrentId) => mam().torrentFile(torrentId) });
+  }
 });

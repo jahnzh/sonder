@@ -121,18 +121,18 @@ test("preview orders works and identifies existing, unnumbered and unreleased ch
   assert.deepEqual((await app.inject("/api/hardcover/series/sr-crossing-a")).json().works.map((work: any) => work.id), preview.works.map((work: any) => work.id));
 });
 
-test("series preview picks one candidate per number: English first, then the earliest release; other languages are left out", async () => {
+test("series preview picks one candidate per number: preferred language first, then the earliest release", async () => {
   const english = await app.inject("/api/discover/series/sr-captured?language=en");
   assert.equal(english.statusCode, 200, english.body);
-  assert.deepEqual(english.json().works.map((work: any) => work.id), ["cand-a", "cand-b", "cand-c"]);
+  assert.deepEqual(english.json().works.map((work: any) => work.id), ["cand-a", "cand-b", "cand-c", "cand-d"]);
   assert.deepEqual(english.json().works.filter((work: any) => work.selected).map((work: any) => work.id), ["cand-b"]);
   // No candidate is in Norwegian: the earliest release stands.
   const norwegian = await app.inject("/api/discover/series/sr-captured?language=no");
   assert.equal(norwegian.statusCode, 200, norwegian.body);
-  assert.deepEqual(norwegian.json().works.filter((work: any) => work.selected).map((work: any) => work.id), ["cand-c"]);
-  // The German member is never offered, not even for German.
+  assert.deepEqual(norwegian.json().works.filter((work: any) => work.selected).map((work: any) => work.id), ["cand-d"]);
+  // German wins even over English when explicitly requested.
   const german = await app.inject("/api/discover/series/sr-captured?language=de");
-  assert.deepEqual(german.json().works.filter((work: any) => work.selected).map((work: any) => work.id), ["cand-c"]);
+  assert.deepEqual(german.json().works.filter((work: any) => work.selected).map((work: any) => work.id), ["cand-d"]);
 });
 
 test("series search distinguishes same-name AudiobookDB identities", async () => {
@@ -627,7 +627,7 @@ test("removal default ignores stale series origin after library delete and manua
 });
 
 test("explicit series choices preserve multiple books at the same position", async () => {
-  const result = await app.inject({ method: "POST", url: "/api/series", payload: { id: "sr-explicit", bookIds: ["cr-101", "cr-102"] } });
+  const result = await app.inject({ method: "POST", url: "/api/series", payload: { id: "sr-explicit", bookIds: ["cr-101", "cr-102"], language: "de" } });
   assert.equal(result.statusCode, 200, result.body);
   assert.deepEqual(result.json().works.filter((work: any) => work.added).map((work: any) => work.id), ["cr-101", "cr-102"]);
 });
@@ -638,10 +638,11 @@ test("refresh defaults to one newly discovered work per position without adding 
     const norwegian = await app.inject("/api/series/sr-explicit?refresh=1&language=no");
     assert.equal(norwegian.statusCode, 200, norwegian.body);
     const newWorks = norwegian.json().works.filter((work: any) => work.new);
-    // The German candidate is left out.
-    assert.deepEqual(newWorks.map((work: any) => work.id).sort(), ["cand-a", "cand-b", "cand-c"]);
+    assert.deepEqual(newWorks.map((work: any) => work.id).sort(), ["cand-a", "cand-b", "cand-c", "cand-d"]);
     assert.ok(newWorks.every((work: any) => !work.added));
-    assert.deepEqual(newWorks.filter((work: any) => work.selected).map((work: any) => work.id), ["cand-c"]);
+    assert.deepEqual(newWorks.filter((work: any) => work.selected).map((work: any) => work.id), ["cand-d"]);
+    const saved = await app.inject("/api/series/sr-explicit");
+    assert.deepEqual(saved.json().works.filter((work: any) => work.new && work.selected).map((work: any) => work.id), ["cand-d"]);
     const english = await app.inject("/api/series/sr-explicit?language=en");
     assert.equal(english.statusCode, 200, english.body);
     assert.deepEqual(english.json().works.filter((work: any) => work.new && work.selected).map((work: any) => work.id), ["cand-b"]);

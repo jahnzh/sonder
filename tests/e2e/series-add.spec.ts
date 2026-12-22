@@ -249,14 +249,14 @@ test("someone who is not the administrator gets the switches too (#966); a refus
   ]);
 });
 
-test("quick picks, checkboxes and the preferred language work together", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("sonder-series-language", "en"));
+test("the saved language beats the device default and quick picks follow a deliberate override", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("sonder-series-language", "fr"));
   const work = (id: string, title: string, position: number | null, language: string, selected: boolean) => ({
     id, title, position, language, popularity: 10, unreleased: false, workId: null, cover: null, added: false, new: true, needsAdmin: false, selected,
   });
   await page.route(/\/api\/series\/701(\?.*)?$/, (route) =>
     route.fulfill({ json: {
-      id: "701", name: "The Crossing", author: "Ada North", count: 4,
+      id: "701", name: "The Crossing", author: "Ada North", count: 4, preferredLanguage: "en",
       works: [
         work("1", "English first", 1, "en", true), work("2", "French first", 1, "fr", false),
         work("3", "English second", 2, "en", true), work("4", "French second", 2, "fr", false),

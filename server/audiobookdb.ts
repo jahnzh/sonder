@@ -337,7 +337,7 @@ export function readRelease(value: unknown, bookId: string | null = null): Catal
 }
 
 // ---- Series (#721 part b) ----
-export type CatalogueSeriesSummary = { id: string; name: string; author: string | null; count: number | null; cover: string | null };
+export type CatalogueSeriesSummary = { languages?: string[]; id: string; name: string; author: string | null; count: number | null; cover: string | null };
 export type CatalogueSeriesMember = {
   book: CatalogueBook;
   /** The member's place as AudiobookDB labels it ("1", "1.5", "0.1"), and the number it sorts by. */
@@ -382,13 +382,16 @@ export function readSeriesSummary(value: unknown): CatalogueSeriesSummary | null
   const name = nameOf(entry) ?? text(entry.title);
   if (!id || !name) return null;
   const members = arrayOf(entry.books ?? entry.members ?? entry.items ?? entry.entries);
-  const firstCover = members.filter(isObject).map((member) => coverOf(isObject(member.book) ? member.book : member)).find((url) => !!url) ?? null;
+  const books = members.filter(isObject).map((member) => isObject(member.book) ? member.book : member);
+  const firstCover = books.map(coverOf).find((url) => !!url) ?? null;
+  const languages = [...new Set([...languagesOf(entry), ...books.flatMap(languagesOf)])];
   return {
     id,
     name,
     author: peopleWithRole(entry, "author")[0] ?? null,
     count: countOf(entry) ?? (members.length || null),
     cover: coverOf(entry) ?? firstCover,
+    ...(languages.length ? { languages } : {}),
   };
 }
 /** `GET /series/{id}`: the members with their structured position, in AudiobookDB's order of `sortKey`. */

@@ -90,8 +90,8 @@ export function readOpenLibraryDoc(value: unknown): CatalogueBook | null {
   };
 }
 
-/** `search.json`, English results first; cached a day by the normalised query. */
-export async function searchOpenLibrary(query: string, options: { priority?: Priority; fresh?: boolean } = {}): Promise<CatalogueBook[]> {
+/** `search.json`, cached before filtering, so Discover and the English-only match page share one answer. */
+export async function searchOpenLibrary(query: string, options: { allLanguages?: boolean; priority?: Priority; fresh?: boolean } = {}): Promise<CatalogueBook[]> {
   const q = normaliseQuery(query);
   if (q.length < 2) return [];
   const { data } = await cached({
@@ -107,15 +107,14 @@ export async function searchOpenLibrary(query: string, options: { priority?: Pri
   return docs
     .map(readOpenLibraryDoc)
     .filter((book): book is CatalogueBook => !!book)
-    // English only: a result whose languages Open Library names and which has no English one is left out.
-    .filter(englishOrUnknown);
+    .filter((book) => options.allLanguages || englishOrUnknown(book));
 }
 
 /** A book Open Library lists in a series: its work, and its place there as Open Library gives it. */
 export type OpenLibrarySeriesBook = { book: CatalogueBook; position: string; sort: number };
 const seriesKey = (name: string) => normaliseQuery(name).replace(/^the\s+/, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 /**
- * The English books Open Library lists in the series called `name` (#721 part b: a book of a saved series with no
+ * The books Open Library lists in the series called `name` (#721 part b: a book of a saved series with no
  * audiobook yet). `search.json?q=series:"<name>"` matches loosely, so only a result whose own `series_name` is this
  * name and whose `series_position` starts with a number is kept; cached a day like any search.
  */
@@ -136,7 +135,6 @@ export async function searchOpenLibrarySeries(name: string, options: { priority?
   return docs.flatMap((doc): OpenLibrarySeriesBook[] => {
     const book = readOpenLibraryDoc(doc);
     if (!book || !isObject(doc)) return [];
-    if (book.languages.length && !book.languages.includes("eng")) return [];
     const names = Array.isArray(doc.series_name) ? doc.series_name : [];
     const positions = Array.isArray(doc.series_position) ? doc.series_position : [];
     const at = names.findIndex((entry) => typeof entry === "string" && seriesKey(entry) === wanted);
