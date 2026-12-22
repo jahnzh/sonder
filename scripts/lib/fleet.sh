@@ -64,7 +64,21 @@ fleet_cleanup() {
 fleet_command() {
   local remaining=$((FLEET_END - $(date +%s) - 60))
   (( remaining > 0 )) || { echo false; return; }
-  printf 'systemd-run --user --pipe --wait --collect --quiet --expand-environment=no --unit=fleet-%s.service -p RuntimeMaxSec=%s -p TimeoutStopSec=10 -p KillMode=control-group -p CPUQuota=%s%% -p MemoryMax=%sM -p MemorySwapMax=0 -p Nice=10 --same-dir ' \
+  printf 'systemd-run --user --pipe --wait --collect --quiet --expand-environment=no --unit=fleet-%s.service -p RuntimeMaxSec=%s -p TimeoutStopSec=10 -p KillMode=control-group -p CPUQuota=%s%% -p MemoryMax=%sM -p MemorySwapMax=0 -p TasksMax=768 -p Nice=10 --same-dir ' \
     "$FLEET_ID" "$remaining" "$((100 * FLEET_CPU))" "$FLEET_MIB"
   if [[ ${1:-} != detached ]]; then printf '%s' '--setenv=PATH="$PATH" '; fi
+}
+
+# Persist the service counters before systemd collects its cgroup.
+fleet_metrics() {
+  local cg key name value
+  cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+  printf 'host=%s arch=%s' "$(hostname -s)" "$(uname -m)"
+  for key in memory.max memory.swap.max memory.peak memory.swap.peak pids.max pids.peak; do
+    printf ' %s=%s' "$key" "$(cat "$cg/$key")"
+  done
+  for key in memory.events pids.events; do
+    while read -r name value; do printf ' %s.%s=%s' "$key" "$name" "$value"; done <"$cg/$key"
+  done
+  echo
 }

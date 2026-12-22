@@ -757,6 +757,8 @@ setsid nohup "${prefix[@]}" bash -c '
   if [[ $7 == "${PWD%/*}/python/bin/python3" ]]; then
     cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
     echo "cpu.max=$(cat "$cg/cpu.max") memory.max=$(cat "$cg/memory.max") memory.swap.max=$(cat "$cg/memory.swap.max")"
+    source scripts/lib/fleet.sh || exit 4
+    trap fleet_metrics EXIT
     bash scripts/setup-fleet-python.sh "${7%/bin/python3}" || {
       echo 4 >"$3.tmp" && mv "$3.tmp" "$3"
       exit 4
@@ -765,7 +767,9 @@ setsid nohup "${prefix[@]}" bash -c '
   nice -n 10 npm run check -- --ref "$1" --known-failures "$4" --output-dir "$2"
   rc=$?
   if [[ -n ${cg:-} ]]; then
-    echo "elapsed=${SECONDS}s memory.peak=$(cat "$cg/memory.peak") memory.swap.peak=$(cat "$cg/memory.swap.peak")"
+    echo "elapsed=${SECONDS}s"
+    fleet_metrics
+    trap - EXIT
   fi
   echo "$rc" >"$3.tmp" && mv "$3.tmp" "$3"
 ' _ "$sha" "$run_dir/report" "$run_dir/check.exit" "$known_failures" "$remote_tmpdir" "$shards" "$worker_python" "$worker_torch" "$browser_estimate" "$level" >"$run_dir/check.log" 2>&1 </dev/null &
@@ -815,7 +819,11 @@ REMOTE
       ;;
   esac
 
-  if [[ ${SONDER_SPLIT_ANDROID:-} == 1 && $exit_code == 76 ]]; then
+  if [[ ${SONDER_SPLIT_ANDROID:-} == 1 && $exit_code == 0 ]]; then
+    log "Missing split Android handoff"
+    result=remote_setup_failed
+    exit_code=4
+  elif [[ ${SONDER_SPLIT_ANDROID:-} == 1 && $exit_code == 76 ]]; then
     # Never hold ao while waiting for an exclusive native slot.
     if cleanup_remote && fleet_cli release "$FLEET_ID" >&2; then
       trap - EXIT

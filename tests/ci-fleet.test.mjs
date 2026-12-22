@@ -63,7 +63,7 @@ test("an unexpected host for a pinned job releases only its own unused lease", (
   assert.doesNotMatch(f.calls(), /ssh |npm /);
 });
 
-test("Android requires lisa, splitting the default land check and keeping pinned and full runs on lisa", () => {
+test("Android requires lisa, splitting default land and full checks before reserving lisa", () => {
   const f = fixture();
   const pinned = f.ci(["HEAD"], { ANDROID: "1", SONDER_CI_HOSTS: "ao" });
   assert.equal(pinned.status, 2);
@@ -72,13 +72,67 @@ test("Android requires lisa, splitting the default land check and keeping pinned
     assert.equal(f.ci(args, { ANDROID: "1", BUSY: "1" }).status, 75);
   }
   assert.match(f.calls(), /^fleet reserve .*--host ao --arch aarch64 --cpu 3 --mib 3584 /);
+  assert.equal(f.calls().match(/--host ao /g).length, 2);
+  assert.equal(f.ci(["--level", "full", "HEAD"], { ANDROID: "1", SONDER_CI_HOSTS: "lisa" }).status, 2);
+  assert.equal(f.ci(["HEAD"], { ANDROID: "1", SONDER_CI_HOSTS: "lisa", BUSY: "1" }).status, 75);
   assert.match(f.calls(), /\nfleet reserve .*--host lisa --arch x86_64 --cpu 3 --mib 3584 --exclusive .*\n$/);
+});
+
+test("full refuses stale aggregation scripts before requesting any lease", () => {
+  const f = fixture();
+  assert.equal(f.shell("echo stale >>scripts/lib/ci-native.sh").status, 0);
+  const result = f.ci(["--level", "full", "HEAD"], { ANDROID: "1" });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /Stale full runner/);
+  assert.equal(f.shell("test ! -e calls").status, 0);
 });
 
 test("the check service enforces its allocation and stops before expiry", () => {
   const f = fixture();
   const command = f.shell("source scripts/lib/fleet.sh && fleet_reserve check ao 3 3584 7100 && fleet_command detached");
   assert.equal(command.status, 0, command.stderr);
-  assert.match(command.stdout, /--unit=fleet-a{32}\.service .*KillMode=control-group -p CPUQuota=300% -p MemoryMax=3584M -p MemorySwapMax=0/);
+  assert.match(command.stdout, /--unit=fleet-a{32}\.service .*KillMode=control-group -p CPUQuota=300% -p MemoryMax=3584M -p MemorySwapMax=0 -p TasksMax=768/);
   assert.equal(f.shell("source scripts/lib/fleet.sh && FLEET_END=$(($(date +%s)+30)) fleet_command detached").stdout, "false\n");
+});
+
+test("native receipt distinguishes setup and npm errors from JUnit failures", () => {
+  const f = fixture();
+  const result = f.shell(`
+    set -eu
+    source scripts/lib/ci-native.sh
+    ROOT=$PWD
+    LOCAL_REPORT_DIR=$PWD
+    FULL_SHA=$(git rev-parse HEAD)
+    mkdir -p sonder-ci-tmp dist
+    echo web >dist/index.html
+    tar cf dist.tar dist
+    echo -e '#!/bin/bash\\necho lisa' >hostname
+    echo -e '#!/bin/bash\\nexit "$NPM_RC"' >npm
+    cat >scripts/check-android.sh <<'SCRIPT'
+if [[ $MODE == setup ]]; then exit 2; fi
+dir=android/app/build/test-results/testDebugUnitTest
+mkdir -p "$dir"
+echo "<testsuite tests='3' failures='$FAILURES' skipped='1' errors='0'/>" >"$dir/TEST-one.xml"
+exit "$FAILURES"
+SCRIPT
+    git add scripts/check-android.sh
+    git -c user.name=t -c user.email=t@example.com commit -qm android
+    FULL_SHA=$(git rev-parse HEAD)
+    node() { if [[ $3 == prepare ]]; then echo "$(sha256sum dist.tar | cut -d' ' -f1) run-test"; fi; }
+    fleet_reserve() { [[ $2 == lisa && $3 == 1 && $4 == 2048 && $5 == 900 ]]; }
+    fleet_command() { :; }
+    FLEET_HOST=lisa
+    ssh() { bash -c "\${!#}"; }
+    for MODE in npm setup failed passed; do
+      export MODE NPM_RC=0 FAILURES=0
+      if [[ $MODE == npm ]]; then NPM_RC=7; fi
+      if [[ $MODE == failed ]]; then FAILURES=1; fi
+      run_native_stage || { cat android.log >&2; exit 1; }
+      cat android.json
+    done
+  `);
+  assert.equal(result.status, 0, result.stderr);
+  const receipts = result.stdout.trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(receipts.map(r => [r.phase, r.exitCode, r.junit.tests, r.junit.failures]),
+    [["npm", 7, 0, 0], ["android", 2, 0, 0], ["tests", 1, 3, 1], ["tests", 0, 3, 0]]);
 });

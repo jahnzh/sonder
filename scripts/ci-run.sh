@@ -141,7 +141,7 @@ export SONDER_CHECK_LEVEL=$LEVEL
 [[ -z $DISPATCH || $DISPATCH =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] \
   || { echo "invalid --dispatch id: ${DISPATCH}" >&2; exit 2; }
 
-# On the coordinator, a single fleet lease owns placement and enforcement.
+# On the coordinator, fleet owns placement and enforcement for each sequential stage.
 fleet_mode=0
 if [[ $(hostname -s) == andi ]]; then
   source "$ROOT/scripts/lib/fleet.sh" || exit 2
@@ -168,6 +168,15 @@ cd "$ROOT" || exit 1
 if ! FULL_SHA=$(git rev-parse --verify "${REQUESTED_REF}^{commit}" 2>/dev/null); then
   echo "[ci-run] Invalid commit ref: ${REQUESTED_REF}" >&2
   exit 1
+fi
+
+# Check the coordinator side of the split protocol before planning or reserving.
+if (( fleet_mode )) && [[ $LEVEL == full ]]; then
+  if ! git diff --quiet "$FULL_SHA" -- scripts/ci-{run.sh,ssh.sh,targets.mjs,native.mjs,hosts.json} \
+      scripts/check-{local.mjs,local-support.mjs,estimate.mjs} scripts/lib; then
+    echo "[ci-run] Stale full runner scripts. Use a checkout of $FULL_SHA." >&2
+    exit 2
+  fi
 fi
 
 ARTIFACT_ROOT="$ROOT/artifacts/ci/${FULL_SHA}"
@@ -290,9 +299,17 @@ if (( fleet_mode )); then
   else
     android=false
   fi
+  if [[ $LEVEL == full && $android != true ]]; then
+    echo "Full fleet checks require a plan including Android" >&2
+    exit 2
+  fi
   if [[ $android == true ]]; then
     [[ $ESTIMATE_HOSTS != ao ]] || { echo "Android checks require lisa" >&2; exit 2; }
-    if [[ $LEVEL == land && $ESTIMATE_HOSTS == ao,lisa ]]; then
+    if [[ $LEVEL == full && $ESTIMATE_HOSTS == lisa ]]; then
+      echo "Full checks require ao for web and lisa for Android" >&2
+      exit 2
+    fi
+    if [[ $LEVEL == full || $ESTIMATE_HOSTS == ao,lisa ]]; then
       export SONDER_SPLIT_ANDROID=1
       ESTIMATE_HOSTS=ao
     else
