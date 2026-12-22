@@ -111,6 +111,12 @@ if (currentStage.startsWith('browser') && process.env.STUB_NPM_PLAYWRIGHT_CLI) {
   process.exit(child.status ?? 1);
 }
 
+if (currentStage === 'test' && process.env.STUB_NPM_PROBES) {
+  for (const name of process.env.STUB_NPM_PROBES.split(',')) {
+    fs.writeFileSync(path.join(process.env.SONDER_WORKER_RESULTS, name), 'passed');
+  }
+}
+
 // Simulate trace and screenshot generation
 if (currentStage.startsWith('browser') && createTraces) {
   const outputArg = argv.find((arg) => arg.startsWith('--output='));
@@ -1947,6 +1953,54 @@ test("split land keeps its exact build pending until matching native evidence ar
     assert.equal(verify(plan, aggregate), true);
     aggregate.stages.at(-1).distSha256 = "stale";
     assert.equal(verify(plan, aggregate), false);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("split full retains failed stages and runs Android only against the same full build", async () => {
+  const { complete, validateInput } = await import("../scripts/ci-native.mjs");
+  const { verify } = await import("../scripts/ci-targets.mjs");
+  const fixture = setupGitFixture();
+  try {
+    writeFixtureFile(fixture, "dist/index.html", "nightly build");
+    writeFixtureFile(fixture, "scripts/ci-targets.mjs", "");
+    const sha = commitFixture(fixture, "fixture");
+    for (const failure of ["", "browser", "test,browser", "probe", "build"]) {
+      const { report, exitCode, outputDir } = await runCheckLocal(["--silent", "--level", "full"], {
+        cwd: fixture.repoDir,
+        env: { PATH: fixture.binDir + ":" + process.env.PATH, SONDER_SPLIT_ANDROID: "1",
+          SONDER_WORKER_PYTHON: "/fixture/python", SONDER_WORKER_TORCH: "1",
+          STUB_NPM_PROBES: failure === "probe" ? "cpu,wsl,modal" : "cpu,wsl,modal,contract",
+          STUB_NPM_FAIL_STAGE: failure, STUB_NPM_LOG: fixture.npmLogPath },
+      });
+      if (failure === "build") {
+        assert.equal(report.failedStage, "build");
+        assert.equal(report.distSha256, undefined);
+        assert.notEqual(exitCode, 76);
+        continue;
+      }
+      assert.equal(exitCode, 76);
+      assert.equal(report.result, "awaiting_android");
+      assert.equal(report.selection.browser, "full");
+      assert.deepEqual(report.selection.targets, ["web", "android", "cpu", "wsl", "modal", "contract"]);
+      assert.deepEqual(readNpmLogs(fixture.npmLogPath).at(-1).argv, ["run", "test:browser", "--", "--reporter=list,json"]);
+      const plan = { ...report.selection, sha, level: "full" };
+      const digest = execFileSync("sha256sum", [path.join(outputDir, "dist.tar")], { encoding: "utf8" }).split(" ")[0];
+      assert.throws(() => validateInput(plan, report, "stale"));
+      assert.throws(() => validateInput({ ...plan, level: "land" }, report, digest));
+      assert.throws(() => validateInput(plan, { ...report, workerChecks: {} }, digest));
+      for (const nativeExit of [0, 1]) {
+        const aggregate = complete(plan, report, digest, { host: "lisa", sha, runId: report.runId,
+          distSha256: digest, exitCode: nativeExit, phase: "tests",
+          junit: { tests: 3, skipped: 0, failures: nativeExit, errors: 0 },
+          startedAt: report.startedAt, completedAt: report.completedAt });
+        assert.equal(aggregate.failedStage, failure ? (failure === "browser" ? "browser" : "unit") : nativeExit ? "android" : null);
+        assert.equal(aggregate.stages.at(-1).status, nativeExit ? "failed" : "passed");
+        assert.equal(verify(plan, aggregate), !failure && !nativeExit);
+        assert.equal(aggregate.result, failure || nativeExit ? "failed" : "passed");
+      }
+    }
   } finally {
     fixture.cleanup();
   }

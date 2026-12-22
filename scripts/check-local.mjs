@@ -1046,7 +1046,10 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       artifacts: preservedArtifacts,
     };
 
-    if (splitAndroid && isOverallSuccess) {
+    // Nightly collects independent Android evidence even when unit or browser failed.
+    const failedFull = level === "full" && !interruptedSignal && !artifactError &&
+      ["unit", "browser"].includes(blockingStage?.name);
+    if (splitAndroid && (isOverallSuccess || failedFull)) {
       const digest = execFileSync("sha256sum", [path.join(outputDir, "dist.tar")], { encoding: "utf8" }).split(" ")[0];
       Object.assign(report, { ok: false, result: "awaiting_android", finalResult: "awaiting_android",
         webResult: result, distSha256: digest });

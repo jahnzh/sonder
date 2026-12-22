@@ -12,19 +12,24 @@ export function verify(plan, report) {
     stage.runId === report.runId && !!report.distSha256 && stage.distSha256 === report.distSha256;
 }
 
-export function verifyWeb(plan, report) {
+export function verifyWeb(plan, report, { allowFailedFull = false } = {}) {
+  const failedFull = allowFailedFull && plan.level === "full" && report?.result === "failed";
   if (!report?.selection || !Array.isArray(report.stages)) return false;
+  const stages = new Map(report.stages.map((stage) => [stage.name, stage.status]));
+  const unitFailed = failedFull && report.failedStage === "unit" && stages.get("unit") === "failed";
+  const browserFailed = failedFull && stages.get("browser") === "failed";
+  if (failedFull && !unitFailed && !(report.failedStage === "browser" && browserFailed)) return false;
   const workers = plan.targets.filter((id) => ["cpu", "wsl", "modal", "contract"].includes(id));
   if (workers.length && (report.workerChecks?.required !== true ||
-      !workers.every((target) => report.workerChecks.results?.[target] === "passed"))) return false;
-  const stages = new Map(report.stages.map((stage) => [stage.name, stage.status]));
+      !workers.every((target) => report.workerChecks.results?.[target] === "passed" ||
+        (unitFailed && report.workerChecks.results?.[target] === "missing")))) return false;
   return report.sha === plan.sha && report.level === plan.level &&
     report.selection.baseSha === plan.baseSha && report.selection.browser === plan.browser &&
     JSON.stringify(report.selection.targets) === JSON.stringify(plan.targets) &&
-    ["install", "build", "unit"]
-      .every((name) => stages.get(name) === "passed") &&
+    ["install", "build"].every((name) => stages.get(name) === "passed") &&
+    (unitFailed || stages.get("unit") === "passed") &&
     (plan.browser === "skip" ? stages.get("browser") === "skipped" :
-      stages.get("browser") === "passed" || (stages.get("browser") === "failed" && ["passed_with_flaky", "passed_with_known_failures"].includes(report.result)));
+      browserFailed || stages.get("browser") === "passed" || (stages.get("browser") === "failed" && ["passed_with_flaky", "passed_with_known_failures"].includes(report.result)));
 }
 
 if (import.meta.main) {

@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { tempDir } from "./temp-dir.ts";
 
-function fixture() {
+function fixture(split = false) {
   const cwd = tempDir("sonder-fleet-");
   mkdirSync(join(cwd, "scripts/lib"), { recursive: true });
   for (const name of ["ci-run.sh", "ci-ssh.sh", "ci-hosts.json", "ci-dispatch.mjs", "lib/ci-disk.sh", "lib/ci-history.sh", "lib/fleet.sh", "lib/ci-native.sh"]) {
     copyFileSync(new URL("../scripts/" + name, import.meta.url), join(cwd, "scripts", name));
   }
-  writeFileSync(join(cwd, "scripts/ci-targets.mjs"), `
+  if (split) {
+    for (const name of ["ci-targets.mjs", "ci-native.mjs", "check-local-support.mjs"]) {
+      copyFileSync(new URL("../scripts/" + name, import.meta.url), join(cwd, "scripts", name));
+    }
+  } else writeFileSync(join(cwd, "scripts/ci-targets.mjs"), `
     const android = process.env.ANDROID === "1";
     console.log(JSON.stringify({ targets: android ? ["web", "android"] : ["web"], skipped: android ? [] : ["android"] }));
   `);
@@ -21,6 +26,11 @@ function fixture() {
   stub("fleet", `case "$1" in
     reserve)
       [[ -z $BUSY ]] || exit 75
+      if [[ $3 == sonder-native-* ]]; then
+        [[ $MODE != timeout ]] || exit 75
+        echo '{"host":"lisa","arch":"x86_64","exclusive":true,"label":"manual:'"$3"'","id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","cpu":1,"mib":2048,"end":4102444800}'
+        exit 0
+      fi
       echo '{"host":"ao","arch":"aarch64","exclusive":false,"label":"manual:'"$3"'","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cpu":3,"mib":3584,"end":4102444800}' ;;
     verify|release|status) exit 0 ;;
     *) exit 2 ;;
@@ -31,7 +41,32 @@ function fixture() {
   for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "fixture"]]) {
     assert.equal(run("git", args).status, 0);
   }
+  if (split) {
+    assert.equal(run("git", ["update-ref", "refs/remotes/origin/main", "HEAD"]).status, 0);
+    stub("ssh", `case "\${!#}" in
+      *" -- make_run_dir "*) echo /tmp/sonder-ci-fake ;;
+      *" -- probe "*) echo exited 76 ;;
+      *"bash -c "*)
+        cat >/dev/null
+        [[ $MODE != disconnect ]] || exit 255
+        echo "$RECEIPT"
+        [[ $MODE != late-* ]] || exit 255 ;;
+    esac`);
+    stub("scp", `if [[ "$*" == *"/report/."* ]]; then
+      dir="\${!#}"
+      if [[ $MODE == partial-report ]]; then
+        echo "$PENDING" >"$dir/report.json"
+        exit 1
+      fi
+      echo "$PENDING" >"$dir/check-report.json"
+      [[ $MODE != partial ]] || exit 1
+      echo "$SECOND" >"$dir/report.json"
+      printf build >"$dir/dist.tar"
+      [[ $MODE != partial-dist ]] || exit 1
+    fi`);
+  }
   return {
+    cwd,
     shell: (cmd) => run("bash", ["-c", cmd]),
     ci: (args, extra) => run("bash", ["scripts/ci-run.sh", ...args], extra),
     calls: () => readFileSync(join(cwd, "calls"), "utf8"),
@@ -63,7 +98,7 @@ test("an unexpected host for a pinned job releases only its own unused lease", (
   assert.doesNotMatch(f.calls(), /ssh |npm /);
 });
 
-test("Android requires lisa, splitting the default land check and keeping pinned and full runs on lisa", () => {
+test("Android requires lisa, splitting default land and full checks before reserving lisa", () => {
   const f = fixture();
   const pinned = f.ci(["HEAD"], { ANDROID: "1", SONDER_CI_HOSTS: "ao" });
   assert.equal(pinned.status, 2);
@@ -72,13 +107,152 @@ test("Android requires lisa, splitting the default land check and keeping pinned
     assert.equal(f.ci(args, { ANDROID: "1", BUSY: "1" }).status, 75);
   }
   assert.match(f.calls(), /^fleet reserve .*--host ao --arch aarch64 --cpu 3 --mib 3584 /);
+  assert.equal(f.calls().match(/--host ao /g).length, 2);
+  assert.equal(f.ci(["--level", "full", "HEAD"], { ANDROID: "1", SONDER_CI_HOSTS: "lisa" }).status, 2);
+  assert.equal(f.ci(["HEAD"], { ANDROID: "1", SONDER_CI_HOSTS: "lisa", BUSY: "1" }).status, 75);
   assert.match(f.calls(), /\nfleet reserve .*--host lisa --arch x86_64 --cpu 3 --mib 3584 --exclusive .*\n$/);
+});
+
+test("full refuses stale aggregation scripts before requesting any lease", () => {
+  const f = fixture();
+  assert.equal(f.shell("echo stale >>scripts/lib/ci-native.sh").status, 0);
+  const result = f.ci(["--level", "full", "HEAD"], { ANDROID: "1" });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /Stale full runner/);
+  assert.equal(f.shell("test ! -e calls").status, 0);
 });
 
 test("the check service enforces its allocation and stops before expiry", () => {
   const f = fixture();
   const command = f.shell("source scripts/lib/fleet.sh && fleet_reserve check ao 3 3584 7100 && fleet_command detached");
   assert.equal(command.status, 0, command.stderr);
-  assert.match(command.stdout, /--unit=fleet-a{32}\.service .*KillMode=control-group -p CPUQuota=300% -p MemoryMax=3584M -p MemorySwapMax=0/);
+  assert.match(command.stdout, /--unit=fleet-a{32}\.service .*KillMode=control-group -p CPUQuota=300% -p MemoryMax=3584M -p MemorySwapMax=0 -p TasksMax=768/);
   assert.equal(f.shell("source scripts/lib/fleet.sh && FLEET_END=$(($(date +%s)+30)) fleet_command detached").stdout, "false\n");
 });
+
+test("native receipt distinguishes setup and npm errors from JUnit failures", () => {
+  const f = fixture();
+  const result = f.shell(`
+    set -eu
+    source scripts/lib/ci-native.sh
+    ROOT=$PWD
+    LOCAL_REPORT_DIR=$PWD
+    FULL_SHA=$(git rev-parse HEAD)
+    mkdir -p sonder-ci-tmp dist
+    echo web >dist/index.html
+    tar cf dist.tar dist
+    echo -e '#!/bin/bash\\necho lisa' >hostname
+    echo -e '#!/bin/bash\\nexit "$NPM_RC"' >npm
+    cat >scripts/check-android.sh <<'SCRIPT'
+if [[ $MODE == setup ]]; then exit 2; fi
+dir=android/app/build/test-results/testDebugUnitTest
+mkdir -p "$dir"
+echo "<testsuite tests='3' failures='$FAILURES' skipped='1' errors='0'/>" >"$dir/TEST-one.xml"
+exit "$FAILURES"
+SCRIPT
+    git add scripts/check-android.sh
+    git -c user.name=t -c user.email=t@example.com commit -qm android
+    FULL_SHA=$(git rev-parse HEAD)
+    node() { if [[ $3 == prepare ]]; then echo "$(sha256sum dist.tar | cut -d' ' -f1) run-test"; fi; }
+    fleet_reserve() { [[ $2 == lisa && $3 == 1 && $4 == 2048 && $5 == 900 ]]; }
+    fleet_command() { :; }
+    FLEET_HOST=lisa
+    ssh() { bash -c "\${!#}"; }
+    for MODE in npm setup failed passed; do
+      export MODE NPM_RC=0 FAILURES=0
+      if [[ $MODE == npm ]]; then NPM_RC=7; fi
+      if [[ $MODE == failed ]]; then FAILURES=1; fi
+      run_native_stage || { cat android.log >&2; exit 1; }
+      cat android.json
+    done
+  `);
+  assert.equal(result.status, 0, result.stderr);
+  const receipts = result.stdout.trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(receipts.map(r => [r.phase, r.exitCode, r.junit.tests, r.junit.failures]),
+    [["npm", 7, 0, 0], ["android", 2, 0, 0], ["tests", 1, 3, 1], ["tests", 0, 3, 0]]);
+});
+
+// Exercise ci-run, ci-ssh, receipt validation and the next dispatch together.
+// SSH, SCP and fleet are local stubs. No host is contacted by this fixture.
+for (const [failedStage, mode, nativeError, expectedExit] of [
+  ["unit", "timeout", "host_admission_timeout", 1],
+  ["browser", "disconnect", "host_connectivity_lost", 1],
+  ["browser", "partial", "invalid_input", 1],
+  ["unit", "partial-report", "invalid_input", 1],
+  ["browser", "truncated", "invalid_input", 1],
+  ["unit", "late-failed", "host_connectivity_lost", 1],
+  ["unit", "conflict", null, 4],
+  ["browser", "wrong-sha", null, 4],
+  ["unit", "invalid", "invalid_receipt", 1],
+  ["browser", "android", "android", 1],
+  [null, "timeout", "host_admission_timeout", 75],
+  [null, "disconnect", "host_connectivity_lost", 5],
+  [null, "partial", "invalid_input", 4],
+  [null, "partial-report", "invalid_input", 4],
+  [null, "partial-dist", "invalid_input", 4],
+  [null, "late-failed", "host_connectivity_lost", 1],
+  [null, "late-passed", "host_connectivity_lost", 5],
+  [null, "late-invalid", "host_connectivity_lost", 5],
+  [null, "late-malformed", "host_connectivity_lost", 5],
+  [null, "invalid", "invalid_receipt", 4],
+  [null, "android", "android", 4],
+  [null, "npm", "npm", 4],
+  [null, "failed", null, 1],
+  [null, "passed", null, 0],
+]) {
+  test(`split dispatch with ${failedStage ?? "clean web"} and native ${mode} records the correct retry policy`, () => {
+    const f = fixture(true);
+    const sha = f.shell("git rev-parse HEAD").stdout.trim();
+    const startedAt = new Date().toISOString();
+    const identity = { sha, runId: "run-fixture", startedAt, distSha256: createHash("sha256").update("build").digest("hex") };
+    const pending = {
+      ...identity, level: "full", ok: false, result: "awaiting_android", webResult: failedStage ? "failed" : "passed",
+      failedStage, selection: { baseSha: sha, browser: "full", targets: ["web", "android", "cpu", "wsl", "modal", "contract"] },
+      workerChecks: { required: true, results: { cpu: "passed", wsl: "passed", modal: "passed", contract: "passed" } },
+      stages: ["install", "build", "android-input", "unit", "browser"].map(name =>
+        ({ name, status: name === failedStage ? "failed" : "passed" })),
+    };
+    const phase = ["android", "npm"].includes(mode) ? mode : "tests";
+    const passed = mode === "passed" || mode === "late-passed";
+    const receipt = {
+      ...identity, host: "lisa", completedAt: startedAt, exitCode: passed ? 0 : 1, phase,
+      junit: { tests: phase === "tests" ? 1 : 0, failures: phase === "tests" && !passed ? 1 : 0, errors: 0, skipped: 0 },
+    };
+    if (mode === "invalid" || mode === "late-invalid") receipt.runId = "run-stale";
+    const args = ["--level", "full", "HEAD"];
+    if (mode === "wrong-sha") pending.sha = "0".repeat(40);
+    const second = mode === "conflict" ? { ...pending, runId: "run-other" } : pending;
+    const run = f.ci(args, { MODE: mode, PENDING: JSON.stringify(pending),
+      SECOND: mode === "truncated" ? "{" : JSON.stringify(second),
+      RECEIPT: mode === "late-malformed" ? "{" : JSON.stringify(receipt) });
+    assert.equal(run.status, expectedExit, run.stdout + run.stderr);
+    const dir = f.shell('echo artifacts/ci/*/sonder-ci-*/').stdout.trim();
+    const read = name => readFileSync(join(f.cwd, dir, name), "utf8");
+    if (mode === "conflict" || mode === "wrong-sha") {
+      assert.match(read("ci-ssh-result.txt"), /result=remote_setup_failed/);
+      assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
+      assert.equal(JSON.parse(read("check-report.json")).result, "awaiting_android");
+      assert.equal(f.ci(args, { BUSY: "1" }).status, 75);
+      return;
+    }
+    assert.equal(read("report.json"), read("check-report.json"));
+    const report = JSON.parse(read("report.json"));
+    assert.equal(report.androidComplete, !nativeError);
+    assert.equal(report.nativeError, nativeError);
+    const nativeFailed = mode === "failed" || mode === "late-failed";
+    assert.equal(report.failedStage, failedStage ?? (nativeFailed ? "android" : null));
+    const android = report.stages.at(-1);
+    assert.equal(android.status, nativeFailed ? "failed" : nativeError ? "incomplete" : "passed");
+    if (mode === "late-failed" || mode === "late-passed") assert.deepEqual(android.junit, receipt.junit);
+    if (mode === "late-invalid" || mode === "late-malformed") assert.equal(android.junit, undefined);
+    assert.equal(report.result, expectedExit === 1 ? "failed" : nativeError ? "incomplete" : "passed");
+    assert.equal(report.ok, expectedExit === 0);
+    const result = { 0: "passed", 1: "remote_check_failed", 4: "remote_setup_failed", 5: "host_connectivity_lost", 75: "host_admission_timeout" };
+    assert.ok(read("ci-ssh-result.txt").includes("result=" + result[expectedExit] + "\n"));
+    if (mode.startsWith("partial") || mode === "truncated") assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
+    else assert.match(f.calls(), /fleet release a{32}\nfleet reserve .*sonder-native-/);
+    const next = f.ci(args, { BUSY: "1" });
+    assert.equal(next.status, expectedExit === 1 ? 1 : 75, next.stdout + next.stderr);
+    if (expectedExit === 1) assert.match(next.stdout + next.stderr, /already failed/);
+  });
+}
