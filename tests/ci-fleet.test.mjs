@@ -49,12 +49,20 @@ function fixture(split = false) {
       *"bash -c "*)
         cat >/dev/null
         [[ $MODE != disconnect ]] || exit 255
-        echo "$RECEIPT" ;;
+        echo "$RECEIPT"
+        [[ $MODE != late-* ]] || exit 255 ;;
     esac`);
     stub("scp", `if [[ "$*" == *"/report/."* ]]; then
-      echo "$PENDING" >"\${!#}/check-report.json"
+      dir="\${!#}"
+      if [[ $MODE == partial-report ]]; then
+        echo "$PENDING" >"$dir/report.json"
+        exit 1
+      fi
+      echo "$PENDING" >"$dir/check-report.json"
       [[ $MODE != partial ]] || exit 1
-      printf build >"\${!#}/dist.tar"
+      echo "$SECOND" >"$dir/report.json"
+      printf build >"$dir/dist.tar"
+      [[ $MODE != partial-dist ]] || exit 1
     fi`);
   }
   return {
@@ -170,11 +178,22 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
   ["unit", "timeout", "host_admission_timeout", 1],
   ["browser", "disconnect", "host_connectivity_lost", 1],
   ["browser", "partial", "invalid_input", 1],
+  ["unit", "partial-report", "invalid_input", 1],
+  ["browser", "truncated", "invalid_input", 1],
+  ["unit", "late-failed", "host_connectivity_lost", 1],
+  ["unit", "conflict", null, 4],
+  ["browser", "wrong-sha", null, 4],
   ["unit", "invalid", "invalid_receipt", 1],
   ["browser", "android", "android", 1],
   [null, "timeout", "host_admission_timeout", 75],
   [null, "disconnect", "host_connectivity_lost", 5],
   [null, "partial", "invalid_input", 4],
+  [null, "partial-report", "invalid_input", 4],
+  [null, "partial-dist", "invalid_input", 4],
+  [null, "late-failed", "host_connectivity_lost", 1],
+  [null, "late-passed", "host_connectivity_lost", 5],
+  [null, "late-invalid", "host_connectivity_lost", 5],
+  [null, "late-malformed", "host_connectivity_lost", 5],
   [null, "invalid", "invalid_receipt", 4],
   [null, "android", "android", 4],
   [null, "npm", "npm", 4],
@@ -194,27 +213,43 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
         ({ name, status: name === failedStage ? "failed" : "passed" })),
     };
     const phase = ["android", "npm"].includes(mode) ? mode : "tests";
+    const passed = mode === "passed" || mode === "late-passed";
     const receipt = {
-      ...identity, host: "lisa", completedAt: startedAt, exitCode: mode === "passed" ? 0 : 1, phase,
-      junit: { tests: phase === "tests" ? 1 : 0, failures: phase === "tests" && mode !== "passed" ? 1 : 0, errors: 0, skipped: 0 },
+      ...identity, host: "lisa", completedAt: startedAt, exitCode: passed ? 0 : 1, phase,
+      junit: { tests: phase === "tests" ? 1 : 0, failures: phase === "tests" && !passed ? 1 : 0, errors: 0, skipped: 0 },
     };
-    if (mode === "invalid") receipt.runId = "run-stale";
+    if (mode === "invalid" || mode === "late-invalid") receipt.runId = "run-stale";
     const args = ["--level", "full", "HEAD"];
-    const run = f.ci(args, { MODE: mode, PENDING: JSON.stringify(pending), RECEIPT: JSON.stringify(receipt) });
+    if (mode === "wrong-sha") pending.sha = "0".repeat(40);
+    const second = mode === "conflict" ? { ...pending, runId: "run-other" } : pending;
+    const run = f.ci(args, { MODE: mode, PENDING: JSON.stringify(pending),
+      SECOND: mode === "truncated" ? "{" : JSON.stringify(second),
+      RECEIPT: mode === "late-malformed" ? "{" : JSON.stringify(receipt) });
     assert.equal(run.status, expectedExit, run.stdout + run.stderr);
     const dir = f.shell('echo artifacts/ci/*/sonder-ci-*/').stdout.trim();
     const read = name => readFileSync(join(f.cwd, dir, name), "utf8");
+    if (mode === "conflict" || mode === "wrong-sha") {
+      assert.match(read("ci-ssh-result.txt"), /result=remote_setup_failed/);
+      assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
+      assert.equal(JSON.parse(read("check-report.json")).result, "awaiting_android");
+      assert.equal(f.ci(args, { BUSY: "1" }).status, 75);
+      return;
+    }
     assert.equal(read("report.json"), read("check-report.json"));
     const report = JSON.parse(read("report.json"));
     assert.equal(report.androidComplete, !nativeError);
     assert.equal(report.nativeError, nativeError);
-    assert.equal(report.failedStage, failedStage ?? (mode === "failed" ? "android" : null));
-    assert.equal(report.stages.at(-1).status, nativeError ? "incomplete" : mode);
+    const nativeFailed = mode === "failed" || mode === "late-failed";
+    assert.equal(report.failedStage, failedStage ?? (nativeFailed ? "android" : null));
+    const android = report.stages.at(-1);
+    assert.equal(android.status, nativeFailed ? "failed" : nativeError ? "incomplete" : "passed");
+    if (mode === "late-failed" || mode === "late-passed") assert.deepEqual(android.junit, receipt.junit);
+    if (mode === "late-invalid" || mode === "late-malformed") assert.equal(android.junit, undefined);
     assert.equal(report.result, expectedExit === 1 ? "failed" : nativeError ? "incomplete" : "passed");
     assert.equal(report.ok, expectedExit === 0);
     const result = { 0: "passed", 1: "remote_check_failed", 4: "remote_setup_failed", 5: "host_connectivity_lost", 75: "host_admission_timeout" };
     assert.ok(read("ci-ssh-result.txt").includes("result=" + result[expectedExit] + "\n"));
-    if (mode === "partial") assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
+    if (mode.startsWith("partial") || mode === "truncated") assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
     else assert.match(f.calls(), /fleet release a{32}\nfleet reserve .*sonder-native-/);
     const next = f.ci(args, { BUSY: "1" });
     assert.equal(next.status, expectedExit === 1 ? 1 : 75, next.stdout + next.stderr);

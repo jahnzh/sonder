@@ -574,18 +574,23 @@ wait_for_remote() {
 
 retrieve_report() {
   mkdir -p "$LOCAL_REPORT_DIR"
+  local copied=1
   log "Retrieving report from ${SONDER_CI_HOST}"
   if remote_bash_capped has_report "$REMOTE_RUN_DIR" <<'REMOTE'
 test -d "$2/report"
 REMOTE
   then
-    timeout "$TRANSFER_TIMEOUT" scp -q "${SSH_OPTS[@]}" -r "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/report/." "$LOCAL_REPORT_DIR/" \
-      || log "Could not retrieve the report directory"
+    if timeout "$TRANSFER_TIMEOUT" scp -q "${SSH_OPTS[@]}" -r "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/report/." "$LOCAL_REPORT_DIR/"; then
+      copied=0
+    else
+      log "Could not retrieve the report directory"
+    fi
   else
     echo "remote report directory missing" >"$LOCAL_REPORT_DIR/remote-error.txt"
   fi
   timeout "$TRANSFER_TIMEOUT" scp -q "${SSH_OPTS[@]}" "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/check.log" "$LOCAL_REPORT_DIR/remote-check.log" 2>/dev/null \
     || log "Could not retrieve the remote log"
+  return "$copied"
 }
 
 cleanup_stale_remote_dirs() {
@@ -645,7 +650,7 @@ REMOTE
 
 # Runs the whole remote flow and returns the final exit status.
 run_remote_check() {
-  local rc bundle_name=repo.bundle result exit_code
+  local rc bundle_name=repo.bundle result exit_code report_transfer=1
 
   if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
     FLEET_IN_USE=1
@@ -792,6 +797,7 @@ REMOTE
       exit_code=$REMOTE_EXIT
       result=$([[ $exit_code -eq 0 ]] && echo passed || echo remote_check_failed)
       retrieve_report
+      report_transfer=$?
       ;;
     died)
       log "Host failure: the remote run is gone without writing check.exit (${WAIT_DETAIL})"
@@ -825,17 +831,20 @@ REMOTE
     exit_code=4
   elif [[ ${SONDER_SPLIT_ANDROID:-} == 1 && $exit_code == 76 ]]; then
     # Never hold ao while waiting for an exclusive native slot.
-    local native_error=host_connectivity_lost verdict
+    local native_error=web_release_failed verdict
     result=host_connectivity_lost
     exit_code=5
     if cleanup_remote && fleet_cli release "$FLEET_ID" >&2; then
       trap - EXIT
       native_error=invalid_input
-      run_native_stage
-      rc=$?
+      rc=4
+      if (( report_transfer == 0 )); then
+        run_native_stage
+        rc=$?
+      fi
       case $rc in
         75) result=host_admission_timeout; exit_code=75; native_error=$result ;;
-        255) native_error=host_connectivity_lost ;;
+        255) [[ $native_error != transfer_failed ]] || native_error=host_connectivity_lost ;;
         *) result=remote_setup_failed; exit_code=4 ;;
       esac
     fi

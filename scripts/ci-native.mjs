@@ -2,8 +2,27 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { writeReportFiles } from "./check-local-support.mjs";
 import { verify, verifyWeb } from "./ci-targets.mjs";
+
+// SCP can stop after either copy, including midway through the other file.
+// One intact copy can prove a failure. Never choose between conflicting reports.
+function readPending(dir, action) {
+  const copies = [];
+  for (const name of ["check-report.json", "report.json"]) {
+    try {
+      copies.push(JSON.parse(readFileSync(join(dir, name), "utf8")));
+    } catch (err) {
+      if (err.code !== "ENOENT" && !(err instanceof SyntaxError)) throw err;
+    }
+  }
+  if (!copies.length || (copies.length < 2 && action === "prepare")) {
+    throw new Error("Incomplete web report transfer");
+  }
+  if (copies.length === 2 && !isDeepStrictEqual(...copies)) throw new Error("Conflicting web reports");
+  return copies[0];
+}
 
 function validatePending(plan, report) {
   if (!plan.targets.includes("android") || report.ok !== false || report.result !== "awaiting_android" ||
@@ -38,7 +57,7 @@ function aggregate(report, stage, nativeError = null) {
     completedAt: new Date().toISOString(), durationMs: Date.now() - Date.parse(report.startedAt) };
 }
 
-export function complete(plan, report, digest, receipt) {
+export function complete(plan, report, digest, receipt, transportError = null) {
   validateInput(plan, report, digest);
   if (receipt.host !== "lisa" || receipt.sha !== plan.sha || receipt.runId !== report.runId ||
       receipt.distSha256 !== digest || !Number.isInteger(receipt.exitCode) || receipt.exitCode < 0 || receipt.exitCode > 255 ||
@@ -46,7 +65,7 @@ export function complete(plan, report, digest, receipt) {
     throw new Error("Inconsistent Android receipt");
   }
   const nativePassed = receipt.exitCode === 0;
-  if (plan.level === "full" || receipt.phase !== undefined) {
+  if (transportError || plan.level === "full" || receipt.phase !== undefined) {
     const { phase, junit } = receipt;
     if (!["npm", "android", "tests"].includes(phase) ||
         !["tests", "skipped", "errors", "failures"].every(key => Number.isInteger(junit?.[key]) && junit[key] >= 0) ||
@@ -56,21 +75,24 @@ export function complete(plan, report, digest, receipt) {
       throw new Error("Inconsistent Android test evidence");
     }
   }
-  const nativeError = receipt.phase && receipt.phase !== "tests" ? receipt.phase : null;
+  // SSH may fail during cleanup after Lisa has emitted a complete receipt.
+  // A verified JUnit failure still judges the SHA. A pass needs a clean exit.
+  const nativeError = transportError || (receipt.phase && receipt.phase !== "tests" ? receipt.phase : null);
+  const testFailure = !nativePassed && (!receipt.phase || receipt.phase === "tests");
   return aggregate(report, { ...receipt, command: "bash scripts/check-android.sh",
-    status: nativeError ? "incomplete" : nativePassed ? "passed" : "failed",
+    status: testFailure ? "failed" : nativeError ? "incomplete" : "passed",
     durationMs: Date.parse(receipt.completedAt) - Date.parse(receipt.startedAt), logFile: "android.log" }, nativeError);
 }
 
 function finish(plan, report, dir, error) {
   validatePending(plan, report);
-  if (!error) {
+  if (!error || error === "transfer_failed" || error === "host_connectivity_lost") {
     try {
       const receipt = JSON.parse(readFileSync(join(dir, "android.json"), "utf8"));
-      return complete(plan, report, distDigest(dir), receipt);
+      return complete(plan, report, distDigest(dir), receipt, error || null);
     } catch (err) {
       console.error("Invalid native evidence:", err.message);
-      error = "invalid_receipt";
+      error ||= "invalid_receipt";
     }
   }
   return aggregate(report, { status: "incomplete" }, error);
@@ -83,7 +105,7 @@ function distDigest(dir) {
 if (import.meta.main) {
   const [, , dir, action, error] = process.argv;
   const plan = JSON.parse(process.env.SONDER_CI_PLAN);
-  const report = JSON.parse(readFileSync(join(dir, "check-report.json"), "utf8"));
+  const report = readPending(dir, action);
   if (action === "prepare") {
     const digest = distDigest(dir);
     validateInput(plan, report, digest);
