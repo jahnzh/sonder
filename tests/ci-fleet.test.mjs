@@ -188,7 +188,12 @@ test("the check service enforces its allocation and stops before expiry", () => 
   const f = fixture();
   const command = f.shell("source scripts/lib/fleet.sh && fleet_reserve check ao 3 3584 7100 && fleet_command detached");
   assert.equal(command.status, 0, command.stderr);
-  assert.match(command.stdout, /--unit=fleet-a{32}\.service .*KillMode=control-group -p CPUQuota=300% -p MemoryMax=3584M -p MemorySwapMax=0 -p TasksMax=768/);
+  assert.match(command.stdout, /--unit=fleet-a{32}\.service .*KillMode=control-group -p CPUQuota=300% -p MemoryMax=3584M -p MemorySwapMax=0 -p TasksMax=768 /);
+  for (const [label, host, cpu, mib, tasks] of [["check-web-1", "ao", 5, 6144, 1536], ["sonder-native-check", "lisa", 1, 2048, 768]]) {
+    const full = f.shell(`source scripts/lib/fleet.sh && WEB_COUNT=2 && fleet_reserve ${label} ${host} ${cpu} ${mib} 900 && fleet_command`);
+    assert.equal(full.status, 0, full.stderr);
+    assert.match(full.stdout, new RegExp(`-p CPUQuota=${cpu}00% -p MemoryMax=${mib}M -p MemorySwapMax=0 -p TasksMax=${tasks} `));
+  }
   assert.equal(f.shell("source scripts/lib/fleet.sh && FLEET_END=$(($(date +%s)+30)) fleet_command detached").stdout, "false\n");
 });
 

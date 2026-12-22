@@ -180,7 +180,7 @@ export function checkMetrics(log, host, binding) {
     log.includes(web ? "cpu.max=500000 100000" : "cpu.max=100000 100000") &&
     fields.arch === (web ? "aarch64" : "x86_64") &&
     Number(fields["memory.max"]) === (web ? 6144 : 2048) * 1048576 &&
-    fields["pids.max"] === "768" && Number(fields["memory.peak"]) > 0 && Number(fields["pids.peak"]) > 0 &&
+    fields["pids.max"] === (web ? "1536" : "768") && Number(fields["memory.peak"]) > 0 && Number(fields["pids.peak"]) > 0 &&
     ["memory.swap.max", "memory.swap.peak", "memory.events.oom", "memory.events.oom_kill", "pids.events.max"]
       .every(key => fields[key] === "0"), "missing or unsafe " + host + " counters");
 }

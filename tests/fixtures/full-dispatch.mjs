@@ -11,7 +11,7 @@ const report = JSON.parse(PENDING);
 const { sha, distSha256 } = report;
 const identity = { sha, distSha256, runId };
 const target = process.argv[2];
-const counters = "memory.swap.max=0 memory.peak=100 memory.swap.peak=0 pids.max=768 pids.peak=120 memory.events.oom=0 memory.events.oom_kill=0 pids.events.max=0";
+const counters = `memory.swap.max=0 memory.peak=100 memory.swap.peak=0 pids.max=${target === "native" ? 768 : 1536} pids.peak=120 memory.events.oom=0 memory.events.oom_kill=0 pids.events.max=0`;
 if (target === "native") {
   console.error("lease=" + "b".repeat(32) + " run=" + runId + " sha=" + sha + " dist=" + distSha256);
   console.error("cpu.max=100000 100000");

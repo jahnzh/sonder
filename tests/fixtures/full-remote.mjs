@@ -10,7 +10,7 @@ const { MODE: mode, SONDER_WEB_RUN: runId, SONDER_WEB_LEASES: leaseId, SONDER_CI
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const write = (file, data) => fs.writeFileSync(file, JSON.stringify(data));
 const count = Number(process.env.SONDER_WEB_COUNT);
-const counters = "memory.swap.max=0 memory.peak=100 memory.swap.peak=0 pids.max=768 pids.peak=120 memory.events.oom=0 memory.events.oom_kill=0 pids.events.max=0"
+const counters = `memory.swap.max=0 memory.peak=100 memory.swap.peak=0 pids.max=${action === "native" ? 768 : 1536} pids.peak=120 memory.events.oom=0 memory.events.oom_kill=0 pids.events.max=0`
   .replace("oom=0", mode === "unsafe-counters" ? "oom=1" : "oom=0");
 if (action === "start") {
   const { sha } = JSON.parse(SONDER_CI_PLAN);
