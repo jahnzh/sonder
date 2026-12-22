@@ -32,6 +32,7 @@ history_check_result() {
   if [[ -f $report ]]; then
     mapped=$(node -e '
       const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+      if (["incomplete", "awaiting_android"].includes(r.result)) { process.stdout.write("unknown"); process.exit(0); }
       const fromResult = { passed: "pass", passed_with_known_failures: "pass_with_known_failures", passed_with_flaky: "pass_with_flaky", failed: "fail", aborted: "aborted" }[r.result];
       if (fromResult) { process.stdout.write(fromResult); process.exit(0); }
       if (r.ok === false) { process.stdout.write("fail"); process.exit(0); }

@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { tempDir } from "./temp-dir.ts";
 
-function fixture() {
+function fixture(split = false) {
   const cwd = tempDir("sonder-fleet-");
   mkdirSync(join(cwd, "scripts/lib"), { recursive: true });
   for (const name of ["ci-run.sh", "ci-ssh.sh", "ci-hosts.json", "ci-dispatch.mjs", "lib/ci-disk.sh", "lib/ci-history.sh", "lib/fleet.sh", "lib/ci-native.sh"]) {
     copyFileSync(new URL("../scripts/" + name, import.meta.url), join(cwd, "scripts", name));
   }
-  writeFileSync(join(cwd, "scripts/ci-targets.mjs"), `
+  if (split) {
+    for (const name of ["ci-targets.mjs", "ci-native.mjs", "check-local-support.mjs"]) {
+      copyFileSync(new URL("../scripts/" + name, import.meta.url), join(cwd, "scripts", name));
+    }
+  } else writeFileSync(join(cwd, "scripts/ci-targets.mjs"), `
     const android = process.env.ANDROID === "1";
     console.log(JSON.stringify({ targets: android ? ["web", "android"] : ["web"], skipped: android ? [] : ["android"] }));
   `);
@@ -21,6 +26,11 @@ function fixture() {
   stub("fleet", `case "$1" in
     reserve)
       [[ -z $BUSY ]] || exit 75
+      if [[ $3 == sonder-native-* ]]; then
+        [[ $MODE != timeout ]] || exit 75
+        echo '{"host":"lisa","arch":"x86_64","exclusive":true,"label":"manual:'"$3"'","id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","cpu":1,"mib":2048,"end":4102444800}'
+        exit 0
+      fi
       echo '{"host":"ao","arch":"aarch64","exclusive":false,"label":"manual:'"$3"'","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cpu":3,"mib":3584,"end":4102444800}' ;;
     verify|release|status) exit 0 ;;
     *) exit 2 ;;
@@ -31,7 +41,24 @@ function fixture() {
   for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "fixture"]]) {
     assert.equal(run("git", args).status, 0);
   }
+  if (split) {
+    assert.equal(run("git", ["update-ref", "refs/remotes/origin/main", "HEAD"]).status, 0);
+    stub("ssh", `case "\${!#}" in
+      *" -- make_run_dir "*) echo /tmp/sonder-ci-fake ;;
+      *" -- probe "*) echo exited 76 ;;
+      *"bash -c "*)
+        cat >/dev/null
+        [[ $MODE != disconnect ]] || exit 255
+        echo "$RECEIPT" ;;
+    esac`);
+    stub("scp", `if [[ "$*" == *"/report/."* ]]; then
+      echo "$PENDING" >"\${!#}/check-report.json"
+      [[ $MODE != partial ]] || exit 1
+      printf build >"\${!#}/dist.tar"
+    fi`);
+  }
   return {
+    cwd,
     shell: (cmd) => run("bash", ["-c", cmd]),
     ci: (args, extra) => run("bash", ["scripts/ci-run.sh", ...args], extra),
     calls: () => readFileSync(join(cwd, "calls"), "utf8"),
@@ -136,3 +163,61 @@ SCRIPT
   assert.deepEqual(receipts.map(r => [r.phase, r.exitCode, r.junit.tests, r.junit.failures]),
     [["npm", 7, 0, 0], ["android", 2, 0, 0], ["tests", 1, 3, 1], ["tests", 0, 3, 0]]);
 });
+
+// Exercise ci-run, ci-ssh, receipt validation and the next dispatch together.
+// SSH, SCP and fleet are local stubs. No host is contacted by this fixture.
+for (const [failedStage, mode, nativeError, expectedExit] of [
+  ["unit", "timeout", "host_admission_timeout", 1],
+  ["browser", "disconnect", "host_connectivity_lost", 1],
+  ["browser", "partial", "invalid_input", 1],
+  ["unit", "invalid", "invalid_receipt", 1],
+  ["browser", "android", "android", 1],
+  [null, "timeout", "host_admission_timeout", 75],
+  [null, "disconnect", "host_connectivity_lost", 5],
+  [null, "partial", "invalid_input", 4],
+  [null, "invalid", "invalid_receipt", 4],
+  [null, "android", "android", 4],
+  [null, "npm", "npm", 4],
+  [null, "failed", null, 1],
+  [null, "passed", null, 0],
+]) {
+  test(`split dispatch with ${failedStage ?? "clean web"} and native ${mode} records the correct retry policy`, () => {
+    const f = fixture(true);
+    const sha = f.shell("git rev-parse HEAD").stdout.trim();
+    const startedAt = new Date().toISOString();
+    const identity = { sha, runId: "run-fixture", startedAt, distSha256: createHash("sha256").update("build").digest("hex") };
+    const pending = {
+      ...identity, level: "full", ok: false, result: "awaiting_android", webResult: failedStage ? "failed" : "passed",
+      failedStage, selection: { baseSha: sha, browser: "full", targets: ["web", "android", "cpu", "wsl", "modal", "contract"] },
+      workerChecks: { required: true, results: { cpu: "passed", wsl: "passed", modal: "passed", contract: "passed" } },
+      stages: ["install", "build", "android-input", "unit", "browser"].map(name =>
+        ({ name, status: name === failedStage ? "failed" : "passed" })),
+    };
+    const phase = ["android", "npm"].includes(mode) ? mode : "tests";
+    const receipt = {
+      ...identity, host: "lisa", completedAt: startedAt, exitCode: mode === "passed" ? 0 : 1, phase,
+      junit: { tests: phase === "tests" ? 1 : 0, failures: phase === "tests" && mode !== "passed" ? 1 : 0, errors: 0, skipped: 0 },
+    };
+    if (mode === "invalid") receipt.runId = "run-stale";
+    const args = ["--level", "full", "HEAD"];
+    const run = f.ci(args, { MODE: mode, PENDING: JSON.stringify(pending), RECEIPT: JSON.stringify(receipt) });
+    assert.equal(run.status, expectedExit, run.stdout + run.stderr);
+    const dir = f.shell('echo artifacts/ci/*/sonder-ci-*/').stdout.trim();
+    const read = name => readFileSync(join(f.cwd, dir, name), "utf8");
+    assert.equal(read("report.json"), read("check-report.json"));
+    const report = JSON.parse(read("report.json"));
+    assert.equal(report.androidComplete, !nativeError);
+    assert.equal(report.nativeError, nativeError);
+    assert.equal(report.failedStage, failedStage ?? (mode === "failed" ? "android" : null));
+    assert.equal(report.stages.at(-1).status, nativeError ? "incomplete" : mode);
+    assert.equal(report.result, expectedExit === 1 ? "failed" : nativeError ? "incomplete" : "passed");
+    assert.equal(report.ok, expectedExit === 0);
+    const result = { 0: "passed", 1: "remote_check_failed", 4: "remote_setup_failed", 5: "host_connectivity_lost", 75: "host_admission_timeout" };
+    assert.ok(read("ci-ssh-result.txt").includes("result=" + result[expectedExit] + "\n"));
+    if (mode === "partial") assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
+    else assert.match(f.calls(), /fleet release a{32}\nfleet reserve .*sonder-native-/);
+    const next = f.ci(args, { BUSY: "1" });
+    assert.equal(next.status, expectedExit === 1 ? 1 : 75, next.stdout + next.stderr);
+    if (expectedExit === 1) assert.match(next.stdout + next.stderr, /already failed/);
+  });
+}

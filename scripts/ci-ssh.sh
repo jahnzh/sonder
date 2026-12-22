@@ -825,19 +825,27 @@ REMOTE
     exit_code=4
   elif [[ ${SONDER_SPLIT_ANDROID:-} == 1 && $exit_code == 76 ]]; then
     # Never hold ao while waiting for an exclusive native slot.
+    local native_error=host_connectivity_lost verdict
+    result=host_connectivity_lost
+    exit_code=5
     if cleanup_remote && fleet_cli release "$FLEET_ID" >&2; then
       trap - EXIT
+      native_error=invalid_input
       run_native_stage
-      exit_code=$?
-      case $exit_code in
-        0) result=passed ;;
-        75) result=host_admission_timeout ;;
-        4) result=remote_setup_failed ;;
-        *) result=remote_check_failed ;;
+      rc=$?
+      case $rc in
+        75) result=host_admission_timeout; exit_code=75; native_error=$result ;;
+        255) native_error=host_connectivity_lost ;;
+        *) result=remote_setup_failed; exit_code=4 ;;
       esac
-    else
-      result=host_connectivity_lost
-      exit_code=5
+    fi
+    # A setup or parser exit is not a test verdict. Preserve an independently
+    # verified failure from ao even when Lisa could not finish.
+    if verdict=$(node "$ROOT/scripts/ci-native.mjs" "$LOCAL_REPORT_DIR" finish "$native_error"); then
+      case $verdict in
+        passed) result=passed; exit_code=0 ;;
+        failed) result=remote_check_failed; exit_code=1 ;;
+      esac
     fi
   fi
   if [[ $exit_code == 0 ]] && ! verify_plan; then

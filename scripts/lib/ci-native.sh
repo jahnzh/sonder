@@ -2,10 +2,12 @@
 # receipts in the same run directory. Only stdout carries the native receipt.
 run_native_stage() {
   local inputs digest run_id remote command
-  inputs=$(node "$ROOT/scripts/ci-native.mjs" "$LOCAL_REPORT_DIR" prepare) || return 1
+  inputs=$(node "$ROOT/scripts/ci-native.mjs" "$LOCAL_REPORT_DIR" prepare) || return 4
   read -r digest run_id <<<"$inputs"
-  [[ $digest =~ ^[a-f0-9]{64}$ && $run_id =~ ^run-[a-zA-Z0-9-]+$ ]] || return 1
+  [[ $digest =~ ^[a-f0-9]{64}$ && $run_id =~ ^run-[a-zA-Z0-9-]+$ ]] || return 4
+  native_error=admission_failed
   fleet_reserve "sonder-native-${FULL_SHA:0:12}" lisa 1 2048 900 || return $?
+  native_error=transfer_failed
   remote=$(cat <<'REMOTE'
 set -euo pipefail
 hostname=$(hostname -s)
@@ -63,6 +65,6 @@ REMOTE
     git archive --prefix=checkout/ "$FULL_SHA" -- . ':!.env*' ':!data' ':!artifacts' ':!*.pem' ':!*.key' ':!*.p12' ':!*.jks' ':!*.keystore' ':!**/keystore.properties' ':!.npmrc' &&
     tar cf - -C "$LOCAL_REPORT_DIR" dist.tar
   } | ssh "${FLEET_SSH[@]}" -o ClearAllForwardings=yes "$FLEET_HOST" "$command" \
-      >"$LOCAL_REPORT_DIR/android.json" 2>"$LOCAL_REPORT_DIR/android.log" || return 4
-  node "$ROOT/scripts/ci-native.mjs" "$LOCAL_REPORT_DIR" finish
+      >"$LOCAL_REPORT_DIR/android.json" 2>"$LOCAL_REPORT_DIR/android.log" || return $?
+  native_error=""
 }
