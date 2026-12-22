@@ -107,3 +107,18 @@ test("initNativeShell hydrates Preferences into api-config, mirrors writes, conf
   assert.equal(prefs.has("sonder-auth-token"), false);
   assert.equal(minimized, 0);
 });
+
+test("plugins that never answer do not hold the start (#1080)", async () => {
+  apiConfig.setNativeAppForTesting(true);
+  localStore.set("sonder-auth-token", "mirrored-token");
+  const never = () => new Promise<never>(() => {});
+  const started = Date.now();
+  await nativeShell.initNativeShell({
+    preferences: { get: never, set: never, remove: never },
+    app: { addListener: never, minimizeApp: never },
+    statusBar: { setStyle: never, setBackgroundColor: never, darkStyle: "DARK" },
+  });
+  assert.ok(Date.now() - started < 2 * nativeShell.PLUGIN_ANSWER_MS + 1000);
+  // The token the last run mirrored into localStorage still signs the app in.
+  assert.equal(apiConfig.getAuthToken(), "mirrored-token");
+});

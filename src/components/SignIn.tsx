@@ -37,6 +37,29 @@ export function SignInPage({ children }: { children: ReactNode }) {
   );
 }
 
+/** The app's start without an answer from the server on a device that stores no library (#1080). */
+export function Unreachable({ onRetry, onSignIn }: { onRetry: () => void; onSignIn?: () => void }) {
+  return (
+    <SignInPage>
+      <h1 className="signin-title type-title">No connection</h1>
+      <p className="signin-lead type-body" role="status">
+        The server did not answer, and no library is stored on this device.
+      </p>
+      <Button kind="primary" className="signin-main" onClick={onRetry}>
+        Retry
+      </Button>
+      {onSignIn && (
+        <div className="signin-other">
+          {/* Sign in asks for the server's address, which may be the wrong one. */}
+          <Button kind="quiet" className="signin-link" onClick={onSignIn}>
+            Change server address
+          </Button>
+        </div>
+      )}
+    </SignInPage>
+  );
+}
+
 /** The busy spinner a main button shows in place of nothing. */
 export const busyIcon = <Loader2 className="spin" aria-hidden="true" />;
 
