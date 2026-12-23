@@ -89,6 +89,8 @@ const SAME = LONG_READS ? LAYOUTS : ([["one page", { width: 700, height: 10000 }
 for (const [layout, viewport, pages] of SAME)
   for (const [kind, chapters, each] of [["begin inside a chapter", 4, 4000], ["begin at chapters", 30, 600]] as const)
     test(`a part's pages are the same whatever parts are around it, ${layout}, parts that ${kind}`, async ({ page: first, browser }) => {
+      // Three readings of a part: 32 to 47 s alone in Firefox on the ARM test host.
+      test.setTimeout(60_000);
       if (LONG_READS) test.setTimeout(600000);
       await first.setViewportSize(viewport);
       let page = first;

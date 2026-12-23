@@ -141,9 +141,7 @@ test("dark mobile library, browsing, filters, favorites and ebook sources", asyn
   await expect(page.getByText("Anna’s Archive")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
-test("real audio playback, speed, seek, pause and recording-specific resume after reload", { tag: "@smoke" }, async ({
-  page, browser,
-}) => {
+test("real audio playback, speed, seek, pause and recording-specific resume after reload", { tag: "@smoke" }, async ({ page }) => {
   const own = await importOwnBook(page, "Playback resume");
   await page.goto(`/#book/${encodeURIComponent(own.workId)}`);
   await listenOnBookPage(page);
@@ -226,9 +224,16 @@ test("real audio playback, speed, seek, pause and recording-specific resume afte
   await openListen(page);
   await expect(listenFace(page).getByRole("spinbutton", { name: "Playback speed", exact: true })).toHaveAttribute("aria-valuetext", "2.4×");
   await page.getByRole("button", { name: "Close now playing", exact: true }).click();
-  const pause = page.locator(".player-dock").getByRole("button", { name: "Pause", exact: true });
-  if (await pause.isVisible()) await pause.click();
+});
+// The Android app's player, on a bridge the test holds: each beside a page of its own that only asks the server.
+test("the Android app: an external seek while the first one is on its way wins and is saved", { tag: "@smoke" }, async ({ page, browser }) => {
+  const own = await importOwnBook(page, "External seek");
+  await page.goto("/");
   await externalSeekDuringLanding(page, browser, own.id, own.workId);
+});
+test("the Android app: the sleep timer's stop during a pending seek keeps the place it stopped at", { tag: "@smoke" }, async ({ page, browser }) => {
+  const own = await importOwnBook(page, "Sleep during seek");
+  await page.goto("/");
   await sleepDuringPendingSeek(page, browser, own.id);
 });
 test("import, complete device download, service-worker ranges and offline relaunch", { tag: "@smoke" }, async ({

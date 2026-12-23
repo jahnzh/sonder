@@ -230,16 +230,26 @@ test("at 3× the follow highlight stays within one sentence of the audio and the
         let moved = { time: audio.currentTime, at: Date.now() };
         while (audio.currentTime < end - 1 && Date.now() - moved.at < 10000) {
           if (audio.currentTime !== moved.time) moved = { time: audio.currentTime, at: Date.now() };
-          const room = document.querySelector(".inline-reader")!;
-          const viewport = room.querySelector(".reader-viewport")!;
-          const follow = [...viewport.querySelectorAll(".sonder-follow")];
-          const marked = follow[0]?.getAttribute("data-s") ?? null;
-          const box = viewport.getBoundingClientRect();
-          const rects = follow.flatMap((element) => [...element.getClientRects()]);
-          const visible = rects.some(
-            (r) => r.width > 0 && r.left >= box.left - 1 && r.right <= box.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1,
-          );
-          out.push({ time: audio.currentTime, passage: room.getAttribute("data-current-passage"), marked, visible });
+          const sample = () => {
+            const room = document.querySelector(".inline-reader")!;
+            const viewport = room.querySelector(".reader-viewport")!;
+            const follow = [...viewport.querySelectorAll(".sonder-follow")];
+            const marked = follow[0]?.getAttribute("data-s") ?? null;
+            const box = viewport.getBoundingClientRect();
+            const rects = follow.flatMap((element) => [...element.getClientRects()]);
+            const visible = rects.some(
+              (r) => r.width > 0 && r.left >= box.left - 1 && r.right <= box.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1,
+            );
+            return { time: audio.currentTime, passage: room.getAttribute("data-current-passage"), marked, visible };
+          };
+          let taken = sample();
+          // A page turn shows the new page and marks its sentence two frames later (prepared-view.ts, settle): a sample
+          // taken between the two is taken again after a third frame, when the mark must be there.
+          if (!taken.visible) {
+            for (let frame = 0; frame < 3; frame++) await new Promise((resolve) => requestAnimationFrame(resolve));
+            taken = sample();
+          }
+          out.push(taken);
           await new Promise((resolve) => setTimeout(resolve, 150));
         }
         audio.pause();

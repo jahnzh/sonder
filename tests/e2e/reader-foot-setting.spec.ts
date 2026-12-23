@@ -200,7 +200,7 @@ async function tapText(page: Page, room: Locator, fraction: number, hold = 0) {
 }
 
 for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as const) {
-  test(`Speed opens a pop-up above its button in ${label} mode; the transport row stays usable and every way of closing it works`, async ({ page }) => {
+  test(`Speed opens a pop-up above its button in ${label} mode; the transport row stays usable, and its steps, presets and Use default apply at once`, async ({ page }) => {
     const { book, ebook } = await fixture(page, `Foot speed ${label}`);
     await instrument(page);
     await withReader(page, { mode }, async () => {
@@ -240,6 +240,26 @@ for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as co
       await popup.getByRole("button", { name: /^Use default · / }).click();
       await expect(stepper).toHaveText(shownSpeed);
       await expect(popup.getByRole("button", { name: /^Use default · / })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(popup).toHaveCount(0);
+      const after = await frameState(room);
+      expect([after.boxes, after.scroll.resizes]).toEqual([before.boxes, before.scroll.resizes]);
+    });
+  });
+
+  test(`every way of closing the Speed pop-up works in ${label} mode, and none moves the text`, async ({ page }) => {
+    const { book, ebook } = await fixture(page, `Foot closing ${label}`);
+    await instrument(page);
+    await withReader(page, { mode }, async () => {
+      const room = await readerWithNarration(page, book, ebook);
+      const foot = room.locator(".reader-player");
+      const before = await frameState(room);
+      const speed = foot.getByRole("button", { name: /^Speed [\d.]+ times$/ });
+      const sleep = foot.getByRole("button", { name: /^Sleep timer: / });
+      const popup = popupOf(page, "Speed");
+      const stepper = popup.getByRole("spinbutton", { name: "Playback speed", exact: true });
+      await speed.click();
+      await expect(stepper).toBeFocused();
       // A second tap on its button closes it, with the focus on the button.
       await speed.click();
       await expect(popup).toHaveCount(0);
@@ -605,7 +625,7 @@ test("with a finger, a tap, an edge tap, a swipe and a long press on the text ea
 
 // Behaviour 31 of spec #586 from the foot: the default speed applies once saved, chapter lengths stay real for a
 // book not in the player, and setting the default back to 1× clears it.
-test("the default speed from Settings shows in the foot's Speed once saved, and 1× again clears it", async ({ page }) => {
+test("the default speed from Settings shows in the foot's Speed once saved", async ({ page }) => {
   const original = await (await page.request.get("/api/appearance")).json();
   const withSpeed = (speed: number | null) => ({ ...original, playback: { ...original.playback, speed } });
   await page.request.put("/api/appearance", { data: withSpeed(null) });
@@ -636,7 +656,21 @@ test("the default speed from Settings shows in the foot's Speed once saved, and 
     // The book dialog's chapter list is gone with the Book page (#532): that a book not in the player keeps real
     // chapter lengths is held by tests/playback-speed.test.ts (chapterRowTime); Now playing's Chapters page (#593)
     // shows it on screen again.
-    // Back to 1× in Settings clears it, also after a reload.
+  } finally {
+    await page.request.put("/api/appearance", { data: withSpeed(original.playback.speed ?? null) });
+  }
+});
+
+test("1× again in Settings clears the default speed from the foot, also after a reload", async ({ page }) => {
+  const original = await (await page.request.get("/api/appearance")).json();
+  const withSpeed = (speed: number | null) => ({ ...original, playback: { ...original.playback, speed } });
+  await page.request.put("/api/appearance", { data: withSpeed(1.8) });
+  try {
+    const { book, ebook } = await fixture(page, "Foot default cleared");
+    let room = await readerWithNarration(page, book, ebook);
+    const speed = (scope: Locator) => scope.locator(".reader-player").getByRole("button", { name: /^Speed [\d.]+ times$/ });
+    await expect(speed(room)).toHaveAccessibleName("Speed 1.8 times");
+    const stepper = page.getByRole("spinbutton", { name: "Default speed", exact: true });
     await page.goto("/");
     await page.getByRole("navigation", { name: "Main", exact: true }).getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("button", { name: /^Playback\b/ }).click();
@@ -658,7 +692,7 @@ test("the default speed from Settings shows in the foot's Speed once saved, and 
 
 // Behaviour 32 of spec #586 from the foot: the lock screen's position state carries the real rate, the chapter list
 // shows time left at it, and Use default returns to the default.
-test("speed from the foot: the lock screen's rate, the chapter list's time left at it, and Use default", async ({ page, browserName }) => {
+test("speed from the foot: the lock screen's rate follows it, and every later position keeps it", async ({ page, browserName }) => {
   const saved = (await (await page.request.get("/api/appearance")).json()).playback.speed;
   const defaultSpeed = Number((saved ?? 1).toFixed(2));
   const { book, ebook } = await fixture(page, "Foot rate");
@@ -692,7 +726,19 @@ test("speed from the foot: the lock screen's rate, the chapter list's time left 
   await expect(speed).toHaveAccessibleName("Speed 2.65 times");
   // The current chapter's time left at 2.65× was in the book dialog's chapter list, gone with the Book page (#532):
   // tests/playback-speed.test.ts holds the rule (chapterRowTime), and Now playing's Chapters page (#593) shows it.
-  // Use default in the foot returns to the default, also after a reload.
+});
+
+test("Use default in the foot returns to the default speed, also after a reload", async ({ page }) => {
+  const saved = (await (await page.request.get("/api/appearance")).json()).playback.speed;
+  const defaultSpeed = Number((saved ?? 1).toFixed(2));
+  const { book, ebook } = await fixture(page, "Foot use default");
+  await instrument(page);
+  const room = await readerWithNarration(page, book, ebook);
+  const speed = room.locator(".reader-player").getByRole("button", { name: /^Speed [\d.]+ times$/ });
+  await speed.click();
+  await page.getByRole("spinbutton", { name: "Playback speed", exact: true }).press("End");
+  await expect(speed).toHaveAccessibleName("Speed 3 times");
+  await page.keyboard.press("Escape");
   await gotoRead(page, ebook, "hash");
   const again = standalone(page);
   await settled(again);

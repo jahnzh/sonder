@@ -275,13 +275,17 @@ test("a notice leaves after 8 seconds or at the next tap on a control; Undo is n
 
 // The notice leaves the controls in place (#890): with the controls shown it takes the timeline's row, and the skip
 // buttons, Sleep timer and Speed do what they do while it shows; the tap on one of them ends it.
-test("with the controls shown the notice with Undo leaves the transport row, Sleep timer and Speed usable", async ({ page }) => {
-  const { title } = await fixture(page, "Notice controls");
+// The page on the narration at 170.25 s, with the controls shown.
+async function openWithControls(page: Page, name: string) {
+  const { title } = await fixture(page, name);
   await page.clock.install();
   const room = await openNowPlaying(page, title);
-  const foot = room.locator(".reader-player");
   await narrateAt(page, room, 170.25);
   await toggleControls(page, room);
+  return { room, foot: room.locator(".reader-player") };
+}
+test("with the controls shown the notice's Undo takes the listen back, in the timeline's row", async ({ page }) => {
+  const { room, foot } = await openWithControls(page, "Notice undo");
   // Undo, tapped with the controls shown, takes the listen back.
   await listenHere(page, room);
   await expectInFoot(room, "notice", "Listening from here", ["Undo"]);
@@ -291,6 +295,10 @@ test("with the controls shown the notice with Undo leaves the transport row, Sle
   if (plays) await foot.locator(".reader-transport").getByRole("button", { name: "Pause narration", exact: true }).click();
   await expect.poll(() => audioPosition(page)).toBeGreaterThanOrEqual(170.25);
   expect(await audioPosition(page)).toBeLessThan(175);
+});
+
+test("with the controls shown the notice leaves Sleep timer and Speed usable", async ({ page }) => {
+  const { room, foot } = await openWithControls(page, "Notice settings");
   // Speed and the sleep timer open their pop-up, and the notice ends.
   for (const [button, group] of [[/^Speed [\d.]+ times$/, "Speed"], [/^Sleep timer: /, "Sleep timer"]] as const) {
     await listenHere(page, room);
@@ -301,6 +309,10 @@ test("with the controls shown the notice with Undo leaves the transport row, Sle
     await page.keyboard.press("Escape");
     await expect(page.getByRole("group", { name: group, exact: true })).toHaveCount(0);
   }
+});
+
+test("with the controls shown the notice leaves the skip buttons usable", async ({ page }) => {
+  const { room, foot } = await openWithControls(page, "Notice skips");
   // Back 30 seconds while it shows: the narration moves back and the notice ends at once. (Back first: the map's
   // section ends at 195 s, and a page past it holds no sentence for the next double tap.)
   await listenHere(page, room);
@@ -311,8 +323,12 @@ test("with the controls shown the notice with Undo leaves the transport row, Sle
   await expect(timelineOf(room)).toBeVisible();
   await expect.poll(() => audioPosition(page)).toBeLessThan(back - 25);
   // Forward 30 seconds the same way.
+  const narrated = await audioPosition(page);
   await listenHere(page, room);
   await expect(foot).toHaveAttribute("data-message-place", "timeline");
+  // The notice shows before the narration has moved: 30 s on is counted from the sentence it moves back to, the first
+  // on the page, not from where it was.
+  await expect.poll(() => audioPosition(page)).toBeLessThan(narrated);
   const before = await audioPosition(page);
   await foot.getByRole("button", { name: "Forward 30 seconds", exact: true }).click();
   await expect(message(room)).toHaveCount(0, { timeout: 2000 });
@@ -565,11 +581,14 @@ test("a place saved elsewhere: Stay while offline keeps the message until reconn
 // Once a service worker controls the page, its fetch of build.json passes no route in Firefox and WebKit: blocked here.
 test.describe("with no service worker", () => {
   test.use({ serviceWorkers: "block" });
-  test("an update is ready: shown in the foot only while the narration is paused; the app's notice stays outside", async ({ page, context }) => {
-    const { title } = await fixture(page, "Update notice");
-      const newer = `a-newer-build-${randomUUID()}`;
-    await context.route("**/build.json", (route) => route.fulfill({ json: { id: newer } }));
-      const room = await openNowPlaying(page, title);
+  async function openWithUpdate(page: Page, name: string) {
+    const { title } = await fixture(page, name);
+    const newer = `a-newer-build-${randomUUID()}`;
+    await page.context().route("**/build.json", (route) => route.fulfill({ json: { id: newer } }));
+    return openNowPlaying(page, title);
+  }
+  test("an update is ready: shown in the foot only while the narration is paused", async ({ page }) => {
+    const room = await openWithUpdate(page, "Update notice");
     await expectInFootBothWays(page, room, "update", "An update is ready.", ["Reload Sonder", "Dismiss"]);
     // The app's own notice is not drawn over the reader.
     await expect(page.locator(".app-update")).toHaveCount(0);
@@ -583,6 +602,12 @@ test.describe("with no service worker", () => {
       await room.locator(".reader-foot-row").getByRole("button", { name: "Pause narration", exact: true }).click();
       await expect(message(room)).toHaveAttribute("data-kind", "update");
     }
+  });
+
+  test("an update is ready: the app's notice stays outside the reader, and Dismiss holds in both until the app starts again", async ({ page }) => {
+    const room = await openWithUpdate(page, "Update dismissed");
+    await expect(message(room)).toHaveAttribute("data-kind", "update");
+    await expect(page.locator(".app-update")).toHaveCount(0);
     // Outside the reader the app's notice shows it.
     await closeNowPlaying(page, room);
     await expect(page.getByText("An app update is ready", { exact: true })).toBeVisible();

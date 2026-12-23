@@ -53,6 +53,8 @@ for (const [layout, viewport, pages, chapters, each] of [
   });
 
 test("reading backwards over many parts: parts beyond the reader are taken out, and each page ends where the next begins", async ({ page }) => {
+  // 37 to 42 s alone in Firefox on the ARM test host.
+  test.setTimeout(60_000);
   await page.setViewportSize({ width: 1920, height: 6000 });
   const { ebook, sentences, manifest, ordinal } = await longBook(page);
   await placeAt(page, ebook, sentences, manifest.parts[8].first);
