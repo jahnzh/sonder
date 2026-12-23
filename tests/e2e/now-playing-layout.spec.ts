@@ -17,6 +17,8 @@ const readerCentreSizes=[[360,740],[390,844],[412,915]] as const;
 const readerDesktopSizes=[[760,800],[900,800],[1280,800],[1600,800]] as const;
 // Smoke (#122): phone + one desktop width for Firefox/WebKit (Chromium runs the full sweep).
 const readerSmokeSizes=[[390,844],[1280,800]] as const;
+// WebKit draws the reader several times slower than the others on the ARM test host (#908).
+test.beforeEach(({browserName})=>{if(browserName==="webkit")test.setTimeout(120_000);});
 /** Geometry via getBoundingClientRect — Playwright's boundingBox waits for "stable", which WebKit may not reach while the text keeps reflowing. */
 const boxOf=async(l:Locator)=>{
  await expect(l).toBeVisible({timeout:READER_WAIT_MS.followHighlight});
