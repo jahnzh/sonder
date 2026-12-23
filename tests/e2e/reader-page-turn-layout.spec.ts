@@ -86,8 +86,9 @@ type Spread={interval:any;next:any;sentence:string};
  * At 1920 by 1080, where the text area beside the contents has room for two pages of the measure and Read shows them
  * (#762): the first sentence that `fits`, searched at one text size after the other, then `run` with the reader at that
  * size, following the sentence from its start (in the same reader: one opened anew may still be laying the text out).
- * The prepared text keeps these short paragraphs whole on a page (a picture stands in its line there, and no paragraph is left with one line at a page's foot or head), so the sentences of every chapter are searched. Where that
- * leaves no such sentence the next text size is tried: another size, other breaks.
+ * The prepared text keeps these short paragraphs whole on a page (a picture stands in its line there, and no
+ * paragraph is left with one line at a page's foot or head), so the sentences of every chapter are searched. Where
+ * that leaves no such sentence the next text size is tried: another size, other breaks.
  */
 async function onSpread(page:Page,name:string,what:string,fits:(words:LaidWord[],breaks:ReturnType<typeof breaksOf>,column:(word:LaidWord)=>number)=>boolean,run:(room:Locator,found:Spread)=>Promise<void>){
  await page.setViewportSize({width:1920,height:1080});
