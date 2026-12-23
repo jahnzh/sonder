@@ -316,8 +316,8 @@ async function expectKept(page: Page, id: string) {
   expect(after.tracks).toHaveLength(1);
 }
 
-test("a device copy marked faulty no longer plays, also after a reload",async({page})=>{
-  const {id,title,book,manager}=await managed(page,"Managed faulty copy");
+test("a device copy marked faulty no longer plays",async({page})=>{
+  const {id,book,manager}=await managed(page,"Managed faulty copy");
   await report(page,manager,"Device copy");
   // The device copy's row says it is marked, and its dialog says so with the reason.
   const deviceRow=manager.getByRole("button",{name:"Device copy Marked faulty",exact:true});
@@ -329,7 +329,13 @@ test("a device copy marked faulty no longer plays, also after a reload",async({p
   // The marked device copy no longer plays: the element streams the track instead (#783c: the device copy's own
   // address is /api/media/<track> too, so the poll also requires a source that is not the device copy).
   await expect.poll(async()=>{const src=(await audioState(page)).src;return src.includes(`/api/media/${book.tracks[0].id}`)&&!isDeviceCopySrc(src,book.tracks[0].id);}).toBe(true);
-  expect((await audioState(page)).paused).toBe(true);
+  await expectKept(page,id);
+});
+
+test("a device copy marked faulty stays marked and unplayed after a reload",async({page})=>{
+  const {id,title,book,manager}=await managed(page,"Managed faulty reload");
+  await report(page,manager,"Device copy");
+  await expect(manager.getByRole("button",{name:"Device copy Marked faulty",exact:true})).toBeVisible();
   // The page's address survives a reload, and so does the mark.
   await page.reload();
   await expect(manager.getByRole("button",{name:"Device copy Marked faulty",exact:true})).toBeVisible();
