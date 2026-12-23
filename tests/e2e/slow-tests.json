@@ -6,7 +6,7 @@
     "tests/e2e/keep-cleared.spec.ts": "2 test(s) with a limit of 60 s: the longest took 30 s in Firefox on the ARM test host (#908)",
     "tests/e2e/keep-not-complete.spec.ts": "1 test(s) with a limit of 60 s: the longest took 26 s in Firefox on the ARM test host (#908)",
     "tests/e2e/keep-off.spec.ts": "3 test(s) with a limit of 60 s: the longest took 27 s in Firefox on the ARM test host (#908)",
-    "tests/e2e/keep-plays.spec.ts": "1 test(s) with a limit of 60 s: it took 24 s to over 30 s in Firefox on the ARM test host (#908)",
+    "tests/e2e/keep-plays.spec.ts": "2 test(s) with a limit of 60 s: the longest took 33 s in Firefox on the ARM test host (#908)",
     "tests/e2e/keep-reading.spec.ts": "1 test(s) with a limit of 60 s: the longest took 30 s in Firefox on the ARM test host (#908)",
     "tests/e2e/now-playing-ebook-only.spec.ts": "1 test(s) with a limit of 90 s: the longest took 44 s in Firefox on the ARM test host (#908)",
     "tests/e2e/playback-workflow.spec.ts": "3 test(s) with a limit of 60 s: the longest took 29 s in Firefox on the ARM test host (#908)",

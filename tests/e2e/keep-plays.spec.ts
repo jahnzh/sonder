@@ -242,6 +242,7 @@ test("Keep on while the book streams: once the save finishes it plays on, also a
 });
 
 test("Keep on while the book streams: after a reload, Play plays the device copy at the stored place", async ({ page, context }) => {
+  test.setTimeout(60_000);
   await watchAudio(page);
   const kept = await importBook(page);
   await controlled(page);
