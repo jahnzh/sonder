@@ -103,6 +103,9 @@ function fixture(split = false, actual = false) {
           echo trace >"$run_dir/report/test-results/one/trace.zip"
           echo rerun >"$run_dir/report/test-results-rerun-1/trace.zip"
           if [[ $STORE == blocked ]]; then echo file >"$HOME/remote/ci-traces-kept"; fi
+          # A set of that name that is not empty is in the way of this one.
+          if [[ $STORE == split ]]; then mkdir -p "$HOME/remote/ci-traces-kept/sonder-ci-fake-1/test-results-rerun-1/x"; fi
+          if [[ $TRACE_MODE == running ]]; then rm -r "$run_dir"/report/*; fi
           echo "$run_dir"; exit 0 ;;
         *" -- has_report "*)
           # lost: the step never ran. late: it ran, but its answer did not come back.
@@ -111,8 +114,16 @@ function fixture(split = false, actual = false) {
           [[ $HAS_REPORT != late ]] || exit 255
           exit 0 ;;
         *" -- probe "*)
-          if [[ $TRACE_MODE == term ]]; then kill -TERM "$(cat artifacts/ci/*/sonder-ci-*/ci-ssh.pid)"; echo running; exit 0; fi ;;
-        *" -- traces "*|*" -- cleanup "*) exec bash -c "\${!#}" ;;
+          if [[ $TRACE_MODE == term ]]; then kill -TERM "$(cat artifacts/ci/*/sonder-ci-*/ci-ssh.pid)"; echo running; exit 0; fi
+          if [[ $TRACE_MODE == running ]]; then touch "$HOME/near-end"; echo running; exit 0; fi ;;
+        *"systemctl --user stop"*)
+          # The stopped check copies its traces before it exits.
+          if [[ -f $HOME/near-end && -d $run_dir ]]; then mkdir -p "$run_dir/report/test-results/one"; echo trace >"$run_dir/report/test-results/one/trace.zip"; fi ;;
+        *" -- cleanup "*)
+          if [[ $CLEANUP == stuck ]]; then chmod a-w "$HOME/remote"; fi
+          bash -c "\${!#}"; rc=$?
+          chmod u+w "$HOME/remote"; exit $rc ;;
+        *" -- traces "*) exec bash -c "\${!#}" ;;
       esac
     fi
     case "\${!#}" in
@@ -464,6 +475,49 @@ for (const [name, env, expectedExit, expected] of [
     if (expectedExit === 0) assert.match(f.calls(), /scp -C -q .*\/report\/\.[^]*scp -C -q .*\/check\.log/);
   });
 }
+
+test("full traces: a check that still runs at the time limit writes its traces when it is stopped", () => {
+  const f = fixture(true);
+  const { args, env } = splitRun(f, null, "passed");
+  // Once the check has been probed, 200 s of the lease are left: less than the wait needs, enough for the rest.
+  writeFileSync(join(f.cwd, "clock.cjs"), `
+    if (process.argv[2] === "limit" && require("node:fs").existsSync(process.env.HOME + "/near-end")) {
+      const now = process.argv[4] * 1000 - 200000;
+      Date.now = () => now;
+    }
+  `);
+  const run = f.ci(args, { ...env, TRACE_MODE: "running", NODE_OPTIONS: "--require=" + join(f.cwd, "clock.cjs") });
+  const log = run.stdout + run.stderr;
+  assert.equal(run.status, 124, log);
+  const dir = join(f.cwd, f.shell("echo artifacts/ci/*/sonder-ci-*/").stdout.trim());
+  const kept = join(f.cwd, "remote/ci-traces-kept/sonder-ci-fake-1");
+  assert.match(f.calls(), / -- has_report [^]*systemctl --user stop/);
+  assert.ok(!existsSync(join(f.cwd, "remote/sonder-ci-fake")), "the run directory itself is gone");
+  assert.equal(readFileSync(join(kept, "test-results/one/trace.zip"), "utf8"), "trace\n");
+  assert.ok(readFileSync(join(dir, "trace-transfer.txt"), "utf8").includes(`state=kept host=ao path=${kept} bytes=`));
+});
+
+test("full traces: a clean-up that does not finish never says the traces were deleted, and says so once", () => {
+  const f = fixture(true);
+  const { args, env } = splitRun(f, null, "passed");
+  f.ci(args, { ...env, TRACE_MODE: "fail", STORE: "blocked", CLEANUP: "stuck" });
+  const dir = join(f.cwd, f.shell("echo artifacts/ci/*/sonder-ci-*/").stdout.trim());
+  const note = readFileSync(join(dir, "trace-transfer.txt"), "utf8");
+  assert.ok(existsSync(join(f.cwd, "remote/sonder-ci-fake")));
+  assert.doesNotMatch(note, /state=lost/);
+  assert.equal(note.match(/state=unconfirmed/g)?.length, 1, note);
+});
+
+test("full traces: when only a part can be set aside, both places are noted", () => {
+  const f = fixture(true);
+  const { args, env } = splitRun(f, null, "passed");
+  const run = f.ci(args, { ...env, TRACE_MODE: "fail", STORE: "split" });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const dir = join(f.cwd, f.shell("echo artifacts/ci/*/sonder-ci-*/").stdout.trim());
+  const note = readFileSync(join(dir, "trace-transfer.txt"), "utf8");
+  assert.match(note, /state=not_copied host=ao path=\S+\/traces-aside bytes=\d+ reason="could not be moved/);
+  assert.match(note, /state=kept host=ao path=\S+\/ci-traces-kept\/sonder-ci-fake-1 bytes=/);
+});
 
 test("kept traces are bounded by age and total size, and nothing else is deleted", () => {
   const f = fixture(true);

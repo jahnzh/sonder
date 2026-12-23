@@ -478,7 +478,7 @@ cleanup_remote() {
     FLEET_IN_USE=0
   fi
   script=$(declare -f set_aside_traces prune_traces; cat <<'REMOTE'
-run_dir=$2 open=$4 found=""
+run_dir=$2 open=$4 found="" no_store=""
 case "$run_dir" in
   */sonder-ci-*) ;;
   *) echo "refusing to clean $run_dir"; exit 1 ;;
@@ -495,12 +495,12 @@ if [ -s "$run_dir/check.pid" ]; then
   fi
 fi
 # Traces that no copy has dealt with yet must outlive the run directory. Their line goes out before the deletes,
-# which can take long.
+# which can take long; the line that says they were deleted goes out after them.
 if [ "$open" = 1 ]; then
   found=$(set_aside_traces "$run_dir" "$3")
   case "$found" in
     "") ;;
-    */traces-aside) echo "$found no_store" ;;
+    */traces-aside) no_store="$found no_store" ;;
     *) path=${found##* }; echo "$found $(prune_traces "${path%/*}" "$5" "$6" "${path##*/}")" ;;
   esac
 fi
@@ -518,7 +518,8 @@ case "$checkout" in
     rm -rf "$checkout"
     ;;
 esac
-rm -rf "$run_dir"
+rm -rf "$run_dir" || exit 1
+[ -z "$no_store" ] || echo "$no_store"
 REMOTE
   )
   out=$(remote_bash_capped cleanup "$dir" "$WEB_INDEX" "${TRACES_OPEN:-1}" "$TRACE_KEEP_DAYS" "$TRACE_KEEP_MIB" <<<"$script")
@@ -526,6 +527,8 @@ REMOTE
   while IFS= read -r line; do
     if [[ $line =~ ^traces\ ([0-9]+)\ (/[^ ]+)\ ([a-z_]+)$ ]]; then
       settle_traces "${BASH_REMATCH[3]}" "host=$SONDER_CI_HOST path=${BASH_REMATCH[2]} bytes=${BASH_REMATCH[1]}" "the run ended before they were copied"
+    elif [[ $line == split\ * ]]; then
+      note_split "$line"
     elif [[ -n $line ]]; then
       log "$line"
     fi
@@ -661,7 +664,8 @@ transfer() {
 
 # Runs on the host: set_aside_traces <run dir> <batch> moves the traces out of the report directory (a rename) to
 # ci-traces-kept beside the run directory. When that cannot be used they go to traces-aside in the run directory, so
-# that they never travel with the results. Prints `traces <bytes> <path>` when there are any.
+# that they never travel with the results. Prints `traces <bytes> <path>` when there are any, and before it
+# `split <bytes> <path>` for those that could not be moved when others could.
 set_aside_traces() {
   local kept="${1%/*}/ci-traces-kept/${1##*/}-$2" aside="$1/traces-aside" dir
   for dir in "$1"/report/test-results* "$1"/report/playwright-report "$1"/report/blob-report "$1"/report/artifacts "$aside"/*; do
@@ -670,6 +674,7 @@ set_aside_traces() {
     case "$dir" in "$aside"/*) ;; *) mkdir -p "$aside" && mv "$dir" "$aside/" ;; esac
   done
   rmdir "$kept" "$aside" 2>/dev/null
+  if [ -d "$kept" ] && [ -d "$aside" ]; then echo "split $(du -sb "$aside" | cut -f1) $aside"; fi
   for dir in "$kept" "$aside"; do
     if [ -d "$dir" ]; then echo "traces $(du -sb "$dir" | cut -f1) $dir"; return 0; fi
   done
@@ -711,11 +716,13 @@ exit 0
 REMOTE
   )
   if out=$(remote_bash_capped has_report "$REMOTE_RUN_DIR" "$WEB_INDEX" <<<"$script"); then
+    if [[ $out =~ (^|$'\n')(split\ [^$'\n']+) ]]; then note_split "${BASH_REMATCH[2]}"; fi
     out=${out##*$'\n'}
     if [[ $out =~ ^traces\ ([0-9]+)\ (/[^ ]+)$ ]]; then
       TRACE_BYTES=${BASH_REMATCH[1]}
       TRACES=${BASH_REMATCH[2]}
-    else
+    elif [[ $WAIT_RESULT == exited ]]; then
+      # A check that still runs copies its traces only when cleanup_remote stops it.
       TRACES_OPEN=0
     fi
     if transfer 115 -C -q "${SSH_OPTS[@]}" -r "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/report/." "$LOCAL_REPORT_DIR/"; then
@@ -759,6 +766,13 @@ note_traces() {
   echo "batch=$WEB_INDEX $*" >>"$LOCAL_REPORT_DIR/trace-transfer.txt"
 }
 
+# note_split <line of set_aside_traces>: a part of the traces is not in ci-traces-kept with the rest.
+note_split() {
+  local bytes path
+  read -r _ bytes path <<<"$1"
+  note_traces "state=not_copied host=$SONDER_CI_HOST path=$path bytes=$bytes reason=\"could not be moved to ci-traces-kept with the others\" (deleted with the run directory)"
+}
+
 # settle_traces <state from the host> <host= path= bytes=> <reason>: note the end of traces that were not copied.
 settle_traces() {
   local lost
@@ -783,9 +797,10 @@ settle_traces() {
   note_traces "state=lost $2 reason=\"$3\" ($lost)"
 }
 
-# The clean-up said nothing about traces that may be there: name the places to look.
+# The clean-up said nothing about traces that may be there: name the places to look, once for each run directory.
 traces_unconfirmed() {
-  [[ ${TRACES_OPEN:-1} == 1 ]] || return 0
+  [[ ${TRACES_OPEN:-1} == 1 && ${TRACES_UNCONFIRMED:-} != "$1" ]] || return 0
+  TRACES_UNCONFIRMED=$1
   note_traces "state=unconfirmed host=$SONDER_CI_HOST path=$1 reason=\"$2\" (traces, if any, are in its report or traces-aside directory, or in ${1%/*}/ci-traces-kept/${1##*/}-$WEB_INDEX)"
 }
 
