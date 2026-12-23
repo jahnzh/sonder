@@ -3,7 +3,7 @@
 // area beside the contents and between the page arrows has room for two pages of the text's measure, the host spans
 // both and the prepared text lies in a spread of two columns; narrower, a larger font or Scroll mode give one page, and switching keeps the
 // place. The page arrows, bookmarks and search work across the spread; the dock and the footer keep their widths.
-// The narrated sentence's turn with two pages is in reader-page-turn.spec.ts (at 1920 by 1080).
+// The narrated sentence's turn with two pages is in reader-page-turn-layout.spec.ts (at 1920 by 1080).
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -18,6 +18,10 @@ let savedAppearance: unknown = null;
 test.beforeEach(async ({ page }, testInfo) => {
   test.skip(!!testInfo.project.use.isMobile || testInfo.project.name.startsWith("mobile-"), "a desktop window");
   savedAppearance = await (await page.request.get("/api/appearance")).json();
+});
+// WebKit draws the reader several times slower than the others on the ARM test host (#908).
+test.beforeEach(({ browserName }) => {
+  if (browserName === "webkit") test.setTimeout(120_000);
 });
 test.afterEach(async ({ page }) => {
   if (savedAppearance) await page.request.put("/api/appearance", { data: savedAppearance });
@@ -41,7 +45,7 @@ async function book(page: Page, name: string) {
   imported.push(id);
   const entry = (await (await page.request.get("/api/books")).json()).find((b: { id: string }) => b.id === id);
   const uploaded = await page.request.post(`/api/ebooks/import?workId=${entry.workId}`, {
-    multipart: { file: { name: "Spread.epub", mimeType: "application/epub+zip", buffer: await longBookFixture({ chapters: 2, sentences: 300, title }) } },
+    multipart: { file: { name: "Spread.epub", mimeType: "application/epub+zip", buffer: await longBookFixture({ chapters: 2, sentences: 160, title }) } },
   });
   expect(uploaded.ok()).toBe(true);
   return { workId: entry.workId as string };
@@ -60,6 +64,9 @@ const rect = async (locator: Locator): Promise<Box> => {
 const near = (actual: number, expected: number, tolerance = 1) =>
   expect(Math.abs(actual - expected), `${actual} is not ${expected}`).toBeLessThanOrEqual(tolerance);
 
+/** Opening a new book takes 7 to 14 s in WebKit on the ARM test host, and its layout settles late there too (#908). */
+const openWait = (page: Page) => (page.context().browser()?.browserType().name() === "webkit" ? 25_000 : 10_000);
+
 /** The text band's box and its layout stay the same across two reads apart. */
 async function settled(page: Page) {
   let previous = "";
@@ -76,7 +83,7 @@ async function settled(page: Page) {
         previous = now;
         return same;
       },
-      { intervals: [400] },
+      { intervals: [400], timeout: openWait(page) },
     )
     .toBe(true);
 }
@@ -141,13 +148,13 @@ async function expectNothingOverText(page: Page) {
 async function openRead(page: Page, workId: string) {
   await page.goto(`/#read/${workId}`);
   await expect(page.getByRole("dialog", { name: "Now playing", exact: true })).toBeVisible();
-  await expect(bookText(page,".now-playing-screen").getByText("Chapter 1 sentence 1 walks", { exact: false })).toBeVisible();
+  await expect(bookText(page,".now-playing-screen").getByText("Chapter 1 sentence 1 walks", { exact: false })).toBeVisible({ timeout: openWait(page) });
   await settled(page);
 }
 
 
-test("at 1920 by 1080 Read shows two pages with the contents open and hidden; arrows, bookmarks and search work across them", async ({ page }, testInfo) => {
-  test.setTimeout(120000);
+test("at 1920 by 1080 Read shows two pages with the contents open and hidden", async ({ page }, testInfo) => {
+  test.setTimeout(Math.max(60_000, test.info().timeout));
   await page.setViewportSize({ width: 1920, height: 1080 });
   const { workId } = await book(page, "Two pages");
   await openRead(page, workId);
@@ -174,6 +181,18 @@ test("at 1920 by 1080 Read shows two pages with the contents open and hidden; ar
   near(centred.x + centred.width / 2, 1920 / 2, 1.5);
   await expectNothingOverText(page);
   await page.screenshot({ path: `artifacts/reader-two-pages-1920-${testInfo.project.name}.png` });
+});
+
+test("at 1920 by 1080 the arrows, bookmarks and search work across the two pages", async ({ page }) => {
+  test.setTimeout(Math.max(60_000, test.info().timeout));
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const { workId } = await book(page, "Two pages turned");
+  await openRead(page, workId);
+  const reader = room(page);
+  // Contents hidden: two pages of the whole measure.
+  await reader.getByRole("button", { name: "Hide contents", exact: true }).click();
+  await expect.poll(async () => (await rect(host(page))).width).toBeGreaterThan(1500);
+  await expectTwoPages(page);
   // Next page turns both pages: every sentence that starts on the new pair comes after those of the last one.
   const before = await numbers(page);
   await reader.getByRole("button", { name: "Next page", exact: true }).click();
@@ -199,15 +218,17 @@ test("at 1920 by 1080 Read shows two pages with the contents open and hidden; ar
   await expectTwoPages(page);
 });
 
-test("a narrower window, a larger font and Scroll mode show one page, and switching keeps the place", async ({ page }, testInfo) => {
-  test.setTimeout(120000);
+/**
+ * The book at 1280 by 800, three pages in. The place is the first sentence shown (where the reader's position is saved
+ * from): `kept` checks that it is still shown.
+ */
+async function threePagesIn(page: Page, name: string) {
   await page.setViewportSize({ width: 1280, height: 800 });
-  const { workId } = await book(page, "One page");
+  const { workId } = await book(page, name);
   await openRead(page, workId);
   const reader = room(page);
   // 1280 with the contents open: 1280 − 280 − 168 = 832, too narrow for two pages; one page as before (#595).
   await expectOnePage(page);
-  await page.screenshot({ path: `artifacts/reader-two-pages-1280-contents-${testInfo.project.name}.png` });
   // A few pages in, so that the place is not the chapter's start.
   for (let turn = 0; turn < 3; turn++) {
     const shown = await numbers(page);
@@ -215,13 +236,19 @@ test("a narrower window, a larger font and Scroll mode show one page, and switch
     await expect.poll(async () => (await numbers(page))[0] ?? 0).toBeGreaterThan(shown[0]!);
   }
   await settled(page);
-  // The place is the first sentence shown (where the reader's position is saved from): after each switch it is still
-  // shown. The reader holds the place it turned to through every switch and never takes it anew, so a window resized
+  // After each switch the place is still shown. The reader holds the place it turned to through every switch and never takes it anew, so a window resized
   // again and again does not walk the reader back through the book (#803).
   const place = (await numbers(page))[0]!;
   const kept = async () => {
     expect(await numbers(page)).toContain(place);
   };
+  return { reader, kept };
+}
+
+test("a narrower window and the contents beside the text show one page, and switching keeps the place", async ({ page }, testInfo) => {
+  test.setTimeout(Math.max(60_000, test.info().timeout));
+  const { reader, kept } = await threePagesIn(page, "One page");
+  await page.screenshot({ path: `artifacts/reader-two-pages-1280-contents-${testInfo.project.name}.png` });
   // Contents hidden: 1280 − 168 = 1112, two pages.
   await reader.getByRole("button", { name: "Hide contents", exact: true }).click();
   near(await expectTwoPages(page), 1112);
@@ -244,14 +271,31 @@ test("a narrower window, a larger font and Scroll mode show one page, and switch
   await reader.getByRole("button", { name: "Hide contents", exact: true }).click();
   await expectTwoPages(page);
   await kept();
+});
+
+test("a larger font shows one page, and a smaller one again two", async ({ page }) => {
+  test.setTimeout(Math.max(60_000, test.info().timeout));
+  const { reader, kept } = await threePagesIn(page, "One page larger");
+  await reader.getByRole("button", { name: "Hide contents", exact: true }).click();
+  await expectTwoPages(page);
+  await kept();
   // A larger font needs a wider area: size 24 is one page at 1280; the docked panel keeps its own width.
   await openAppearance(page, reader);
-  const panel = appearancePanel(reader);
   near((await rect(reader.locator(".reader-dock > .reader-appearance-dock"))).width, 620);
   await setStepper(reader, "Size", 24);
   await expectOnePage(page);
   await setStepper(reader, "Size", 19);
   await expectTwoPages(page);
+});
+
+test("Scroll mode is one column, and Pages again two", async ({ page }) => {
+  test.setTimeout(Math.max(60_000, test.info().timeout));
+  const { reader, kept } = await threePagesIn(page, "One column");
+  await reader.getByRole("button", { name: "Hide contents", exact: true }).click();
+  await expectTwoPages(page);
+  await kept();
+  await openAppearance(page, reader);
+  const panel = appearancePanel(reader);
   // Scroll mode is one column.
   await panel.getByRole("radio", { name: "Scroll", exact: true }).click();
   await expect(host(page)).not.toHaveAttribute("data-spread", /.*/);

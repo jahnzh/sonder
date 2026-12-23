@@ -4,7 +4,7 @@ import {readFileSync} from "node:fs";
 import {randomUUID} from "node:crypto";
 import {longBookFixture,longBookSentence} from "../long-book-fixture";
 import {readerFixture} from "../reader-fixture";
-import {installReaderWaitBudget,READER_WAIT_MS,timedWait} from "./timing";
+import {READER_WAIT_MS,timedWait} from "./timing";
 import {highlightShown,textShown,bookText} from "./reader-view";
 import {setTextSize} from "./reader-appearance";
 import {openRead} from "./now-playing";
@@ -14,7 +14,6 @@ import { tapHead } from "./reader-controls";
 // result and a bookmark far away in a long book show their sentence on the page, and the text size setting
 // changes the size of the book's text that is drawn.
 test.use({serviceWorkers:"block"});
-installReaderWaitBudget(test);
 const imported:string[]=[];
 test.afterEach(async({page})=>{
  await page.unrouteAll({behavior:"wait"});
@@ -66,7 +65,6 @@ async function showTopbar(page:Page,room:ReturnType<Page["locator"]>){
 }
 
 test("a search result and a bookmark far away in a long book show their sentence on the page",async({page},testInfo)=>{
- test.setTimeout(120000);
  const run=testInfo.repeatEachIndex;
  const {book,ebook,manifest,map}=await longBook(page,`Long book jumps ${run} ${randomUUID()}`);
  // A bookmark on sentence 450 of chapter 20.

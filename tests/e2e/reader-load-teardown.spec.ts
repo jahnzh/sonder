@@ -9,8 +9,6 @@ import {textFrame} from "./reader-view";
 // mode and crossing the 900 px breakpoint do not remount the reader, so only closing and reopening does here.
 // The book is a standalone ebook: it has no library row and never becomes the player's book.
 test.use({serviceWorkers:"block"});
-test.setTimeout(240_000);
-const CYCLES=10;
 // A 30-chapter EPUB: 100 paragraphs of 4 sentences each per chapter, with a nav document.
 async function largeEpub(title:string){
  const zip=new JSZip();
@@ -42,35 +40,33 @@ const reader=(page:Page)=>page.getByRole("dialog", { name: "Now playing", exact:
 const pages=(page:Page)=>textFrame(reader(page));
 // The reader's own data, its saved state, has arrived; the prepared text opens next.
 const manifestLoaded=(page:Page,id:string)=>page.waitForResponse(response=>response.url().endsWith(`/api/reader/${encodeURIComponent(id)}/state`)&&response.request().method()==="GET");
-// Each cycle tears the reader down a little later into the opening (0 to 360 ms after its state arrived),
-// sweeping the window where the reader is still loading the book. With the EPUB's frame, 62 of 200 such cycles threw.
-const delay=(cycle:number)=>cycle*40;
-async function settle(page:Page){
- await expect(pages(page)).toBeVisible({timeout:60_000});
- // Callbacks of a torn-down reader would run after its view is gone; give them time to fire.
- await page.waitForTimeout(1500);
-}
+// Each cycle tears the reader down a little later into the opening (0 to 360 ms after its state arrived, every
+// third step in each of three tests), sweeping the window where the reader is still loading the book. With the EPUB's frame, 62 of 200 such cycles threw.
+const DELAYS=[[0,120,240,360],[40,160,280],[80,200,320]];
 
-test("closing and reopening the reader while a large book opens throws no page error, 10 times",async({page},testInfo)=>{
- const id=await importLarge(page,`Teardown reopen ${testInfo.repeatEachIndex}`);
+for(const [third,delays] of DELAYS.entries())test(`closing and reopening the reader while a large book opens throws no page error, ${delays.join(", ")} ms into the opening`,async({page},testInfo)=>{
+ const id=await importLarge(page,`Teardown reopen ${third} ${testInfo.repeatEachIndex}`);
  const errors=recordErrors(page);
  const perCycle:number[]=[];
- for(let cycle=0;cycle<CYCLES;cycle++){
+ for(const [cycle,delay] of delays.entries()){
   const before=errors.length;
   const loaded=manifestLoaded(page,id);
   if(cycle===0)await gotoRead(page, id);
   else await gotoRead(page, id, "hash");
   await loaded;
-  await page.waitForTimeout(delay(cycle));
+  await page.waitForTimeout(delay);
   // Closing unmounts the reader; opening it again mounts a new one.
   await page.evaluate(()=>{location.hash="#library";});
   await expect(reader(page)).toBeHidden();
   await gotoRead(page, id, "hash");
-  await settle(page);
+  await expect(pages(page)).toBeVisible({timeout:20_000});
   await page.evaluate(()=>{location.hash="#library";});
   await expect(reader(page)).toBeHidden();
   perCycle.push(errors.length-before);
  }
- console.log(`[teardown] reopen run ${testInfo.repeatEachIndex}: errors per cycle ${perCycle.join(",")} :: ${[...new Set(errors)].join(" | ")}`);
+ // Callbacks of a torn-down reader would run after its view is gone. The errors are recorded for the whole test, so
+ // those of the earlier cycles had the later ones to fire in; the last cycle's get this time.
+ await page.waitForTimeout(1500);
+ console.log(`[teardown] reopen third ${third} run ${testInfo.repeatEachIndex}: errors per cycle ${perCycle.join(",")} :: ${[...new Set(errors)].join(" | ")}`);
  expect(errors).toEqual([]);
 });

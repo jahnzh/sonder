@@ -253,7 +253,7 @@ test("reader keys in a gap and with modifiers leave playback and the page alone"
  await expect(reader.getByRole("button",{name:"Play narration"}).first()).toBeAttached();
  // The narrated sentence is there before it is read: the new view (#802) shows the text before the map has arrived,
  // so "the text is visible" no longer means "the reader follows already" (seen on the check host).
- await expect(room).toHaveAttribute("data-current-passage",/.+/,{timeout:45000});
+ await expect(room).toHaveAttribute("data-current-passage",/.+/,{timeout:25000});
  const passage=await room.getAttribute("data-current-passage");
  const writes:string[]=[];
  page.on("request",request=>{if(request.method()==="PUT"&&request.url().endsWith("/api/appearance"))writes.push(request.url());});
@@ -298,6 +298,30 @@ test("Contents navigation during a follow jump wins and is saved", async ({page}
  const saved=(await(await page.request.get(`/api/reader/${ebook}`)).json()).checkpoint;
  expect(saved.locator.section).toBe(0);
  expect(saved.origin).toBe("reading");
+});
+
+test("a chapter chosen while the book is still opening at its saved place wins", async ({page}) => {
+ skipOnMobile(true,"desktop layout (min-width: 900px) is not reachable on a phone profile");
+ const {book,ebook,manifest}=await fixture(page,"Chosen while opening");
+ // A saved place in chapter one; the text itself is held back until chapter two has been chosen.
+ const first=manifest.sections[0],second=manifest.sections[1];
+ const place=first.paragraphs[0];
+ expect((await page.request.put(`/api/reader/${ebook}/progress`,{data:{locator:{section:first.index,paragraphId:place.id,quote:place.text,progression:0},baseRevision:0,eventId:`opening-${randomUUID()}`,deviceId:"another-device",updatedAt:Date.now(),origin:"reading"}})).ok()).toBe(true);
+ await page.addInitScript(()=>localStorage.setItem("sonder-follow-narration","off"));
+ let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
+ let asked=0;
+ await page.route(/\/api\/reader\/[^/]+\/prepared\/[0-9a-f]{16}\/parts\//,async route=>{asked++;await held;await route.continue().catch(()=>{});});
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto(`/#read/${encodeURIComponent(book.workId)}`);
+ const sidebar=page.locator(".inline-reader").getByLabel("Contents sidebar");
+ await expect.poll(()=>asked).toBeGreaterThan(0);
+ const chapter=sidebar.getByRole("button",{name:second.title.trim(),exact:true});
+ await chapter.click();
+ release();
+ await expect(chapter).toHaveAttribute("aria-current","location");
+ // The opening gave way: it does not bring the start of the book back, and chapter two is the place saved.
+ await expect.poll(async()=>(await(await page.request.get(`/api/reader/${ebook}`)).json()).checkpoint?.locator.section).toBe(second.index);
+ await expect(chapter).toHaveAttribute("aria-current","location");
 });
 
 test("back to narration right after a Contents navigation keeps following", async ({page}) => {
@@ -348,7 +372,11 @@ async function sampleFrames(page:Page){
     const chapter=prepared.querySelector(`section[data-section="${section}"] h1`)?.textContent||"";
     if(r.right>vp.left+4&&r.left<vp.right-4&&r.bottom>vp.top&&r.top<vp.bottom)shown.push(`${chapter}/${p.dataset.id}`);
    }
-   w.__frames.push({mark:w.__mark,shown});
+   // The narrated sentence, while it is on the page itself.
+   const followed=vp&&Array.from(document.querySelectorAll<HTMLElement>(".inline-reader .reader-viewport .sonder-follow")).find(e=>{
+    const r=e.getBoundingClientRect();return r.right>vp.left+4&&r.left<vp.right-4&&r.bottom>vp.top&&r.top<vp.bottom;
+   });
+   w.__frames.push({mark:w.__mark,shown,followed:followed?.closest("[data-s]")?.getAttribute("data-s")??null});
    requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
@@ -356,6 +384,7 @@ async function sampleFrames(page:Page){
 }
 for(const [label,viewport] of [["phone",{width:390,height:844}],["desktop",{width:1440,height:900}]] as const)
 test(`following narration on ${label} never paints another page on the way`,async({page})=>{
+ test.setTimeout(60_000);
  skipOnMobile(label==="desktop","desktop layout (min-width: 900px) is not reachable on a phone profile");
  await page.setViewportSize(viewport);
  const {map,title}=await fixture(page,`Follow pages ${label}`);
@@ -386,6 +415,9 @@ test(`following narration on ${label} never paints another page on the way`,asyn
   await slider.fill(String(at(interval)));
   await expect(room).toHaveAttribute("data-current-passage",interval.paragraphId);
   await expect(room.locator(".reader-viewport .sonder-follow").first()).toBeVisible();
+  // The jump is over when one of its frames has the narrated sentence on the page: on a loaded host the next frame
+  // can come later than any fixed wait (#369). The half second after it is for a page painted by mistake.
+  await page.waitForFunction(([mark,id])=>(window as any).__frames.some((f:any)=>f.mark===mark&&f.followed===id),[name,interval.paragraphId]);
   await page.waitForTimeout(500);
  }
  const frames:{mark:string;shown:string[]}[]=await page.evaluate(()=>(window as any).__frames);

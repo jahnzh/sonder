@@ -1,5 +1,10 @@
 // @projects firefox, webkit-iphone-activity
 import { test, expect, type Page } from "@playwright/test";
+// The pages here ask for the activity answer again and again, so a test can end while its route is still fetching one;
+// the error then failed the next test in the worker (#687). The routes go first, and what they were doing is dropped.
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
 // The local torrent client is Activity › Server's Torrent client row (#519); Settings › Connections lists the
 // services of spec #572 only, so the old "Your home server" section with its health line is gone (#580).
 test("Connections has no local torrent section; the real health endpoint answers", async ({

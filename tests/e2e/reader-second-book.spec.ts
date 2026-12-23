@@ -3,7 +3,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { longBookFixture } from "../long-book-fixture";
-import { installReaderWaitBudget, READER_WAIT_MS } from "./timing";
+import { READER_WAIT_MS } from "./timing";
 import { highlightShown } from "./reader-view";
 import { gotoRead } from "./read-face";
 // A mapped book opened in Read second in a tab (#862): with the first book paused in the player, Read loads the
@@ -11,7 +11,6 @@ import { gotoRead } from "./read-face";
 // does; the first book keeps its own place. With the first book playing, it plays on and the second shows no
 // narrated sentence.
 test.use({ serviceWorkers: "block" });
-installReaderWaitBudget(test);
 const imported: string[] = [];
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: "wait" });
@@ -71,7 +70,6 @@ async function openSecond(page: Page, second: Mapped, how: "address" | "library"
 
 for (const how of ["address", "library"] as const) {
   test(`a mapped book opened second (${how}) with the first paused follows its own narration`, async ({ page }) => {
-    test.setTimeout(120000);
     const first = await mappedBook(page, "First", 100, 20);
     const second = await mappedBook(page, "Second", 110, 30);
     await gotoRead(page, first.ebook);
@@ -91,7 +89,6 @@ for (const how of ["address", "library"] as const) {
 }
 
 test("a mapped book opened second while the first plays leaves the first playing", async ({ page }) => {
-  test.setTimeout(120000);
   const first = await mappedBook(page, "Playing", 100, 20);
   const second = await mappedBook(page, "Read meanwhile", 110, 30);
   await gotoRead(page, first.ebook);

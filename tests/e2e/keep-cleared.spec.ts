@@ -4,7 +4,7 @@
 // the page (every IndexedDB store, the private file system, the caches) while the server keeps its records. A reload
 // shows the muted note under Storage, the book saves again without a tap, no dot lights, Protected storage Off shows
 // Turn on, which calls persist() and shows the answer; the note goes once the book is complete again.
-import { test, expect, type Page, type Route } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page, type Route } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { onlyThisDevicesWork } from "./device-attention";
@@ -120,8 +120,8 @@ async function settled(page: Page) {
   await page.evaluate(() => document.fonts.ready.then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
 }
 
-test("cleared files are saved again without a tap, and This device says so until they are complete", async ({ context }) => {
-  test.setTimeout(120_000);
+/** A kept book whose files the browser cleared, on This device while its save, begun again by itself, is held. */
+async function cleared(context: BrowserContext) {
   // Protected storage is Off; persist() is counted and granted.
   await context.addInitScript(() => {
     const w = window as unknown as { __persistCalls: number; __granted: boolean };
@@ -162,7 +162,37 @@ test("cleared files are saved again without a tap, and This device says so until
   await expect(saving).toBeVisible();
   expect(await persistCalls(page)).toBe(0);
   await expect(page.getByRole("img", { name: DOT })).toHaveCount(0);
+  return { page, book, gate, note, completedAt };
+}
 
+test("cleared files are saved again without a tap, and This device says so until they are complete; Turn on asks once", async ({ context }) => {
+  test.setTimeout(60_000);
+  const { page, book, gate, note, completedAt } = await cleared(context);
+  const turnOn = valueOf(page, "Protected storage").getByRole("button", { name: "Turn on protected storage", exact: true });
+  // Turn on asks the browser, once, and the row shows its answer.
+  await turnOn.click();
+  expect(await persistCalls(page)).toBe(1);
+  await expect(valueOf(page, "Protected storage")).toHaveAccessibleName("Protected storage On");
+  await expect(turnOn).toHaveCount(0);
+
+  // Complete again: the note goes, the file is back and the server hears of the completion again; still no dot.
+  gate.open();
+  await expect(note).toHaveCount(0, { timeout: 30_000 });
+  await expect(group(page, "Saving now")).toHaveCount(0);
+  expect(await fileRows(page, book.trackId)).toBe(1);
+  await expect.poll(async () => (await serverKeep(page, book.workId))?.completeAt).toBeGreaterThan(completedAt);
+  await expect(page.getByRole("img", { name: DOT })).toHaveCount(0);
+  // Said once: a reload does not bring it back.
+  await page.reload();
+  await expect(group(page, "Storage")).toBeVisible();
+  await expect(group(page, "Kept on this device").getByRole("listitem").filter({ hasText: book.title })).toContainText("Audiobook · 5.1 MB");
+  await page.waitForTimeout(1000);
+  await expect(page.getByText(NOTE)).toHaveCount(0);
+});
+
+test("This device while cleared files are saved again, measured at phone size and on a desktop", async ({ context }) => {
+  test.setTimeout(60_000);
+  const { page, gate, note } = await cleared(context);
   // Measured against KeepCleared.dc.html at 390 by 844: Storage, Saving now, Kept on this device; the note under the
   // Storage card, 8 below it, 12/16, muted, inset 16; Protected storage Off with Turn on (44 high); one Title.
   await settled(page);
@@ -199,24 +229,5 @@ test("cleared files are saved again without a tap, and This device says so until
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1440);
   await page.screenshot({ path: `${OUT}/keep-cleared-desktop.png` });
   await page.setViewportSize({ width: 390, height: 844 });
-
-  // Turn on asks the browser, once, and the row shows its answer.
-  await turnOn.click();
-  expect(await persistCalls(page)).toBe(1);
-  await expect(valueOf(page, "Protected storage")).toHaveAccessibleName("Protected storage On");
-  await expect(turnOn).toHaveCount(0);
-
-  // Complete again: the note goes, the file is back and the server hears of the completion again; still no dot.
   gate.open();
-  await expect(note).toHaveCount(0, { timeout: 30_000 });
-  await expect(group(page, "Saving now")).toHaveCount(0);
-  expect(await fileRows(page, book.trackId)).toBe(1);
-  await expect.poll(async () => (await serverKeep(page, book.workId))?.completeAt).toBeGreaterThan(completedAt);
-  await expect(page.getByRole("img", { name: DOT })).toHaveCount(0);
-  // Said once: a reload does not bring it back.
-  await page.reload();
-  await expect(group(page, "Storage")).toBeVisible();
-  await expect(group(page, "Kept on this device").getByRole("listitem").filter({ hasText: book.title })).toContainText("Audiobook · 5.1 MB");
-  await page.waitForTimeout(1000);
-  await expect(page.getByText(NOTE)).toHaveCount(0);
 });

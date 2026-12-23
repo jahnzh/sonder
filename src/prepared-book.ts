@@ -6,7 +6,8 @@
 // visits: the manifest is revalidated by its ETag (a 304 without a body), a part's address holds the key and is
 // cached for good.
 import type { PreparedManifest } from "../server/prepared-text";
-import { ApiError, api } from "./lib";
+import { ApiError, api, patientApi, whileServerAnswers } from "./lib";
+import { KEPT_COPY_WAIT_MS, readText, within } from "./within";
 import { partAddress, preparedBase } from "./keep-text";
 import { keptManifest, keptPart, keptTextKey, noticePreparedAnswer } from "./keep-text-store";
 
@@ -39,14 +40,17 @@ export const PARTS_KEPT = 12;
 /**
  * Asks, and asks again after a failure that another try can mend (no answer, a server error, a short "too many
  * requests"), LOAD_ATTEMPTS times in all with growing waits. A refusal that stands (not found, not signed in, a stale
- * key) and a long "too many requests" are thrown at once.
+ * key) and a long "too many requests" are thrown at once, and so is a failure that took longer than `quickMs`.
  */
-export async function patiently<T>(ask: () => Promise<T>, wait: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms))): Promise<T> {
+export async function patiently<T>(ask: () => Promise<T>, wait: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)), quickMs = Infinity): Promise<T> {
   for (let attempt = 1; ; attempt++) {
+    const began = Date.now();
     try {
       return await ask();
     } catch (error) {
-      if (error instanceof PreparedStaleError || attempt >= LOAD_ATTEMPTS) throw error;
+      if (error instanceof PreparedStaleError || attempt >= LOAD_ATTEMPTS || Date.now() - began > quickMs) throw error;
+      // It waited its whole time for an answer: waiting again would only hold the reader's message back.
+      if (error instanceof Error && error.name === "TimeoutError") throw error;
       const status = error instanceof ApiError ? error.status : undefined;
       const asked = error instanceof ApiError && error.retryAfter ? error.retryAfter * 1000 : 0;
       if (status === 429 ? !asked || asked > LOAD_RETRY_AFTER_LIMIT_MS : status !== undefined && status < 500 && status !== 408) throw error;
@@ -211,23 +215,17 @@ export function reportRefused(id: string, key: string, part: number, refused: re
 
 /**
  * The manifest: the server's, or this device's kept one (#805, Keep on this device) when the server does not answer.
- * Without a connection a kept book does not wait for the attempts. An answer of another output than the kept one
+ * A kept book waits KEPT_COPY_WAIT_MS for that answer and is asked for once. An answer of another output than the kept one
  * marks the kept text stale, so Keep saves the new one.
  */
 async function loadManifest(id: string): Promise<PreparedManifest> {
-  if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    const kept = await keptManifest(id).catch(() => null);
-    if (kept) return kept;
-  }
-  try {
-    const manifest = await patiently(() => api<PreparedManifest>(`/reader/${encodeURIComponent(id)}/prepared`));
+  const kept = await keptManifest(id).catch(() => null);
+  const ask = () => patientApi<PreparedManifest>(`/reader/${encodeURIComponent(id)}/prepared`);
+  const asked = (kept ? ask() : patiently(ask)).then((manifest) => {
     void noticePreparedAnswer(id, manifest).catch(() => {});
     return manifest;
-  } catch (error) {
-    const kept = await keptManifest(id).catch(() => null);
-    if (kept) return kept;
-    throw error;
-  }
+  });
+  return kept ? within(KEPT_COPY_WAIT_MS, asked).catch(() => kept) : asked;
 }
 
 async function load(id: string, started: number): Promise<PreparedBook> {
@@ -246,8 +244,12 @@ async function load(id: string, started: number): Promise<PreparedBook> {
     // A kept book's part is on this device (#805): its address names the output, so the kept copy is the server's.
     const copy = kept ? await keptPart(address).catch(() => null) : null;
     if (copy !== null) return copy;
-    const response = await fetch(address);
-    if (response.ok) return response.text();
+    const { response, text } = await whileServerAnswers(async (signal, heard) => {
+      const response = await fetch(address, { signal });
+      heard();
+      return { response, text: response.ok ? await readText(response, heard) : null };
+    });
+    if (text !== null) return text;
     const answer = (await response.json().catch(() => ({}))) as { error?: string; code?: string };
     if (response.status === 404 && answer.code === "prepared_stale") {
       // The next open asks for the manifest again.

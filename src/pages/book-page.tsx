@@ -14,7 +14,7 @@ import { Group } from "../parts/Group";
 import { Row } from "../parts/Row";
 import { InfoMark } from "../parts/Tooltip";
 import { backName } from "../parts/back-name";
-import { useTransport } from "../player";
+import { useOpenListen } from "../open-listen";
 import { useDeviceEbookChoice, useEbookDeviceCopy } from "../ebook-device-copy";
 import { ebookSearchTarget } from "./ebook-page";
 import { keepOffAndRemove, removeBookFiles, useDeviceBook, useKeepRecord } from "../keep-runtime";
@@ -120,7 +120,7 @@ function ExpandIcon() {
 export function BookPage(props: Props) {
   const { workId, admin, mayGet, online, books, downloads, downloadParts, running, favorites, notify } = props;
   const address = useAddress();
-  const p = useTransport();
+  const openListen = useOpenListen();
   const { work, status, reload } = useWork(workId);
   const deviceChoice = useDeviceEbookChoice(workId);
   // Keep on this device is the work's Keep record on this device (#550); undefined while it is read.
@@ -193,13 +193,8 @@ export function BookPage(props: Props) {
     }
   };
 
-  const listen = async () => {
-    if (!chosenBook) return;
-    if (p.book?.recordingId === chosenBook.recordingId) {
-      if (!p.playing) p.toggle();
-    } else await p.play(chosenBook);
-    // Now playing on its Listen face (#593).
-    address.navigate({ name: "listen", workId });
+  const listen = () => {
+    if (chosenBook) openListen(chosenBook);
   };
   const read = () => {
     if (!model.readEbookId) return;
@@ -364,7 +359,7 @@ export function BookPage(props: Props) {
 
       {model.inLibrary ? (
         <div className="book-page-actions">
-          <Button kind={model.main === "listen" ? "primary" : "secondary"} icon={<PlayIcon />} disabled={!model.listen || !chosenBook} onClick={() => void listen()}>
+          <Button kind={model.main === "listen" ? "primary" : "secondary"} icon={<PlayIcon />} disabled={!model.listen || !chosenBook} onClick={listen}>
             Listen
           </Button>
           <Button kind="secondary" icon={<ReadIcon />} disabled={!model.readEbookId} onClick={read}>

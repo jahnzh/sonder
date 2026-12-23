@@ -118,7 +118,6 @@ test("a book with an ebook only listened to and read is not kept on this device,
 });
 
 test("a book kept on purpose from the Book page is kept on this device, its ebook's text too", async ({ page }) => {
-  test.setTimeout(90_000);
   const title = `Kept on purpose ${randomUUID()}`;
   const { workId, ebookId } = await bookWithEbook(page, title);
   const fetched = epubRequests(page, ebookId);

@@ -54,6 +54,22 @@ async function servePartial(context: BrowserContext) {
 // the alice work: on the shared test server, other specs import readers for
 // work-alice, and a reader switches the player dialog to a layout that hides
 // the audio chapter list.
+/** Counts the element's signs of a stream that stopped delivering, which arm the app's stall deadline. */
+const watchStalls = (page: Page) =>
+  page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play;
+    const seen = ((window as any).__stalls = { count: 0 });
+    const watched = new WeakSet<HTMLMediaElement>();
+    HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+      if (!watched.has(this)) {
+        watched.add(this);
+        for (const event of ["waiting", "stalled"]) this.addEventListener(event, () => seen.count++);
+      }
+      return play.call(this);
+    };
+  });
+const stalls = (page: Page) => page.evaluate(() => (window as any).__stalls.count as number);
+
 async function openAlice(page: Page) {
   await page.route("**/api/books", async (route) => {
     const response = await route.fetch();
@@ -141,7 +157,7 @@ async function seekTo(page: Page, seconds: number) {
 }
 
 test("seeking past stored bytes with an unreachable server surfaces a source error", async () => {
-  test.setTimeout(120_000);
+  test.setTimeout(60_000);
   const profile = await mkdtemp(join(tmpdir(), "sonder-stalled-seek-"));
   try {
     let context = await launch(profile);
@@ -164,6 +180,8 @@ test("seeking past stored bytes with an unreachable server surfaces a source err
     // The device loses its route to the server; the stored bytes still play.
     context = await launch(profile, true);
     const restarted = context.pages()[0] || (await context.newPage());
+    await watchStalls(restarted);
+    await restarted.clock.install();
     await restarted.goto("/");
     await playRestoredAlice(restarted);
     await expect(
@@ -174,8 +192,13 @@ test("seeking past stored bytes with an unreachable server surfaces a source err
     // the seek stalls instead of failing. After the stall deadline the
     // confirmed outage is surfaced instead of leaving the position stuck and
     // silent.
+    const before = await stalls(restarted);
     await seekTo(restarted, SEEK_TARGET);
-    await expect(restarted.locator(".player-error")).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => stalls(restarted), { timeout: 15_000 }).toBeGreaterThan(before);
+    await expect(restarted.locator(".player-error")).toHaveCount(0);
+    // The stall deadline of 10 s, passed on the page's clock.
+    await restarted.clock.fastForward(10_000);
+    await expect(restarted.locator(".player-error")).toBeVisible({ timeout: 20_000 });
     await expect(restarted.locator(".player-error")).toContainText(
       "The audio source is unavailable",
     );
@@ -188,7 +211,10 @@ test("seeking past stored bytes with an unreachable server surfaces a source err
       mediaAfterError++;
       return route.continue();
     });
-    await restarted.waitForTimeout(20_000);
+    // Two stall deadlines on the page's clock for the app's timers, and 5 s for the element's own retries, which no
+    // page clock drives.
+    await restarted.clock.runFor(20_000);
+    await restarted.waitForTimeout(5_000);
     expect(mediaAfterError).toBe(0);
     await context.close();
   } finally {

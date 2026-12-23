@@ -9,7 +9,7 @@ import {
 } from "react";
 import { PlayerProvider } from "./player";
 import { OfflineLine, PlaceNav, Toast, useConnection } from "./shell";
-import { offlineLineShown } from "./connection";
+import { connection, offlineLineShown } from "./connection";
 import { SeriesPage } from "./pages/series-page";
 import { placeShown } from "./place-shown";
 import { REMOVED_TOAST as SERIES_REMOVED_TOAST } from "./pages/series-remove-model";
@@ -17,17 +17,19 @@ import { useSavedSeries } from "./pages/library-series";
 import { isSavedSeries, SERIES_CHIP } from "./pages/library-series-model";
 import { EditionLinkFollower } from "./edition-link";
 import { EBOOK_DEVICE_EVENT } from "./reading";
-import { setAuthToken } from "./api-config";
+import { getServerOrigin, isNativeApp, setAuthToken } from "./api-config";
 import {
   ApiError,
   api,
   loadBooks,
+  storedBooks,
   localDB,
   authDB,
   selectUserStorage,
   userStorageKey,
   bytes,
   downloadTrack,
+  patientApi,
   validatedDownloads,
   clock,
   listOfflineEbookCopies,
@@ -48,7 +50,8 @@ import type {
   DownloadPart,
   SavedEbook,
 } from "./types";
-import { SignIn, type Account } from "./components/SignIn";
+import { SignIn, Unreachable, type Account } from "./components/SignIn";
+import { startSession, type AuthState } from "./session-start";
 import { mayGetMedia } from "./access";
 import { Join } from "./components/Join";
 import { PlayerDock } from "./components/Player";
@@ -79,7 +82,7 @@ import { GetMagnetSheet } from "./pages/get-magnet-sheet";
 import { GetEbookSheet } from "./pages/get-ebook-sheet";
 import { deviceImports } from "./device-import";
 import { isGalleryRoute } from "./gallery/route";
-import { refreshLibraryWorks, startLibraryWorks, useLibraryDecided, useStoredWorksWithPlaces } from "./library-works-store";
+import { refreshLibraryWorks, startLibraryWorks, useLibraryDecided, useLibraryUnread, useStoredWorksWithPlaces } from "./library-works-store";
 import { recordingArrived } from "./library-works-overlay";
 import { toggleFavoriteWork, WORK_FAVORITES_KEY } from "./favorites-by-work";
 import { ALL_CHIP, readChip, readShelf, readSort, readView, type LibraryChip, type LibraryView, type ShelfFilter, type SortOrder } from "./pages/library-filter";
@@ -100,27 +103,45 @@ function App() {
   const [user, setUser] = useState<Account | null>(null);
   const [auth, setAuth] = useState<boolean | null>(null);
   const [needsPassword, setNeedsPassword] = useState(false);
+  // Nothing is stored on this device and the server did not answer (#1080).
+  const [unreachable, setUnreachable] = useState(false);
+  // Every decision about the session takes a new turn, so a late answer of an earlier one changes nothing.
+  const turn = useRef(0);
+  const start = useCallback(() => {
+    const mine = ++turn.current;
+    let opened: number | null = null;
+    const enter = (state: AuthState) => {
+      if (state.user) {
+        selectUserStorage(state.user.id, state.user.role);
+        if (opened !== state.user.id) window.dispatchEvent(new Event("sonder:authenticated"));
+        opened = state.user.id;
+        setUser(state.user);
+      }
+      setUnreachable(false);
+      setAuth(state.authenticated === true);
+    };
+    setUnreachable(false);
+    void startSession({
+      stored: () => authDB.preferences.get("auth").then((row) => row?.value as AuthState | undefined),
+      status: (signal) => api<AuthState>("/auth/status", { signal }),
+      live: () => mine === turn.current,
+      fromDevice: (state) => {
+        enter(state);
+        setNeedsPassword(state.required !== false);
+      },
+      fromServer: (state) => {
+        enter(state);
+        setNeedsPassword(state.required === true);
+        void authDB.preferences.put({ key: "auth", value: state }).catch(() => {});
+      },
+      // An app without a server address has nothing to reach yet: Sign in asks for it.
+      unreachable: () => (isNativeApp() && !getServerOrigin() ? setAuth(false) : setUnreachable(true)),
+    });
+  }, []);
   useEffect(() => {
-    void api<{ authenticated: boolean; required: boolean; user: Account | null }>("/auth/status")
-      .then((r) => {
-        if (r.user) selectUserStorage(r.user.id, r.user.role);
-        if (r.user) window.dispatchEvent(new Event("sonder:authenticated"));
-        setUser(r.user);
-        setAuth(r.authenticated);
-        setNeedsPassword(r.required);
-        void authDB.preferences.put({ key: "auth", value: r });
-      })
-      .catch(() => {
-        void authDB.preferences.get("auth").then((row) => {
-          const state = row?.value as
-            | { required?: boolean; authenticated?: boolean; user?: Account }
-            | undefined;
-          if (state?.user) { selectUserStorage(state.user.id, state.user.role); setUser(state.user); }
-          setAuth(state?.authenticated === true);
-          setNeedsPassword(state?.required !== false);
-        });
-      });
+    start();
     const unauthorized = () => {
+      turn.current++;
       setAuthToken(null);
       setAuth(false);
       setNeedsPassword(true);
@@ -132,13 +153,19 @@ function App() {
     window.addEventListener("sonder:unauthorized", unauthorized);
     return () =>
       window.removeEventListener("sonder:unauthorized", unauthorized);
-  }, []);
+  }, [start]);
+  useEffect(() => {
+    if (!unreachable) return;
+    window.addEventListener("online", start);
+    return () => window.removeEventListener("online", start);
+  }, [unreachable, start]);
   // The invite activation page is its own route: a signed-out applicant lands
   // here from the emailed link, so it renders before the auth state resolves.
   if (location.pathname.replace(/\/+$/, "") === "/join")
     return (
       <Join
         onActivated={(account) => {
+          turn.current++;
           setUser(account);
           setAuth(true);
           // Claiming leaves the invite URL behind: the app's home is "/", and
@@ -147,6 +174,8 @@ function App() {
         }}
       />
     );
+  if (auth === null && unreachable)
+    return <Unreachable onRetry={start} onSignIn={isNativeApp() ? () => setAuth(false) : undefined} />;
   if (auth === null)
     return (
       <div className="app-loading">
@@ -154,9 +183,9 @@ function App() {
         <span>Loading…</span>
       </div>
     );
-  if (!auth) return <SignIn needsPassword={needsPassword} onLogin={(account) => { setUser(account); setAuth(true); }} />;
+  if (!auth) return <SignIn needsPassword={needsPassword} onLogin={(account) => { turn.current++; setUser(account); setAuth(true); }} />;
   return (
-    <SignedIn user={user || { id: 1, username: "admin", role: "admin" }} needsPassword={needsPassword} onLogout={() => setAuth(false)} />
+    <SignedIn key={user?.id ?? 1} user={user || { id: 1, username: "admin", role: "admin" }} needsPassword={needsPassword} onLogout={() => { turn.current++; setAuth(false); }} />
   );
 }
 const ATTENTION_POLL_MS = 60_000;
@@ -263,6 +292,7 @@ function LibraryApp({
   // follow the work of each entry, so a book read in the reader is In progress (#556).
   const deviceWorks = useStoredWorksWithPlaces();
   const libraryDecided = useLibraryDecided();
+  const libraryUnread = useLibraryUnread();
   // The Library's shelf (#577): one entry per work in the library, never `GET /api/books`.
   const libraryWorks = useMemo(() => [...deviceWorks.values()].filter((work) => work.inLibrary), [deviceWorks]);
   // The address, read by SignedIn once the user is known. The page modules in
@@ -451,8 +481,12 @@ function LibraryApp({
     return () => window.removeEventListener(EBOOK_DEVICE_EVENT, read);
   }, [refreshOfflineEbooks]);
   const refreshSavedEbooks = useCallback(async () => {
+    // What this device keeps shows at once (#1080); the server's list follows.
+    void localDB.preferences.get("ebooks").then((row) => {
+      if (Array.isArray(row?.value)) setSavedEbooks((current) => (current.length ? current : (row.value as SavedEbook[])));
+    }).catch(() => {});
     try {
-      const value = await api<SavedEbook[]>("/ebooks");
+      const value = await patientApi<SavedEbook[]>("/ebooks");
       await localDB.preferences.put({ key: "ebooks", value });
       setSavedEbooks(value);
     } catch {
@@ -460,10 +494,10 @@ function LibraryApp({
       setSavedEbooks((cached?.value as SavedEbook[] | undefined) ?? []);
     }
   }, []);
-  const refresh = useCallback(async (worksAlreadyRequested = false) => {
+  const refresh = useCallback(async (worksAlreadyRequested = false, share = false) => {
     try {
       setLoadError("");
-      setBooks(await loadBooks());
+      setBooks(await loadBooks(share));
       if (!worksAlreadyRequested) void refreshLibraryWorks();
     } catch (e) {
       setLoadError((e as Error).message);
@@ -504,13 +538,17 @@ function LibraryApp({
   }, [serverActivity.activity, refresh]);
   const refreshSettings = useCallback(
     () =>
-      void api<SettingsData>("/settings")
+      void patientApi<SettingsData>("/settings")
         .then(setSettings)
         .catch(() => {}),
     [],
   );
   // startLibraryWorks handles the same startup, foreground, online and change events.
   useEffect(() => {
+    // The books this device keeps show and play at once; the server's follow (#1080).
+    void storedBooks()
+      .then((stored) => setBooks((current) => (current.length ? current : stored)))
+      .catch(() => {});
     void refresh(true);
     void refreshDownloads();
     void refreshSavedEbooks();
@@ -522,7 +560,7 @@ function LibraryApp({
     const status = () => {
       setOnline(navigator.onLine);
       if (navigator.onLine) {
-        void refresh(true);
+        void refresh(true, true);
         refreshSettings();
       }
     };
@@ -541,6 +579,7 @@ function LibraryApp({
     };
     window.addEventListener("online", status);
     window.addEventListener("offline", status);
+    const stopBack = connection.onBack(status);
     window.addEventListener("sonder:library-changed", changed);
     window.addEventListener("sonder:downloads-changed", downloadsChanged);
     document.addEventListener("visibilitychange", visible);
@@ -548,6 +587,7 @@ function LibraryApp({
     return () => {
       window.removeEventListener("online", status);
       window.removeEventListener("offline", status);
+      stopBack();
       window.removeEventListener("sonder:library-changed", changed);
       window.removeEventListener("sonder:downloads-changed", downloadsChanged);
       document.removeEventListener("visibilitychange", visible);
@@ -915,6 +955,11 @@ function LibraryApp({
               <LibraryPage
                 works={libraryWorks}
                 decided={libraryDecided}
+                unread={libraryUnread}
+                onRetry={() => {
+                  void refreshLibraryWorks().catch(() => {});
+                  void refresh(true);
+                }}
                 books={books}
                 query={libraryQuery}
                 setQuery={setLibraryQuery}

@@ -1,4 +1,5 @@
 import { isAdmin } from "../lib";
+import { notReached } from "../connection";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   ArrowLeft,
@@ -57,7 +58,7 @@ import { createPreparedView, type PreparedTarget, type PreparedView, type TextSe
 import { ReaderLookupCard } from "./ReaderLookupCard";
 import { quoted, earlierMentions, type LookupPassage, type LookupRequest } from "../lookup-card-model";
 import { bandTapToggles } from "../reader-taps";
-import { pinPreparedBook, PREPARED_CHANGED_EVENT, reportRefused, type PreparedBook } from "../prepared-book";
+import { pinPreparedBook, PREPARED_CHANGED_EVENT, PreparedStaleError, reportRefused, type PreparedBook } from "../prepared-book";
 import { createTextRail, type RailSeam, type TextRail } from "../text-rail";
 import { narrationSegments, railSegments, readoutLine, readoutShare, type RailReadout } from "../text-rail-model";
 import { sentencePlaces, type SentencePlaces } from "../reader-places";
@@ -363,7 +364,7 @@ export function ReaderView({
       setConflict(state?.conflict || null);
     } catch (error) {
       // The waiting line stays until the text is in the band, or until the book could not be opened.
-      messages.error(!navigator.onLine || error instanceof TypeError ? "book-offline" : "book-load");
+      messages.error(notReached(error) ? "book-offline" : "book-load");
       setLoading(false);
     }
   };
@@ -451,16 +452,22 @@ export function ReaderView({
   // device cannot be read (a kept one reads its kept text, #805); anything else is a part or the book
   // that could not be loaded.
   const loadError = (error: unknown): ReaderError =>
-    !navigator.onLine || error instanceof TypeError ? "book-offline" : engine.current?.firstInView() ? "text-load" : "book-load";
+    notReached(error) ? "book-offline" : engine.current?.firstInView() ? "text-load" : "book-load";
   const staleReloads = useRef(0);
   // Raised by Retry when the book's first part could not be shown: the view is opened again.
   const [openAttempt, setOpenAttempt] = useState(0);
+  // The chapter chosen while the book was opening whose text could not be loaded: Retry shows it.
+  const failedSection = useRef<number | null>(null);
   const retryLoad = () => {
     staleReloads.current = 0;
+    const section = failedSection.current;
+    failedSection.current = null;
     if (!source) {
       setLoading(true);
       void refresh(true);
-    } else if (engine.current?.firstInView() || rendered) engine.current?.retry();
+    } else if (section !== null && engine.current?.empty()) {
+      openSection(section);
+    } else if (engine.current && !engine.current.empty() && (engine.current.firstInView() || rendered)) engine.current.retry();
     else {
       source.retry();
       setLoading(true);
@@ -475,6 +482,7 @@ export function ReaderView({
   useEffect(() => {
     if (!book || !source || !viewport.current) return;
     let disposed = false;
+    failedSection.current = null;
     const host = viewport.current;
     const view = createPreparedView(host, source, {
       onRelocated: (sentence) => { dismissControls.current(); preparedMoved.current(sentence); },
@@ -582,10 +590,25 @@ export function ReaderView({
     const view = engine.current;
     if (!view) return;
     const ended = following.beginNavigation();
+    // On an empty page the choice asks the server anew, also for the parts that failed before it.
+    const blank = view.empty();
+    if (blank) source?.retry();
     void view
       .showSection(section)
-      .then((first) => { if (first !== false) preparedMoved.current(first ?? view.firstInView()); })
-      .catch(() => {})
+      .then((first) => {
+        if (first === false || engine.current !== view) return;
+        preparedMoved.current(first ?? view.firstInView());
+        // The opening may have failed, or given way to this chapter: with its text on the page the book is open.
+        setRendered(true);
+        if (blank) for (const failed of ["book-load", "book-offline"] as const) messages.clearError(failed);
+      })
+      .catch((error) => {
+        // Chosen while the book was opening, it took the opening's place: with no text on the page its failure is told
+        // here, or the reader stays blank. With text on the page, that text stays. A stale book is read anew (onStale).
+        if (engine.current !== view || !view.empty() || error instanceof PreparedStaleError) return;
+        failedSection.current = section;
+        messages.error(loadError(error));
+      })
       .finally(ended);
   };
   // A link of the book to another of its places is followed like a chapter chosen by hand.

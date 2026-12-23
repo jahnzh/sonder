@@ -25,6 +25,7 @@ import type { DeviceSaveRecord } from "./device-saves";
 import {
   KEEP_EPUB_FILE,
   classifyStop,
+  keepAnswered,
   keepRecording,
   keptNeeds,
   mergeKeep,
@@ -43,7 +44,7 @@ import {
   type ServerKeep,
   type StopCause,
 } from "./keep";
-import { rememberEbook, rememberRecording, turnedOffFromServer, type KeptRecording } from "./keep-device";
+import { rememberEbook, rememberRecording, type KeptRecording } from "./keep-device";
 import { clearedMessageEnds, wasCleared, type DeviceHolds } from "./keep-cleared";
 
 /** Why a run was asked for. */
@@ -353,7 +354,7 @@ export class KeepSaver {
     for (const send of merged.send) {
       try {
         const answer = await this.deps.sendKeep(send);
-        records.set(answer.workId, { ...answer, pending: false });
+        records.set(answer.workId, keepAnswered(records.get(answer.workId), answer));
       } catch {
         // Sent again at the next run: the record stays pending.
       }
@@ -369,13 +370,19 @@ export class KeepSaver {
     this.backOnline = false;
     let state = await this.deps.read();
     let { keep, synced } = await this.sync(state);
-    // Turned off from the server (Remove from library, here or on another device): the files go now (#553).
-    const removed = turnedOffFromServer(state.keep, keep);
-    for (const workId of removed) {
+    // Turned off from the server (Remove from library, here or on another device): the files go now (#553). The record
+    // names them as still to be removed until they are gone, so a run cut off here is finished by the next (#860).
+    const removed = keep.filter((entry) => !entry.on && entry.removing);
+    for (const entry of removed) {
+      // Turned on again since the run read the records (#707): the book stays. So it does when that cannot be read; a
+      // later run finishes the removal.
+      if (this.deps.isKept && (await this.deps.isKept(entry.workId).catch(() => true))) continue;
       try {
-        await this.deps.removeWork?.(workId);
+        await this.deps.removeWork?.(entry.workId);
+        entry.removing = false;
+        await this.deps.storeKeep([entry]);
       } catch {
-        // Removed at a later run: the record is off, and Off's removal finds the files again.
+        // Removed at a later run: the record still says that its files are to go.
       }
     }
     if (removed.length) {
@@ -532,7 +539,7 @@ export class KeepSaver {
     if (this.deps.online()) {
       try {
         const answer = await this.deps.sendKeep({ workId: entry.workId, kind: "complete", completeAt });
-        stored = { ...entry, ...answer, pending: false, completePending: false };
+        stored = { ...entry, ...keepAnswered(entry, answer), completePending: false };
       } catch {
         // Told at the next run's merge.
       }

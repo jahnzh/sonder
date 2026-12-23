@@ -1,84 +1,23 @@
 // @projects firefox, webkit-iphone-now-playing
-import { test, expect, type Page, type Request } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { longBookFixture } from "../long-book-fixture";
 import { readerFixture } from "../reader-fixture";
 import { preparedFixture, tinyPng } from "../prepared-text-fixture";
-import { installReaderWaitBudget, READER_WAIT_MS } from "./timing";
+import { READER_WAIT_MS } from "./timing";
 import { highlightShown, textShown } from "./reader-view";
 import { gotoRead } from "./read-face";
 import { doubleTap, tapHead } from "./reader-controls";
+import { placeAt } from "./prepared-pages";
+import { installScrollMode, type Opened, bookWith, longBook, narrateAt, band, pathOf, counted, toEnd } from "./prepared-book";
 // The reading view in scroll mode (#802, step 3 of the reader plan #799; ADR 0025; the only view since #806): the
 // server's prepared text in the application's own page. What is its own is checked here: what an open asks the
 // server for, the guard on a part's HTML, the text's length against the manifest, and that places and bookmarks,
 // also those the earlier EPUB reader saved with a CFI, open on their sentence.
 test.use({ serviceWorkers: "block" });
-installReaderWaitBudget(test);
-const imported: string[] = [];
-// Everything here is about the view in scroll mode; pages mode has its own spec (prepared-pages.spec.ts).
-let appearance: any = null;
-test.beforeEach(async ({ page }) => {
-  appearance = await (await page.request.get("/api/appearance")).json();
-  expect((await page.request.put("/api/appearance", { data: { ...appearance, reader: { ...appearance.reader, mode: "scroll" } } })).ok()).toBe(true);
-});
-test.afterEach(async ({ page }) => {
-  if (appearance) await page.request.put("/api/appearance", { data: appearance });
-});
-test.afterEach(async ({ page }) => {
-  await page.unrouteAll({ behavior: "wait" });
-  for (const id of imported.splice(0)) expect((await page.request.delete(`/api/library/${id}`)).ok()).toBe(true);
-});
-
-type Opened = { book: any; ebook: string; sentences: any; map: any };
-/** A recording with an EPUB and, with `pairings`, a reading sync map of it. */
-async function bookWith(page: Page, title: string, epub: Buffer, pairings?: (sentences: any, book: any) => object[]): Promise<Opened> {
-  const response = await page.request.post("/api/import", { multipart: { title, author: "Reader QA", file0: { name: "Narration.mp3", mimeType: "audio/mpeg", buffer: readFileSync("server/demo/alice-01.mp3") } } });
-  expect(response.ok()).toBe(true);
-  const id = (await response.json()).id;
-  imported.push(id);
-  const book = (await (await page.request.get("/api/books")).json()).find((entry: any) => entry.id === id);
-  const uploaded = await page.request.post(`/api/ebooks/import?workId=${book.workId}`, { multipart: { file: { name: "Book.epub", mimeType: "application/epub+zip", buffer: epub } } });
-  expect(uploaded.ok()).toBe(true);
-  const ebook = (await uploaded.json()).id;
-  const sentences = await (await page.request.get(`/api/reader/${ebook}`)).json();
-  let map: any = null;
-  if (pairings) {
-    const wanted = pairings(sentences, book);
-    expect((await page.request.post("/api/alignments", { data: { ebookId: ebook, recordingId: book.recordingId, pairings: wanted } })).ok()).toBe(true);
-    await expect.poll(async () => (await (await page.request.get(`/api/alignments?ebookId=${ebook}`)).json()).jobs[0]?.sectionsDone.length, { timeout: 30000 }).toBe(wanted.length);
-    const jobs = (await (await page.request.get(`/api/alignments?ebookId=${ebook}`)).json()).jobs;
-    map = await (await page.request.get(`/api/alignments/${jobs[0].id}/map`)).json();
-  }
-  return { book, ebook, sentences, map };
-}
-// The long book of #428: 30 chapters of 600 sentences and one narration file whose map covers the first 150
-// sentences of chapter 1 (0–300 s) and the first 150 of chapter 30 (320–620 s).
-const longBook = async (page: Page, title: string) =>
-  bookWith(page, title, await longBookFixture({ chapters: 30, sentences: 600, title }), (sentences, book) => [
-    { section: sentences.sections[0].index, trackId: book.tracks[0].id, start: 0, duration: 300 },
-    { section: sentences.sections.at(-1).index, trackId: book.tracks[0].id, start: 320, duration: 300 },
-  ]);
-/** The player's saved place for the recording, so the reader opens following that sentence. */
-async function narrateAt(page: Page, book: any, position: number) {
-  const books = await (await page.request.get("/api/books")).json();
-  const previous = books.find((entry: any) => entry.recordingId === book.recordingId)?.progress?.updatedAt || 0;
-  expect((await page.request.post("/api/progress", { data: { recordingId: book.recordingId, trackId: book.tracks[0].id, position, duration: book.tracks[0].duration, updatedAt: Math.max(Date.now(), previous + 1) } })).ok()).toBe(true);
-}
-const band = (page: Page) => page.locator(".reader-room .reader-viewport");
-const pathOf = (request: Request) => new URL(request.url()).pathname;
-/** What a part of the page's requests asked the server for, by path. */
-function counted(page: Page) {
-  const paths: string[] = [];
-  page.on("request", (request) => paths.push(pathOf(request)));
-  return {
-    paths,
-    of: (pattern: RegExp) => paths.filter((path) => pattern.test(path)),
-  };
-}
+installScrollMode(test);
 
 test("an open asks for each resource once, loads only the part it shows, and neither the sentences, the EPUB, epub.js nor DOMPurify", async ({ page }) => {
-  test.setTimeout(120000);
   const { book, ebook, map } = await longBook(page, `Requests ${randomUUID()}`);
   const manifest = await (await page.request.get(`/api/reader/${ebook}/prepared`)).json();
   expect(manifest.parts.length).toBeGreaterThan(8);
@@ -291,7 +230,6 @@ test("each part's text in the page is as long as the manifest says", async ({ pa
 });
 
 test("the narrated sentence is marked and followed, a double tap listens from there, and a scroll by hand pages away and saves the place", async ({ page }) => {
-  test.setTimeout(150000);
   const { book, ebook, sentences, map } = await longBook(page, `Followed ${randomUUID()}`);
   const first = map.intervals.filter((interval: any) => interval.section === sentences.sections[0].index).sort((a: any, b: any) => a.start - b.start);
   await narrateAt(page, book, first[20].start + 0.5);
@@ -327,8 +265,8 @@ test("the narrated sentence is marked and followed, a double tap listens from th
   expect(await textShown(room, placeText)).toBe(true);
 });
 
-test("a place and a bookmark saved here open again, and so does a bookmark the earlier reader saved with a CFI", async ({ page }) => {
-  test.setTimeout(150000);
+/** A book of 8 chapters opened without following the narration, and what the tests of places and bookmarks do in it. */
+async function placesBook(page: Page) {
   // With "Follow the narration" off (Settings › Playback) the reader opens at the saved place, not at the narration.
   await page.addInitScript(() => localStorage.setItem("sonder-follow-narration", "off"));
   const { ebook, sentences } = await bookWith(page, `Places ${randomUUID()}`, await longBookFixture({ chapters: 8, sentences: 300, title: `Places ${randomUUID()}` }));
@@ -354,7 +292,24 @@ test("a place and a bookmark saved here open again, and so does a bookmark the e
     await page.getByRole("radio", { name: "Bookmarks", exact: true }).click();
     await page.locator(".reader-pages-bookmark-open", { hasText: text.slice(0, 40) }).click();
   };
+  const openChapter = async (at: number) => {
+    await showControls();
+    await room.locator(".reader-player").getByRole("button", { name: "Chapters", exact: true }).click();
+    await page.locator(".reader-pages-chapter").nth(at).click();
+  };
+  /** Another chapter by the Chapters page: a place of its own, saved. */
+  const placeInSixth = async () => {
+    await openChapter(5);
+    await expect.poll(async () => (await state()).checkpoint?.locator.section, { timeout: 15000 }).toBe(sentences.sections[5].index);
+    const chapter = (await state()).checkpoint.locator;
+    expect(chapter.cfi).toBeUndefined();
+    return chapter;
+  };
+  return { ebook, sentences, paragraphs, textOf, state, room, open, showControls, openBookmark, openChapter, placeInSixth };
+}
 
+test("a place and a bookmark saved here open again", async ({ page }) => {
+  const { paragraphs, textOf, state, room, open, showControls, openBookmark, placeInSixth } = await placesBook(page);
   // Scrolled by hand, the place is saved as a sentence, with no CFI.
   await open();
   await band(page).hover();
@@ -385,15 +340,15 @@ test("a place and a bookmark saved here open again, and so does a bookmark the e
   // Opened again, the reader is at that place; it goes to another chapter by its Chapters page, a place of its own.
   await open();
   await expect.poll(() => textShown(room, textOf(scrolled.paragraphId)), { timeout: READER_WAIT_MS.followHighlight }).toBe(true);
-  await showControls();
-  await room.locator(".reader-player").getByRole("button", { name: "Chapters", exact: true }).click();
-  await page.locator(".reader-pages-chapter").nth(5).click();
-  const sixth = sentences.sections[5];
-  await expect.poll(async () => (await state()).checkpoint?.locator.section, { timeout: 15000 }).toBe(sixth.index);
-  const chapter = (await state()).checkpoint.locator;
-  expect(chapter.cfi).toBeUndefined();
+  await placeInSixth();
   await openBookmark(textOf(made.locator.paragraphId));
   await expect.poll(() => textShown(room, textOf(made.locator.paragraphId)), { timeout: READER_WAIT_MS.followHighlight }).toBe(true);
+});
+
+test("a chapter's place opens again, and a bookmark the earlier reader saved with a CFI opens on its sentence", async ({ page }) => {
+  const { ebook, sentences, textOf, room, open, openBookmark, openChapter, placeInSixth } = await placesBook(page);
+  await open();
+  const chapter = await placeInSixth();
   // A bookmark the earlier EPUB reader saved, far from both places: its locator has a CFI as well as the sentence.
   const far = sentences.sections[7].paragraphs[200];
   expect((await page.request.post(`/api/reader/${ebook}/bookmarks`, { data: { id: `old-${randomUUID()}`, label: far.text.slice(0, 90), locator: { cfi: "epubcfi(/6/2!/4/2)", section: sentences.sections[7].index, paragraphId: far.id, progression: 0.9 } } })).ok()).toBe(true);
@@ -405,183 +360,77 @@ test("a place and a bookmark saved here open again, and so does a bookmark the e
   await openBookmark(far.text);
   await expect.poll(() => textShown(room, far.text), { timeout: READER_WAIT_MS.followHighlight }).toBe(true);
   // Chapters and Search: a chapter's start, then a sentence found by its words.
-  await showControls();
-  await room.locator(".reader-player").getByRole("button", { name: "Chapters", exact: true }).click();
-  await page.locator(".reader-pages-chapter").nth(2).click();
+  await openChapter(2);
   await expect.poll(() => textShown(room, sentences.sections[2].paragraphs[0].text), { timeout: READER_WAIT_MS.followHighlight }).toBe(true);
   const found = sentences.sections[6].paragraphs[150];
-  await showControls();
+  if (!(await room.locator(".reader-topbar").isVisible())) await tapHead(page, room);
   await room.getByRole("button", { name: "Search this book", exact: true }).click();
   await page.getByRole("searchbox", { name: "Search this book" }).fill(found.text.slice(0, 28));
   await page.locator(".reader-pages-result", { hasText: found.text.slice(0, 28) }).first().click();
   await expect.poll(() => textShown(room, found.text), { timeout: READER_WAIT_MS.followHighlight }).toBe(true);
 });
 
-// A failed request must never become a stream of requests (review of #828): one open reader asking 500 times a second
-// would use up the account's request limit, and a refusal for that limit is itself a failed request.
-const partRequests = (requests: ReturnType<typeof counted>, part: number) => requests.of(new RegExp(`/prepared/[0-9a-f]+/parts/${part}$`)).length;
-const footError = (page: Page) => page.locator(".reader-room .reader-player > .reader-message").getByRole("alert");
-const toEnd = (page: Page) => band(page).locator(".prepared-scroll").evaluate((scroller) => scroller.scrollTo(0, scroller.scrollHeight));
 /**
- * Forgets what this device stored of the user's state of a book at its last open (`reader-state:<id>`, and the
- * details the earlier reader stored, `reader-book:<id>`): since #805 the reader opens with them when the server does not
- * answer, so a device that has them never says the book could not be loaded for that. Run on a page of the app's
- * origin with no app open, which would store them again.
+ * A book this device opened at `here`, whose place another device then moved to `further`. The reader's requests for
+ * the place fail as long as `failing()` says so, with short waits between its tries.
  */
-const forgetStoredState = (page: Page, ebook: string) =>
-  page.evaluate(
-    (ebook) =>
-      new Promise<void>((done, fail) => {
-        const open = indexedDB.open("sonder");
-        open.onerror = () => fail(open.error);
-        open.onsuccess = () => {
-          const tx = open.result.transaction("preferences", "readwrite");
-          for (const key of [`reader-state:${ebook}`, `reader-book:${ebook}`]) tx.objectStore("preferences").delete(key);
-          tx.oncomplete = () => {
-            open.result.close();
-            done();
-          };
-          tx.onerror = () => fail(tx.error);
-        };
-      }),
-    ebook,
-  );
-
-test("a part that always fails is asked for three times, then the foot says so and Retry loads it", async ({ page }) => {
-  test.setTimeout(120000);
-  // Following is off here (Settings › Playback), as in "reading far": the fixture's book has a reading sync map, and a
-  // reader that follows lands on the narrated sentence once the map has answered. On a loaded host that was after the
-  // scroll to the end below: the view went back to the top, the failed part's answer was one nobody waited for any
-  // more, and no message was owed (#861).
-  await page.addInitScript(() => localStorage.setItem("sonder-follow-narration", "off"));
-  const { ebook } = await bookWith(page, `Failing part ${randomUUID()}`, await longBookFixture({ chapters: 12, sentences: 400, title: `Failing part ${randomUUID()}` }));
-  const manifest = await (await page.request.get(`/api/reader/${ebook}/prepared`)).json();
-  expect(manifest.parts.length).toBeGreaterThan(3);
-  let failing = true;
-  await page.route(/\/prepared\/[0-9a-f]+\/parts\/1$/, (route) => (failing ? route.fulfill({ status: 500, json: { error: "The server's own sentence." } }) : route.continue()));
-  const requests = counted(page);
+async function movedElsewhere(page: Page, failing: () => boolean) {
+  await page.addInitScript(() => {
+    localStorage.setItem("sonder-follow-narration", "off");
+    (window as any).__sonderLoadWaits = [50, 50];
+  });
+  const title = `Two devices ${randomUUID()}`;
+  const { ebook, sentences } = await bookWith(page, title, await longBookFixture({ chapters: 4, sentences: 200, title }));
+  const place = (section: number, paragraph: number) => sentences.sections[section].paragraphs[paragraph] as { id: string; text: string };
+  const here = place(1, 40);
+  const further = place(3, 60);
+  const room = page.locator(".reader-room");
+  await placeAt(page, ebook, sentences, here.id);
   await gotoRead(page, ebook);
-  await expect(band(page).locator(".prepared-part").first()).toBeVisible();
-  await toEnd(page);
-  // Three attempts with their waits (1 s, 3 s), and then no more, however long the reader stays and scrolls.
-  await expect(footError(page)).toHaveText("This part of the book could not be loaded.", { timeout: 15000 });
-  expect(partRequests(requests, 1)).toBe(3);
-  // Up a little and down to the end again, twice: each is a scroll towards the missing part.
-  for (let turn = 0; turn < 2; turn++) {
-    await band(page).locator(".prepared-scroll").evaluate((scroller) => scroller.scrollBy(0, -900));
-    await page.waitForTimeout(300);
-    await toEnd(page);
-    await page.waitForTimeout(1200);
-  }
-  expect(partRequests(requests, 1)).toBe(3);
-  expect(await band(page).getAttribute("data-parts")).toBe("0");
-  // The view itself stopped: it was told of the failure once, and scrolling towards the missing part does not make
-  // it ask the failure it keeps again and again.
-  expect(await band(page).getAttribute("data-load-failures")).toBe("1");
-  // Retry asks again; the part arrives and the message leaves.
-  failing = false;
-  await page.locator(".reader-room .reader-message").getByRole("button", { name: "Retry", exact: true }).click();
-  await expect.poll(async () => (await band(page).getAttribute("data-parts"))!.split(",").includes("1")).toBe(true);
-  await expect(footError(page)).toHaveCount(0);
-  expect(partRequests(requests, 1)).toBe(4);
-});
-
-test("a part answered with 429 is not asked for again by itself", async ({ page }) => {
-  test.setTimeout(120000);
-  // Following is off, as in the test above (#861).
-  await page.addInitScript(() => localStorage.setItem("sonder-follow-narration", "off"));
-  const { ebook } = await bookWith(page, `Limited part ${randomUUID()}`, await longBookFixture({ chapters: 12, sentences: 400, title: `Limited part ${randomUUID()}` }));
-  await page.route(/\/prepared\/[0-9a-f]+\/parts\/1$/, (route) => route.fulfill({ status: 429, headers: { "Retry-After": "60" }, json: { error: "Rate limit exceeded, retry in 1 minute" } }));
-  const requests = counted(page);
-  await gotoRead(page, ebook);
-  await expect(band(page).locator(".prepared-part").first()).toBeVisible();
-  await toEnd(page);
-  await expect(footError(page)).toHaveText("This part of the book could not be loaded.", { timeout: 15000 });
-  await toEnd(page);
-  await page.waitForTimeout(5000);
-  expect(partRequests(requests, 1)).toBe(1);
-});
-
-test("a book whose manifest, saved place or first part cannot be loaded says so in the foot after three tries, in the reader's words", async ({ page }) => {
-  test.setTimeout(150000);
-  const { ebook } = await bookWith(page, `Failing book ${randomUUID()}`, await readerFixture({ title: `Failing book ${randomUUID()}` }));
-  for (const [what, pattern] of [
-    ["the manifest", new RegExp(`/api/reader/${ebook}/prepared$`)],
-    ["the saved place", new RegExp(`/api/reader/${ebook}/state$`)],
-    ["the first part", /\/prepared\/[0-9a-f]+\/parts\/0$/],
-  ] as const) {
-    let failing = true;
-    let asked = 0;
-    await page.route(pattern, (route) => {
-      asked++;
-      return failing ? route.fulfill({ status: 503, json: { error: "The server's own sentence." } }) : route.continue();
-    });
-    await page.goto("/api/health");
-    if (what === "the saved place") {
-      // The opens before stored what the user saved on this device, and the reader takes that when the server does
-      // not answer (#805): the book opens, after the same three tries, and says nothing.
-      await gotoRead(page, ebook);
-      await expect(band(page).locator(".prepared-text p").first(), "the stored state").toBeVisible({ timeout: 20000 });
-      await expect(footError(page)).toHaveCount(0);
-      expect(asked, "the stored state").toBe(3);
-      // A device that has not stored it, as one that never opened the book, cannot open it without the server.
-      await page.goto("/api/health");
-      await forgetStoredState(page, ebook);
-      asked = 0;
-    }
-    await gotoRead(page, ebook);
-    await expect(footError(page), what).toHaveText("This book could not be loaded.", { timeout: 20000 });
-    await expect(page.locator(".reader-room")).not.toContainText("The server's own sentence.");
-    await page.waitForTimeout(2500);
-    // Playback warming asks for the same manifest as the reader: the two share the request and its three attempts.
-    expect(asked, what).toBeLessThanOrEqual(what === "the manifest" ? 6 : 3);
-    expect(asked, what).toBeGreaterThanOrEqual(3);
-    failing = false;
-    await page.locator(".reader-room .reader-message").getByRole("button", { name: "Retry", exact: true }).click();
-    await expect(band(page).locator(".prepared-text p").first(), what).toBeVisible({ timeout: 20000 });
-    await expect(footError(page)).toHaveCount(0);
-    await page.unrouteAll({ behavior: "wait" });
-  }
-});
-
-test("without a connection the reader says in its own words that this view needs one", async ({ page, context }) => {
-  const { book, ebook } = await bookWith(page, `Offline ${randomUUID()}`, await readerFixture({ title: `Offline ${randomUUID()}` }));
-  // The app is loaded and the book chosen; then the connection goes and Read is opened.
-  await gotoRead(page, ebook);
-  await expect(band(page).locator(".prepared-text p").first()).toBeVisible();
-  await page.goto("/#library");
-  await expect(page.locator("nav[aria-label='Main']").first()).toBeVisible();
-  await page.evaluate(() => new Promise((done) => setTimeout(done, 400)));
-  // That open stored what the user saved on this device, which the reader takes without an answer (#805), and the
-  // browser keeps the manifest and the parts it fetched in its own cache, which Firefox offline may answer even the
-  // `no-cache` manifest from: with the state stored the book can read there (it did in the 25 Nov check). Here the
-  // device holds no state of the book, as one that never opened it, and the reader needs the server for it.
+  await expect.poll(() => textShown(room, here.text), { timeout: 15000 }).toBe(true);
   await page.goto("/api/health");
-  await forgetStoredState(page, ebook);
-  await page.goto("/#library");
-  await expect(page.locator("nav[aria-label='Main']").first()).toBeVisible();
-  await context.setOffline(true);
-  try {
-    await page.reload().catch(() => {});
-    await context.setOffline(false);
-    await page.goto("/#library");
-    await expect(page.locator("nav[aria-label='Main']").first()).toBeVisible();
-    await context.setOffline(true);
-    await page.evaluate((workId) => { location.hash = `#read/${encodeURIComponent(workId)}`; }, book.workId);
-    await expect(footError(page)).toHaveText("This book needs a connection to be read.", { timeout: 20000 });
-    await expect(page.locator(".reader-room")).not.toContainText(/Failed to fetch|NetworkError/);
-    // Back online, Retry opens the book.
-    await context.setOffline(false);
-    await page.locator(".reader-room .reader-message").getByRole("button", { name: "Retry", exact: true }).click();
-    await expect(band(page).locator(".prepared-text p").first()).toBeVisible({ timeout: 20000 });
-  } finally {
-    await context.setOffline(false);
-  }
+  await placeAt(page, ebook, sentences, further.id);
+  await page.route(new RegExp(`/api/reader/${ebook}/state$`), (route) => (failing() ? route.fulfill({ status: 503, json: { error: "Busy" } }) : route.continue()));
+  const saved = async () => (await (await page.request.get(`/api/reader/${ebook}/state`)).json()).checkpoint;
+  return { ebook, room, here, further, saved, conflict: room.locator('.reader-player > .reader-message[data-kind="conflict"]') };
+}
+
+test("a place another device saved further on is never overwritten from the older one stored here", async ({ page }) => {
+  const { ebook, room, here, further, saved, conflict } = await movedElsewhere(page, () => true);
+  const newer = await saved();
+  expect(newer.locator.paragraphId).toBe(further.id);
+  await gotoRead(page, ebook);
+  await expect.poll(() => textShown(room, here.text), { timeout: 15000 }).toBe(true);
+  // Reading on from the older place: the server keeps the newer one, and the reader offers it.
+  const refused = page.waitForResponse((response) => response.request().method() === "PUT" && pathOf(response.request()) === `/api/reader/${ebook}/progress`);
+  await band(page).hover();
+  await page.waitForTimeout(1500);
+  await page.mouse.wheel(0, 3000);
+  expect((await refused).status()).toBe(409);
+  await expect(conflict).toBeVisible();
+  expect(await saved()).toEqual(newer);
+  // More reading does not send the older place again.
+  await page.mouse.wheel(0, 1500);
+  await page.waitForTimeout(1500);
+  expect(await saved()).toEqual(newer);
+  await conflict.getByRole("button", { name: /^Go to the place/ }).click();
+  await expect.poll(() => textShown(room, further.text), { timeout: 15000 }).toBe(true);
+  await expect(conflict).toHaveCount(0);
+});
+
+test("one failed answer still finds the place another device saved", async ({ page }) => {
+  let failures = 1;
+  const { ebook, room, further, conflict } = await movedElsewhere(page, () => failures-- > 0);
+  await gotoRead(page, ebook);
+  await expect.poll(() => textShown(room, further.text), { timeout: 15000 }).toBe(true);
+  expect(failures).toBeLessThan(0);
+  await expect(conflict).toHaveCount(0);
 });
 
 test("reading far: a part is asked for once however often it comes back, and never more than five parts are in the page", async ({ page }) => {
-  test.setTimeout(150000);
-  const { ebook, sentences } = await bookWith(page, `Far ${randomUUID()}`, await longBookFixture({ chapters: 30, sentences: 600, title: `Far ${randomUUID()}` }));
+  // Up to 24 s in Firefox on the ARM test host (#908).
+  test.setTimeout(60_000);
+  const { ebook, sentences } = await bookWith(page, `Far ${randomUUID()}`, await longBookFixture({ chapters: 24, sentences: 600, title: `Far ${randomUUID()}` }));
   const manifest = await (await page.request.get(`/api/reader/${ebook}/prepared`)).json();
   expect(manifest.parts.length).toBeGreaterThan(10);
   await page.addInitScript(() => localStorage.setItem("sonder-follow-narration", "off"));
@@ -613,7 +462,6 @@ test("reading far: a part is asked for once however often it comes back, and nev
 });
 
 test("a scroll that no wheel or touch made (a scrollbar, a key) pages away and saves the place too", async ({ page }) => {
-  test.setTimeout(120000);
   const { book, ebook, map, sentences } = await longBook(page, `Scrollbar ${randomUUID()}`);
   const first = map.intervals.filter((interval: any) => interval.section === sentences.sections[0].index).sort((a: any, b: any) => a.start - b.start);
   await narrateAt(page, book, first[20].start + 0.5);
@@ -630,7 +478,6 @@ test("a scroll that no wheel or touch made (a scrollbar, a key) pages away and s
 
 test("a place saved on another device, also one the earlier reader saved with a CFI, opens on its sentence when the first display is slow", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "the slow first display is made by slowing the processor through Chromium's protocol");
-  test.setTimeout(180000);
   // Places are sentences (#802); the earlier EPUB reader saved a CFI beside the sentence, and the live library holds
   // such places. The reader opens one by its sentence, with the processor slowed so that its first display is late.
   await page.addInitScript(() => localStorage.setItem("sonder-follow-narration", "off"));
@@ -642,7 +489,7 @@ test("a place saved on another device, also one the earlier reader saved with a 
   await session.send("Emulation.setCPUThrottlingRate", { rate: 6 });
   await gotoRead(page, ebook);
   const room = page.locator(".reader-room");
-  await expect.poll(() => textShown(room, sentence.text), { timeout: 90000 }).toBe(true);
+  await expect.poll(() => textShown(room, sentence.text), { timeout: 25000 }).toBe(true);
   await session.send("Emulation.setCPUThrottlingRate", { rate: 1 });
   // It is still the saved place: the head names its chapter, and nothing was saved over it.
   await expect(room.locator(".reader-head-rest")).toContainText(section.title);

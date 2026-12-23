@@ -1659,6 +1659,7 @@ const providers = [
 const started = Date.now();
 const report = await usageForPlanning({ stateDir, clock, providers, timeoutMs });
 const elapsed = Date.now() - started;
+console.log("planned");
 if (elapsed > timeoutMs + 800) {
   console.error(JSON.stringify({ elapsed, timeoutMs, report }));
   process.exitCode = 2;
@@ -1674,10 +1675,15 @@ if (elapsed > timeoutMs + 800) {
     let output = "";
     child.stdout.on("data", (chunk) => (output += chunk));
     child.stderr.on("data", (chunk) => (output += chunk));
+    const closed = new Promise((done) => child.on("close", done));
+    // The planning itself is timed inside the process. Node's start and the script's imports are not part of it and
+    // take over a second on a loaded host (#961), so the time to exit counts from the end of the planning.
+    const planned = new Promise((done) => child.stdout.on("data", () => output.includes("planned\n") && done()));
+    await Promise.race([planned, closed]);
     const started = Date.now();
     const code = await Promise.race([
-      new Promise((done) => child.on("close", done)),
-      new Promise((done) => setTimeout(() => done("still-running"), 120 + 1500)),
+      closed,
+      new Promise((done) => setTimeout(() => done("still-running"), 1500)),
     ]);
     const elapsed = Date.now() - started;
     if (code === "still-running") {
@@ -1685,7 +1691,7 @@ if (elapsed > timeoutMs + 800) {
       assert.fail(`planning process stayed alive for ${elapsed}ms with a leaked hang child`);
     }
     assert.equal(code, 0, output);
-    assert.ok(elapsed < 120 + 800, `planning process took ${elapsed}ms`);
+    assert.ok(elapsed < 800, `the process took ${elapsed}ms to exit after planning`);
   }));
 
 test("a Cursor timeout keeps peer readings; assess throws stay isolated; all four throws leave peers unavailable not unknown-from-cascade", () =>

@@ -3,7 +3,8 @@
 // at most 400 wide and centred on a desktop. Join (Join.tsx) is built from the same pieces.
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
-import { api, authDB, selectUserStorage } from "../lib";
+import { ApiError, api, authDB, selectUserStorage } from "../lib";
+import { READ_LIMITS } from "../within";
 import { DEFAULT_NATIVE_SERVER_ORIGIN, getServerOrigin, isNativeApp, setAuthToken, setServerOrigin } from "../api-config";
 import { Button } from "../parts/Button";
 import { Sheet } from "../parts/Sheet";
@@ -34,6 +35,29 @@ export function SignInPage({ children }: { children: ReactNode }) {
         {children}
       </div>
     </main>
+  );
+}
+
+/** The app's start without an answer from the server on a device that stores no library (#1080). */
+export function Unreachable({ onRetry, onSignIn }: { onRetry: () => void; onSignIn?: () => void }) {
+  return (
+    <SignInPage>
+      <h1 className="signin-title type-title">No connection</h1>
+      <p className="signin-lead type-body" role="status">
+        The server did not answer, and no library is stored on this device.
+      </p>
+      <Button kind="primary" className="signin-main" onClick={onRetry}>
+        Retry
+      </Button>
+      {onSignIn && (
+        <div className="signin-other">
+          {/* Sign in asks for the server's address, which may be the wrong one. */}
+          <Button kind="quiet" className="signin-link" onClick={onSignIn}>
+            Change server address
+          </Button>
+        </div>
+      )}
+    </SignInPage>
   );
 }
 
@@ -347,11 +371,14 @@ export function SignIn({ onLogin, needsPassword }: { onLogin: (user: Account) =>
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
   const [error, setError] = useState(false);
+  // No answer from the server says nothing about the password (#1080).
+  const [noAnswer, setNoAnswer] = useState(false);
   const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
     setError(false);
+    setNoAnswer(false);
     setServerUrlError(null);
     if (native) {
       const previousOrigin = getServerOrigin();
@@ -373,17 +400,18 @@ export function SignIn({ onLogin, needsPassword }: { onLogin: (user: Account) =>
           password,
           ...(native ? { token: true } : {}),
         }),
-      });
+      }, READ_LIMITS);
       if (native) {
         if (!loginRes.token) throw new Error("Missing session token.");
         setAuthToken(loginRes.token);
       }
-      const status = await api<{ required: boolean; user: Account }>("/auth/status");
+      const status = await api<{ required: boolean; user: Account }>("/auth/status", {}, READ_LIMITS);
       await rememberAccount(status.user, status.required);
       onLogin(status.user);
-    } catch {
+    } catch (reason) {
       if (native) setAuthToken(null);
-      setError(true);
+      if (reason instanceof ApiError) setError(true);
+      else setNoAnswer(true);
     } finally {
       setBusy(false);
     }
@@ -446,6 +474,7 @@ export function SignIn({ onLogin, needsPassword }: { onLogin: (user: Account) =>
         />
         <div id="signin-error" className="signin-alert" role="alert">
           {error && <FieldError>Incorrect username or password</FieldError>}
+          {noAnswer && <FieldError>No connection. The server did not answer.</FieldError>}
         </div>
         <Button kind="primary" type="submit" className="signin-main" aria-busy={busy} icon={busy ? busyIcon : undefined}>
           {busy ? "Signing in" : "Sign in"}

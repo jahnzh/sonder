@@ -3,10 +3,14 @@ import assert from "node:assert/strict";
 import {
   audioStoragePath,
   createNativeOfflineBackend,
+  partialPath,
   pictureStoragePath,
   sanitizeOfflineKey,
   type NativeFilesystemDeps,
 } from "../src/native-offline-backend.ts";
+
+/** What the Filesystem plugin answers for a file that is not there. */
+const missing = () => Object.assign(new Error("'stat' failed because file does not exist."), { code: "OS-PLUG-FILE-0008" });
 
 function makeMockFs() {
   const files = new Map<string, number>();
@@ -23,7 +27,7 @@ function makeMockFs() {
       async stat({ path }) {
         if (directories.has(path)) return { size: 0, type: "directory" };
         const size = files.get(path);
-        if (size === undefined) throw new Error("ENOENT");
+        if (size === undefined) throw missing();
         return { size, type: "file" };
       },
       async mkdir({ path }) {
@@ -49,6 +53,12 @@ function makeMockFs() {
       async deleteFile({ path }) {
         deletedPaths.push(path);
         files.delete(path);
+      },
+      async rename({ from, to }) {
+        const size = files.get(from);
+        if (size === undefined) throw missing();
+        files.delete(from);
+        files.set(to, size);
       },
       async addListener(_event, fn) {
         progressListeners.add(fn);
@@ -113,7 +123,7 @@ test("NativeOfflineBackend creates the audio and picture folders, including when
   await backend.savePicture(picture.replace("1.png", "2.png"), "https://example.test/picture");
 
   assert.deepEqual([...mock.directories].sort(), ["sonder-audio", "sonder-pictures"]);
-  assert.equal(await backend.hasAudio("one"), true);
+  assert.equal(await backend.audioSize("one"), 1024);
   assert.ok(await backend.getPictureUrl(picture));
 });
 
@@ -152,7 +162,7 @@ test("NativeOfflineBackend downloads, reports progress, checks/resolves audio, r
   const mock = makeMockFs();
   const backend = await createNativeOfflineBackend(mock.deps);
 
-  assert.equal(await backend.hasAudio("track-1"), false);
+  assert.equal(await backend.audioSize("track-1"), null);
   assert.equal(await backend.getAudioUrl("track-1"), null);
 
   const progressEvents: [number, number][] = [];
@@ -168,14 +178,14 @@ test("NativeOfflineBackend downloads, reports progress, checks/resolves audio, r
   assert.deepEqual(res, { size: 1024, mimeType: "audio/mp4" });
   assert.deepEqual(progressEvents, [[512, 1024], [1024, 1024]]);
   assert.equal(mock.getRemovedListeners(), 1);
-  assert.equal(await backend.hasAudio("track-1"), true);
+  assert.equal(await backend.audioSize("track-1"), 1024);
   assert.equal(
     await backend.getAudioUrl("track-1"),
     `file:///data/user/0/no.pecori.sonder/files/${audioStoragePath("track-1")}`,
   );
 
   await backend.removeAudio("track-1");
-  assert.equal(await backend.hasAudio("track-1"), false);
+  assert.equal(await backend.audioSize("track-1"), null);
 
   // Failed download cleans up partial file and removes progress listener.
   mock.setFailDownload(true);
@@ -190,8 +200,8 @@ test("NativeOfflineBackend downloads, reports progress, checks/resolves audio, r
     /network failed/,
   );
   assert.equal(mock.getRemovedListeners(), 2);
-  assert.equal(await backend.hasAudio("track-fail"), false);
-  assert.ok(mock.getDeletedPaths().includes(audioStoragePath("track-fail")));
+  assert.equal(await backend.audioSize("track-fail"), null);
+  assert.ok(mock.getDeletedPaths().includes(partialPath(audioStoragePath("track-fail"))));
 });
 
 test("NativeOfflineBackend savePicture, getPictureUrl, and removePicture roundtrip", async () => {
@@ -220,4 +230,32 @@ test("NativeOfflineBackend savePicture, getPictureUrl, and removePicture roundtr
   // removePicture deletes file and makes getPictureUrl return null.
   await backend.removePicture(apiPath);
   assert.equal(await backend.getPictureUrl(apiPath), null);
+});
+
+test("a download never touches a file already kept until the new one is complete", async () => {
+  const mock = makeMockFs();
+  const path = audioStoragePath("one");
+  mock.directories.add("sonder-audio");
+  mock.files.set(path, 700);
+  const backend = await createNativeOfflineBackend(mock.deps);
+  const save = (expectedSize?: number) => backend.downloadAudio({ trackId: "one", recordingId: "rec", url: "https://example.test/audio", expectedSize });
+
+  mock.setFailDownload(true);
+  await assert.rejects(save(), /network failed/);
+  mock.setFailDownload(false);
+  await assert.rejects(save(2048), /incomplete/);
+  assert.deepEqual([...mock.files], [[path, 700]]);
+  assert.deepEqual(new Set(mock.getDeletedPaths()), new Set([partialPath(path)]));
+
+  assert.equal((await save(1024)).size, 1024);
+  assert.deepEqual([...mock.files], [[path, 1024]]);
+});
+
+test("a check the plugin could not make is not a missing file", async () => {
+  const mock = makeMockFs();
+  mock.files.set(audioStoragePath("one"), 1024);
+  const backend = await createNativeOfflineBackend(mock.deps);
+  mock.deps.filesystem.stat = async () => { throw new Error("The plugin failed."); };
+  await assert.rejects(backend.audioSize("one"), /plugin failed/);
+  assert.match((await backend.getAudioUrl("one"))!, /^file:/);
 });

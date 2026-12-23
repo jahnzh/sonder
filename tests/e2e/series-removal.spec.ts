@@ -278,6 +278,37 @@ test("someone who is not the administrator has no switch, and the series goes al
   expect((await inLibrary(page)).filter((book) => book.title === ALICE || book.title === "Crossing Two")).toHaveLength(2);
 });
 
+// Which books are in the library is known from the library's answer, and with it comes the row "Match all
+// automatically" above Remove series: drawn before that answer, Remove series was pushed down 68 px, and a tap made
+// in that moment opened nothing (#820).
+test("Remove series does not move once it is shown, also when the library's answer comes after the series'", async ({ page }) => {
+  await aliceOut(page);
+  expect((await page.request.post("/api/series", { data: { id: "701", bookIds: ["501", "503"] } })).ok()).toBe(true);
+  await page.addInitScript(() => {
+    const seen = new Set<number>();
+    (window as unknown as { __removeSeen: Set<number> }).__removeSeen = seen;
+    new MutationObserver(() => {
+      const row = [...document.querySelectorAll(".series-page .part-row")].find((element) => element.textContent === "Remove series");
+      if (row) seen.add(Math.round(row.getBoundingClientRect().top + window.scrollY));
+    }).observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
+  });
+  let answerLibrary = () => {};
+  const held = new Promise<void>((resolve) => (answerLibrary = resolve));
+  await page.route("**/api/library", async (route) => {
+    await held;
+    await route.continue();
+  });
+  const series = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/series/701");
+  await page.goto("/#series/701");
+  await (await series).finished();
+  // The page has the series' answer and has had the time to draw it.
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  answerLibrary();
+  await expect(page.getByTestId("series-match")).toBeVisible();
+  await expect(removeRow(page)).toBeVisible();
+  expect(await page.evaluate(() => [...(window as unknown as { __removeSeen: Set<number> }).__removeSeen])).toHaveLength(1);
+});
+
 test("measured against SeriesRemove.dc.html at 390 by 844 and on a desktop", async ({ page }) => {
   await aliceOut(page);
   expect((await page.request.post("/api/series", { data: { id: "701", bookIds: ["501", "503"] } })).ok()).toBe(true);

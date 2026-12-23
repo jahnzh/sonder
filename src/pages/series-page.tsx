@@ -6,7 +6,7 @@
 // rules are in series-model.ts; the books in the library come from the library by work on this device (#528).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, userId } from "../lib";
-import { refreshLibraryWorks, useStoredWorksWithPlaces } from "../library-works-store";
+import { refreshLibraryWorks, useLibraryDecided, useStoredWorksWithPlaces } from "../library-works-store";
 import { useAddress } from "../navigation";
 import { BookRow } from "../parts/BookRow";
 import { Button } from "../parts/Button";
@@ -14,7 +14,7 @@ import { Group } from "../parts/Group";
 import { PageHeader } from "../parts/PageHeader";
 import { Row } from "../parts/Row";
 import { InfoMark } from "../parts/Tooltip";
-import { useTransport } from "../player";
+import { useOpenListen } from "../open-listen";
 import { normalizeSeriesLanguage } from "../series-selection";
 import { forgetSeriesAnswer, isNoConnection, keepSeriesAnswer, seriesAnswerKey, storedSeriesAnswer } from "../series-store";
 import { tip } from "../tooltip-texts";
@@ -97,8 +97,11 @@ function moving(series: SavedSeries | null) {
 
 export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved, onRemoved, beside = false, pickerOnly = false }: Props) {
   const address = useAddress();
-  const p = useTransport();
+  const openListen = useOpenListen();
   const library = useStoredWorksWithPlaces();
+  // Which of the series' books are in the library decides what stands above Remove series (Match all automatically) and
+  // each row's action: until the library is known the page is still loading, so its rows do not move under a tap (#820).
+  const libraryKnown = useLibraryDecided();
   const key = `${userId()}:${id}`;
   // AudiobookDB's id (#721): text; an address from before (a Hardcover number) finds no saved series.
   const seriesId = id;
@@ -239,8 +242,8 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
   }, [counting]);
   const elapsed = Math.max(0, clock - readAt);
   const model = useMemo(
-    () => (series ? seriesPageModel(series, { library, admin, mayGet, language, offline, saved, elapsed }) : null),
-    [series, library, admin, mayGet, language, offline, saved, elapsed],
+    () => (series && libraryKnown ? seriesPageModel(series, { library, admin, mayGet, language, offline, saved, elapsed }) : null),
+    [series, libraryKnown, library, admin, mayGet, language, offline, saved, elapsed],
   );
 
   const run = async (action: () => Promise<void>) => {
@@ -280,16 +283,11 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
       setDismissing(false);
     }
   };
-  const play = async (workId: string) => {
+  const play = (workId: string) => {
     const work = library.get(workId);
     const recording = work ? chosenRecording(work) : null;
     const book = recording && books.find((b) => b.recordingId === recording.recordingId);
-    if (!book) return;
-    if (p.book?.recordingId === book.recordingId) {
-      if (!p.playing) p.toggle();
-    } else await p.play(book);
-    // Now playing on its Listen face (#593).
-    address.navigate({ name: "listen", workId });
+    if (book) openListen(book);
   };
   const retry = (row: SeriesRow) =>
     run(async () => {
@@ -321,7 +319,7 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
           Retry
         </Button>
       ) : row.action?.kind === "play" ? (
-        <Button kind="primary" className="series-page-play" icon={<PlayIcon />} label={`Listen to ${row.title}`} onClick={() => void play(row.workId!)} />
+        <Button kind="primary" className="series-page-play" icon={<PlayIcon />} label={`Listen to ${row.title}`} onClick={() => play(row.workId!)} />
       ) : undefined;
     return (
       <BookRow

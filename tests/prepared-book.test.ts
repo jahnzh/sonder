@@ -131,6 +131,15 @@ test("a failed request is asked again a few times with growing waits, never with
     assert.deepEqual(always.waits, LOAD_WAITS_MS);
     assert.equal((always as { error: Error }).error, error);
   }
+  // A request that waited its whole time without an answer is not asked again.
+  assert.equal((await run([new DOMException("The server did not answer.", "TimeoutError")])).asked, 1);
+  // With a limit (what this device stored opens instead), only a failure that came quickly is tried again.
+  const limited = async (tookMs: number) => {
+    let asked = 0;
+    await patiently(async () => { asked++; await new Promise((done) => setTimeout(done, tookMs)); throw failed(503); }, async () => {}, 40).catch(() => {});
+    return asked;
+  };
+  assert.deepEqual([await limited(0), await limited(80)], [3, 1]);
   // It mends: the answer of the second attempt is the answer.
   assert.deepEqual(await run([failed(500), "the part"]), { asked: 2, waits: [LOAD_WAITS_MS[0]], value: "the part" });
   // Refusals that asking again cannot change are asked once.

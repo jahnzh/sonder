@@ -6,12 +6,11 @@ import {test,expect,type Page,type Route} from "@playwright/test";
 import {readFileSync} from "node:fs";
 import {randomUUID} from "node:crypto";
 import {readerFixture} from "../reader-fixture";
-import {installReaderWaitBudget,READER_WAIT_MS} from "./timing";
+import {READER_WAIT_MS} from "./timing";
 import {openRead} from "./now-playing";
 import {textFrame} from "./reader-view";
 
 test.use({viewport:{width:390,height:844}});
-installReaderWaitBudget(test);
 const imported:string[]=[];
 test.afterEach(async({page})=>{
  await page.unrouteAll({behavior:"ignoreErrors"});
@@ -74,7 +73,6 @@ async function seekTo(page:Page,interval:Interval){
 }
 
 test("paused seeks on the second track move the highlight to that track's passages, on the live check's path",async({page})=>{
- test.setTimeout(120_000);
  await instrument(page);
  const {book,intervals}=await fixture(page,"Second track");
  const second=intervals.filter(i=>i.trackId===book.tracks[1].id).sort((a,b)=>a.start-b.start);
@@ -121,11 +119,11 @@ const passageAt=(intervals:Interval[],trackId:string,position:number)=>intervals
 // edition (#531, `chosenEbook`): a shared default wins over this device's choice. With another edition as the shared
 // default, the reader follows that edition's map, whose passages are numbered from its own sections: a seek to the
 // sampled edition's passage on the second track shows the other edition's passage (production: 11:3 asked, 12:4 shown).
-test("Read follows the shared default's map over this device's edition, on the live check's path",async({page})=>{
- test.setTimeout(120_000);
+/** The book with this device's edition and another as the work's shared default: `own` and `theirs` are their maps. */
+async function chosenEdition(page:Page){
  await instrument(page);
  const {book,intervals:own,ebook}=await fixture(page,"Chosen edition");
- const work=book.workId;
+ const work=book.workId as string;
  // A second edition with a note of its own before chapter 2, whose map there starts 3 s later: at one time its
  // passages are numbered other than the first edition's.
  const uploaded=await page.request.post(`/api/ebooks/import?workId=${work}`,{multipart:{file:{name:"Front.epub",mimeType:"application/epub+zip",buffer:await readerFixture({bodies:[chapter(1),`<p>A note of this edition only stands here.</p>`+chapter(2)+chapter(3)],title:`Front ${randomUUID()}`})}}});
@@ -140,7 +138,10 @@ test("Read follows the shared default's map over this device's edition, on the l
  // The check's own setting: this device reads the edition of the map it samples.
  await page.addInitScript(({work,ebook})=>localStorage.setItem(`reader-ebook:${work}`,ebook),{work,ebook});
  const second=own.filter(i=>i.trackId===book.tracks[1].id).sort((a,b)=>a.start-b.start);
- const saved=second[second.length-1]!;
+ return {book,work,front,theirs,second,saved:second[second.length-1]!};
+}
+test("Read follows the shared default's map over this device's edition, on the live check's path",async({page})=>{
+ const {book,work,front,theirs,second,saved}=await chosenEdition(page);
  // A sampled passage whose time is another passage of the shared default's edition (production: 11:3 and 12:4).
  const sample=second.find(i=>i!==saved&&passageAt(theirs,book.tracks[1].id,middle(i))!==i.paragraphId)!;
  expect(sample).toBeTruthy();
@@ -157,10 +158,19 @@ test("Read follows the shared default's map over this device's edition, on the l
  expect(shown).not.toBe(sample.paragraphId);
  await expect(room(page)).toHaveAttribute("data-current-passage",shown,{timeout:READER_WAIT_MS.followHighlight});
  expect((await audio(page))!.position).toBeCloseTo(middle(sample),0);
+});
+
+// Each of the passages is checked, every fourth one in each of the four tests.
+for(const part of [0,1,2,3])test(`each passage of the shared default's edition on the second track is the one highlighted, part ${part+1} of 4`,async({page})=>{
+ const {book,front,theirs,saved}=await chosenEdition(page);
+ await savePlace(page,book,1,middle(saved));
+ await page.goto("/");
+ await openRead(page);
+ await expect(room(page)).toHaveAttribute("data-ebook",front);
  // The check samples the map of the edition Read opens (scripts/live-check-recording.mjs `sharedEdition`): each of
  // its passages on the second track is the one highlighted.
  const shared=theirs.filter(i=>i.trackId===book.tracks[1].id&&i.end-i.start>1).sort((a,b)=>a.start-b.start);
- for(const passage of [...new Set(shared.map(i=>i.paragraphId))].reverse())await seekTo(page,shared.find(i=>i.paragraphId===passage)!);
+ for(const passage of [...new Set(shared.map(i=>i.paragraphId))].filter((_,at)=>at%4===part).reverse())await seekTo(page,shared.find(i=>i.paragraphId===passage)!);
  await page.screenshot({path:`artifacts/reader-second-track-390-${test.info().project.name}.png`});
  await page.setViewportSize({width:1280,height:800});
  await seekTo(page,shared[0]!);

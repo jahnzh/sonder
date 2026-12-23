@@ -8,8 +8,6 @@
  *   from the stored work or, after a recording left the library, from the Keep record.
  * - `rememberRecording`: the Keep record's list of the recordings saved for the book, so an earlier copy keeps its
  *   narrator after its recording left the library.
- * - `turnedOffFromServer`: the books whose Keep record a merge turned off (Remove from library on any device): their
- *   files are removed at that run.
  *
  * Plain data in and out: no React, no Dexie, no `window`. The server must not import this file: the production
  * image copies only four files of `src/`.
@@ -129,10 +127,4 @@ export function rememberRecording(remembered: readonly KeptRecording[] | undefin
 export function rememberEbook(remembered: readonly string[] | undefined, ebookId: string): string[] {
   const list = remembered ?? [];
   return list.includes(ebookId) ? (list as string[]) : [...list, ebookId];
-}
-
-/** The books a merge turned off: on in the device's records before it, off after it (Remove from library elsewhere). */
-export function turnedOffFromServer(before: readonly Pick<KeepEntry, "workId" | "on">[], after: readonly Pick<KeepEntry, "workId" | "on">[]): string[] {
-  const was = new Map(before.map((entry) => [entry.workId, entry.on]));
-  return after.filter((entry) => !entry.on && was.get(entry.workId) === true).map((entry) => entry.workId);
 }

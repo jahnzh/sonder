@@ -9,9 +9,8 @@ import { randomUUID } from "node:crypto";
 import { readerFixture } from "../reader-fixture";
 import { PACED_MARKER } from "../page-turn-fixture";
 // @ts-expect-error a script without types
-import { runSlicePass } from "../../scripts/verify-slice-pass.mjs";
+import { runSlicePass, SLICE_PASS_SIZES } from "../../scripts/verify-slice-pass.mjs";
 
-const OUT = "artifacts/slice-pass-local";
 const works: string[] = [];
 
 test.afterEach(async ({ page }) => {
@@ -59,8 +58,13 @@ async function serverState(page: Page, ebooks: string[]) {
   return { books, readers, library, appearance: await json("/api/appearance") };
 }
 
-test("the slice pass walks every item at 390 by 844 and 1280 by 800 against the suite's server, and writes nothing", async ({ page, browser, baseURL }) => {
-  test.setTimeout(300_000);
+// One test for each of the walk's windows: 390 by 844 (phone) and 1280 by 800 (desktop).
+test("the walk has the two windows checked here", () => {
+  expect(SLICE_PASS_SIZES).toEqual([{ name: "phone", width: 390, height: 844 }, { name: "desktop", width: 1280, height: 800 }]);
+});
+for (const size of [{ name: "phone", width: 390, height: 844 }, { name: "desktop", width: 1280, height: 800 }]) test(`the slice pass walks every item at ${size.width} by ${size.height} against the suite's server, and writes nothing`, async ({ page, browser, baseURL }) => {
+  test.setTimeout(120_000);
+  const OUT = `artifacts/slice-pass-local/${size.name}`;
   const run = randomUUID().slice(0, 8);
   const { book, ebook } = await narrated(page, `Slice pass ${run}`);
   const alone = await ebookOnly(page, `Slice alone ${run}`);
@@ -70,6 +74,7 @@ test("the slice pass walks every item at 390 by 844 and 1280 by 800 against the 
     browser,
     baseURL,
     out: OUT,
+    sizes: [size],
     preferred: book.recordingId,
     preferredEbookWork: alone.workId,
     // The suite's server would ask AudioBookBay and Prowlarr for the Get sheet's search: answered here, empty.
@@ -85,16 +90,15 @@ test("the slice pass walks every item at 390 by 844 and 1280 by 800 against the 
   expect(report.skipped).toEqual([]);
   expect(report.selection).toMatchObject({ recordingId: book.recordingId, ebookId: ebook, ebookOnly: { workId: alone.workId } });
   const names = report.checks.map((c: any) => `${c.size}: ${c.name}`);
-  for (const size of ["phone", "desktop"])
-    for (const item of [
+  for (const item of [
       "Discover search", "The Get sheet opened and closed", "A Book page", "Library chips", "The Shelf picker",
       "Settings › Account", "Settings › Appearance", "Settings › Playback", "Settings › Connections", "Settings › Users", "Settings › Library and storage", "Settings › App",
       "The offline line", "Read in Now playing on the narrated sentence", "A tap on the head shows the controls and moves nothing",
       "Appearance opened and closed with the narrated sentence kept", "The sleep timer from the foot", "Search, a bookmark and Back to narration",
       "A double tap listens from the sentence and Undo returns", "The face remembered across a reopen", "An ebook-only book on Read with its slider and no narration",
-    ]) expect(names).toContain(`${size}: ${item}`);
-  // A screenshot of each step, at both sizes.
-  expect(report.screenshots.length).toBeGreaterThanOrEqual(2 * 22);
+    ]) expect(names).toContain(`${size.name}: ${item}`);
+  // A screenshot of each step.
+  expect(report.screenshots.length).toBeGreaterThanOrEqual(22);
   for (const file of report.screenshots) expect(existsSync(file), file).toBe(true);
   // The app's writes (progress, the reading place, the bookmark and its removal) were answered in the browser...
   expect(report.writes.length).toBeGreaterThan(0);

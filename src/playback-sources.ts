@@ -1,5 +1,9 @@
-import { api, localDB, userId, accountDatabase, AccountChanged } from "./lib";
-import { deliveryPlan, sourcesFromCache, type DeliveryPlan } from "./delivery-plan";
+import { api, localDB, userId, accountDatabase, AccountChanged, patientApi } from "./lib";
+import { isNativeApp } from "./api-config";
+import { notReached } from "./connection";
+import { getOfflineBackend } from "./offline-backend";
+import { KEPT_COPY_WAIT_MS, within } from "./within";
+import { deliveryPlan, sourcesFromCache, type DeliveryPlan, type LocalFacts } from "./delivery-plan";
 import type {
   Book,
   Track,
@@ -77,7 +81,7 @@ if (typeof window !== "undefined" && window.addEventListener) {
 }
 
 const sourcesRequest = (recording: string) =>
-  api<RecordingSources>(`/recordings/${encodeURIComponent(recording)}/sources`);
+  patientApi<RecordingSources>(`/recordings/${encodeURIComponent(recording)}/sources`);
 
 export function warmNextSources(book: Book, next: Track) {
   const owner = userId();
@@ -92,35 +96,46 @@ export function warmNextSources(book: Book, next: Track) {
   });
 }
 
-// `onReachable` runs when the server answered the sources request.
+type AskedSources = { sources: RecordingSources | null; reached: boolean };
+// Asks the server, whatever the browser says about the network. `onReachable` runs when it answered.
+async function askRecordingSources(
+  book: Book,
+  onReachable?: () => void,
+  entering?: Track,
+): Promise<AskedSources> {
+  const { owner, db } = accountDatabase();
+  const predicted = warm;
+  invalidateWarmSources();
+  try {
+    const ready = predicted && predicted.owner === owner && predicted.recording === book.recordingId &&
+      predicted.track === entering?.id && Date.now() < predicted.expires;
+    const state = await (ready
+      ? predicted.answer.catch((error) => {
+          if (owner !== userId() || notReached(error)) throw error;
+          return sourcesRequest(book.recordingId);
+        })
+      : sourcesRequest(book.recordingId));
+    if (owner !== userId()) throw new AccountChanged();
+    onReachable?.();
+    await db.preferences.put({ key: `recording-sources:${book.recordingId}`, value: state });
+    return { sources: state, reached: true };
+  } catch (error) {
+    if (owner !== userId()) throw new AccountChanged();
+    return { sources: null, reached: !notReached(error) };
+  }
+}
 export async function getRecordingSources(
   book: Book,
   onReachable?: () => void,
   entering?: Track,
 ): Promise<RecordingSources> {
-  const { owner, db } = accountDatabase();
-  const predicted = warm;
-  invalidateWarmSources();
-  if (navigator.onLine) {
-    try {
-      const ready = predicted && predicted.owner === owner && predicted.recording === book.recordingId &&
-        predicted.track === entering?.id && Date.now() < predicted.expires;
-      const state = await (ready
-        ? predicted.answer.catch((error) => {
-            if (owner !== userId() || !navigator.onLine) throw error;
-            return sourcesRequest(book.recordingId);
-          })
-        : sourcesRequest(book.recordingId));
-      if (owner !== userId()) throw new AccountChanged();
-      onReachable?.();
-      await db.preferences.put({ key: `recording-sources:${book.recordingId}`, value: state });
-      return state;
-    } catch {
-      if (owner !== userId()) throw new AccountChanged();
-    }
-  }
-  return cachedRecordingSources(book);
+  return (await askRecordingSources(book, onReachable, entering)).sources ?? cachedRecordingSources(book);
 }
+/** Whether the app's storage has the track's file, or could not tell. */
+const fileMayBeHeld = async (trackId: string) =>
+  (await getOfflineBackend()?.audioSize(trackId).then((size) => size !== null, () => true)) ?? false;
+/** Listen on a book that is not kept, without an answer from the server. */
+export const NOT_ON_DEVICE = "No connection. This audiobook is not on this device.";
 // Reads what the page knows about this play and returns its delivery plan
 // (src/delivery-plan.ts); a play the plan refuses throws its message.
 export async function playbackInput(
@@ -128,13 +143,15 @@ export async function playbackInput(
   track: Track,
   recentFailure = false,
   onReachable?: () => void,
+  /** The player holds this track already, so a play goes on with it. */
+  loaded = false,
 ): Promise<DeliveryPlan> {
   const [chosen, fault, download] = await Promise.all([
     preferredSource(book.recordingId),
     deviceFault(book.recordingId),
     localDB.downloads.get(track.id),
   ]);
-  const known = { chosen, deviceFault: fault, download, recentFailure };
+  const known: LocalFacts = { chosen, deviceFault: fault, download, recentFailure };
   // A recent outage sends an explicit stream straight to the device copy, so
   // the load must not wait for a request to a server that just failed. The
   // sources are read from the cache and refreshed in the background; if the
@@ -143,7 +160,25 @@ export async function playbackInput(
   if (sourcesFromCache(known)) {
     sources = await cachedRecordingSources(book);
     void getRecordingSources(book, onReachable).catch(() => {});
-  } else sources = await getRecordingSources(book, onReachable, track);
+  } else {
+    // What can play without the server: a kept copy, also one whose record was lost, or what the player holds. It does
+    // not wait for a server that does not answer; a late answer is still stored.
+    const held = !!download || (await fileMayBeHeld(track.id));
+    const playable = loaded || (held && !fault);
+    const asking = askRecordingSources(book, onReachable, track);
+    const asked = await (playable ? within(KEPT_COPY_WAIT_MS, asking) : asking).catch((error): AskedSources => {
+      if (error instanceof AccountChanged) throw error;
+      return { sources: null, reached: false };
+    });
+    // The app has no copy of a stream to play instead; a browser's service worker may.
+    if (!asked.reached && !loaded && !held && isNativeApp()) throw new Error(NOT_ON_DEVICE);
+    // An explicit server or original choice plays the kept copy for now, as after a stream that failed.
+    if (!asked.reached) {
+      known.recentFailure = true;
+      if (held) known.download ??= { trackId: track.id };
+    }
+    sources = asked.sources ?? (await cachedRecordingSources(book));
+  }
   const plan = deliveryPlan({ ...known, online: navigator.onLine, sources, track });
   if ("error" in plan) throw new Error(plan.error);
   return plan;

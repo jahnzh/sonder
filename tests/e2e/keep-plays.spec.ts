@@ -2,7 +2,7 @@
 // Keep on this device, then play (#783): once the device copy has finished saving, the book plays from it, with the
 // service worker controlling the page as it does on the owner's phone (Android Firefox): Automatic and Plays from ›
 // Device copy, and offline after that; the place listened to stays on its recording.
-import { test, expect, type BrowserContext, type Page, type Request } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page, type Request, type Response } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { NO_BLOB_STORE } from "./mobile";
@@ -62,17 +62,25 @@ async function advances(page: Page) {
 
 /**
  * The track's playback requests the page made (not the save's ranges), and those its service worker sent on to the
- * network. Chromium reports both; Firefox reports no request a service worker answered.
+ * network. Chromium reports both; Firefox reports no request a service worker answered. `ended` has the response of
+ * each request that got one, and null for one that ended without (the player dropped it for another place or source).
+ * Not `request.response()`: for a request that finished with no response it never answers (#875).
  */
 function playbackRequests(context: BrowserContext, trackId: string) {
   const page: Request[] = [];
   const network: Request[] = [];
+  const ended = new Map<Request, Response | null>();
+  context.on("response", (response) => ended.set(response.request(), response));
+  for (const event of ["requestfinished", "requestfailed"] as const)
+    context.on(event as "requestfinished", (request) => {
+      if (!ended.has(request)) ended.set(request, null);
+    });
   const path = `/api/media/${encodeURIComponent(trackId)}`;
   context.on("request", (request) => {
     if (new URL(request.url()).pathname !== path || request.headers()["x-sonder-download"]) return;
     (request.serviceWorker() ? network : page).push(request);
   });
-  return { page, network };
+  return { page, network, ended };
 }
 
 /** The recording's place as the server stores it. */
@@ -96,9 +104,12 @@ async function playsWorkerCopy(page: Page, requests: ReturnType<typeof playbackR
   expect((await audioState(page))!.src).toMatch(new RegExp(`/api/media/${encodeURIComponent(trackId)}\\?source=device$`));
   // Nothing of the track's playback went to the network (the save's ranges did).
   expect(requests.network.map((r) => r.url())).toEqual([]);
-  for (const request of requests.page) {
+  const asked = [...requests.page];
+  // The worker leaves no request open: one it never answers is named here by its range.
+  await expect.poll(() => asked.filter((request) => !requests.ended.has(request)).map((request) => request.headers()["range"] ?? "whole file")).toEqual([]);
+  for (const request of asked) {
     expect(new URL(request.url()).searchParams.get("source")).toBe("device");
-    expect((await request.response())?.fromServiceWorker() ?? true).toBe(true);
+    expect(requests.ended.get(request)?.fromServiceWorker() ?? true).toBe(true);
   }
 }
 
@@ -127,8 +138,8 @@ async function choosePlaysFrom(page: Page, name: "Automatic" | "Device copy" | "
   await expect(listenFace(page).getByRole("button", { name: "Plays from", exact: true })).toHaveText(name);
 }
 
-test("Keep on, the save finishes, Listen: the book plays from the device copy, by Automatic, Device copy and offline", async ({ page, context }) => {
-  test.setTimeout(120_000);
+/** A book with its saved place minutes in, kept from its Book page, and Listen: it plays by Automatic at that place. */
+async function keptAndListened(page: Page, context: BrowserContext) {
   await watchAudio(page);
   const kept = await importBook(page);
   // The owner listens far into the book: the saved place is minutes in.
@@ -142,6 +153,11 @@ test("Keep on, the save finishes, Listen: the book plays from the device copy, b
   await book(page).getByRole("button", { name: "Listen", exact: true }).click();
   await expect(listenFace(page)).toBeVisible();
   await playsAtPlace(page, FAR);
+  return { kept, requests };
+}
+
+test("Keep on, the save finishes, Listen: the book plays from the device copy at its place", async ({ page, context }) => {
+  const { kept, requests } = await keptAndListened(page, context);
   // The load's own seek landed at the place at once: Firefox reads a Blob URL of the chunks only forward, so there
   // it landed short (about 33 s for 300 s) and a long book had to be read up to its place, or to an M4B's index at
   // its end, before it played.
@@ -150,8 +166,14 @@ test("Keep on, the save finishes, Listen: the book plays from the device copy, b
   await page.goBack();
   await expect(dock(page).getByLabel("Playback source")).toHaveText("Device cache");
   await expect(page.locator(".player-error")).toHaveCount(0);
+});
+
+test("a kept book plays on from the device copy by Device copy and by Automatic again, and a pause stores its place", async ({ page, context }) => {
+  test.setTimeout(60_000);
+  const { kept, requests } = await keptAndListened(page, context);
+  // The first load has asked for all it wants before the source is switched.
+  await playsWorkerCopy(page, requests, kept.trackId);
   // Plays from › Device copy plays it on from where it is, and so does Automatic again.
-  await openListen(page);
   let place = (await audioState(page))!.time;
   await choosePlaysFrom(page, "Device copy");
   await playsAtPlace(page, place);
@@ -171,7 +193,24 @@ test("Keep on, the save finishes, Listen: the book plays from the device copy, b
   place = (await audioState(page))!.time;
   await expect.poll(async () => (await serverPlace(page, kept.recordingId))?.position ?? -1).toBeGreaterThanOrEqual(place - 1);
   expect((await serverPlace(page, kept.recordingId))!.trackId).toBe(kept.trackId);
-  // Offline after that: a reload with no connection plays the kept copy at its place.
+});
+
+test("Keep on, the save finishes, Listen, then offline: a reload with no connection plays the device copy at its place", async ({ page, context }) => {
+  await watchAudio(page);
+  const kept = await importBook(page);
+  const saved = await page.request.post("/api/progress", { data: { recordingId: kept.recordingId, trackId: kept.trackId, position: FAR, duration: 640, updatedAt: Date.now() } });
+  expect(saved.ok()).toBe(true);
+  await controlled(page);
+  const requests = playbackRequests(context, kept.trackId);
+  await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
+  await keepAndWait(page, kept);
+  await book(page).getByRole("button", { name: "Listen", exact: true }).click();
+  await expect(listenFace(page)).toBeVisible();
+  await playsAtPlace(page, FAR);
+  await page.goBack();
+  await dock(page).getByRole("button", { name: "Pause", exact: true }).click();
+  const place = (await audioState(page))!.time;
+  await expect.poll(async () => (await serverPlace(page, kept.recordingId))?.position ?? -1).toBeGreaterThanOrEqual(place - 1);
   await context.setOffline(true);
   await page.reload();
   await dock(page).getByRole("button", { name: "Play", exact: true }).click();
@@ -182,8 +221,28 @@ test("Keep on, the save finishes, Listen: the book plays from the device copy, b
   await context.setOffline(false);
 });
 
-test("Keep on while the book streams: once the save finishes it plays on, and Play again plays the device copy", async ({ page, context }) => {
-  test.setTimeout(120_000);
+test("Keep on while the book streams: once the save finishes it plays on, also after a pause", async ({ page }) => {
+  await watchAudio(page);
+  const kept = await importBook(page);
+  await controlled(page);
+  await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
+  await book(page).getByRole("button", { name: "Listen", exact: true }).click();
+  await expect(listenFace(page)).toBeVisible();
+  await advances(page);
+  await page.goBack();
+  await keepAndWait(page, kept);
+  // The stream plays on through the end of the save.
+  await advances(page);
+  await expect(page.locator(".player-error")).toHaveCount(0);
+  // Pause and Play again plays on.
+  await dock(page).getByRole("button", { name: "Pause", exact: true }).click();
+  await dock(page).getByRole("button", { name: "Play", exact: true }).click();
+  await advances(page);
+  await expect(page.locator(".player-error")).toHaveCount(0);
+});
+
+test("Keep on while the book streams: after a reload, Play plays the device copy at the stored place", async ({ page, context }) => {
+  test.setTimeout(60_000);
   await watchAudio(page);
   const kept = await importBook(page);
   await controlled(page);
@@ -194,13 +253,6 @@ test("Keep on while the book streams: once the save finishes it plays on, and Pl
   await advances(page);
   await page.goBack();
   await keepAndWait(page, kept);
-  // The stream plays on through the end of the save.
-  await advances(page);
-  await expect(page.locator(".player-error")).toHaveCount(0);
-  // Pause and Play again plays on; after a reload, Play plays the device copy at the stored place.
-  await dock(page).getByRole("button", { name: "Pause", exact: true }).click();
-  await dock(page).getByRole("button", { name: "Play", exact: true }).click();
-  await advances(page);
   await dock(page).getByRole("button", { name: "Pause", exact: true }).click();
   const place = (await audioState(page))!.time;
   await expect.poll(async () => (await serverPlace(page, kept.recordingId))?.position ?? -1).toBeGreaterThanOrEqual(place - 1);

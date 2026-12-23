@@ -98,7 +98,7 @@ test("offline-backend defaults to null, supports registration/reset, and integra
 
   const removed: string[] = [];
   const backend: OfflineBackend = {
-    async hasAudio(trackId) { return trackId === "t-cached"; },
+    async audioSize(trackId) { return trackId === "t-cached" ? 1024 : null; },
     async getAudioUrl(trackId) { return trackId === "t-cached" ? "capacitor://localhost/_capacitor_file_/t-cached.m4b" : null; },
     async downloadAudio() { return { size: 1024, mimeType: "audio/mp4" }; },
     async removeAudio(recordingId) { removed.push(recordingId); },
@@ -109,7 +109,7 @@ test("offline-backend defaults to null, supports registration/reset, and integra
 
   registerOfflineBackend(backend);
   assert.equal(getOfflineBackend(), backend);
-  assert.equal(await getOfflineBackend()!.hasAudio("t-cached"), true);
+  assert.equal(await getOfflineBackend()!.audioSize("t-cached"), 1024);
   assert.equal(await getOfflineBackend()!.getAudioUrl("t-cached"), "capacitor://localhost/_capacitor_file_/t-cached.m4b");
   await getOfflineBackend()!.removeAudio("rec-1");
   assert.deepEqual(removed, ["rec-1"]);

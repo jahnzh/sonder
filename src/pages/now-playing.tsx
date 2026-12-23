@@ -340,7 +340,7 @@ function ListenFace({
   const rows = (
     <>
       {showUpdate && <NativeAppUpdate inDialog />}
-      {p.error && playsThis && (
+      {p.error && (playsThis || p.askedRecordingId === book.recordingId) && (
         <p className="now-playing-error type-label" role="alert">
           {p.error}
         </p>

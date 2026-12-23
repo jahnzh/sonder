@@ -9,6 +9,9 @@
 # After a build, the newest SONDER_IMAGE_KEEP (5) commit images keep their tags and the older ones are untagged
 # (docker rmi without force: an image a container uses, or one with another tag, stays), and the build cache is trimmed
 # to SONDER_BUILD_CACHE_MAX (8gb, least recently used first).
+# The build's RUN steps use the network SONDER_BUILD_NETWORK names (docker build --network; empty passes none). Unset,
+# it is host when a nameserver of /etc/resolv.conf is Tailscale's MagicDNS (100.100.100.100), which Docker's default
+# bridge network cannot reach (#1003), and docker's default otherwise.
 # The last line says "image ready: <tag> (prebuilt)" or "image ready: <tag> (built in <seconds>s)".
 # Exit codes: 0 the image is ready, 1 the commit is unknown or the build failed, 2 bad usage.
 set -u
@@ -29,6 +32,13 @@ cache_max=${SONDER_BUILD_CACHE_MAX-8gb}
 keep=${SONDER_IMAGE_KEEP:-5}
 # Another repository only for a test project (deploy.sh's SONDER_DEPLOY_IMAGE_REPO).
 repo_name=${SONDER_DEPLOY_IMAGE_REPO:-sonder-audiobooks}
+if [ -n "${SONDER_BUILD_NETWORK+set}" ]; then
+  network=$SONDER_BUILD_NETWORK
+elif grep -Eqs '^nameserver[[:space:]]+100\.100\.100\.100([[:space:]]|$)' "${SONDER_RESOLV_CONF:-/etc/resolv.conf}"; then
+  network=host
+else
+  network=""
+fi
 case $keep in ''|*[!0-9]*) echo "SONDER_IMAGE_KEEP is a whole number, got: $keep" >&2; exit 2 ;; esac
 
 full=$(git rev-parse --verify "${1}^{commit}" 2>/dev/null) || { echo "unknown commit: $1" >&2; exit 1; }
@@ -55,7 +65,7 @@ echo "building $tag"
 began=$(now_ms)
 # The builder's own lines go to a file; a failed build prints their end.
 build_log=$(mktemp "${TMPDIR:-/tmp}/sonder-image-build-XXXXXX.log") || { echo "cannot create a build log" >&2; exit 1; }
-if ! git archive --format=tar "$full" | $docker build --progress=plain --label "sonder.commit=$full" -t "$tag" - >"$build_log" 2>&1; then
+if ! git archive --format=tar "$full" | $docker build --progress=plain ${network:+"--network=$network"} --label "sonder.commit=$full" -t "$tag" - >"$build_log" 2>&1; then
   tail -n 40 "$build_log" >&2
   echo "image build failed: $tag (the builder's lines: $build_log)" >&2
   exit 1
