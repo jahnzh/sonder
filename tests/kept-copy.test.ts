@@ -6,7 +6,7 @@ import type { Book, Track } from "../src/types.ts";
 
 globalThis.window = Object.assign(new EventTarget(), { fetch: globalThis.fetch }) as any;
 Object.defineProperty(navigator, "onLine", { value: true, configurable: true });
-const { localDB, validatedDownloads, downloadTrack } = await import("../src/lib.ts");
+const { localDB, validatedDownloads, downloadTrack, whileServerAnswers } = await import("../src/lib.ts");
 const { registerOfflineBackend } = await import("../src/offline-backend.ts");
 const { playbackInput, NOT_ON_DEVICE } = await import("../src/playback-sources.ts");
 const { setNativeAppForTesting } = await import("../src/api-config.ts");
@@ -67,16 +67,72 @@ test("a kept file whose record was lost gets it back when the server names its s
   assert.deepEqual([held.get("t")?.size, saved], [2048, ["t"]]);
 });
 
-test("Listen takes the kept copy when the server does not answer, and says so without one", async (t) => {
-  const held = downloads(t, row);
+/**
+ * A server that answers `answers` by path and leaves every other request open until the caller gives up; after the
+ * function it returns is called, every request fails.
+ */
+function server(t: TestContext, answers: Record<string, () => Response> = {}) {
+  let gone = false;
+  t.mock.method(globalThis, "fetch", (url: any, init: any) => {
+    if (gone) return Promise.reject(new TypeError("Failed to fetch"));
+    const answer = Object.entries(answers).find(([path]) => String(url).endsWith(path))?.[1];
+    if (answer) return Promise.resolve(answer());
+    return new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal.reason)));
+  });
+  return () => { gone = true; };
+}
+function asApp(t: TestContext) {
   setNativeAppForTesting(true);
   t.after(() => setNativeAppForTesting(null));
-  // Never answered, but for the caller's own limit.
-  t.mock.method(globalThis, "fetch", (_url: any, init: any) => new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason))));
+}
+
+test("Listen takes the kept copy when the server does not answer, and says so without one", async (t) => {
+  const held = downloads(t, row);
+  asApp(t);
+  const goes = server(t);
   const started = Date.now();
   assert.equal((await playbackInput(book, track)).first.source, "device");
   assert.ok(Date.now() - started < 4_000);
   held.clear();
-  t.mock.method(globalThis, "fetch", async () => { throw new TypeError("Failed to fetch"); });
+  goes();
   await assert.rejects(playbackInput(book, track), { message: NOT_ON_DEVICE });
+});
+
+test("Listen plays a kept file whose record was lost, or that the device could not check; only a certain no is not on the device", async (t) => {
+  downloads(t);
+  asApp(t);
+  t.mock.method(globalThis, "fetch", async () => { throw new TypeError("Failed to fetch"); });
+  let answer = (): number | null => 1024;
+  storage(t, () => answer());
+  assert.equal((await playbackInput(book, track)).first.source, "device");
+  answer = () => { throw new Error("The plugin failed."); };
+  assert.equal((await playbackInput(book, track)).first.source, "device");
+  answer = () => null;
+  await assert.rejects(playbackInput(book, track), { message: NOT_ON_DEVICE });
+});
+
+test("a track the player holds goes on when the connection is gone", async (t) => {
+  downloads(t);
+  asApp(t);
+  storage(t, () => null);
+  t.mock.method(globalThis, "fetch", async () => { throw new TypeError("Failed to fetch"); });
+  assert.ok((await playbackInput(book, track, false, undefined, true)).first);
+});
+
+test("a slow answer is waited for while the server answers at all, and given up when it does not", async (t) => {
+  let release!: (value: string) => void;
+  const slow = () => new Promise<string>((resolve) => { release = resolve; });
+  let checks = 0;
+  const goes = server(t, { "/api/health": () => {
+    if (++checks === 3) release("the sources");
+    return Response.json({ ok: true });
+  } });
+  assert.equal(await whileServerAnswers(slow, 10), "the sources");
+  assert.equal(checks, 3);
+  goes();
+  let gaveUp = false;
+  await assert.rejects(whileServerAnswers((signal) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => { gaveUp = true; reject(signal.reason); })), 10), { name: "TimeoutError" });
+  assert.equal(gaveUp, true);
+  // A request that fails is not waited for.
+  await assert.rejects(whileServerAnswers(async () => { throw new TypeError("Failed to fetch"); }), TypeError);
 });

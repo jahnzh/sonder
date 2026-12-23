@@ -6,8 +6,8 @@
 // visits: the manifest is revalidated by its ETag (a 304 without a body), a part's address holds the key and is
 // cached for good.
 import type { PreparedManifest } from "../server/prepared-text";
-import { ApiError, api } from "./lib";
-import { KEPT_COPY_WAIT_MS, READ_LIMITS, timeLimit, within } from "./within";
+import { ApiError, api, whileServerAnswers } from "./lib";
+import { KEPT_COPY_WAIT_MS, within } from "./within";
 import { partAddress, preparedBase } from "./keep-text";
 import { keptManifest, keptPart, keptTextKey, noticePreparedAnswer } from "./keep-text-store";
 
@@ -219,7 +219,7 @@ export function reportRefused(id: string, key: string, part: number, refused: re
  */
 async function loadManifest(id: string): Promise<PreparedManifest> {
   const kept = await keptManifest(id).catch(() => null);
-  const ask = () => api<PreparedManifest>(`/reader/${encodeURIComponent(id)}/prepared`, {}, READ_LIMITS);
+  const ask = () => whileServerAnswers((signal) => api<PreparedManifest>(`/reader/${encodeURIComponent(id)}/prepared`, { signal }));
   const asked = (kept ? ask() : patiently(ask)).then((manifest) => {
     void noticePreparedAnswer(id, manifest).catch(() => {});
     return manifest;
@@ -243,15 +243,11 @@ async function load(id: string, started: number): Promise<PreparedBook> {
     // A kept book's part is on this device (#805): its address names the output, so the kept copy is the server's.
     const copy = kept ? await keptPart(address).catch(() => null) : null;
     if (copy !== null) return copy;
-    const limit = timeLimit(READ_LIMITS);
-    let response: Response;
-    try {
-      response = await fetch(address, { signal: limit.signal });
-      limit.answered();
-      if (response.ok) return await response.text();
-    } finally {
-      limit.done();
-    }
+    const { response, text } = await whileServerAnswers(async (signal) => {
+      const response = await fetch(address, { signal });
+      return { response, text: response.ok ? await response.text() : null };
+    });
+    if (text !== null) return text;
     const answer = (await response.json().catch(() => ({}))) as { error?: string; code?: string };
     if (response.status === 404 && answer.code === "prepared_stale") {
       // The next open asks for the manifest again.

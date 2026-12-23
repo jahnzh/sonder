@@ -294,6 +294,32 @@ for (const network of ["airplane", "silent"] as const) {
     await made.remove();
   });
 
+  test(`a kept audiobook whose record was lost still plays its file (${network})`, async ({ browser, page: server }) => {
+    const made = await importBook(server, "Listen");
+    const context = await openedOnce(browser);
+    const files = await keepBook(context, made.workId, /^Audiobook · /);
+    const damaged = await context.newPage();
+    await damaged.goto("/icon.svg");
+    await damaged.evaluate(() => new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open("sonder");
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const tx = open.result.transaction("downloads", "readwrite");
+        tx.objectStore("downloads").clear();
+        tx.oncomplete = () => (open.result.close(), resolve());
+      };
+    }));
+    await damaged.close();
+    await lose(context, network);
+    const page = await press(context, made.workId, "Listen");
+    await expect(listenFace(page)).toBeVisible({ timeout: 6_000 });
+    await expect.poll(() => page.evaluate(() => ((window as any).__audioCalls as { method: string; url?: string }[]).filter((c) => c.method === "load").map((c) => c.url?.replace(/[^/]+$/, ""))))
+      .toEqual(["file:///data/sonder-audio/"]);
+    expect(await heldFiles(page)).toBe(files);
+    await context.close();
+    await made.remove();
+  });
+
   test(`a kept ebook opens after a cold start (${network})`, async ({ browser, page: server }) => {
     const made = await importBook(server, "Read");
     const context = await openedOnce(browser);
