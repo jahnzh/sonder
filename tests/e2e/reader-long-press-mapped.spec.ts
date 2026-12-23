@@ -9,7 +9,7 @@ import {test,expect,type Page,type Locator} from "@playwright/test";
 import {readFileSync} from "node:fs";
 import {randomUUID} from "node:crypto";
 import {readerFixture} from "../reader-fixture";
-import {installReaderWaitBudget,READER_WAIT_MS} from "./timing";
+import { READER_WAIT_MS} from "./timing";
 import {openRead} from "./now-playing";
 import {playFromLibrary} from "./library-play";
 import {narratedPressPoint} from "../../scripts/live-reader-controls.mjs";
@@ -18,7 +18,6 @@ import {doubleTap} from "./reader-controls";
 import { installReaderFrames } from "./reader-frames";
 
 test.use({viewport:{width:390,height:844}});
-installReaderWaitBudget(test);
 installReaderFrames(test);
 const imported:string[]=[];
 test.afterEach(async({page})=>{
@@ -108,7 +107,6 @@ async function textAt(room:Locator,point:{x:number;y:number}){
 }
 
 test("the live check's double tap lands on the narrated sentence of a partly mapped edition and listens from there; the unmapped sentence before it asks for a map",async({page})=>{
- test.setTimeout(120_000);
  await instrument(page);
  const {title,narrated,NARRATED}=await fixture(page);
  await page.goto("/");

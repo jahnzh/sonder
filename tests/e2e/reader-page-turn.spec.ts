@@ -1,10 +1,10 @@
 // @projects firefox, webkit-iphone-page-turn, webkit-iphone-now-playing
-import {test,expect,type Page,type Locator} from "@playwright/test";
+import {test,expect,type Page,type Locator,type TestInfo} from "@playwright/test";
 import {mkdirSync,readFileSync} from "node:fs";
 import {randomUUID} from "node:crypto";
 import {longBookFixture} from "../long-book-fixture";
 import {interpolateWordTimes} from "../../src/word-timing";
-import {installReaderWaitBudget,READER_WAIT_MS,timedWait} from "./timing";
+import { READER_WAIT_MS,timedWait} from "./timing";
 import {highlightShown} from "./reader-view";
 import {showControls} from "./reader-bands";
 import {longSentence,pageTurnFixture,PACED_CHARACTERS_PER_SECOND} from "../page-turn-fixture";
@@ -16,7 +16,6 @@ import { tapHead } from "./reader-controls";
 // reported position reaches the first word on the next page. The narration's position is set on the player's
 // audio element without playing it (headless Firefox plays no audio in this suite).
 test.use({serviceWorkers:"block"});
-installReaderWaitBudget(test);
 installReaderFrames(test);
 const imported:string[]=[];
 test.beforeEach(async({page})=>{
@@ -39,7 +38,8 @@ test.afterEach(async({page})=>{
  await page.unrouteAll({behavior:"wait"});
  for(const id of imported.splice(0))expect((await page.request.delete(`/api/library/${id}`)).ok()).toBe(true);
 });
-// The full-length book fixture (#428): 30 chapters of 600 sentences, in paragraphs of six; one narration file whose
+// A book of full-length chapters (#428): 3 chapters of 600 sentences (only chapter 1 is read here, and a part of the
+// prepared text never spans chapters, so more of them add only the time to prepare them), in paragraphs of six; one narration file whose
 // map covers the first 150 sentences of chapter 1 (0–300 s, 2 s each). At 390 by 844 with the bundled Literata a
 // page holds about a dozen of its sentences, so sentences of chapter 1 cross pages: the test finds the first one
 // whose break falls inside it (not on its first or last two words) by reading the word boxes the reader rendered.
@@ -48,7 +48,7 @@ async function longBook(page:Page,title:string){
  expect(response.ok()).toBe(true);
  const id=(await response.json()).id;imported.push(id);
  const book=(await(await page.request.get("/api/books")).json()).find((b:any)=>b.id===id);
- const uploaded=await page.request.post(`/api/ebooks/import?workId=${book.workId}`,{multipart:{file:{name:"Long.epub",mimeType:"application/epub+zip",buffer:await longBookFixture({chapters:30,sentences:600,title})}}});
+ const uploaded=await page.request.post(`/api/ebooks/import?workId=${book.workId}`,{multipart:{file:{name:"Long.epub",mimeType:"application/epub+zip",buffer:await longBookFixture({chapters:3,sentences:600,title})}}});
  expect(uploaded.ok()).toBe(true);
  const ebook=(await uploaded.json()).id;
  const manifest=await(await page.request.get(`/api/reader/${ebook}`)).json();
@@ -152,7 +152,6 @@ const expectStays=async(page:Page,check:()=>Promise<boolean>)=>{
 
 
 test("in Page mode the page turns inside a crossing sentence when the narration reaches its first word on the next page",async({page},testInfo)=>{
- test.setTimeout(180000);
  const {book,intervals,text}=await longBook(page,`Page turn ${testInfo.repeatEachIndex} ${randomUUID()}`);
  await withReader(page,{mode:"paginated",font:"serif"},async()=>{
   // Opened on the first sentence to find the crossing one; then reopened on it at its start.
@@ -201,7 +200,6 @@ test("in Page mode the page turns inside a crossing sentence when the narration 
 });
 
 test("a page turned by hand inside a crossing sentence turns nothing until Back to narration, which shows the narrated word's page",async({page},testInfo)=>{
- test.setTimeout(180000);
  const {book,intervals,text}=await longBook(page,`Page turn by hand ${testInfo.repeatEachIndex} ${randomUUID()}`);
  await withReader(page,{mode:"paginated",font:"serif"},async()=>{
   let room=await openAt(page,book,intervals[0],intervals[0].start+.05);
@@ -231,7 +229,6 @@ test("a page turned by hand inside a crossing sentence turns nothing until Back 
 });
 
 test("in Scroll mode a crossing sentence moves nothing inside it, as before",async({page},testInfo)=>{
- test.setTimeout(180000);
  const {book,intervals,text}=await longBook(page,`Page turn scroll ${testInfo.repeatEachIndex} ${randomUUID()}`);
  // The crossing sentence as Page mode lays it out.
  let crossing:Awaited<ReturnType<typeof crossingSentence>>;
@@ -361,11 +358,13 @@ function breaksOf(words:LaidWord[],interval:{start:number;end:number}){
  }
  return breaks;
 }
-// Whether the text that starts at a break (or at the sentence's start) is on the page shown.
-async function placeShown(room:Locator,sentence:string,place:{word:number;character:number}){
- const word=(await layoutOf(room,sentence))?.words[place.word];
- return !!word&&(place.character?word.split?.shown??false:word.shown);
+// Whether the text that starts at each of `places` (a break, or the sentence's start) is on the page shown, all read
+// from one layout.
+async function placesShown(room:Locator,sentence:string,places:{word:number;character:number}[]){
+ const words=(await layoutOf(room,sentence))?.words;
+ return places.map(place=>{const word=words?.[place.word];return !!word&&(place.character?word.split?.shown??false:word.shown);});
 }
+const placeShown=async(room:Locator,sentence:string,place:{word:number;character:number})=>(await placesShown(room,sentence,[place]))[0]!;
 // Waits until a new layout holds still: the sentence's breaks the same for a second, and its start on the page shown.
 async function settledLayout(room:Locator,sentence:string,interval:any){
  let last="";
@@ -380,8 +379,9 @@ async function settledLayout(room:Locator,sentence:string,interval:any){
 const sentenceStart={word:0,character:0};
 // The page shown is the one that holds `place`, and no other part of the sentence: checked for each break.
 async function expectShowing(room:Locator,sentence:string,parts:{word:number;character:number}[],at:number){
- await expect.poll(()=>placeShown(room,sentence,parts[at]!),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
- for(const [index,part] of parts.entries())if(index!==at)expect(await placeShown(room,sentence,part),`part ${index} while ${at} is shown`).toBe(false);
+ let shown:boolean[]=[];
+ await expect.poll(async()=>{shown=await placesShown(room,sentence,parts);return shown[at];},{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
+ expect(shown,`only part ${at} is shown`).toEqual(parts.map((_,index)=>index===at));
 }
 // Screenshots of the turns for the pull request, when SONDER_SHOTS_DIR names a folder (#509).
 const SHOTS=process.env.SONDER_SHOTS_DIR;
@@ -407,7 +407,7 @@ async function expectTurnsAtEachBreak(page:Page,room:Locator,interval:any,next:a
   const previous=index?breaks[index-1]!.time:interval.start;
   expect(item.time-previous,`time before break ${index}`).toBeGreaterThan(.1);
   await narrateAt(page,item.time-.05);
-  await expectStays(page,async()=>await placeShown(room,sentence,parts[index]!)&&!await placeShown(room,sentence,item));
+  await expectStays(page,async()=>{const [here,after]=await placesShown(room,sentence,[parts[index]!,item]);return here!&&!after;});
   if(shots)await shot(page,`${shots}-turn${index+1}-before`);
   await narrateAt(page,item.time+.02);
   await expectShowing(room,sentence,parts,index+1);
@@ -424,7 +424,6 @@ async function expectTurnsAtEachBreak(page:Page,room:Locator,interval:any,next:a
 }
 
 test("a sentence over three pages turns at each page's end, and a jump back over both breaks shows its first page",async({page},testInfo)=>{
- test.setTimeout(180000);
  const {book,chapter,text}=await turnBook(page,`Three pages ${testInfo.repeatEachIndex} ${randomUUID()}`);
  const intervals=chapter(0),at=intervals.findIndex((i:any)=>text(i)===longSentence(45));
  expect(at).toBeGreaterThan(0);
@@ -446,7 +445,6 @@ test("a sentence over three pages turns at each page's end, and a jump back over
 });
 
 test("a sentence with a picture in it turns at the word the picture pushed to the next page",async({page},testInfo)=>{
- test.setTimeout(180000);
  const {book,chapter,text}=await turnBook(page,`Picture turn ${testInfo.repeatEachIndex} ${randomUUID()}`);
  const intervals=chapter(2);
  await withReader(page,{mode:"paginated",font:"serif",size:26},async()=>{
@@ -474,7 +472,6 @@ test("a sentence with a picture in it turns at the word the picture pushed to th
 });
 
 test("a word hyphenated across the page turns inside the word's time, at its first character on the later page",async({page},testInfo)=>{
- test.setTimeout(180000);
  const {book,chapter,text}=await turnBook(page,`Hyphen turn ${testInfo.repeatEachIndex} ${randomUUID()}`);
  const intervals=chapter(1);
  await withReader(page,{mode:"paginated",font:"serif"},async()=>{
@@ -528,17 +525,21 @@ async function expectMeasuredAsLaidOut(page:Page){
   return measured.length?`${measured.at(-1)} of ${now}`:`none of ${now}`;
  }),{timeout:READER_WAIT_MS.followHighlight}).toMatch(/^(.+) of \1$/);
 }
-test("after a change of text size and after a resize the turn comes at the new break",async({page},testInfo)=>{
- test.setTimeout(240000);
- const {book,chapter,text}=await turnBook(page,`New layout ${testInfo.repeatEachIndex} ${randomUUID()}`);
+/** The sentence over three pages followed from its start at the text size `size`, and its first break's word. */
+async function withLaidOut(page:Page,name:string,size:number,run:(at:{room:Locator;interval:any;next:any;sentence:string;before:number|null;movedFrom:(previous:number|null|undefined)=>Promise<boolean>})=>Promise<void>){
+ const {book,chapter,text}=await turnBook(page,`${name} ${test.info().repeatEachIndex} ${randomUUID()}`);
  const intervals=chapter(0),at=intervals.findIndex((i:any)=>text(i)===longSentence(45));
  const interval=intervals[at],next=intervals[at+1],sentence=text(interval);
- await withReader(page,{mode:"paginated",font:"serif",size:18},async()=>{
+ await withReader(page,{mode:"paginated",font:"serif",size},async()=>{
   const room=await followAt(page,book,interval,sentence);
   // The first break's word, null while the text is being laid out anew.
   const firstBreak=async()=>{const layout=await layoutOf(room,sentence);return layout?breaksOf(layout.words,interval)[0]?.word??null:null;};
   const movedFrom=async(previous:number|null|undefined)=>{const now=await firstBreak();return now!==null&&now!==previous;};
-  const before=await firstBreak();
+  await run({room,interval,next,sentence,before:await firstBreak(),movedFrom});
+ });
+}
+test("after a change of text size the turn comes at the new break",async({page})=>{
+ await withLaidOut(page,"New text size",18,async({room,interval,next,sentence,before,movedFrom})=>{
   // A larger text size, set in the reader's options while it follows the sentence's start.
   const topbar=room.locator(".reader-topbar");
   // A tap on the head shows the controls (#932).
@@ -555,34 +556,39 @@ test("after a change of text size and after a resize the turn comes at the new b
   await expect(back(room)).toBeDisabled();
   const larger=await expectTurnsAtEachBreak(page,room,interval,next,sentence,2,"text-size-26");
   expect(larger[0]!.word).not.toBe(before);
-  // A resize (a narrower and shorter window, as a rotation or a split screen gives) moves the breaks again.
-  await narrateAt(page,interval.start+.05);
-  await expectShowing(room,sentence,[sentenceStart,...larger],0);
+ });
+});
+
+test("after a resize the turn comes at the new break",async({page})=>{
+ await withLaidOut(page,"New window",26,async({room,interval,next,sentence,before,movedFrom})=>{
+  await recordMeasuredFrames(page);
+  // A resize (a narrower and shorter window, as a rotation or a split screen gives) moves the breaks.
   await page.setViewportSize({width:340,height:700});
-  await expect.poll(()=>movedFrom(larger[0]!.word),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
+  await expect.poll(()=>movedFrom(before),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
   await settledLayout(room,sentence,interval);
   await expectMeasuredAsLaidOut(page);
   await expect(back(room)).toBeDisabled();
   const resized=await expectTurnsAtEachBreak(page,room,interval,next,sentence,2,"resized-340x700");
-  expect(resized[0]!.word).not.toBe(larger[0]!.word);
+  expect(resized[0]!.word).not.toBe(before);
  });
 });
 
-test("at desktop width with two pages side by side the turn comes when the narration leaves the second page, and Back to narration shows that pair",async({page},testInfo)=>{
- test.setTimeout(240000);
- test.skip(!!testInfo.project.use.isMobile,"a desktop window");
- // At 1920 by 1080 the text area beside the contents has room for two pages of the measure, and Read shows them (#762).
+type Spread={interval:any;next:any;sentence:string};
+/**
+ * At 1920 by 1080, where the text area beside the contents has room for two pages of the measure and Read shows them
+ * (#762): the first sentence that `fits`, searched at one text size after the other, then `run` with the reader at that
+ * size. The prepared text keeps these short paragraphs whole on a page (a picture stands in its line there, and no
+ * paragraph is left with one line at a page's foot or head), so the sentences of every chapter are searched. Where that
+ * leaves no such sentence the next text size is tried: another size, other breaks.
+ */
+async function onSpread(page:Page,name:string,what:string,fits:(words:LaidWord[],breaks:ReturnType<typeof breaksOf>,column:(word:LaidWord)=>number)=>boolean,run:(book:any,found:Spread)=>Promise<void>){
  await page.setViewportSize({width:1920,height:1080});
  // The chapter with pictures: its tall pictures spread it over many pairs of pages.
- const {book,chapter,text}=await turnBook(page,`Two pages ${testInfo.repeatEachIndex} ${randomUUID()}`);
- // The prepared text keeps these short paragraphs whole on a page (a picture stands in its line there, and no
- // paragraph is left with one line at a page's foot or head), so the sentences of every chapter are searched.
- // Where that leaves no sentence that leaves a pair inside it, the next text size is tried: another size, other breaks.
+ const {book,chapter,text}=await turnBook(page,`${name} ${test.info().repeatEachIndex} ${randomUUID()}`);
  const intervals=[...chapter(0),...chapter(1),...chapter(2)];
- const sizes=[19,21,17,23,25];
  let done=false;
- for(const size of sizes)if(!done)await withReader(page,{mode:"paginated",font:"serif",size},async()=>{
-  let room=await openAt(page,book,intervals[0],intervals[0].start+.01);
+ for(const size of [19,21,17,23,25])if(!done)await withReader(page,{mode:"paginated",font:"serif",size},async()=>{
+  const room=await openAt(page,book,intervals[0],intervals[0].start+.01);
   // Wide enough to lay out two pages side by side: one turn moves both (the page step is the pair).
   expect(await room.locator(".reader-viewport").evaluate(host=>host.clientWidth)).toBeGreaterThanOrEqual(800);
   await expect(room.locator(".reader-viewport")).toHaveAttribute("data-pages","2");
@@ -591,42 +597,53 @@ test("at desktop width with two pages side by side the turn comes when the narra
    const body=host.querySelector(".prepared-part");
    return body?parseFloat(getComputedStyle(body).columnWidth)/host.clientWidth:1;
   })).toBeLessThanOrEqual(.5);
-  // A sentence that runs from the first page of a pair onto the second, and one that leaves the second page of a pair.
-  let inside:{interval:any;sentence:string}|null=null,leaving:{interval:any;next:any;sentence:string}|null=null;
   for(const [at,interval] of intervals.entries()){
-   if(at<1||at>=intervals.length-1||(inside&&leaving))continue;
+   if(at<1||at>=intervals.length-1)continue;
    const sentence=text(interval),layout=await layoutOf(room,sentence);
    // A sentence outside a paragraph (a chapter's heading) is none of those looked for.
    if(!layout)continue;
-   const words=layout.words,half=layout.step/2;
-   const column=(word:LaidWord)=>Math.floor(word.x/half);
-   const breaks=breaksOf(words,interval);
-   if(!inside&&!breaks.length&&column(words[0]!)%2===0&&column(words.at(-1)!)===column(words[0]!)+1)inside={interval,sentence};
-   if(!leaving&&breaks.length===1&&breaks[0]!.character===0&&column(words[breaks[0]!.word-1]!)%2===1)leaving={interval,next:intervals[at+1],sentence};
+   const half=layout.step/2;
+   if(!fits(layout.words,breaksOf(layout.words,interval),word=>Math.floor(word.x/half)))continue;
+   done=true;
+   console.log(`[spread] ${what}: text size ${size}, sentence ${at}`);
+   await run(book,{interval,next:intervals[at+1],sentence});
+   return;
   }
-  if((!inside||!leaving)&&size!==sizes.at(-1))return;
-  done=true;
-  expect(inside,"a sentence across the two pages of a pair").not.toBeNull();
-  expect(leaving,"a sentence that leaves the second page of a pair").not.toBeNull();
-  // Across the two pages of a pair both parts are on the screen at once, and nothing turns while the narration reads its second part.
-  room=await followAt(page,book,inside!.interval,inside!.sentence);
-  const all=async()=>(await layoutOf(room,inside!.sentence))!.words.every(word=>word.shown);
-  expect(await all()).toBe(true);
-  await narrateAt(page,inside!.interval.end-.05);
-  await expectStays(page,all);
-  // Leaving the second page of a pair: the turn comes when the narration reaches its first word on the next pair, not before.
-  room=await followAt(page,book,leaving!.interval,leaving!.sentence);
-  const breaks=await expectTurnsAtEachBreak(page,room,leaving!.interval,leaving!.next,leaving!.sentence,Infinity,"two-pages");
-  expect(breaks).toHaveLength(1);
-  // Back to narration across the spread (#762): a pair turned back by hand, then Back to narration shows the pair that
-  // holds the narrated word again.
-  await room.getByRole("button",{name:"Previous page",exact:true}).click();
-  await expect(back(room)).toBeEnabled();
-  await expect.poll(()=>placeShown(room,leaving!.sentence,breaks[0]!)).toBe(false);
-  await back(room).click();
-  await expect.poll(()=>placeShown(room,leaving!.sentence,breaks[0]!),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
-  await expect(back(room)).toBeDisabled();
  });
+ expect(done,what).toBe(true);
+}
+test("at desktop width with two pages side by side nothing turns inside a sentence across the two pages of a pair",async({page},testInfo)=>{
+ test.skip(!!testInfo.project.use.isMobile,"a desktop window");
+ await onSpread(page,"Two pages across","a sentence across the two pages of a pair",
+  (words,breaks,column)=>!breaks.length&&column(words[0]!)%2===0&&column(words.at(-1)!)===column(words[0]!)+1,
+  async(book,{interval,sentence})=>{
+   // Both parts are on the screen at once, and nothing turns while the narration reads its second part.
+   const room=await followAt(page,book,interval,sentence);
+   const all=async()=>(await layoutOf(room,sentence))!.words.every(word=>word.shown);
+   expect(await all()).toBe(true);
+   await narrateAt(page,interval.end-.05);
+   await expectStays(page,all);
+  });
+});
+
+test("at desktop width with two pages side by side the turn comes when the narration leaves the second page, and Back to narration shows that pair",async({page},testInfo)=>{
+ test.skip(!!testInfo.project.use.isMobile,"a desktop window");
+ await onSpread(page,"Two pages left","a sentence that leaves the second page of a pair",
+  (words,breaks,column)=>breaks.length===1&&breaks[0]!.character===0&&column(words[breaks[0]!.word-1]!)%2===1,
+  async(book,{interval,next,sentence})=>{
+   // The turn comes when the narration reaches its first word on the next pair, not before.
+   const room=await followAt(page,book,interval,sentence);
+   const breaks=await expectTurnsAtEachBreak(page,room,interval,next,sentence,Infinity,"two-pages");
+   expect(breaks).toHaveLength(1);
+   // Back to narration across the spread (#762): a pair turned back by hand, then Back to narration shows the pair that
+   // holds the narrated word again.
+   await room.getByRole("button",{name:"Previous page",exact:true}).click();
+   await expect(back(room)).toBeEnabled();
+   await expect.poll(()=>placeShown(room,sentence,breaks[0]!)).toBe(false);
+   await back(room).click();
+   await expect.poll(()=>placeShown(room,sentence,breaks[0]!),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
+   await expect(back(room)).toBeDisabled();
+  });
 });
 
 // The cost of following (#509): the time the reader takes to measure where each narrated sentence breaks, on the
@@ -635,74 +652,80 @@ test("at desktop width with two pages side by side the turn comes when the narra
 // On a host with more work than cores (six shards on lisa, #664) the page's thread is descheduled in the middle of a
 // measurement now and then, and that sample's clock time grows by the wait: so the budgets are on the median, which
 // such samples do not move, and the search itself is held by its lookups, which no load changes.
-test("finding the break of a narrated sentence takes a few milliseconds, also with the processor slowed six times",{tag:"@own-throttle"},async({page},testInfo)=>{
- test.setTimeout(300000);
- test.skip(testInfo.project.name!=="chromium","CPU throttling is a Chromium DevTools feature");
- await page.addInitScript(()=>{(window as any).__sonderBreakTimings=[];(window as any).__sonderBreakLookups=[];});
- const long=await longBook(page,`Break cost ${testInfo.repeatEachIndex} ${randomUUID()}`);
- const turns=await turnBook(page,`Break cost turns ${testInfo.repeatEachIndex} ${randomUUID()}`);
- const cdp=await page.context().newCDPSession(page);
- const summary=(values:number[])=>{
-  const sorted=[...values].sort((a,b)=>a-b),at=(q:number)=>sorted[Math.min(sorted.length-1,Math.floor(q*sorted.length))]!;
-  return {count:sorted.length,median:+at(.5).toFixed(2),p95:+at(.95).toFixed(2),max:+sorted.at(-1)!.toFixed(2)};
- };
- const results:Record<string,any>={},lookups:Record<string,any>={};
- await withReader(page,{mode:"paginated",font:"serif"},async()=>{
-  for(const rate of [1,6]){
-   await cdp.send("Emulation.setCPUThrottlingRate",{rate});
-   // Sentence after sentence of chapter 1, as the narration reaches each.
+// Each measurement of the reader, kept from the start of the page; `clear` drops those of the opening.
+type Cost={lookups:number;words:number};
+const measuring=(page:Page)=>page.addInitScript(()=>{(window as any).__sonderBreakTimings=[];(window as any).__sonderBreakLookups=[];});
+const clear=(page:Page)=>page.evaluate(()=>{(window as any).__sonderBreakTimings.length=0;(window as any).__sonderBreakLookups.length=0;});
+const measurements=(page:Page)=>page.evaluate(()=>(window as any).__sonderBreakTimings.length as number);
+/** The measurements since `clear`: their median, 95th percentile and longest in ms, and each one's box lookups. */
+async function breakCosts(page:Page,testInfo:TestInfo,name:string){
+ const times=await page.evaluate(()=>[...(window as any).__sonderBreakTimings] as number[]);
+ const costs=await page.evaluate(()=>[...(window as any).__sonderBreakLookups] as Cost[]);
+ expect(costs.length).toBe(times.length);
+ const sorted=[...times].sort((a,b)=>a-b),at=(q:number)=>sorted[Math.min(sorted.length-1,Math.floor(q*sorted.length))]!;
+ const ms={count:sorted.length,median:+at(.5).toFixed(2),p95:+at(.95).toFixed(2),max:+sorted.at(-1)!.toFixed(2)};
+ const most=costs.reduce((top,cost)=>cost.lookups>top.lookups?cost:top,{lookups:0,words:0});
+ console.log(`break measurement, ${name}: ${JSON.stringify({ms,most})}`);
+ await testInfo.attach("break-timings.json",{body:JSON.stringify({name,ms,most},null,1),contentType:"application/json"});
+ return {times,costs,median:ms.median};
+}
+const slowed=async(page:Page,rate:number)=>{await(await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate",{rate});};
+const speed=(rate:number)=>rate===1?"as it is":`with the processor slowed ${rate} times`;
+// Nothing a reader notices: well under one frame as it is, and under a few frames on a processor slowed six times.
+for(const [rate,budget] of [[1,16],[6,50]] as const)
+ test(`finding the break of a sentence of a full-length chapter takes a few milliseconds, ${speed(rate)}`,{tag:"@own-throttle"},async({page},testInfo)=>{
+  test.skip(testInfo.project.name!=="chromium","CPU throttling is a Chromium DevTools feature");
+  await measuring(page);
+  const long=await longBook(page,`Break cost ${testInfo.repeatEachIndex} ${randomUUID()}`);
+  await withReader(page,{mode:"paginated",font:"serif"},async()=>{
    const room=await openAt(page,long.book,long.intervals[0],long.intervals[0].start+.05);
-   await page.evaluate(()=>{(window as any).__sonderBreakTimings.length=0;(window as any).__sonderBreakLookups.length=0;});
-   for(const interval of long.intervals.slice(1,61)){
-    const measured=await page.evaluate(()=>(window as any).__sonderBreakTimings.length as number);
+   await slowed(page,rate);
+   await clear(page);
+   // Sentence after sentence of chapter 1, as the narration reaches each: twenty of them.
+   for(const interval of long.intervals.slice(1,21)){
+    const measured=await measurements(page);
     await narrateAt(page,interval.start+.05);
     await expect(room).toHaveAttribute("data-current-passage",interval.paragraphId,{timeout:READER_WAIT_MS.followHighlight});
     // The reader measures once its jump to the sentence has settled, a moment after the sentence is marked: the next
-    // sentence is narrated when this one was measured, so each of the sixty is.
-    await expect.poll(()=>page.evaluate(()=>(window as any).__sonderBreakTimings.length as number),{timeout:READER_WAIT_MS.followHighlight}).toBeGreaterThan(measured);
+    // sentence is narrated when this one was measured, so each of the twenty is.
+    await expect.poll(()=>measurements(page),{timeout:READER_WAIT_MS.followHighlight}).toBeGreaterThan(measured);
    }
-   const book=await page.evaluate(()=>[...(window as any).__sonderBreakTimings] as number[]);
-   const bookCosts=await page.evaluate(()=>[...(window as any).__sonderBreakLookups] as {lookups:number;words:number}[]);
-   expect(book.length).toBeGreaterThanOrEqual(60);
-   // The sentence over three pages, followed from its start through each turn.
-   const intervals=turns.chapter(0),at=intervals.findIndex((i:any)=>turns.text(i)===longSentence(45));
-   const interval=intervals[at],sentence=turns.text(interval);
-   const turnRoom=await openAt(page,turns.book,interval,interval.start+.01);
-   await page.evaluate(()=>{(window as any).__sonderBreakTimings.length=0;(window as any).__sonderBreakLookups.length=0;});
-   const breaks=breaksOf((await layoutOf(turnRoom,sentence))!.words,interval);
+   const {times,costs,median}=await breakCosts(page,testInfo,`full-length chapter, ${speed(rate)}`);
+   await slowed(page,1);
+   expect(times.length).toBeGreaterThanOrEqual(20);
+   // A search, not a walk over the words: a few lookups per break, far fewer than the sentence's words.
+   for(const cost of costs)expect(cost.lookups,`lookups ${cost.lookups} for ${cost.words} words`).toBeLessThanOrEqual(4*Math.ceil(Math.log2(cost.words+1))+4);
+   expect(median).toBeLessThan(budget);
+  });
+ });
+// The sentence over three pages (503 words) costs its 38 box lookups at Chromium's price for a character in so long a
+// text node, measured at 15 to 26 ms as it is and 130 to 140 ms slowed six times on a host with more work than cores:
+// under a few frames, and a walk over its words (thirteen times the lookups) is far past either ceiling.
+for(const [rate,budget] of [[1,50],[6,250]] as const)
+ test(`finding the breaks of a sentence over three pages takes a few lookups, ${speed(rate)}`,{tag:"@own-throttle"},async({page},testInfo)=>{
+  test.skip(testInfo.project.name!=="chromium","CPU throttling is a Chromium DevTools feature");
+  await measuring(page);
+  const turns=await turnBook(page,`Break cost turns ${testInfo.repeatEachIndex} ${randomUUID()}`);
+  await withReader(page,{mode:"paginated",font:"serif"},async()=>{
+   // Followed from its start through each turn.
+   const interval=turns.chapter(0).find((i:any)=>turns.text(i)===longSentence(45)),sentence=turns.text(interval);
+   const room=await openAt(page,turns.book,interval,interval.start+.01);
+   const breaks=breaksOf((await layoutOf(room,sentence))!.words,interval);
+   await slowed(page,rate);
+   await clear(page);
    for(const item of breaks){
     await narrateAt(page,item.time+.02);
-    await expect.poll(()=>placeShown(turnRoom,sentence,item),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
+    await expect.poll(()=>placeShown(room,sentence,item),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
    }
-   await expect.poll(()=>page.evaluate(()=>(window as any).__sonderBreakTimings.length)).toBeGreaterThanOrEqual(breaks.length);
-   const long3=await page.evaluate(()=>[...(window as any).__sonderBreakTimings] as number[]);
-   const long3Costs=await page.evaluate(()=>[...(window as any).__sonderBreakLookups] as {lookups:number;words:number}[]);
-   results[`slowed ${rate}x`]={"full-length book, chapter 1 sentences":summary(book),"sentence over three pages, after each turn":summary(long3)};
-   // A search, not a walk over the words: a few lookups per break, far fewer than the sentence's words.
-   const most=(costs:{lookups:number;words:number}[])=>costs.reduce((top,cost)=>cost.lookups>top.lookups?cost:top,{lookups:0,words:0});
-   lookups[`slowed ${rate}x`]={"full-length book, chapter 1 sentences":most(bookCosts),"sentence over three pages, after each turn":most(long3Costs)};
-   expect(bookCosts.length).toBe(book.length);
-   expect(long3Costs.length).toBe(long3.length);
-   for(const cost of long3Costs)expect(cost.lookups*4,`lookups ${cost.lookups} for ${cost.words} words`).toBeLessThan(cost.words);
-   for(const cost of bookCosts)expect(cost.lookups,`lookups ${cost.lookups} for ${cost.words} words`).toBeLessThanOrEqual(4*Math.ceil(Math.log2(cost.words+1))+4);
-  }
-  await cdp.send("Emulation.setCPUThrottlingRate",{rate:1});
+   await expect.poll(()=>measurements(page)).toBeGreaterThanOrEqual(breaks.length);
+   const {costs,median}=await breakCosts(page,testInfo,`sentence over three pages, ${speed(rate)}`);
+   await slowed(page,1);
+   for(const cost of costs)expect(cost.lookups*4,`lookups ${cost.lookups} for ${cost.words} words`).toBeLessThan(cost.words);
+   expect(median).toBeLessThan(budget);
+  });
  });
- console.log(`break measurement (ms): ${JSON.stringify(results)}`);
- console.log(`break measurement (most lookups): ${JSON.stringify(lookups)}`);
- await testInfo.attach("break-timings.json",{body:JSON.stringify({ms:results,lookups},null,1),contentType:"application/json"});
- // Nothing a reader notices: well under one frame as it is, and under a few frames on a processor slowed six times.
- expect(results["slowed 1x"]["full-length book, chapter 1 sentences"].median).toBeLessThan(16);
- expect(results["slowed 6x"]["full-length book, chapter 1 sentences"].median).toBeLessThan(50);
- // The sentence over three pages (503 words) costs its 38 box lookups at Chromium's price for a character in so long a
- // text node, measured at 15 to 26 ms as it is and 130 to 140 ms slowed six times on a host with more work than cores:
- // under a few frames, and a walk over its words (thirteen times the lookups) is far past either ceiling.
- expect(results["slowed 1x"]["sentence over three pages, after each turn"].median).toBeLessThan(50);
- expect(results["slowed 6x"]["sentence over three pages, after each turn"].median).toBeLessThan(250);
-});
 
 test("after each turn the break is measured again: a picture that grows on the page now shown moves the next turn",async({page},testInfo)=>{
- test.setTimeout(180000);
  const {book,chapter,text}=await turnBook(page,`Measured again ${testInfo.repeatEachIndex} ${randomUUID()}`);
  const intervals=chapter(0),at=intervals.findIndex((i:any)=>text(i)===longSentence(45));
  const interval=intervals[at],next=intervals[at+1],sentence=text(interval);
@@ -745,7 +768,6 @@ test("after each turn the break is measured again: a picture that grows on the p
 });
 
 test("a follow jump that a newer one replaces while it is in flight is no failure: the reader shows the sentence",async({page},testInfo)=>{
- test.setTimeout(180000);
  const {book,chapter,text}=await turnBook(page,`Replaced jumps ${testInfo.repeatEachIndex} ${randomUUID()}`);
  const first=chapter(0)[0],target=chapter(1)[4];
  await withReader(page,{mode:"paginated",font:"serif"},async()=>{

@@ -318,13 +318,37 @@ const exposeAudio = (context: BrowserContext) =>
       return play.call(this);
     };
   });
+/** Counts the element's signs of a stream that stopped delivering, which arm the app's stall deadline (10 s). */
+const watchStalls = (context: BrowserContext) =>
+  context.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play;
+    const seen = ((window as unknown as { __stalls: { count: number } }).__stalls = { count: 0 });
+    const watched = new WeakSet<HTMLMediaElement>();
+    HTMLMediaElement.prototype.play = function () {
+      if (!watched.has(this)) {
+        watched.add(this);
+        for (const event of ["waiting", "stalled"])
+          this.addEventListener(event, () => {
+            // Only once the first bytes have played: the wait before them is no stall.
+            if (this.currentTime > 1) seen.count++;
+          });
+      }
+      return play.call(this);
+    };
+  });
+/** Waits for the stream to stop after its first bytes, then passes the stall deadline on the page's clock. */
+async function passStallDeadline(page: import("@playwright/test").Page) {
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __stalls: { count: number } }).__stalls.count), { timeout: 15_000 })
+    .toBeGreaterThan(0);
+  await page.clock.fastForward(10_000);
+}
 const audioTime = (page: import("@playwright/test").Page) =>
   page.evaluate(
     () => (window as unknown as { __audio: HTMLMediaElement }).__audio.currentTime,
   );
 const serverStream = /\/api\/media\/[^/?]+\?source=server/;
 test("a stream that stalls after its first bytes switches to the device copy at the same position (server source choice)", async () => {
-  test.setTimeout(60_000);
   const title = fresh("Restart story stalled stream");
   const profile = await mkdtemp(join(tmpdir(), "sonder-restart-"));
   try {
@@ -333,6 +357,7 @@ test("a stream that stalls after its first bytes switches to the device copy at 
     await context.close();
     context = await launch(profile);
     await exposeAudio(context);
+    await watchStalls(context);
     // The first 2.5 s of audio arrive, then the connection goes silent: no
     // data and no error. The connection check hangs for 3 s, then is refused.
     const firstBytes = 40_000;
@@ -357,13 +382,15 @@ test("a stream that stalls after its first bytes switches to the device copy at 
       await route.abort().catch(() => {});
     });
     const page = context.pages()[0] || (await context.newPage());
+    await page.clock.install();
     await page.goto("/");
     await playKept(page, title);
     await expect(page.locator(".player-dock .playback-source")).not.toHaveText("Device cache");
     await expect(page.locator(".toast")).toHaveCount(0);
     // The stream never errors, so only the stall switches it (10 s, plus the check).
+    await passStallDeadline(page);
     await expect(page.locator(".player-dock .playback-source")).toHaveText("Device cache", {
-      timeout: 25_000,
+      timeout: 15_000,
     });
     await expect(page.locator(".toast")).toContainText("Server unreachable. Playing the device copy.");
     // The device copy continues where the stream stopped (2.5 s in), not at 0.
@@ -380,7 +407,6 @@ test("a stream that stalls after its first bytes switches to the device copy at 
   }
 });
 test("a stall that clears while the connection check hangs keeps the stream and checks once (server source choice)", async () => {
-  test.setTimeout(60_000);
   const title = fresh("Restart story resumed stream");
   const profile = await mkdtemp(join(tmpdir(), "sonder-restart-"));
   try {
@@ -389,6 +415,7 @@ test("a stall that clears while the connection check hangs keeps the stream and 
     await context.close();
     context = await launch(profile);
     await exposeAudio(context);
+    await watchStalls(context);
     // The first 2.5 s arrive and the next request hangs. When the watchdog
     // checks the connection, that check hangs too, and the stalled request
     // is answered with the rest of the audio while it is still pending.
@@ -419,13 +446,17 @@ test("a stall that clears while the connection check hangs keeps the stream and 
       await route.fulfill({ response: await route.fetch() }).catch(() => {});
     });
     const page = context.pages()[0] || (await context.newPage());
+    await page.clock.install();
     await page.goto("/");
     await playKept(page, title);
-    await expect.poll(() => probes, { timeout: 25_000 }).toBe(1);
+    await passStallDeadline(page);
+    await expect.poll(() => probes).toBe(1);
     await expect.poll(() => audioTime(page)).toBeGreaterThan(3);
-    // Not a retrying assertion: wait out the 8 s check and several stall
-    // periods, then look. The stream was never switched and never re-checked.
-    await page.waitForTimeout(12_000);
+    // Not a retrying assertion: pass the 8 s check and the next stall
+    // deadline on the page's clock, then look. The stream was never switched
+    // and never re-checked.
+    await page.clock.runFor(12_000);
+    await page.waitForTimeout(1_500);
     expect(probes).toBe(1);
     await expect(page.locator(".toast")).toHaveCount(0);
     await expect(page.locator(".player-dock .playback-source")).not.toHaveText("Device cache");
@@ -437,7 +468,6 @@ test("a stall that clears while the connection check hangs keeps the stream and 
   }
 });
 test("the next chapter of an unreachable server plays the device copy without another stream request (server source choice)", async () => {
-  test.setTimeout(60_000);
   const title = fresh("Restart story outage chapters");
   const profile = await mkdtemp(join(tmpdir(), "sonder-restart-"));
   try {

@@ -9,13 +9,12 @@ import {test,expect,type Page} from "@playwright/test";
 import {readFileSync} from "node:fs";
 import {randomUUID} from "node:crypto";
 import {readerFixture} from "../reader-fixture";
-import {installReaderWaitBudget,READER_WAIT_MS} from "./timing";
+import {READER_WAIT_MS} from "./timing";
 import {openRead,openListen,listenFace,showReadControls} from "./now-playing";
 import {expectPlaysDeviceCopy} from "./device-copy";
 import {textFrame} from "./reader-view";
 
 test.use({viewport:{width:390,height:844}});
-installReaderWaitBudget(test);
 const imported:string[]=[];
 test.afterEach(async({page})=>{
  await page.unrouteAll({behavior:"ignoreErrors"});
@@ -115,7 +114,6 @@ test.describe("on a stream",()=>{
  test.use({serviceWorkers:"block"});
 
  test("paused seeks move the highlight while the load's own seek is still being read",async({page})=>{
-  test.setTimeout(120_000);
   await instrument(page);
   const {book,saved,backwards,forwards}=await fixture(page,"Paused seek slow");
   const delayed=await slowUpstream(page);
@@ -134,7 +132,6 @@ test.describe("on a stream",()=>{
 
  // The player's own seeks aimed the held landing already; the foot's skip, from the held place, must still move it.
  test("a paused skip from the Read face's foot moves the highlight while the load's own seek is still being read",async({page})=>{
-  test.setTimeout(120_000);
   await instrument(page);
   const {book,intervals,saved}=await fixture(page,"Paused skip slow");
   await slowUpstream(page);
@@ -159,7 +156,6 @@ test.describe("on a stream",()=>{
  // check seeks the first subclassed Audio with a src right after the face opens, while the TorBox stream's metadata
  // has not arrived. The load's own seek to the saved place, made from `loadedmetadata`, must not undo that seek.
  test("a paused seek made before the stream's metadata arrives moves the highlight",async({page})=>{
-  test.setTimeout(120_000);
   await instrument(page);
   const {book,saved,backwards,forwards}=await fixture(page,"Paused seek early");
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
@@ -207,7 +203,6 @@ test.describe("on a stream",()=>{
 // With the service worker controlling the page the copy now plays from the worker's ranges (#783); paused seeks on
 // it must still move the highlight.
 test("paused seeks move the highlight on a device copy",async({page})=>{
- test.setTimeout(120_000);
  await instrument(page);
  const {book,saved,backwards,forwards}=await fixture(page,"Paused seek device");
  await page.goto("/");

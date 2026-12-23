@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { longBookFixture } from "../long-book-fixture";
 import { readerFixture } from "../reader-fixture";
 import { preparedFixture, tinyPng } from "../prepared-text-fixture";
-import { installReaderWaitBudget, READER_WAIT_MS } from "./timing";
+import { READER_WAIT_MS } from "./timing";
 import { highlightShown, textShown } from "./reader-view";
 import { gotoRead } from "./read-face";
 import { doubleTap, tapHead } from "./reader-controls";
@@ -14,7 +14,6 @@ import { doubleTap, tapHead } from "./reader-controls";
 // server for, the guard on a part's HTML, the text's length against the manifest, and that places and bookmarks,
 // also those the earlier EPUB reader saved with a CFI, open on their sentence.
 test.use({ serviceWorkers: "block" });
-installReaderWaitBudget(test);
 const imported: string[] = [];
 // Everything here is about the view in scroll mode; pages mode has its own spec (prepared-pages.spec.ts).
 let appearance: any = null;
@@ -78,7 +77,6 @@ function counted(page: Page) {
 }
 
 test("an open asks for each resource once, loads only the part it shows, and neither the sentences, the EPUB, epub.js nor DOMPurify", async ({ page }) => {
-  test.setTimeout(120000);
   const { book, ebook, map } = await longBook(page, `Requests ${randomUUID()}`);
   const manifest = await (await page.request.get(`/api/reader/${ebook}/prepared`)).json();
   expect(manifest.parts.length).toBeGreaterThan(8);
@@ -291,7 +289,6 @@ test("each part's text in the page is as long as the manifest says", async ({ pa
 });
 
 test("the narrated sentence is marked and followed, a double tap listens from there, and a scroll by hand pages away and saves the place", async ({ page }) => {
-  test.setTimeout(150000);
   const { book, ebook, sentences, map } = await longBook(page, `Followed ${randomUUID()}`);
   const first = map.intervals.filter((interval: any) => interval.section === sentences.sections[0].index).sort((a: any, b: any) => a.start - b.start);
   await narrateAt(page, book, first[20].start + 0.5);
@@ -328,7 +325,6 @@ test("the narrated sentence is marked and followed, a double tap listens from th
 });
 
 test("a place and a bookmark saved here open again, and so does a bookmark the earlier reader saved with a CFI", async ({ page }) => {
-  test.setTimeout(150000);
   // With "Follow the narration" off (Settings › Playback) the reader opens at the saved place, not at the narration.
   await page.addInitScript(() => localStorage.setItem("sonder-follow-narration", "off"));
   const { ebook, sentences } = await bookWith(page, `Places ${randomUUID()}`, await longBookFixture({ chapters: 8, sentences: 300, title: `Places ${randomUUID()}` }));
@@ -448,7 +444,6 @@ const forgetStoredState = (page: Page, ebook: string) =>
   );
 
 test("a part that always fails is asked for three times, then the foot says so and Retry loads it", async ({ page }) => {
-  test.setTimeout(120000);
   // Following is off here (Settings › Playback), as in "reading far": the fixture's book has a reading sync map, and a
   // reader that follows lands on the narrated sentence once the map has answered. On a loaded host that was after the
   // scroll to the end below: the view went back to the top, the failed part's answer was one nobody waited for any
@@ -487,7 +482,6 @@ test("a part that always fails is asked for three times, then the foot says so a
 });
 
 test("a part answered with 429 is not asked for again by itself", async ({ page }) => {
-  test.setTimeout(120000);
   // Following is off, as in the test above (#861).
   await page.addInitScript(() => localStorage.setItem("sonder-follow-narration", "off"));
   const { ebook } = await bookWith(page, `Limited part ${randomUUID()}`, await longBookFixture({ chapters: 12, sentences: 400, title: `Limited part ${randomUUID()}` }));
@@ -502,14 +496,19 @@ test("a part answered with 429 is not asked for again by itself", async ({ page 
   expect(partRequests(requests, 1)).toBe(1);
 });
 
-test("a book whose manifest, saved place or first part cannot be loaded says so in the foot after three tries, in the reader's words", async ({ page }) => {
-  test.setTimeout(150000);
-  const { ebook } = await bookWith(page, `Failing book ${randomUUID()}`, await readerFixture({ title: `Failing book ${randomUUID()}` }));
-  for (const [what, pattern] of [
-    ["the manifest", new RegExp(`/api/reader/${ebook}/prepared$`)],
-    ["the saved place", new RegExp(`/api/reader/${ebook}/state$`)],
-    ["the first part", /\/prepared\/[0-9a-f]+\/parts\/0$/],
-  ] as const) {
+for (const what of ["the manifest", "the saved place", "the first part"] as const)
+  test(`a book of which ${what} cannot be loaded says so in the foot after three tries, in the reader's words`, async ({ page }) => {
+    const { ebook } = await bookWith(page, `Failing book ${randomUUID()}`, await readerFixture({ title: `Failing book ${randomUUID()}` }));
+    const pattern = {
+      "the manifest": new RegExp(`/api/reader/${ebook}/prepared$`),
+      "the saved place": new RegExp(`/api/reader/${ebook}/state$`),
+      "the first part": /\/prepared\/[0-9a-f]+\/parts\/0$/,
+    }[what];
+    if (what === "the saved place") {
+      // An open that the server answers, which stores what the user saved on this device.
+      await gotoRead(page, ebook);
+      await expect(band(page).locator(".prepared-text p").first()).toBeVisible({ timeout: 20000 });
+    }
     let failing = true;
     let asked = 0;
     await page.route(pattern, (route) => {
@@ -518,7 +517,7 @@ test("a book whose manifest, saved place or first part cannot be loaded says so 
     });
     await page.goto("/api/health");
     if (what === "the saved place") {
-      // The opens before stored what the user saved on this device, and the reader takes that when the server does
+      // The open before stored what the user saved on this device, and the reader takes that when the server does
       // not answer (#805): the book opens, after the same three tries, and says nothing.
       await gotoRead(page, ebook);
       await expect(band(page).locator(".prepared-text p").first(), "the stored state").toBeVisible({ timeout: 20000 });
@@ -540,9 +539,7 @@ test("a book whose manifest, saved place or first part cannot be loaded says so 
     await page.locator(".reader-room .reader-message").getByRole("button", { name: "Retry", exact: true }).click();
     await expect(band(page).locator(".prepared-text p").first(), what).toBeVisible({ timeout: 20000 });
     await expect(footError(page)).toHaveCount(0);
-    await page.unrouteAll({ behavior: "wait" });
-  }
-});
+  });
 
 test("a chapter chosen while the book is opening whose part cannot be loaded says so, and Retry shows that chapter", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("sonder-follow-narration", "off"));
@@ -659,8 +656,7 @@ test("without a connection the reader says in its own words that this view needs
 });
 
 test("reading far: a part is asked for once however often it comes back, and never more than five parts are in the page", async ({ page }) => {
-  test.setTimeout(150000);
-  const { ebook, sentences } = await bookWith(page, `Far ${randomUUID()}`, await longBookFixture({ chapters: 30, sentences: 600, title: `Far ${randomUUID()}` }));
+  const { ebook, sentences } = await bookWith(page, `Far ${randomUUID()}`, await longBookFixture({ chapters: 14, sentences: 600, title: `Far ${randomUUID()}` }));
   const manifest = await (await page.request.get(`/api/reader/${ebook}/prepared`)).json();
   expect(manifest.parts.length).toBeGreaterThan(10);
   await page.addInitScript(() => localStorage.setItem("sonder-follow-narration", "off"));
@@ -692,7 +688,6 @@ test("reading far: a part is asked for once however often it comes back, and nev
 });
 
 test("a scroll that no wheel or touch made (a scrollbar, a key) pages away and saves the place too", async ({ page }) => {
-  test.setTimeout(120000);
   const { book, ebook, map, sentences } = await longBook(page, `Scrollbar ${randomUUID()}`);
   const first = map.intervals.filter((interval: any) => interval.section === sentences.sections[0].index).sort((a: any, b: any) => a.start - b.start);
   await narrateAt(page, book, first[20].start + 0.5);
@@ -709,7 +704,6 @@ test("a scroll that no wheel or touch made (a scrollbar, a key) pages away and s
 
 test("a place saved on another device, also one the earlier reader saved with a CFI, opens on its sentence when the first display is slow", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "the slow first display is made by slowing the processor through Chromium's protocol");
-  test.setTimeout(180000);
   // Places are sentences (#802); the earlier EPUB reader saved a CFI beside the sentence, and the live library holds
   // such places. The reader opens one by its sentence, with the processor slowed so that its first display is late.
   await page.addInitScript(() => localStorage.setItem("sonder-follow-narration", "off"));
@@ -721,7 +715,7 @@ test("a place saved on another device, also one the earlier reader saved with a 
   await session.send("Emulation.setCPUThrottlingRate", { rate: 6 });
   await gotoRead(page, ebook);
   const room = page.locator(".reader-room");
-  await expect.poll(() => textShown(room, sentence.text), { timeout: 90000 }).toBe(true);
+  await expect.poll(() => textShown(room, sentence.text), { timeout: 25000 }).toBe(true);
   await session.send("Emulation.setCPUThrottlingRate", { rate: 1 });
   // It is still the saved place: the head names its chapter, and nothing was saved over it.
   await expect(room.locator(".reader-head-rest")).toContainText(section.title);

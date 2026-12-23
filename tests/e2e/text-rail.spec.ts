@@ -3,7 +3,7 @@ import { test, expect, type Page, type Locator } from "@playwright/test";
 import { readFileSync, mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { longBookFixture } from "../long-book-fixture";
-import { installReaderWaitBudget, READER_WAIT_MS } from "./timing";
+import { READER_WAIT_MS } from "./timing";
 import { gotoRead } from "./read-face";
 import { expectRailBesideText, expectTextUncovered } from "./reader-bands";
 import { appearancePanel, closeAppearance, openAppearance } from "./reader-appearance";
@@ -15,7 +15,6 @@ import { tapHead } from "./reader-controls";
 // and nothing over the text. Scroll mode first; pages mode (#803) at the end, where the rail is the same through the
 // same seam and a move by the rail is a page turned by hand.
 test.use({ serviceWorkers: "block" });
-installReaderWaitBudget(test);
 const imported: string[] = [];
 /** The reader's appearance before the test: each test chooses its reading mode, and the server's is put back after. */
 let appearance: any = null;
@@ -146,7 +145,6 @@ async function touchDrag(page: Page, browserName: string, points: { x: number; y
 }
 
 test("the thumb follows a hand scroll and stands on the place of the first sentence in view", async ({ page }) => {
-  test.setTimeout(150000);
   const { manifest } = await openFollowing(page, `Rail follows ${randomUUID()}`);
   const text = (await band(page).boundingBox())!;
   await page.mouse.move(text.x + text.width / 2, text.y + text.height / 2);
@@ -165,7 +163,6 @@ test("the thumb follows a hand scroll and stands on the place of the first sente
 });
 
 test("a mouse drag moves the text and the saved reading place, never the audio, and writes no listening progress", async ({ page }) => {
-  test.setTimeout(150000);
   const { ebook, manifest } = await openFollowing(page, `Rail drag ${randomUUID()}`);
   const pause = page.getByRole("button", { name: /Pause narration/ }).first();
   if (await pause.isVisible()) await pause.click();
@@ -205,7 +202,6 @@ test("a mouse drag moves the text and the saved reading place, never the audio, 
 });
 
 test("a click on the rail moves the page there; away shows the narration mark; Back to narration brings the accent thumb back", async ({ page }) => {
-  test.setTimeout(150000);
   const { manifest, narrated } = await openFollowing(page, `Rail away ${randomUUID()}`);
   await expect(rail(page).locator(".text-rail-mark")).toBeHidden();
   await expectRailBesideText(room(page));
@@ -273,7 +269,6 @@ test("synced to a recording, the rail is cut at the recording's chapters, not at
 });
 
 test("a place chosen on the rail in the moment after a jump of ours is the reader's: following pauses and the place is saved", async ({ page }) => {
-  test.setTimeout(150000);
   // Opened and at once: the opening's displays have not settled, and a move the view reports by itself would count
   // as theirs. A place chosen on the rail is a navigation, as a page turn by hand is. (On a slow host the key may
   // come after that moment; the rule it then checks is the plain one.)
@@ -292,7 +287,6 @@ test("a place chosen on the rail in the moment after a jump of ours is the reade
 });
 
 test("a press and release on the thumb moves nothing: the text, the following and the place stay as they are", async ({ page }) => {
-  test.setTimeout(150000);
   await openFollowing(page, `Rail still ${randomUUID()}`);
   const top = () => band(page).locator(".prepared-scroll").evaluate((element) => element.scrollTop);
   const press = async () => {
@@ -328,7 +322,6 @@ test("a press and release on the thumb moves nothing: the text, the following an
 });
 
 test("on the rail the thumb is zoomed in and moves by an eighth of the finger's travel; pulled 100 px away it is the whole book again", async ({ page }) => {
-  test.setTimeout(150000);
   await openFollowing(page, `Rail zoom ${randomUUID()}`);
   const { x, column } = await thumbAt(page);
   const middle = column.y + column.height / 2;
@@ -367,7 +360,6 @@ test("on the rail the thumb is zoomed in and moves by an eighth of the finger's 
 });
 
 test("a drag across unloaded parts asks for no more parts than it rests", async ({ page }) => {
-  test.setTimeout(150000);
   await openFollowing(page, `Rail parts ${randomUUID()}`);
   await page.waitForTimeout(1500);
   // What the page itself saw, on its own clock: every move of the held thumb, every part asked for, and the release.
@@ -421,7 +413,6 @@ test("a drag across unloaded parts asks for no more parts than it rests", async 
 });
 
 test("Reading position shows the chapter: its sentences are the cuts, a drag stays in it, and the choice is in both menus", async ({ page }) => {
-  test.setTimeout(180000);
   await openFollowing(page, `Rail chapter ${randomUUID()}`);
   const share = async () => {
     const { y, column } = await thumbAt(page);
@@ -485,7 +476,6 @@ test("Reading position shows the chapter: its sentences are the cuts, a drag sta
 });
 
 test("the rail is a slider named Reading position: its keys and the wheel move the text as a move by hand", async ({ page }) => {
-  test.setTimeout(150000);
   const { manifest } = await openFollowing(page, `Rail keys ${randomUUID()}`);
   const slider = page.getByRole("slider", { name: "Reading position" });
   await expect(slider).toHaveAttribute("aria-valuetext", /^.+, \d+%\. Following the narration\.$/);
@@ -517,7 +507,6 @@ test("the rail is a slider named Reading position: its keys and the wheel move t
 });
 
 test("with Appearance's Margin at 8 the text's right margin is still the rail's column and the left stays 8", async ({ page }) => {
-  test.setTimeout(150000);
   await reader(page, { margin: 8 });
   await openFollowing(page, `Rail margin ${randomUUID()}`);
   const padding = await band(page).locator(".prepared-text").evaluate((text) => [getComputedStyle(text).paddingLeft, getComputedStyle(text).paddingRight]);
@@ -526,7 +515,6 @@ test("with Appearance's Margin at 8 the text's right margin is still the rail's 
 });
 
 test("a touch tap on the rail is the text's tap, which turns nothing in scroll mode; a touch that moves up or down takes the rail", async ({ page, browserName }) => {
-  test.setTimeout(150000);
   test.skip(!test.info().project.use.hasTouch, "a project without touch");
   await openFollowing(page, `Rail touch ${randomUUID()}`);
   const scroller = band(page).locator(".prepared-scroll");
@@ -572,7 +560,6 @@ async function expectRailToTheEnds(page: Page) {
 }
 
 test("on a desktop the head reads the held thumb's chapter and percent, and the rail runs the band's whole height", async ({ page }) => {
-  test.setTimeout(150000);
   test.skip(!!test.info().project.use.hasTouch, "a desktop: a project without touch");
   await page.setViewportSize({ width: 1280, height: 800 });
   await openFollowing(page, `Rail desktop ${randomUUID()}`);
@@ -615,7 +602,6 @@ const expectThumbOnPage = (page: Page, manifest: Manifest) =>
   }).toBeLessThan(1e-5);
 
 test("in pages mode the thumb follows a page turned by hand; a drag shows the page of the place let go at and saves it as a turn does, never the audio; nothing over the text with Margin at 8", async ({ page }) => {
-  test.setTimeout(180000);
   await reader(page, { mode: "paginated", margin: 8 });
   const { ebook, manifest } = await openFollowing(page, `Rail pages ${randomUUID()}`);
   await expect(band(page)).toHaveAttribute("data-mode", "pages");
@@ -667,7 +653,6 @@ test("in pages mode the thumb follows a page turned by hand; a drag shows the pa
 });
 
 test("in pages mode the rail's keys and the wheel over it turn the pages as a turn by hand", async ({ page }) => {
-  test.setTimeout(150000);
   await reader(page, { mode: "paginated" });
   const { manifest } = await openFollowing(page, `Rail pages keys ${randomUUID()}`);
   await expect(band(page)).toHaveAttribute("data-mode", "pages");
@@ -708,42 +693,35 @@ test("in pages mode the rail's keys and the wheel over it turn the pages as a tu
 });
 
 // Pictures for the owner's check (#804): saved to artifacts/rail-804 when SONDER_RAIL_PICTURES is set.
-test("pictures of the rail at rest, away, held on the rail (zoomed in) and held pulled away, on a phone and a desktop, in Forest and Light, of the whole book and of the chapter", async ({ page, browser }) => {
-  test.skip(!process.env.SONDER_RAIL_PICTURES, "pictures only when asked for");
-  test.setTimeout(400000);
-  const appearance = await (await page.request.get("/api/appearance")).json();
-  mkdirSync("artifacts/rail-804", { recursive: true });
-  try {
-    for (const [preset, positionScope] of [["forest", "book"], ["light", "book"], ["contrast", "book"], ["forest", "chapter"], ["light", "chapter"]] as const) {
-      await page.request.put("/api/appearance", { data: { ...appearance, preset, reader: { ...appearance.reader, positionScope } } });
-      for (const [device, size] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 800 }]] as const) {
-        const context = await browser.newContext({ viewport: size, serviceWorkers: "block" });
-        const shown = await context.newPage();
-        try {
-          await openFollowing(shown, `Rail pictures ${preset} ${device} ${randomUUID()}`);
-          const shot = (name: string) => shown.screenshot({ path: `artifacts/rail-804/${device}-${preset}-${positionScope === "chapter" ? "chapter-" : ""}${name}.png` });
-          await shot("following");
-          const { x, y, column } = await thumbAt(shown);
-          await shown.mouse.move(x, y);
-          await shown.mouse.down();
-          await shown.mouse.move(x - AWAY, y, { steps: 3 });
-          await shown.mouse.move(x - AWAY, column.y + column.height * 0.45, { steps: 6 });
-          await shown.waitForTimeout(500);
-          await shot("held-away");
-          await shown.mouse.move(x, column.y + column.height * 0.45, { steps: 6 });
-          await shown.mouse.move(x, column.y + column.height * 0.45 + 40, { steps: 4 });
-          await shown.waitForTimeout(300);
-          await shot("held-zoomed");
-          await shown.mouse.up();
-          await shown.waitForTimeout(1200);
-          await shot("away");
-          await expectTextUncovered(room(shown));
-        } finally {
-          await context.close();
-        }
+for (const [preset, positionScope] of [["forest", "book"], ["light", "book"], ["contrast", "book"], ["forest", "chapter"], ["light", "chapter"]] as const)
+  for (const [device, size] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 800 }]] as const)
+    test(`pictures of the rail at rest, away, held on the rail (zoomed in) and held pulled away: ${device}, ${preset}, of the ${positionScope === "book" ? "whole book" : "chapter"}`, async ({ page, browser }) => {
+      test.skip(!process.env.SONDER_RAIL_PICTURES, "pictures only when asked for");
+      mkdirSync("artifacts/rail-804", { recursive: true });
+      const now = await (await page.request.get("/api/appearance")).json();
+      await page.request.put("/api/appearance", { data: { ...now, preset, reader: { ...now.reader, positionScope } } });
+      const context = await browser.newContext({ viewport: size, serviceWorkers: "block" });
+      const shown = await context.newPage();
+      try {
+        await openFollowing(shown, `Rail pictures ${preset} ${device} ${randomUUID()}`);
+        const shot = (name: string) => shown.screenshot({ path: `artifacts/rail-804/${device}-${preset}-${positionScope === "chapter" ? "chapter-" : ""}${name}.png` });
+        await shot("following");
+        const { x, y, column } = await thumbAt(shown);
+        await shown.mouse.move(x, y);
+        await shown.mouse.down();
+        await shown.mouse.move(x - AWAY, y, { steps: 3 });
+        await shown.mouse.move(x - AWAY, column.y + column.height * 0.45, { steps: 6 });
+        await shown.waitForTimeout(500);
+        await shot("held-away");
+        await shown.mouse.move(x, column.y + column.height * 0.45, { steps: 6 });
+        await shown.mouse.move(x, column.y + column.height * 0.45 + 40, { steps: 4 });
+        await shown.waitForTimeout(300);
+        await shot("held-zoomed");
+        await shown.mouse.up();
+        await shown.waitForTimeout(1200);
+        await shot("away");
+        await expectTextUncovered(room(shown));
+      } finally {
+        await context.close();
       }
-    }
-  } finally {
-    await page.request.put("/api/appearance", { data: appearance });
-  }
-});
+    });

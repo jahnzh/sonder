@@ -229,9 +229,8 @@ test.describe("with no service worker",()=>{
   });
 });
 
-test("playback opens the reader and title page; downloaded sources can be switched, flagged and removed",async({page})=>{
+test("playback opens the reader and title page; downloaded sources can be switched",async({page})=>{
   skipWithoutBlobStore();
-  test.setTimeout(90000);
   await instrument(page);
   const title=unique("Managed playback story");
   const id=await importBook(page,{title,author:"Playback QA",file:{name:"Chapter.mp3",mimeType:"audio/mpeg",buffer:readFileSync("server/demo/alice-01.mp3")}});
@@ -275,6 +274,30 @@ test("playback opens the reader and title page; downloaded sources can be switch
     return {status:response.status,source:response.headers.get("X-Sonder-Media-Source")};
   },book.tracks[0].id);
   expect(response).toEqual({status:206,source:"server"});
+});
+
+test("downloaded sources can be flagged and removed on the Audiobook page",async({page})=>{
+  skipWithoutBlobStore();
+  await instrument(page);
+  const title=unique("Managed copies story");
+  const id=await importBook(page,{title,author:"Playback QA",file:{name:"Chapter.mp3",mimeType:"audio/mpeg",buffer:readFileSync("server/demo/alice-01.mp3")}});
+  const book=(await(await page.request.get("/api/books")).json()).find((b:any)=>b.id===id);
+  await page.goto("/");
+  await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
+  await page.reload();
+  await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
+  await playAndPause(page,title);
+  await position(page,160);
+  // Kept on this device, and played from the server's copy.
+  await openListen(page);
+  await listenFace(page).getByRole("button",{name:"Open this book’s page",exact:true}).click();
+  const bookPage=page.getByRole("region",{name:"Book",exact:true});
+  await bookPage.getByRole("switch",{name:"Keep on this device",exact:true}).click();
+  await expect(page.locator("#book-keep-line")).toHaveText(/^Audiobook · /,{timeout:20000});
+  await page.goBack();
+  await expect(listenFace(page)).toBeVisible();
+  await playFromListen(page,"Server copy");
+  await expect.poll(async()=>(await audioState(page)).src).toContain("?source=server");
   // Flagging and removing a copy is the Audiobook page's (#530), and only the page.
   await listenFace(page).getByRole("button",{name:"Open this book’s page",exact:true}).click();
   await bookPage.getByRole("button",{name:/^Audiobook /}).click();

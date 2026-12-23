@@ -138,8 +138,7 @@ async function choosePlaysFrom(page: Page, name: "Automatic" | "Device copy" | "
   await expect(listenFace(page).getByRole("button", { name: "Plays from", exact: true })).toHaveText(name);
 }
 
-test("Keep on, the save finishes, Listen: the book plays from the device copy, by Automatic, Device copy and offline", async ({ page, context }) => {
-  test.setTimeout(120_000);
+test("Keep on, the save finishes, Listen: the book plays from the device copy, by Automatic and Device copy", async ({ page, context }) => {
   await watchAudio(page);
   const kept = await importBook(page);
   // The owner listens far into the book: the saved place is minutes in.
@@ -182,7 +181,24 @@ test("Keep on, the save finishes, Listen: the book plays from the device copy, b
   place = (await audioState(page))!.time;
   await expect.poll(async () => (await serverPlace(page, kept.recordingId))?.position ?? -1).toBeGreaterThanOrEqual(place - 1);
   expect((await serverPlace(page, kept.recordingId))!.trackId).toBe(kept.trackId);
-  // Offline after that: a reload with no connection plays the kept copy at its place.
+});
+
+test("Keep on, the save finishes, Listen, then offline: a reload with no connection plays the device copy at its place", async ({ page, context }) => {
+  await watchAudio(page);
+  const kept = await importBook(page);
+  const saved = await page.request.post("/api/progress", { data: { recordingId: kept.recordingId, trackId: kept.trackId, position: FAR, duration: 640, updatedAt: Date.now() } });
+  expect(saved.ok()).toBe(true);
+  await controlled(page);
+  const requests = playbackRequests(context, kept.trackId);
+  await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
+  await keepAndWait(page, kept);
+  await book(page).getByRole("button", { name: "Listen", exact: true }).click();
+  await expect(listenFace(page)).toBeVisible();
+  await playsAtPlace(page, FAR);
+  await page.goBack();
+  await dock(page).getByRole("button", { name: "Pause", exact: true }).click();
+  const place = (await audioState(page))!.time;
+  await expect.poll(async () => (await serverPlace(page, kept.recordingId))?.position ?? -1).toBeGreaterThanOrEqual(place - 1);
   await context.setOffline(true);
   await page.reload();
   await dock(page).getByRole("button", { name: "Play", exact: true }).click();
@@ -193,8 +209,27 @@ test("Keep on, the save finishes, Listen: the book plays from the device copy, b
   await context.setOffline(false);
 });
 
-test("Keep on while the book streams: once the save finishes it plays on, and Play again plays the device copy", async ({ page, context }) => {
-  test.setTimeout(120_000);
+test("Keep on while the book streams: once the save finishes it plays on, also after a pause", async ({ page }) => {
+  await watchAudio(page);
+  const kept = await importBook(page);
+  await controlled(page);
+  await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
+  await book(page).getByRole("button", { name: "Listen", exact: true }).click();
+  await expect(listenFace(page)).toBeVisible();
+  await advances(page);
+  await page.goBack();
+  await keepAndWait(page, kept);
+  // The stream plays on through the end of the save.
+  await advances(page);
+  await expect(page.locator(".player-error")).toHaveCount(0);
+  // Pause and Play again plays on.
+  await dock(page).getByRole("button", { name: "Pause", exact: true }).click();
+  await dock(page).getByRole("button", { name: "Play", exact: true }).click();
+  await advances(page);
+  await expect(page.locator(".player-error")).toHaveCount(0);
+});
+
+test("Keep on while the book streams: after a reload, Play plays the device copy at the stored place", async ({ page, context }) => {
   await watchAudio(page);
   const kept = await importBook(page);
   await controlled(page);
@@ -205,13 +240,6 @@ test("Keep on while the book streams: once the save finishes it plays on, and Pl
   await advances(page);
   await page.goBack();
   await keepAndWait(page, kept);
-  // The stream plays on through the end of the save.
-  await advances(page);
-  await expect(page.locator(".player-error")).toHaveCount(0);
-  // Pause and Play again plays on; after a reload, Play plays the device copy at the stored place.
-  await dock(page).getByRole("button", { name: "Pause", exact: true }).click();
-  await dock(page).getByRole("button", { name: "Play", exact: true }).click();
-  await advances(page);
   await dock(page).getByRole("button", { name: "Pause", exact: true }).click();
   const place = (await audioState(page))!.time;
   await expect.poll(async () => (await serverPlace(page, kept.recordingId))?.position ?? -1).toBeGreaterThanOrEqual(place - 1);
