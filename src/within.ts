@@ -14,9 +14,12 @@ export function within<T>(ms: number, work: PromiseLike<T>): Promise<T> {
  */
 export const KEPT_COPY_WAIT_MS = 2_000;
 
-export type TimeLimits = { answer: number; body: number };
-/** A read of the start: 10 s for the server to answer, then 30 s for what it sends. */
-export const READ_LIMITS: TimeLimits = { answer: 10_000, body: 30_000 };
+/** How long a server may take to begin its answer, and how long it may then send nothing. */
+export type TimeLimits = { answer: number; silence: number };
+/** The longest silence inside an answer that began: a slow line that still delivers is never cut off (#1080). */
+export const SILENCE_MS = 30_000;
+/** A small request of the start: 10 s for the server to answer. */
+export const READ_LIMITS: TimeLimits = { answer: 10_000, silence: SILENCE_MS };
 
 /**
  * Time limits of one request. A network without internet leaves a request open for minutes, and what waits for it with
@@ -28,11 +31,28 @@ export function timeLimit(limits: TimeLimits) {
   let timer = after(limits.answer);
   return {
     signal: abort.signal,
-    /** The answer began: its body has a limit of its own. */
-    answered() {
+    /** The answer began, or more of it arrived: the silence is counted from here. */
+    heard() {
       clearTimeout(timer);
-      timer = after(limits.body);
+      timer = after(limits.silence);
     },
     done: () => clearTimeout(timer),
   };
 }
+
+/** An answer's text; `heard` is called for every piece that arrives. */
+export async function readText(response: Response, heard: () => void): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return response.text();
+  const decoder = new TextDecoder();
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    heard();
+    text += decoder.decode(value, { stream: true });
+  }
+}
+/** An answer's JSON; `heard` is called for every piece that arrives. */
+export const readJson = async (response: Response, heard: () => void): Promise<any> =>
+  response.body ? JSON.parse(await readText(response, heard)) : response.json();
