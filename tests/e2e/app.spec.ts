@@ -227,7 +227,11 @@ test("Now playing: a seek at 1.5× is saved, and the sleep timer is a row with a
   await expect(listen.getByRole("button", { name: /^Sleep timer / })).toHaveText(/5 min/);
 });
 test("Now playing: a speed of 2.4× shows in the time left and is kept after a reload", { tag: "@smoke" }, async ({ page }) => {
-  const { speed, stepTo } = await playOnListenFace(page, "Playback speed");
+  const { own, speed, stepTo } = await playOnListenFace(page, "Playback speed");
+  // Past its start, so that it is the book the mini player holds after the reload.
+  await expect
+    .poll(async () => (await (await page.request.get("/api/books")).json()).find((b: { id: string }) => b.id === own.id).progress?.position || 0, { timeout: 12000 })
+    .toBeGreaterThan(1);
   await stepTo("2.4×");
   await expect(page.locator(".timeline-speed-left")).toContainText(
     "left at 2.4×",
@@ -237,6 +241,37 @@ test("Now playing: a speed of 2.4× shows in the time left and is kept after a r
   await openListen(page);
   await expect(speed).toHaveAttribute("aria-valuetext", "2.4×");
   await page.getByRole("button", { name: "Close now playing", exact: true }).click();
+});
+// The books this device keeps are shown before the server has answered (#1080): the book started since they were
+// stored is the one in the mini player from its first moment, or a tap at once opens another book.
+test("after a reload the mini player holds the book last played from its first moment", { tag: "@smoke" }, async ({ page }) => {
+  const own = await importOwnBook(page, "Mini player");
+  await page.goto(`/#book/${encodeURIComponent(own.workId)}`);
+  await listenOnBookPage(page);
+  const dock = page.locator(".player-dock");
+  await expect
+    .poll(async () => (await (await page.request.get("/api/books")).json()).find((b: { id: string }) => b.id === own.id).progress?.position || 0, { timeout: 12000 })
+    .toBeGreaterThan(1);
+  await dock.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(dock.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+  await page.addInitScript(() => {
+    const titles: string[] = ((window as any).__dockTitles = []);
+    new MutationObserver(() => {
+      const title = document.querySelector(".player-dock .dock-book strong")?.textContent;
+      if (title && titles.at(-1) !== title) titles.push(title);
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  });
+  // The server's books come only after the look.
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route("**/api/books", async (route) => { await held; await route.continue(); });
+  await page.reload();
+  await expect(dock.locator(".dock-book strong")).toHaveText(own.title);
+  const answered = page.waitForResponse("**/api/books");
+  answer();
+  await (await answered).finished();
+  await expect(dock.locator(".dock-book strong")).toHaveText(own.title);
+  expect(await page.evaluate(() => (window as any).__dockTitles)).toEqual([own.title]);
 });
 // The Android app's player, on a bridge the test holds: each beside a page of its own that only asks the server.
 test("the Android app: an external seek while the first one is on its way wins and is saved", { tag: "@smoke" }, async ({ page, browser }) => {

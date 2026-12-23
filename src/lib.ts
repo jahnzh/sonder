@@ -572,13 +572,13 @@ export async function storedBooks() {
   const { db } = accountDatabase();
   return withDevicePlaces(await db.books.toArray(), db);
 }
-/** Lays this device's newer places over the books. */
+/** Lays this device's newer places over the books; a book it started since is being listened to, as in `onProgress`. */
 async function withDevicePlaces(books: Book[], db: SonderDB) {
   const progress = new Map((await db.progress.toArray()).map((p) => [p.recordingId, p]));
   return books.map((b) => {
     const local = progress.get(b.recordingId);
     return local && local.updatedAt > (b.progress?.updatedAt || 0)
-      ? { ...b, progress: local }
+      ? { ...b, progress: local, status: b.status === "unread" ? "listening" : b.status }
       : b;
   });
 }

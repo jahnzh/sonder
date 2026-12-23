@@ -769,11 +769,13 @@ function LibraryApp({
     }
   };
   // Each entry's status is its work's (`workProgress`), while the work is stored; otherwise `GET /api/books`' own.
+  // Not before this device's places have been read: until then a book started here since still counts as Not started
+  // in its stored work, and the mini player would hold another book for a moment.
   const libraryBooks = books
     .filter((b) => b.inLibrary)
     .map((b) => {
       const work = deviceWorks.get(b.workId);
-      if (!work) return b;
+      if (!work || !libraryDecided) return b;
       const status = bookStatus(workProgress(work));
       return status === b.status ? b : { ...b, status };
     });
