@@ -101,7 +101,9 @@ test("books read after a change do not share an older read, and a shared read th
   const answers: ((response: Response | Promise<Response>) => void)[] = [];
   const requests = server(t, { "/api/books": () => new Promise((resolve) => answers.push(resolve)), "/api/health": () => Response.json({ ok: true }) });
   const turn = () => new Promise((next) => setImmediate(next));
-  const lists = [loadBooks(), loadBooks(true)];
+  const lists = [loadBooks()];
+  await turn();
+  lists.push(loadBooks(true));
   await turn();
   assert.equal(requests.times("/api/books"), 1);
   lists.push(loadBooks());
