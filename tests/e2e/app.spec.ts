@@ -244,7 +244,7 @@ test("Now playing: a speed of 2.4× shows in the time left and is kept after a r
 });
 // The books this device keeps are shown before the server has answered (#1080): the book started since they were
 // stored is the one in the mini player from its first moment, or a tap at once opens another book.
-test("after a reload the mini player holds the book last played from its first moment", { tag: "@smoke" }, async ({ page }) => {
+test("after a reload the mini player holds the book last played from its first moment", async ({ page }) => {
   const own = await importOwnBook(page, "Mini player");
   await page.goto(`/#book/${encodeURIComponent(own.workId)}`);
   await listenOnBookPage(page);
@@ -274,12 +274,12 @@ test("after a reload the mini player holds the book last played from its first m
   expect(await page.evaluate(() => (window as any).__dockTitles)).toEqual([own.title]);
 });
 // The Android app's player, on a bridge the test holds: each beside a page of its own that only asks the server.
-test("the Android app: an external seek while the first one is on its way wins and is saved", { tag: "@smoke" }, async ({ page, browser }) => {
+test("the Android app: an external seek while the first one is on its way wins and is saved", async ({ page, browser }) => {
   const own = await importOwnBook(page, "External seek");
   await page.goto("/");
   await externalSeekDuringLanding(page, browser, own.id, own.workId);
 });
-test("the Android app: the sleep timer's stop during a pending seek keeps the place it stopped at", { tag: "@smoke" }, async ({ page, browser }) => {
+test("the Android app: the sleep timer's stop during a pending seek keeps the place it stopped at", async ({ page, browser }) => {
   const own = await importOwnBook(page, "Sleep during seek");
   await page.goto("/");
   await sleepDuringPendingSeek(page, browser, own.id);
