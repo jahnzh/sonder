@@ -123,7 +123,8 @@ export async function followIn(page:Page,room:Locator,interval:any,sentence:stri
  await narrateAt(page,interval.start+after);
  await expect(room).toHaveAttribute("data-current-passage",interval.paragraphId,{timeout:READER_WAIT_MS.followHighlight});
  await expect.poll(()=>highlightShown(room),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
- await expect.poll(()=>shown(room,sentence,0),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
+ // By its layout: a sentence with a picture in it is in more than one text node.
+ await expect.poll(()=>placeShown(room,sentence,sentenceStart),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
 }
 // The first mapped sentence of chapter 1 (after the first few) that crosses a page, with its break inside it,
 // starting on page `fromPage` of the chapter or later.
