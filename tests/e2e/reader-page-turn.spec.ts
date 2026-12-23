@@ -290,8 +290,12 @@ type LaidWord={text:string;page:number;x:number;shown:boolean;highlighted:boolea
 // reader's own measure), whether it is on the page shown and highlighted, and for a word hyphenated across a page the
 // first of its characters on the later page. Also the page of each picture in the sentence's paragraph, with the
 // number of the sentence's words before it. Read character by character, not with the reader's search.
-async function layoutOf(room:Locator,sentence:string){
- return room.locator(".reader-viewport").evaluate(async(host,sentence)=>{
+type Layout={words:LaidWord[];pictures:{page:number;before:number;shown:boolean}[];step:number};
+const layoutOf=async(room:Locator,sentence:string)=>(await layoutsOf(room,[sentence]))[0]!;
+/** The layouts of several sentences, from one walk over the text: null for a sentence that is in no paragraph. */
+async function layoutsOf(room:Locator,sentences:string[]){
+ return room.locator(".reader-viewport").evaluate(async(host,sentences)=>{
+  const found:(Layout|null)[]=sentences.map(()=>null);
   // The section's fonts first: a layout measured with a fallback font breaks elsewhere (WebKit loads them late).
   await (window as any).__sectionFontsReady(host);
   const bounds=host.getBoundingClientRect(),step=host.clientWidth;
@@ -313,7 +317,9 @@ async function layoutOf(room:Locator,sentence:string){
       if(/\s/.test(ch)){if(!space)chars.push({node,offset,ch:" "});space=true;}
       else{chars.push({node,offset,ch});space=false;}
      }
-    const at=chars.map(c=>c.ch).join("").indexOf(sentence);
+    const text=chars.map(c=>c.ch).join("");
+    for(const [number,sentence] of sentences.entries()){
+    const at=found[number]?-1:text.indexOf(sentence);
     if(at<0)continue;
     const rectOf=(c:{node:Node;offset:number})=>{const r=doc.createRange();r.setStart(c.node,c.offset);r.setEnd(c.node,c.offset+1);return [...r.getClientRects()].find(x=>x.width>0||x.height>0)!;};
     const pageOf=(r:Box)=>Math.floor((r.left+scroll)/step);
@@ -334,11 +340,13 @@ async function layoutOf(room:Locator,sentence:string){
      before:tokens.filter(m=>!!(chars[at+m.index!]!.node.compareDocumentPosition(img)&Node.DOCUMENT_POSITION_FOLLOWING)).length,
      shown:overlap(onScreen(img.getBoundingClientRect()),bounds),
     }));
-    return {words,pictures,step};
+    found[number]={words,pictures,step};
+    }
+    if(found.every(Boolean))return found;
    }
   }
-  return null;
- },sentence) as Promise<{words:LaidWord[];pictures:{page:number;before:number;shown:boolean}[];step:number}|null>;
+  return found;
+ },sentences) as Promise<(Layout|null)[]>;
 }
 // The places where the page of the narrated text changes inside the sentence, with their estimated times: a word that
 // starts on a later page than the word before it, or the first character of a word hyphenated across a page on the
@@ -597,9 +605,10 @@ async function onSpread(page:Page,name:string,what:string,fits:(words:LaidWord[]
    const body=host.querySelector(".prepared-part");
    return body?parseFloat(getComputedStyle(body).columnWidth)/host.clientWidth:1;
   })).toBeLessThanOrEqual(.5);
+  const layouts=await layoutsOf(room,intervals.map(text));
   for(const [at,interval] of intervals.entries()){
    if(at<1||at>=intervals.length-1)continue;
-   const sentence=text(interval),layout=await layoutOf(room,sentence);
+   const sentence=text(interval),layout=layouts[at];
    // A sentence outside a paragraph (a chapter's heading) is none of those looked for.
    if(!layout)continue;
    const half=layout.step/2;
@@ -609,6 +618,7 @@ async function onSpread(page:Page,name:string,what:string,fits:(words:LaidWord[]
    await run(book,{interval,next:intervals[at+1],sentence});
    return;
   }
+  console.log(`[spread] ${what}: none at text size ${size}`);
  });
  expect(done,what).toBe(true);
 }

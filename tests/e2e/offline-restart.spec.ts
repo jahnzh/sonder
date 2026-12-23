@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { launchInstalledProfile, unreachableProxyArgs } from "./installed-profile";
 
-// Each test makes a book and plays it by its title. The book stays on the server, so the title is new each time: the
+// The books made leave the library after their test. A stall test's page saves its place by a clock put forward, which
+// would keep its book the one to continue in the next test.
+const made: string[] = [];
+test.afterEach(async ({ request }) => {
+  for (const id of made.splice(0)) await request.delete(`/api/library/${id}`);
+});
+// Each test makes a book and plays it by its title. The title is new each time: the
 // spec's second project on the same server, or a repeat, would otherwise find two books of one title.
 const fresh = (title: string) => `${title} ${randomUUID().slice(0, 8)}`;
 
@@ -69,6 +75,7 @@ async function saveOnDevice(
   await expect(page).toHaveURL(/#library$/);
   const books = await (await page.request.get("/api/books")).json();
   const book = books.find((b: { title: string }) => b.title === title);
+  made.push(book.id);
   // A place just past the start makes it the book to continue (#577): the Library's Continue card plays it later, as
   // the old card's Play did. The device stores the library with that place before the browser closes.
   expect((await page.request.post("/api/progress", { data: { recordingId: book.recordingId, trackId: book.tracks[0].id, position: 1, duration: book.tracks[0].duration, updatedAt: Date.now() } })).ok()).toBe(true);
