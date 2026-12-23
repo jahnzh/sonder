@@ -85,8 +85,8 @@ type Spread={interval:any;next:any;sentence:string};
 /**
  * At 1920 by 1080, where the text area beside the contents has room for two pages of the measure and Read shows them
  * (#762): the first sentence that `fits`, searched at one text size after the other, then `run` with the reader at that
- * size, following the sentence from its start (in the same reader: one opened anew may still be laying the text out). The prepared text keeps these short paragraphs whole on a page (a picture stands in its line there, and no
- * paragraph is left with one line at a page's foot or head), so the sentences of every chapter are searched. Where that
+ * size, following the sentence from its start (in the same reader: one opened anew may still be laying the text out).
+ * The prepared text keeps these short paragraphs whole on a page (a picture stands in its line there, and no paragraph is left with one line at a page's foot or head), so the sentences of every chapter are searched. Where that
  * leaves no such sentence the next text size is tried: another size, other breaks.
  */
 async function onSpread(page:Page,name:string,what:string,fits:(words:LaidWord[],breaks:ReturnType<typeof breaksOf>,column:(word:LaidWord)=>number)=>boolean,run:(room:Locator,found:Spread)=>Promise<void>){
@@ -105,9 +105,11 @@ async function onSpread(page:Page,name:string,what:string,fits:(words:LaidWord[]
    const body=host.querySelector(".prepared-part");
    return body?parseFloat(getComputedStyle(body).columnWidth)/host.clientWidth:1;
   })).toBeLessThanOrEqual(.5);
-  // The layout once it holds still: the pictures arrive after the text and move the sentences behind them.
+  // The layout once it holds still: the pictures arrive after the text and move the sentences behind them. Those off the
+  // page load only when the reader comes near (loading="lazy"), which would move the sentence found: loaded here first.
   let layouts:(Layout|null)[]=[],last="";
   await expect.poll(async()=>{
+   if(!await room.locator(".reader-viewport").evaluate(host=>[...host.querySelectorAll("img")].map(img=>{img.loading="eager";return img.complete&&img.naturalWidth>0;}).every(Boolean)))return false;
    layouts=await layoutsOf(room,intervals.map(text));
    const key=JSON.stringify(layouts.map(layout=>layout&&[layout.words[0]!.x,layout.words.at(-1)!.x,layout.pictures.map(picture=>picture.page)]));
    const still=key===last;last=key;
