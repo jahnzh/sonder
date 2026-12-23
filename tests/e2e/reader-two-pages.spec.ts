@@ -145,7 +145,9 @@ async function expectNothingOverText(page: Page) {
 async function openRead(page: Page, workId: string) {
   await page.goto(`/#read/${workId}`);
   await expect(page.getByRole("dialog", { name: "Now playing", exact: true })).toBeVisible();
-  await expect(bookText(page,".now-playing-screen").getByText("Chapter 1 sentence 1 walks", { exact: false })).toBeVisible();
+  // Opening a new book takes 7 to 14 s in WebKit on the ARM test host (#908).
+  const timeout = page.context().browser()?.browserType().name() === "webkit" ? 25_000 : 10_000;
+  await expect(bookText(page,".now-playing-screen").getByText("Chapter 1 sentence 1 walks", { exact: false })).toBeVisible({ timeout });
   await settled(page);
 }
 
