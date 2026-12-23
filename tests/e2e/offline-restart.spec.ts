@@ -318,29 +318,37 @@ const exposeAudio = (context: BrowserContext) =>
       return play.call(this);
     };
   });
-/** Counts the element's signs of a stream that stopped delivering, which arm the app's stall deadline (10 s). */
+/** Keeps the element's last word on its stream: `waiting` or `stalled` arms the app's stall deadline (10 s), `playing` ends it. */
 const watchStalls = (context: BrowserContext) =>
   context.addInitScript(() => {
     const play = HTMLMediaElement.prototype.play;
-    const seen = ((window as unknown as { __stalls: { count: number } }).__stalls = { count: 0 });
+    const stream = ((window as unknown as { __stream: { last: string } }).__stream = { last: "" });
     const watched = new WeakSet<HTMLMediaElement>();
     HTMLMediaElement.prototype.play = function () {
       if (!watched.has(this)) {
         watched.add(this);
-        for (const event of ["waiting", "stalled"])
-          this.addEventListener(event, () => {
-            // Only once the first bytes have played: the wait before them is no stall.
-            if (this.currentTime > 1) seen.count++;
-          });
+        for (const event of ["playing", "waiting", "stalled"]) this.addEventListener(event, () => (stream.last = event));
       }
       return play.call(this);
     };
   });
-/** Waits for the stream to stop after its first bytes, then passes the stall deadline on the page's clock. */
+/** Waits until the stream stands still at one place for a second, then passes the stall deadline on the page's clock. */
 async function passStallDeadline(page: import("@playwright/test").Page) {
+  let place: number | null = null;
   await expect
-    .poll(() => page.evaluate(() => (window as unknown as { __stalls: { count: number } }).__stalls.count), { timeout: 15_000 })
-    .toBeGreaterThan(0);
+    .poll(
+      async () => {
+        const now = await page.evaluate(() => {
+          const { __stream, __audio } = window as unknown as { __stream: { last: string }; __audio?: HTMLAudioElement };
+          return __audio && !__audio.paused && ["waiting", "stalled"].includes(__stream.last) ? __audio.currentTime : null;
+        });
+        const still = now !== null && now === place;
+        place = now;
+        return still;
+      },
+      { timeout: 15_000, intervals: [1_000] },
+    )
+    .toBe(true);
   await page.clock.fastForward(10_000);
 }
 const audioTime = (page: import("@playwright/test").Page) =>
