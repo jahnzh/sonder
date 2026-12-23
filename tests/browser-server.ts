@@ -88,7 +88,11 @@ await (await import("./new-book-browser-fixture.ts")).installNewBookFixture(app)
 (await import("./pack-browser-fixture.ts")).registerPackFixtureRoutes(app);
 await app.listen({ port: Number(process.env.PLAYWRIGHT_PORT || 4173), host: "127.0.0.1" });
 const stop = async () => {
-  await app.close();
+  // Firefox opens connections ahead of need and keeps them past the test's context. Node counts one that never sent a
+  // request as busy, so a plain close waits for it for a minute (#820): nobody reads this server's answers any more.
+  const closed = app.close();
+  app.server.closeAllConnections();
+  await closed;
   removeTemp();
   process.exit(0);
 };
