@@ -208,7 +208,6 @@ for (const [mode, label] of [["paginated", "pages"], ["scroll", "scroll"]] as co
       const foot = room.locator(".reader-player");
       const before = await frameState(room);
       const speed = foot.getByRole("button", { name: /^Speed [\d.]+ times$/ });
-      const sleep = foot.getByRole("button", { name: /^Sleep timer: / });
       const shownSpeed = (await speed.innerText()).trim();
       const popup = popupOf(page, "Speed");
       await speed.click();

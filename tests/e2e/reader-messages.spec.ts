@@ -311,20 +311,27 @@ test("with the controls shown the notice leaves Sleep timer and Speed usable", a
   }
 });
 
-test("with the controls shown the notice leaves the skip buttons usable", async ({ page }) => {
-  const { room, foot } = await openWithControls(page, "Notice skips");
-  // Back 30 seconds while it shows: the narration moves back and the notice ends at once. (Back first: the map's
-  // section ends at 195 s, and a page past it holds no sentence for the next double tap.)
+test("with the controls shown the notice leaves Back 30 seconds usable", async ({ page }) => {
+  const { room, foot } = await openWithControls(page, "Notice back");
+  // Back 30 seconds while it shows: the narration moves back and the notice ends at once.
+  const narrated = await audioPosition(page);
   await listenHere(page, room);
   await expectInFoot(room, "notice", "Listening from here", ["Undo"]);
+  // The notice shows before the narration has moved to the first sentence on the page: 30 s back is counted from there.
+  await expect.poll(() => audioPosition(page)).toBeLessThan(narrated);
   const back = await audioPosition(page);
   await foot.getByRole("button", { name: "Back 30 seconds", exact: true }).click();
   await expect(message(room)).toHaveCount(0, { timeout: 2000 });
   await expect(timelineOf(room)).toBeVisible();
   await expect.poll(() => audioPosition(page)).toBeLessThan(back - 25);
-  // Forward 30 seconds the same way.
+  await expectTextUncovered(room);
+});
+
+test("with the controls shown the notice leaves Forward 30 seconds usable", async ({ page }) => {
+  const { room, foot } = await openWithControls(page, "Notice forward");
   const narrated = await audioPosition(page);
   await listenHere(page, room);
+  await expectInFoot(room, "notice", "Listening from here", ["Undo"]);
   await expect(foot).toHaveAttribute("data-message-place", "timeline");
   // The notice shows before the narration has moved: 30 s on is counted from the sentence it moves back to, the first
   // on the page, not from where it was.

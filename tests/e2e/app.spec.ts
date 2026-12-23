@@ -141,7 +141,7 @@ test("dark mobile library, browsing, filters, favorites and ebook sources", asyn
   await expect(page.getByText("Anna’s Archive")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
-test("real audio playback, speed, seek, pause and recording-specific resume after reload", { tag: "@smoke" }, async ({ page }) => {
+test("real audio playback, pause and recording-specific resume after reload", { tag: "@smoke" }, async ({ page }) => {
   const own = await importOwnBook(page, "Playback resume");
   await page.goto(`/#book/${encodeURIComponent(own.workId)}`);
   await listenOnBookPage(page);
@@ -191,6 +191,12 @@ test("real audio playback, speed, seek, pause and recording-specific resume afte
       { timeout: 10000 },
     )
     .toBeGreaterThanOrEqual(before);
+});
+test("Now playing: speed, seek and sleep timer while it plays, and the speed after a reload", { tag: "@smoke" }, async ({ page }) => {
+  const own = await importOwnBook(page, "Playback speed");
+  await page.goto(`/#book/${encodeURIComponent(own.workId)}`);
+  await listenOnBookPage(page);
+  await expect(page.locator(".player-dock").getByRole("button", { name: "Pause", exact: true })).toBeVisible();
   // Now playing's Listen face (#593): Speed is a Stepper row, the sleep timer a row with a picker.
   await openListen(page);
   const listen = listenFace(page);
