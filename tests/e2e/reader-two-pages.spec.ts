@@ -64,6 +64,9 @@ const rect = async (locator: Locator): Promise<Box> => {
 const near = (actual: number, expected: number, tolerance = 1) =>
   expect(Math.abs(actual - expected), `${actual} is not ${expected}`).toBeLessThanOrEqual(tolerance);
 
+/** Opening a new book takes 7 to 14 s in WebKit on the ARM test host, and its layout settles late there too (#908). */
+const openWait = (page: Page) => (page.context().browser()?.browserType().name() === "webkit" ? 25_000 : 10_000);
+
 /** The text band's box and its layout stay the same across two reads apart. */
 async function settled(page: Page) {
   let previous = "";
@@ -80,7 +83,7 @@ async function settled(page: Page) {
         previous = now;
         return same;
       },
-      { intervals: [400] },
+      { intervals: [400], timeout: openWait(page) },
     )
     .toBe(true);
 }
@@ -145,14 +148,13 @@ async function expectNothingOverText(page: Page) {
 async function openRead(page: Page, workId: string) {
   await page.goto(`/#read/${workId}`);
   await expect(page.getByRole("dialog", { name: "Now playing", exact: true })).toBeVisible();
-  // Opening a new book takes 7 to 14 s in WebKit on the ARM test host (#908).
-  const timeout = page.context().browser()?.browserType().name() === "webkit" ? 25_000 : 10_000;
-  await expect(bookText(page,".now-playing-screen").getByText("Chapter 1 sentence 1 walks", { exact: false })).toBeVisible({ timeout });
+  await expect(bookText(page,".now-playing-screen").getByText("Chapter 1 sentence 1 walks", { exact: false })).toBeVisible({ timeout: openWait(page) });
   await settled(page);
 }
 
 
 test("at 1920 by 1080 Read shows two pages with the contents open and hidden", async ({ page }, testInfo) => {
+  test.setTimeout(Math.max(60_000, test.info().timeout));
   await page.setViewportSize({ width: 1920, height: 1080 });
   const { workId } = await book(page, "Two pages");
   await openRead(page, workId);
@@ -182,6 +184,7 @@ test("at 1920 by 1080 Read shows two pages with the contents open and hidden", a
 });
 
 test("at 1920 by 1080 the arrows, bookmarks and search work across the two pages", async ({ page }) => {
+  test.setTimeout(Math.max(60_000, test.info().timeout));
   await page.setViewportSize({ width: 1920, height: 1080 });
   const { workId } = await book(page, "Two pages turned");
   await openRead(page, workId);
