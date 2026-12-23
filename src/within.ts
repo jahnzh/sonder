@@ -18,6 +18,8 @@ export const KEPT_COPY_WAIT_MS = 2_000;
 export type TimeLimits = { answer: number; silence: number };
 /** The longest silence inside an answer that began: a slow line that still delivers is never cut off (#1080). */
 export const SILENCE_MS = 30_000;
+/** The longest wait for an answer to begin while the server answers other requests: a stuck request holds up later ones. */
+export const BEGIN_MS = 120_000;
 /** A small request of the start: 10 s for the server to answer. */
 export const READ_LIMITS: TimeLimits = { answer: 10_000, silence: SILENCE_MS };
 
