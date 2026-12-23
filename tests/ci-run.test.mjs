@@ -246,7 +246,7 @@ function fixture() {
         // already gone
       }
     }
-    // Check each fixture process group for surviving runners or sleeps (ignore zombies).
+    // Check the fixture's processes for surviving runners or sleeps (ignore zombies).
     const deadline = Date.now() + 5000;
     let survivors;
     do {
@@ -255,7 +255,10 @@ function fixture() {
         try {
           const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /, "").split(" ");
           const cmd = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ");
-          if (stat[0] !== "Z" && children.some((c) => Number(stat[2]) === c.pid) &&
+          // By process group, or by a working directory in the fixture: a child started without a group of its own
+          // is not reached by the kill above and must be found here (#370).
+          const ours = children.some((c) => Number(stat[2]) === c.pid) || fs.readlinkSync(`/proc/${pid}/cwd`).startsWith(base + path.sep);
+          if (stat[0] !== "Z" && ours &&
               (cmd.includes("ci-ssh.sh") || /(?:^|\/)sleep(?: |$)/.test(cmd))) survivors.push(cmd);
         } catch { /* process exited */ }
       }
@@ -666,9 +669,10 @@ test("the queue is FIFO across callers", async () => {
     await waitFor(() => /^queued .* position=2/m.test(b.stdout()), 15_000, "B to queue behind A");
     const c = f.start([], f.commits[2]);
     await waitFor(() => /^queued .* position=3/m.test(c.stdout()), 15_000, "C to queue behind B");
-    // Room appears: callers are admitted in arrival order.
-    f.setProbe(WSL, realWslProbe);
-    f.setProbe(LISA, lisaIdleProbe);
+    // Room for one check at a time appears, on lisa only (its probe has memory for one). The runner log is written
+    // by the callers' own processes: with two hosts open, two callers admitted in order still raced to it (#814).
+    // Here a caller is admitted only once the one before it has run and released its slot.
+    f.setProbe(LISA, realLisaBusyProbe);
     for (const r of [a, b, c]) assert.equal((await r.wait()).status, 0);
     assert.deepEqual(
       f.invocations().map((i) => i.sha),
@@ -1066,6 +1070,35 @@ test("slow probes do not announce a queue while primary capacity remains", async
     }
     assert.doesNotMatch(f.read(f.logs.ssh), /^deck@steamdeck /m);
   } finally { f.cleanup(); }
+});
+
+test("a caller behind the head says queued only once the head has found no room", async () => {
+  const f = fixture();
+  try {
+    // A live caller (this process) at the head of the queue that has not looked for room yet.
+    const head = path.join(f.state, "queue", "000000000000001-00000001.json");
+    const ticket = { sha: f.first, pid: process.pid, queuedAt: Math.floor(Date.now() / 1000) };
+    const place = (value) => {
+      fs.writeFileSync(`${head}.tmp`, JSON.stringify(value));
+      fs.renameSync(`${head}.tmp`, head);
+    };
+    fs.mkdirSync(path.dirname(head), { recursive: true });
+    place(ticket);
+    const follower = f.start([], f.commits[1]);
+    await waitFor(() => fs.readdirSync(path.dirname(head)).filter((name) => name.endsWith(".json")).length === 2, 30_000, "the follower's ticket");
+    await sleep(800); // several of the follower's polls
+    assert.doesNotMatch(follower.stdout(), /^queued /m, "the head may still start at once");
+    assert.equal(f.invocations().length, 0, "the follower does not pass the head, though both hosts have room");
+    place({ ...ticket, waiting: true });
+    await waitFor(() => /^queued /m.test(follower.stdout()), 15_000, "the follower to queue");
+    assert.match(follower.stdout(), new RegExp(`^queued ${f.commits[1]} position=2 log=`, "m"));
+    fs.rmSync(head);
+    const out = await follower.wait();
+    assert.equal(out.status, 0, out.output);
+    assert.deepEqual(f.invocations().map((i) => i.sha), [f.commits[1]]);
+  } finally {
+    f.cleanup();
+  }
 });
 
 test("release invalidates cached probes and stale ownerless locks recover", () => {
