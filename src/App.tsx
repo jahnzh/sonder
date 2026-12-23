@@ -492,10 +492,10 @@ function LibraryApp({
       setSavedEbooks((cached?.value as SavedEbook[] | undefined) ?? []);
     }
   }, []);
-  const refresh = useCallback(async (worksAlreadyRequested = false) => {
+  const refresh = useCallback(async (worksAlreadyRequested = false, share = false) => {
     try {
       setLoadError("");
-      setBooks(await loadBooks());
+      setBooks(await loadBooks(share));
       if (!worksAlreadyRequested) void refreshLibraryWorks();
     } catch (e) {
       setLoadError((e as Error).message);
@@ -558,7 +558,7 @@ function LibraryApp({
     const status = () => {
       setOnline(navigator.onLine);
       if (navigator.onLine) {
-        void refresh(true);
+        void refresh(true, true);
         refreshSettings();
       }
     };
