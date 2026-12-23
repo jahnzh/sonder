@@ -260,7 +260,9 @@ async function loadReaderState(id: string): Promise<ReaderState> {
   const db = localDB.preferences;
   const offline = await stored();
   const ask = () => whileServerAnswers((signal) => api<ReaderState>(`/reader/${encodeURIComponent(id)}/state`, { signal }));
-  const asked = (offline ? ask() : patiently(ask)).then((state) => {
+  // Another device may have read further, so a request that failed quickly is tried again, while the wait below still
+  // opens the book in time. A device that says it is offline asks once.
+  const asked = (offline && !navigator.onLine ? ask() : patiently(ask, undefined, offline ? KEPT_COPY_WAIT_MS : undefined)).then((state) => {
     void db.put({ key: stateKey(id), value: state }).catch(() => {});
     return state;
   });
