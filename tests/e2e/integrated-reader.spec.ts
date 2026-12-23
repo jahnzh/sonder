@@ -253,7 +253,7 @@ test("reader keys in a gap and with modifiers leave playback and the page alone"
  await expect(reader.getByRole("button",{name:"Play narration"}).first()).toBeAttached();
  // The narrated sentence is there before it is read: the new view (#802) shows the text before the map has arrived,
  // so "the text is visible" no longer means "the reader follows already" (seen on the check host).
- await expect(room).toHaveAttribute("data-current-passage",/.+/,{timeout:45000});
+ await expect(room).toHaveAttribute("data-current-passage",/.+/,{timeout:25000});
  const passage=await room.getAttribute("data-current-passage");
  const writes:string[]=[];
  page.on("request",request=>{if(request.method()==="PUT"&&request.url().endsWith("/api/appearance"))writes.push(request.url());});
@@ -384,6 +384,7 @@ async function sampleFrames(page:Page){
 }
 for(const [label,viewport] of [["phone",{width:390,height:844}],["desktop",{width:1440,height:900}]] as const)
 test(`following narration on ${label} never paints another page on the way`,async({page})=>{
+ test.setTimeout(60_000);
  skipOnMobile(label==="desktop","desktop layout (min-width: 900px) is not reachable on a phone profile");
  await page.setViewportSize(viewport);
  const {map,title}=await fixture(page,`Follow pages ${label}`);

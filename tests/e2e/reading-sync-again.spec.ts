@@ -118,8 +118,8 @@ async function routeStages(page: Page, ebook: string) {
   });
 }
 
-test("Prepare again on a ready book keeps the reader following; Cancel leaves the page as before; run to the end it replaces the map", async ({ page, context }) => {
-  test.setTimeout(150_000);
+test("Prepare again on a ready book keeps the reader following; Cancel leaves the page as before", async ({ page, context }) => {
+  test.setTimeout(60_000);
   const pair = await readyPair(page, "Prepared again");
   const first = await pair.map();
   const before = await pair.listed();
@@ -208,6 +208,33 @@ test("Prepare again on a ready book keeps the reader following; Cancel leaves th
   await reader.waitForTimeout(500);
   expect(await following(reader)).toBe(interval.paragraphId);
   expect(mapAnswers.filter((status) => status !== 200 && status !== 304)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("Prepare again after one that was cancelled, run to the end, replaces the map, and the reader follows the new one", async ({ page, context }) => {
+  const pair = await readyPair(page, "Prepared to the end");
+  const first = await pair.map();
+  const before = await pair.listed();
+  // The reader's tab has the map in use open before it is replaced.
+  const reader = page;
+  await openReaderAt(reader, pair.book, first.intervals[Math.min(2, first.intervals.length - 1)]);
+  const sync = await context.newPage();
+  const errors: string[] = [];
+  sync.on("pageerror", (error) => errors.push(error.message));
+  await routeStages(sync, pair.ebook);
+  await sync.goto(syncAddress(pair.workId));
+  await expect(shownPage(sync)).toHaveAttribute("data-state", /^(ready|partial)$/);
+  const stateBefore = await shownPage(sync).getAttribute("data-state");
+
+  // A run held at the worker and cancelled there.
+  await hold(page, pair.token, true);
+  await shownPage(sync).getByRole("button", { name: "Prepare again", exact: true }).click();
+  await expect.poll(() => heldRequests(page, pair.token), { timeout: 20000 }).toBeGreaterThan(0);
+  await expect(shownPage(sync)).toHaveAttribute("data-state", "preparing-again", { timeout: 9000 });
+  await buttons(sync).getByText("Cancel", { exact: true }).click();
+  await expect(shownPage(sync)).toHaveAttribute("data-state", stateBefore!);
+  await hold(page, pair.token, false);
+  await expect.poll(() => heldRequests(page, pair.token)).toBe(0);
 
   // Prepare again run to the end replaces the map: the listing serves the new job's map, with no `rebuild`.
   const again = sync.waitForRequest(isPrepare);

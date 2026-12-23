@@ -10,14 +10,12 @@ import {test,expect,type Page} from "@playwright/test";
 import {readFileSync} from "node:fs";
 import {randomUUID} from "node:crypto";
 import {readerFixture} from "../reader-fixture";
-import {installReaderWaitBudget} from "./timing";
 import {openRead} from "./now-playing";
 import {readEdition,sharedEdition} from "../../scripts/live-check-recording.mjs";
 import {protectBrowserMutations} from "../../scripts/verification-safety.mjs";
 import {textFrame} from "./reader-view";
 
 test.use({viewport:{width:390,height:844}});
-installReaderWaitBudget(test);
 const imported:string[]=[];
 test.afterEach(async({page})=>{
  await page.unrouteAll({behavior:"ignoreErrors"});
@@ -59,7 +57,7 @@ async function listenAndPause(page:Page,workId:string){
 }
 
 test("the reader check opens the EPUB of the map it sampled for a work with no shared default, though another book was listened to last",async({page,baseURL})=>{
- test.setTimeout(150_000);
+ test.setTimeout(60_000);
  // The selected work: two EPUBs and no shared default; only the second has a map of the recording.
  const {book:target,title:targetTitle}=await importBook(page,"Masquerade");
  const first=await addEpub(page,target.workId,"First edition");

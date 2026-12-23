@@ -5,7 +5,7 @@ import {randomUUID} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {readerFixture} from "../reader-fixture";
 import {skipOnMobile} from "./mobile";
-import {READER_SPEC_TIMEOUT_MS,READER_WAIT_MS} from "./timing";
+import {READER_WAIT_MS} from "./timing";
 import { playFromLibrary } from "./library-play";
 import {openListen,openRead} from "./now-playing";
 import { tapHead } from "./reader-controls";
@@ -17,6 +17,8 @@ const readerCentreSizes=[[360,740],[390,844],[412,915]] as const;
 const readerDesktopSizes=[[760,800],[900,800],[1280,800],[1600,800]] as const;
 // Smoke (#122): phone + one desktop width for Firefox/WebKit (Chromium runs the full sweep).
 const readerSmokeSizes=[[390,844],[1280,800]] as const;
+// WebKit draws the reader several times slower than the others on the ARM test host (#908).
+test.beforeEach(({browserName})=>{if(browserName==="webkit")test.setTimeout(120_000);});
 /** Geometry via getBoundingClientRect — Playwright's boundingBox waits for "stable", which WebKit may not reach while the text keeps reflowing. */
 const boxOf=async(l:Locator)=>{
  await expect(l).toBeVisible({timeout:READER_WAIT_MS.followHighlight});
@@ -168,8 +170,6 @@ for(const size of sizes){
   await expect(dialog.getByRole("radio",{name:"Listen",exact:true})).toHaveAttribute("aria-checked","true");
  });
  test(`reader-first Now Playing is aligned at ${size[0]}px`,async({page,browserName})=>{
-  // On the Steam Deck this WebKit test takes 18-45 s (33 runs), right under the global 45 s limit, so it flakes with host load.
-  test.setTimeout(READER_SPEC_TIMEOUT_MS);
   skipOnMobile(size[0]>=760,"desktop layout (min-width: 760px) is not reachable on a phone profile");
   const [width,height]=size;
   const dialog=await open(page,browserName,"Layout reader",size,"read");
@@ -476,7 +476,6 @@ test.describe("#122 reader Back to narration layout",()=>{
  for(const state of ["disabled","enabled"] as const){
   test(`chromium: phone transport centred with Back to narration ${state}`,async({page,browserName,request})=>{
    test.skip(browserName!=="chromium","Full width sweep is Chromium-only: engine-independent CSS grid maths; WebKit is slow on the Deck");
-   test.setTimeout(READER_SPEC_TIMEOUT_MS);
    const {dialog,player}=await openAlignedReader(page,browserName,request,readerCentreSizes[0]);
    const back=player.getByRole("button",{name:"Back to narration",exact:true});
    await expect(back).toBeVisible();
@@ -506,7 +505,6 @@ test.describe("#122 reader Back to narration layout",()=>{
  test("chromium: desktop Back to narration stays in the control row across widths",async({page,browserName,request})=>{
   test.skip(browserName!=="chromium","Full width sweep is Chromium-only: engine-independent CSS grid maths; WebKit is slow on the Deck");
   skipOnMobile(true,"desktop layout (min-width: 760px) is not reachable on a phone profile");
-  test.setTimeout(READER_SPEC_TIMEOUT_MS);
   const {dialog,player}=await openAlignedReader(page,browserName,request,readerDesktopSizes[0]);
   const back=player.getByRole("button",{name:"Back to narration",exact:true});
   await expect(back).toBeVisible();
@@ -524,7 +522,6 @@ test.describe("#122 reader Back to narration layout",()=>{
  test("chromium: player control DOM and Tab order across phone and desktop",async({page,browserName,request})=>{
   test.skip(browserName!=="chromium","Full width sweep is Chromium-only: engine-independent CSS grid maths; WebKit is slow on the Deck");
   skipOnMobile(true,"needs a hardware keyboard (Tab); desktop layout is not reachable on a phone profile");
-  test.setTimeout(READER_SPEC_TIMEOUT_MS);
   const {dialog,player}=await openAlignedReader(page,browserName,request,readerSmokeSizes[0]);
   const back=player.getByRole("button",{name:"Back to narration",exact:true});
   for(const size of readerSmokeSizes){
@@ -541,29 +538,26 @@ test.describe("#122 reader Back to narration layout",()=>{
    await assertPlayerControlTabOrder(page,player,true);
   }
  });
- test("firefox/webkit smoke: transport centred and ordered at 390px and 1280px",async({page,browserName,request})=>{
+ for(const size of readerSmokeSizes)test(`firefox/webkit smoke: transport centred and ordered at ${size[0]}px`,async({page,browserName,request})=>{
   test.skip(browserName==="chromium","Chromium runs the full width sweep instead");
   skipOnMobile(true,"needs a hardware keyboard (Tab); desktop layout is not reachable on a phone profile");
-  test.setTimeout(READER_SPEC_TIMEOUT_MS);
-  const {dialog,player}=await openAlignedReader(page,browserName,request,readerSmokeSizes[0]);
+  const [width]=size;
+  const {dialog,player}=await openAlignedReader(page,browserName,request,size);
   const back=player.getByRole("button",{name:"Back to narration",exact:true});
-  for(const size of readerSmokeSizes){
-   const [width]=size;
-   await resizeAlignedReader(page,dialog,player,size);
-   if(width<760)await showReaderTopbar(page,dialog.locator(".inline-reader"));
-   await ensureFollowingNarration(back);
-   if(width<760)await assertReaderTransportCentred(dialog,player);
-   else await assertDesktopBackNarration(dialog,player,width);
-   await assertPlayerControlDomOrder(player);
-   await assertPlayerControlTabOrder(page,player,false);
-   await pageAwayFromNarration(page,dialog,back);
-   if(width<760){
-    await assertReaderTransportCentred(dialog,player);
-    await showReaderTopbar(page,dialog.locator(".inline-reader"));
-   }else await assertDesktopBackNarration(dialog,player,width);
-   await assertPlayerControlDomOrder(player);
-   await assertPlayerControlTabOrder(page,player,true);
-  }
+  if(width<760)await showReaderTopbar(page,dialog.locator(".inline-reader"));
+  else await expect(page.getByLabel("Contents sidebar")).toBeVisible();
+  await ensureFollowingNarration(back);
+  if(width<760)await assertReaderTransportCentred(dialog,player);
+  else await assertDesktopBackNarration(dialog,player,width);
+  await assertPlayerControlDomOrder(player);
+  await assertPlayerControlTabOrder(page,player,false);
+  await pageAwayFromNarration(page,dialog,back);
+  if(width<760){
+   await assertReaderTransportCentred(dialog,player);
+   await showReaderTopbar(page,dialog.locator(".inline-reader"));
+  }else await assertDesktopBackNarration(dialog,player,width);
+  await assertPlayerControlDomOrder(player);
+  await assertPlayerControlTabOrder(page,player,true);
  });
 });
 
