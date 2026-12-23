@@ -169,6 +169,8 @@ function fixture(checks, { images = "sonder-audiobooks:rollback aaaaaaaaaaaa", t
     SONDER_DEPLOY_SETTLE_SECONDS: "0",
     SONDER_DEPLOY_STATE_DIR: state,
     SONDER_IMAGE_LOCK: join(dir, "build.lock"),
+    // Not this host's resolver (#1003): the build call is the same everywhere.
+    SONDER_BUILD_NETWORK: "",
   });
   // The checks are waited for (--wait-checks) unless `background` is asked for.
   const run = (args, extra = {}, { background = false } = {}) => spawnSync("bash", ["scripts/deploy.sh", "HEAD", ...(background || args.includes("--dry-run") ? [] : ["--wait-checks"]), ...args], {
