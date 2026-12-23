@@ -38,8 +38,8 @@ test.afterEach(async({page})=>{
  await page.unrouteAll({behavior:"wait"});
  for(const id of imported.splice(0))expect((await page.request.delete(`/api/library/${id}`)).ok()).toBe(true);
 });
-// A book of full-length chapters (#428): 3 chapters of 600 sentences (only chapter 1 is read here, and a part of the
-// prepared text never spans chapters, so more of them add only the time to prepare them), in paragraphs of six; one narration file whose
+// A book of full-length chapters (#428): 3 chapters of 600 sentences (only chapter 1 is read here, and the
+// prepared text's first part holds chapters 1 and 2, so more of them add only the time to prepare them), in paragraphs of six; one narration file whose
 // map covers the first 150 sentences of chapter 1 (0–300 s, 2 s each). At 390 by 844 with the bundled Literata a
 // page holds about a dozen of its sentences, so sentences of chapter 1 cross pages: the test finds the first one
 // whose break falls inside it (not on its first or last two words) by reading the word boxes the reader rendered.

@@ -40,12 +40,12 @@ const reader=(page:Page)=>page.getByRole("dialog", { name: "Now playing", exact:
 const pages=(page:Page)=>textFrame(reader(page));
 // The reader's own data, its saved state, has arrived; the prepared text opens next.
 const manifestLoaded=(page:Page,id:string)=>page.waitForResponse(response=>response.url().endsWith(`/api/reader/${encodeURIComponent(id)}/state`)&&response.request().method()==="GET");
-// Each cycle tears the reader down a little later into the opening (0 to 360 ms after its state arrived, the even
-// steps in one test and the odd ones in the other), sweeping the window where the reader is still loading the book. With the EPUB's frame, 62 of 200 such cycles threw.
-const DELAYS=[[0,80,160,240,320],[40,120,200,280,360]];
+// Each cycle tears the reader down a little later into the opening (0 to 360 ms after its state arrived, every
+// third step in each of three tests), sweeping the window where the reader is still loading the book. With the EPUB's frame, 62 of 200 such cycles threw.
+const DELAYS=[[0,120,240,360],[40,160,280],[80,200,320]];
 
-for(const [half,delays] of DELAYS.entries())test(`closing and reopening the reader while a large book opens throws no page error, ${delays.join(", ")} ms into the opening`,async({page},testInfo)=>{
- const id=await importLarge(page,`Teardown reopen ${half} ${testInfo.repeatEachIndex}`);
+for(const [third,delays] of DELAYS.entries())test(`closing and reopening the reader while a large book opens throws no page error, ${delays.join(", ")} ms into the opening`,async({page},testInfo)=>{
+ const id=await importLarge(page,`Teardown reopen ${third} ${testInfo.repeatEachIndex}`);
  const errors=recordErrors(page);
  const perCycle:number[]=[];
  for(const [cycle,delay] of delays.entries()){
@@ -67,6 +67,6 @@ for(const [half,delays] of DELAYS.entries())test(`closing and reopening the read
  // Callbacks of a torn-down reader would run after its view is gone. The errors are recorded for the whole test, so
  // those of the earlier cycles had the later ones to fire in; the last cycle's get this time.
  await page.waitForTimeout(1500);
- console.log(`[teardown] reopen half ${half} run ${testInfo.repeatEachIndex}: errors per cycle ${perCycle.join(",")} :: ${[...new Set(errors)].join(" | ")}`);
+ console.log(`[teardown] reopen third ${third} run ${testInfo.repeatEachIndex}: errors per cycle ${perCycle.join(",")} :: ${[...new Set(errors)].join(" | ")}`);
  expect(errors).toEqual([]);
 });

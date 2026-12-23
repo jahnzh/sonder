@@ -656,7 +656,7 @@ test("without a connection the reader says in its own words that this view needs
 });
 
 test("reading far: a part is asked for once however often it comes back, and never more than five parts are in the page", async ({ page }) => {
-  const { ebook, sentences } = await bookWith(page, `Far ${randomUUID()}`, await longBookFixture({ chapters: 14, sentences: 600, title: `Far ${randomUUID()}` }));
+  const { ebook, sentences } = await bookWith(page, `Far ${randomUUID()}`, await longBookFixture({ chapters: 24, sentences: 600, title: `Far ${randomUUID()}` }));
   const manifest = await (await page.request.get(`/api/reader/${ebook}/prepared`)).json();
   expect(manifest.parts.length).toBeGreaterThan(10);
   await page.addInitScript(() => localStorage.setItem("sonder-follow-narration", "off"));
