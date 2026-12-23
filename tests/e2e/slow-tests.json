@@ -12,10 +12,10 @@
     "tests/e2e/prepared-view-failures.spec.ts": "1 test(s) with a limit of 60 s: the longest took 22 s in Firefox on the ARM test host (#908)",
     "tests/e2e/reader-check-edition.spec.ts": "1 test(s) with a limit of 60 s: the longest took 26 s in Firefox on the ARM test host (#908)",
     "tests/e2e/reader-long-press-mapped.spec.ts": "1 test(s) with a limit of 60 s: the longest took 24 s in Firefox on the ARM test host (#908)",
-    "tests/e2e/reader-page-turn-layout.spec.ts": "2 test(s) with a limit of 60 s: the longest took 29 s in Firefox on the ARM test host (#908)",
-    "tests/e2e/reader-page-turn.spec.ts": "1 test(s) with a limit of 60 s: the longest took 23 s in Firefox on the ARM test host (#908)",
+    "tests/e2e/reader-page-turn-layout.spec.ts": "2 test(s) with a limit of 60 s: the longest took 29 s in Firefox on the ARM test host; every test 120 s in WebKit, where the longest took 60 s there (#908)",
+    "tests/e2e/reader-page-turn.spec.ts": "1 test(s) with a limit of 60 s: the longest took 23 s in Firefox on the ARM test host; every test 120 s in WebKit, where the longest took 90 s there (#908)",
     "tests/e2e/reader-paused-seek.spec.ts": "2 test(s) with a limit of 60 s: the longest took 29 s in Firefox on the ARM test host (#908)",
-    "tests/e2e/reader-two-pages.spec.ts": "3 test(s) with a limit of 60 s: the longest took 26 s in Firefox on the ARM test host (#908)",
+    "tests/e2e/reader-two-pages.spec.ts": "3 test(s) with a limit of 60 s: the longest took 28 s in Firefox on the ARM test host (#908)",
     "tests/e2e/reading-sync-again.spec.ts": "1 test(s) with a limit of 60 s: the longest took 27 s in Firefox on the ARM test host (#908)",
     "tests/e2e/slice-pass.spec.ts": "2 test(s) with a limit of 120 s, one for each window: the walk of the live check (scripts/verify-slice-pass.mjs) took up to 78 s for a window in Firefox and 45 s in Chromium on the ARM test host (#908)",
     "tests/e2e/stalled-seek.spec.ts": "1 test(s) with a limit of 60 s: the longest took 22 s in Firefox on the ARM test host (#908)"

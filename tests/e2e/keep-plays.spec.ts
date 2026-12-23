@@ -170,6 +170,8 @@ test("Keep on, the save finishes, Listen: the book plays from the device copy at
 
 test("a kept book plays on from the device copy by Device copy and by Automatic again, and a pause stores its place", async ({ page, context }) => {
   const { kept, requests } = await keptAndListened(page, context);
+  // The first load has asked for all it wants before the source is switched.
+  await playsWorkerCopy(page, requests, kept.trackId);
   // Plays from › Device copy plays it on from where it is, and so does Automatic again.
   let place = (await audioState(page))!.time;
   await choosePlaysFrom(page, "Device copy");
