@@ -1323,6 +1323,8 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
       return await only(part, at);
     } catch (error) {
       failed(error);
+      // Replaced by a newer move, which tells of its own failure.
+      if (at !== epoch) return false;
       throw error;
     }
   };
@@ -1409,7 +1411,13 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
     },
     /** Opens the book at a sentence, or at its start. */
     async open(id: string | null): Promise<void> {
-      if (id && index.partOf(id) >= 0 && (await this.show(id))) return;
+      if (id && index.partOf(id) >= 0) {
+        const opening = epoch + 1;
+        if (await this.show(id)) return;
+        // Replaced by a newer move (a chapter chosen while the text was on its way), not a sentence that could not be
+        // shown: the start of the book must not take that move's place.
+        if (disposed || epoch !== opening) return;
+      }
       const at = ++epoch;
       if (await present(0, at)) await settle(at);
     },
@@ -1650,6 +1658,8 @@ export function createPreparedView(host: HTMLElement, book: PreparedBook, events
         },
       };
     },
+    /** Whether no part is in the page: nothing was shown yet, or its loading failed. */
+    empty: () => low < 0,
     /** The reader asked to try again after a part could not be loaded. */
     retry() {
       book.retry();
