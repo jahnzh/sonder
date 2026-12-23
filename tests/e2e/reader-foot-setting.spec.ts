@@ -543,14 +543,19 @@ test("a tap on a link in the text with a setting pop-up open only closes it; wit
   expect(await shown()).toBe(false);
   await foot.getByRole("button", { name: /^Speed [\d.]+ times$/ }).click();
   await expect(popupOf(page, "Speed")).toBeVisible();
-  const at = await box(link);
-  await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+  // The middle of the link's longest line, not of its box: where the link wraps, as in Firefox, the box's middle can lie
+  // beside its words, and the tap is then one on the text (#986).
+  const at = await link.evaluate((element) => {
+    const line = [...element.getClientRects()].sort((a, b) => b.width - a.width)[0]!;
+    return { x: line.x + line.width / 2, y: line.y + line.height / 2 };
+  });
+  await page.mouse.click(at.x, at.y);
   await expect(popupOf(page, "Speed")).toHaveCount(0);
   await expect(room.locator(".reader-topbar")).toBeVisible();
   expect(await shown()).toBe(false);
   expect(await frameState(room)).toEqual(before);
   // Without a pop-up the same tap follows the link: the check above would see it.
-  await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+  await page.mouse.click(at.x, at.y);
   await expect.poll(shown).toBe(true);
 });
 

@@ -2,7 +2,7 @@
 // Keep on this device, then play (#783): once the device copy has finished saving, the book plays from it, with the
 // service worker controlling the page as it does on the owner's phone (Android Firefox): Automatic and Plays from ›
 // Device copy, and offline after that; the place listened to stays on its recording.
-import { test, expect, type BrowserContext, type Page, type Request } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page, type Request, type Response } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { NO_BLOB_STORE } from "./mobile";
@@ -62,17 +62,25 @@ async function advances(page: Page) {
 
 /**
  * The track's playback requests the page made (not the save's ranges), and those its service worker sent on to the
- * network. Chromium reports both; Firefox reports no request a service worker answered.
+ * network. Chromium reports both; Firefox reports no request a service worker answered. `ended` has the response of
+ * each request that got one, and null for one that ended without (the player dropped it for another place or source).
+ * Not `request.response()`: for a request that finished with no response it never answers (#875).
  */
 function playbackRequests(context: BrowserContext, trackId: string) {
   const page: Request[] = [];
   const network: Request[] = [];
+  const ended = new Map<Request, Response | null>();
+  context.on("response", (response) => ended.set(response.request(), response));
+  for (const event of ["requestfinished", "requestfailed"] as const)
+    context.on(event as "requestfinished", (request) => {
+      if (!ended.has(request)) ended.set(request, null);
+    });
   const path = `/api/media/${encodeURIComponent(trackId)}`;
   context.on("request", (request) => {
     if (new URL(request.url()).pathname !== path || request.headers()["x-sonder-download"]) return;
     (request.serviceWorker() ? network : page).push(request);
   });
-  return { page, network };
+  return { page, network, ended };
 }
 
 /** The recording's place as the server stores it. */
@@ -96,9 +104,12 @@ async function playsWorkerCopy(page: Page, requests: ReturnType<typeof playbackR
   expect((await audioState(page))!.src).toMatch(new RegExp(`/api/media/${encodeURIComponent(trackId)}\\?source=device$`));
   // Nothing of the track's playback went to the network (the save's ranges did).
   expect(requests.network.map((r) => r.url())).toEqual([]);
-  for (const request of requests.page) {
+  const asked = [...requests.page];
+  // The worker leaves no request open: one it never answers is named here by its range.
+  await expect.poll(() => asked.filter((request) => !requests.ended.has(request)).map((request) => request.headers()["range"] ?? "whole file")).toEqual([]);
+  for (const request of asked) {
     expect(new URL(request.url()).searchParams.get("source")).toBe("device");
-    expect((await request.response())?.fromServiceWorker() ?? true).toBe(true);
+    expect(requests.ended.get(request)?.fromServiceWorker() ?? true).toBe(true);
   }
 }
 

@@ -225,8 +225,11 @@ test("at 3× the follow highlight stays within one sentence of the audio and the
       await page.evaluate(async (end) => {
         const out: any[] = [];
         const audio = ((window as any).__speedAudio as HTMLAudioElement[]).find((a) => !!a.src)!;
-        const deadline = Date.now() + 40000;
-        while (audio.currentTime < end - 1 && Date.now() < deadline) {
+        // Until the chapter's end, however long a loaded host takes to play it (#834: a fixed 40 s of samples can hold
+        // too few sentences there); narration that stands still for 10 s ends it.
+        let moved = { time: audio.currentTime, at: Date.now() };
+        while (audio.currentTime < end - 1 && Date.now() - moved.at < 10000) {
+          if (audio.currentTime !== moved.time) moved = { time: audio.currentTime, at: Date.now() };
           const room = document.querySelector(".inline-reader")!;
           const viewport = room.querySelector(".reader-viewport")!;
           const follow = [...viewport.querySelectorAll(".sonder-follow")];
@@ -267,10 +270,12 @@ test("at 3× the follow highlight stays within one sentence of the audio and the
       type: "3x follow",
       description: `${samples.length} samples over ${(samples.at(-1)!.time - samples[0].time).toFixed(1)} s of audio: ${exact} on the sentence at the audio position, ${lagging.length} more than one sentence away or off the page`,
     });
+    // The wrong samples come first: they say what the highlight did, where the counts below only say too few.
+    expect(lagging).toEqual([]);
+    expect(samples.at(-1)!.time, "the narration played to the chapter's end").toBeGreaterThan(end - 5);
     expect(samples.length).toBeGreaterThan(40);
     // The highlight moved through the chapter, not just once.
     expect(new Set(samples.map((sample) => sample.marked)).size).toBeGreaterThanOrEqual(20);
-    expect(lagging).toEqual([]);
   } finally {
     await page.request.put("/api/appearance", { data: appearance });
   }

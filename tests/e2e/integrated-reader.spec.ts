@@ -372,7 +372,11 @@ async function sampleFrames(page:Page){
     const chapter=prepared.querySelector(`section[data-section="${section}"] h1`)?.textContent||"";
     if(r.right>vp.left+4&&r.left<vp.right-4&&r.bottom>vp.top&&r.top<vp.bottom)shown.push(`${chapter}/${p.dataset.id}`);
    }
-   w.__frames.push({mark:w.__mark,shown});
+   // The narrated sentence, while it is on the page itself.
+   const followed=vp&&Array.from(document.querySelectorAll<HTMLElement>(".inline-reader .reader-viewport .sonder-follow")).find(e=>{
+    const r=e.getBoundingClientRect();return r.right>vp.left+4&&r.left<vp.right-4&&r.bottom>vp.top&&r.top<vp.bottom;
+   });
+   w.__frames.push({mark:w.__mark,shown,followed:followed?.closest("[data-s]")?.getAttribute("data-s")??null});
    requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
@@ -410,6 +414,9 @@ test(`following narration on ${label} never paints another page on the way`,asyn
   await slider.fill(String(at(interval)));
   await expect(room).toHaveAttribute("data-current-passage",interval.paragraphId);
   await expect(room.locator(".reader-viewport .sonder-follow").first()).toBeVisible();
+  // The jump is over when one of its frames has the narrated sentence on the page: on a loaded host the next frame
+  // can come later than any fixed wait (#369). The half second after it is for a page painted by mistake.
+  await page.waitForFunction(([mark,id])=>(window as any).__frames.some((f:any)=>f.mark===mark&&f.followed===id),[name,interval.paragraphId]);
   await page.waitForTimeout(500);
  }
  const frames:{mark:string;shown:string[]}[]=await page.evaluate(()=>(window as any).__frames);

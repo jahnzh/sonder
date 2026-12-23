@@ -59,14 +59,19 @@ test("a swipe, the arrow keys and the desktop's page arrows turn the page too", 
     await expect.poll(async () => (await pageOf(page)).lines[0], { timeout: 15000 }).not.toBe(from.lines[0]);
     return pageOf(page);
   };
-  // A swipe to the left is the next page, one to the right the page before.
-  const box = (await band(page).boundingBox())!;
-  const swipe = async (from: number, to: number) => {
-    await page.mouse.move(box.x + box.width * from, box.y + box.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.width * to, box.y + box.height / 2, { steps: 4 });
-    await page.mouse.up();
-  };
+  // A finger's swipe to the left is the next page, one to the right the page before. Not the mouse: a mouse dragged over
+  // words selects them (reader-taps.ts, readRelease) and turns nothing, so whether such a drag turned the page hung on
+  // where the host's font put the words under it (#986).
+  const swipe = (from: number, to: number) =>
+    band(page).evaluate((host, [from, to]) => {
+      const box = host.getBoundingClientRect(), y = box.y + box.height / 2;
+      const target = document.elementFromPoint(box.x + box.width * from!, y)!;
+      const send = (type: string, share: number) =>
+        target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" ? 0 : 1, clientX: box.x + box.width * share, clientY: y }));
+      send("pointerdown", from!);
+      for (let step = 1; step <= 4; step++) send("pointermove", from! + ((to! - from!) * step) / 4);
+      send("pointerup", to!);
+    }, [from, to]);
   await swipe(0.6, 0.3);
   const second = await changed(first);
   await swipe(0.4, 0.7);
