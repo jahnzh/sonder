@@ -131,6 +131,8 @@ test("a failed request is asked again a few times with growing waits, never with
     assert.deepEqual(always.waits, LOAD_WAITS_MS);
     assert.equal((always as { error: Error }).error, error);
   }
+  // A request that waited its whole time without an answer is not asked again.
+  assert.equal((await run([new DOMException("The server did not answer.", "TimeoutError")])).asked, 1);
   // It mends: the answer of the second attempt is the answer.
   assert.deepEqual(await run([failed(500), "the part"]), { asked: 2, waits: [LOAD_WAITS_MS[0]], value: "the part" });
   // Refusals that asking again cannot change are asked once.

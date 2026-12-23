@@ -42,6 +42,11 @@ export function isNoAnswer(error: unknown): boolean {
   return !(error instanceof Error && error.name === "AbortError");
 }
 
+/** Whether a failed read means the server was not reached: no network, a failed request, or no answer in time. */
+export function notReached(error: unknown, online = typeof navigator === "undefined" ? true : navigator.onLine): boolean {
+  return !online || error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError");
+}
+
 type Listener = (state: ConnectionState) => void;
 
 /** One store for the tab: `api()` reports to it, the shell reads it. */

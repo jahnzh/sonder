@@ -1,4 +1,7 @@
 import { api, localDB, userId, accountDatabase, AccountChanged } from "./lib";
+import { isNativeApp } from "./api-config";
+import { notReached } from "./connection";
+import { KEPT_COPY_WAIT_MS, READ_LIMITS, within } from "./within";
 import { deliveryPlan, sourcesFromCache, type DeliveryPlan } from "./delivery-plan";
 import type {
   Book,
@@ -77,7 +80,7 @@ if (typeof window !== "undefined" && window.addEventListener) {
 }
 
 const sourcesRequest = (recording: string) =>
-  api<RecordingSources>(`/recordings/${encodeURIComponent(recording)}/sources`);
+  api<RecordingSources>(`/recordings/${encodeURIComponent(recording)}/sources`, {}, READ_LIMITS);
 
 export function warmNextSources(book: Book, next: Track) {
   const owner = userId();
@@ -92,35 +95,43 @@ export function warmNextSources(book: Book, next: Track) {
   });
 }
 
-// `onReachable` runs when the server answered the sources request.
+type AskedSources = { sources: RecordingSources | null; reached: boolean };
+// Asks the server, whatever the browser says about the network. `onReachable` runs when it answered.
+async function askRecordingSources(
+  book: Book,
+  onReachable?: () => void,
+  entering?: Track,
+): Promise<AskedSources> {
+  const { owner, db } = accountDatabase();
+  const predicted = warm;
+  invalidateWarmSources();
+  try {
+    const ready = predicted && predicted.owner === owner && predicted.recording === book.recordingId &&
+      predicted.track === entering?.id && Date.now() < predicted.expires;
+    const state = await (ready
+      ? predicted.answer.catch((error) => {
+          if (owner !== userId() || notReached(error)) throw error;
+          return sourcesRequest(book.recordingId);
+        })
+      : sourcesRequest(book.recordingId));
+    if (owner !== userId()) throw new AccountChanged();
+    onReachable?.();
+    await db.preferences.put({ key: `recording-sources:${book.recordingId}`, value: state });
+    return { sources: state, reached: true };
+  } catch (error) {
+    if (owner !== userId()) throw new AccountChanged();
+    return { sources: null, reached: !notReached(error) };
+  }
+}
 export async function getRecordingSources(
   book: Book,
   onReachable?: () => void,
   entering?: Track,
 ): Promise<RecordingSources> {
-  const { owner, db } = accountDatabase();
-  const predicted = warm;
-  invalidateWarmSources();
-  if (navigator.onLine) {
-    try {
-      const ready = predicted && predicted.owner === owner && predicted.recording === book.recordingId &&
-        predicted.track === entering?.id && Date.now() < predicted.expires;
-      const state = await (ready
-        ? predicted.answer.catch((error) => {
-            if (owner !== userId() || !navigator.onLine) throw error;
-            return sourcesRequest(book.recordingId);
-          })
-        : sourcesRequest(book.recordingId));
-      if (owner !== userId()) throw new AccountChanged();
-      onReachable?.();
-      await db.preferences.put({ key: `recording-sources:${book.recordingId}`, value: state });
-      return state;
-    } catch {
-      if (owner !== userId()) throw new AccountChanged();
-    }
-  }
-  return cachedRecordingSources(book);
+  return (await askRecordingSources(book, onReachable, entering)).sources ?? cachedRecordingSources(book);
 }
+/** Listen on a book that is not kept, without an answer from the server. */
+export const NOT_ON_DEVICE = "No connection. This audiobook is not on this device.";
 // Reads what the page knows about this play and returns its delivery plan
 // (src/delivery-plan.ts); a play the plan refuses throws its message.
 export async function playbackInput(
@@ -143,7 +154,20 @@ export async function playbackInput(
   if (sourcesFromCache(known)) {
     sources = await cachedRecordingSources(book);
     void getRecordingSources(book, onReachable).catch(() => {});
-  } else sources = await getRecordingSources(book, onReachable, track);
+  } else {
+    // A kept copy does not wait for a server that does not answer; a late answer is still stored.
+    const kept = !!download && !fault;
+    const asking = askRecordingSources(book, onReachable, track);
+    const asked = await (kept ? within(KEPT_COPY_WAIT_MS, asking) : asking).catch((error): AskedSources => {
+      if (error instanceof AccountChanged) throw error;
+      return { sources: null, reached: false };
+    });
+    // The app has no copy of a stream to play instead; a browser's service worker may.
+    if (!asked.reached && !kept && isNativeApp()) throw new Error(NOT_ON_DEVICE);
+    // An explicit server or original choice plays the kept copy for now, as after a stream that failed.
+    if (!asked.reached) known.recentFailure = true;
+    sources = asked.sources ?? (await cachedRecordingSources(book));
+  }
   const plan = deliveryPlan({ ...known, online: navigator.onLine, sources, track });
   if ("error" in plan) throw new Error(plan.error);
   return plan;

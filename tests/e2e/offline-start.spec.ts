@@ -1,5 +1,9 @@
 import { test, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { createServer, type AddressInfo, type Socket } from "node:net";
+import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { preparedFixture } from "../prepared-text-fixture";
+import { listenFace } from "./now-playing";
 import { launchInstalledProfile } from "./installed-profile";
 import { tempDir } from "../temp-dir";
 
@@ -17,6 +21,33 @@ async function asAndroidApp(context: BrowserContext, stuck: string[] = []) {
       ...names.map((name) => ({ name, rtype: "promise" })),
       { name: "addListener" }, { name: "removeListener", rtype: "promise" },
     ];
+    // The app's files, by path with their size; they outlive the page as the phone's do.
+    const files = (): Record<string, number> => JSON.parse(localStorage.getItem("test-files") ?? "{}");
+    const keepFiles = (next: Record<string, number>) => localStorage.setItem("test-files", JSON.stringify(next));
+    const filesystem: Record<string, (options: any) => Promise<unknown>> = {
+      stat: async ({ path }) => {
+        const size = files()[path];
+        if (size === undefined) throw Object.assign(new Error("'stat' failed because file does not exist."), { code: "OS-PLUG-FILE-0008" });
+        return { size, type: "file" };
+      },
+      getUri: async ({ path }) => ({ uri: `file:///data/${path}` }),
+      downloadFile: async ({ url, path, headers }) => {
+        const response = await fetch(url, { headers });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const { size } = await response.blob();
+        keepFiles({ ...files(), [path]: size });
+        return { path };
+      },
+      rename: async ({ from, to }) => {
+        const { [from]: size, ...rest } = files();
+        keepFiles({ ...rest, [to]: size! });
+      },
+      deleteFile: async ({ path }) => {
+        const { [path]: _gone, ...rest } = files();
+        keepFiles(rest);
+      },
+    };
+    const audioCalls: { method: string; url?: string }[] = (w.__audioCalls = []);
     const paused = { src: "", currentTime: 0, duration: 0, paused: true, ended: false, seeking: false, readyState: 0, playbackRate: 1 };
     w.Capacitor = {
       isNativePlatform: () => true,
@@ -25,15 +56,17 @@ async function asAndroidApp(context: BrowserContext, stuck: string[] = []) {
         { name: "Preferences", methods: methods(["get", "set", "remove"]) },
         { name: "StatusBar", methods: methods(["setStyle", "setBackgroundColor"]) },
         { name: "App", methods: methods(["minimizeApp", "getInfo"]) },
-        { name: "Filesystem", methods: methods(["stat", "getUri", "mkdir", "downloadFile", "deleteFile"]) },
+        { name: "Filesystem", methods: methods(["stat", "getUri", "mkdir", "downloadFile", "deleteFile", "rename"]) },
       ],
       nativeCallback: () => Promise.resolve("test-listener"),
       nativePromise: (plugin: string, method: string, options: any = {}) => {
         if (stuckPlugins.includes(plugin)) return new Promise(() => {});
         if (plugin === "Preferences" && method === "get")
           return Promise.resolve({ value: options.key === "sonder-server-origin" ? location.origin : null });
-        if (plugin === "Filesystem" && method === "stat") return Promise.reject(new Error("not kept"));
-        return Promise.resolve(plugin === "SonderAudio" ? { ...paused } : {});
+        if (plugin === "Filesystem") return filesystem[method]?.(options) ?? Promise.resolve({});
+        if (plugin !== "SonderAudio") return Promise.resolve({});
+        audioCalls.push({ method, url: options.url });
+        return Promise.resolve({ ...paused, paused: method !== "play" });
       },
     };
   }, stuck);
@@ -202,3 +235,84 @@ test("the installed web app opens to the stored library on a network that never 
     silent.close();
   }
 });
+
+/** A book of its own on the server: an audiobook, or an ebook whose text holds `text`. */
+async function importBook(page: Page, kind: "Listen" | "Read") {
+  const mark = randomUUID().slice(0, 8);
+  const text = `This sentence is read without internet ${mark}.`;
+  const response = kind === "Listen"
+    ? await page.request.post("/api/import", {
+        multipart: { title: `Kept audio ${mark}`, author: "Offline QA", file: { name: "One.mp3", mimeType: "audio/mpeg", buffer: readFileSync("server/demo/alice-01.mp3") } },
+      })
+    : await page.request.post("/api/ebooks/import", {
+        multipart: { file: { name: `Kept ${mark}.epub`, mimeType: "application/epub+zip", buffer: await preparedFixture({ chapters: { "one.xhtml": `<h1>Kept text ${mark}</h1><p>${text}</p>` } }) } },
+      });
+  expect(response.ok()).toBe(true);
+  const { id } = (await response.json()) as { id: string };
+  const listed = (await (await page.request.get(kind === "Listen" ? "/api/books" : "/api/ebooks")).json()) as { id: string; workId: string }[];
+  const { workId } = listed.find((entry) => entry.id === id)!;
+  return { workId, text, remove: () => page.request.delete(`/api/works/${encodeURIComponent(workId)}/library`) };
+}
+const bookPage = (page: Page) => page.getByRole("region", { name: "Book", exact: true });
+/** Keeps a book on the device while the server answers; what the app's file storage then holds. */
+async function keepBook(context: BrowserContext, workId: string, line: RegExp) {
+  const page = await context.newPage();
+  await page.goto(`/#book/${encodeURIComponent(workId)}`);
+  await bookPage(page).getByRole("switch", { name: "Keep on this device", exact: true }).click();
+  await expect(bookPage(page).locator("#book-keep-line")).toHaveText(line, { timeout: 15_000 });
+  const files = await heldFiles(page);
+  await page.close();
+  return files;
+}
+const heldFiles = (page: Page) => page.evaluate(() => localStorage.getItem("test-files"));
+/** A cold start on a book's page, then Listen or Read there. */
+async function press(context: BrowserContext, workId: string, action: "Listen" | "Read") {
+  const page = await context.newPage();
+  await page.goto(`/#book/${encodeURIComponent(workId)}`);
+  await bookPage(page).getByRole("button", { name: action, exact: true }).click({ timeout: 8_000 });
+  return page;
+}
+
+for (const network of ["airplane", "silent"] as const) {
+  test(`a kept audiobook plays its file after a cold start (${network})`, async ({ browser, page: server }) => {
+    const made = await importBook(server, "Listen");
+    const context = await openedOnce(browser);
+    const files = await keepBook(context, made.workId, /^Audiobook · /);
+    expect(files).toContain("sonder-audio/");
+    expect(files).not.toContain(".part");
+    await lose(context, network);
+    const page = await press(context, made.workId, "Listen");
+    await expect(listenFace(page)).toBeVisible({ timeout: 6_000 });
+    const calls = () => page.evaluate(() => (window as any).__audioCalls as { method: string; url?: string }[]);
+    await expect.poll(async () => (await calls()).filter((c) => c.method === "load" || c.method === "play").map((c) => [c.method, c.url?.replace(/[^/]+$/, "")]))
+      .toEqual([["load", "file:///data/sonder-audio/"], ["play", undefined]]);
+    await expect(page.locator(".now-playing-error")).toHaveCount(0);
+    // Nothing kept was given up while the server did not answer.
+    expect(await heldFiles(page)).toBe(files);
+    expect(await stored(page, "downloads")).toBe(1);
+    await context.close();
+    await made.remove();
+  });
+
+  test(`a kept ebook opens after a cold start (${network})`, async ({ browser, page: server }) => {
+    const made = await importBook(server, "Read");
+    const context = await openedOnce(browser);
+    await keepBook(context, made.workId, /^Ebook · /);
+    await lose(context, network);
+    const page = await press(context, made.workId, "Read");
+    await expect(page.locator(".reader-room .reader-viewport").getByText(made.text)).toBeVisible({ timeout: 6_000 });
+    await context.close();
+    await made.remove();
+  });
+
+  test(`a book that is not kept says so in Listen and in Read (${network})`, async ({ browser, page: server }) => {
+    const [audio, ebook] = await Promise.all([importBook(server, "Listen"), importBook(server, "Read")]);
+    const context = await openedOnce(browser);
+    await lose(context, network);
+    const [listening, reading] = await Promise.all([press(context, audio.workId, "Listen"), press(context, ebook.workId, "Read")]);
+    await expect(listening.locator(".now-playing-error")).toHaveText("No connection. This audiobook is not on this device.", { timeout: 14_000 });
+    await expect(reading.getByText("No connection. This book is not on this device.")).toBeVisible({ timeout: 14_000 });
+    await context.close();
+    await Promise.all([audio.remove(), ebook.remove()]);
+  });
+}
