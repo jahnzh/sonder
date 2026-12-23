@@ -7,7 +7,7 @@ const events = () => Object.assign(new EventTarget(), { fetch: globalThis.fetch 
 globalThis.window = events() as any;
 globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible" }) as any;
 Object.defineProperty(navigator, "onLine", { value: true, configurable: true });
-const { api, loadBooks, localDB, userId } = await import("../src/lib.ts");
+const { api, loadBooks, localDB, userId, whileServerAnswers } = await import("../src/lib.ts");
 const { connection } = await import("../src/connection.ts");
 const { refreshLibraryWorks, setAccountStorageForTesting, startLibraryWorks } = await import("../src/library-works-store.ts");
 
@@ -79,7 +79,10 @@ test("the library and the book list arrive over a line so slow that they take 80
   clock(t);
   const works = [work("w")];
   const books = [{ id: "b", recordingId: "r", tracks: [] }];
-  server(t, {
+  // As in the app: the connection is back whenever a piece arrives after a small request that failed.
+  let back = 0;
+  t.after(connection.onBack(() => { back++; void loadBooks(true); }));
+  const requests = server(t, {
     "/api/library": (signal) => trickle(pieces(works), 8_000, signal),
     "/api/books": (signal) => trickle(pieces(books), 8_000, signal),
   });
@@ -89,6 +92,52 @@ test("the library and the book list arrive over a line so slow that they take 80
   await pass(t, 100, Promise.allSettled([library, list]));
   assert.deepEqual(stored.works, works);
   assert.deepEqual(await list, books);
+  assert.ok(back > 0, "the connection came back meanwhile");
+  assert.equal(requests.times("/api/books"), 1);
+});
+
+test("books read after a change do not share an older read, and a shared read that fails is made again", async (t) => {
+  device(t);
+  const answers: ((response: Response | Promise<Response>) => void)[] = [];
+  const requests = server(t, { "/api/books": () => new Promise((resolve) => answers.push(resolve)), "/api/health": () => Response.json({ ok: true }) });
+  const turn = () => new Promise((next) => setImmediate(next));
+  const lists = [loadBooks(), loadBooks(true)];
+  await turn();
+  assert.equal(requests.times("/api/books"), 1);
+  lists.push(loadBooks());
+  await turn();
+  assert.equal(requests.times("/api/books"), 2);
+  lists.push(loadBooks(true));
+  await turn();
+  answers[0](Response.json([]));
+  answers[1](Promise.reject(new TypeError("Failed to fetch")));
+  await Promise.allSettled(lists.slice(0, 3));
+  await turn();
+  assert.equal(requests.times("/api/books"), 3);
+  answers[2](Response.json([{ id: "b", recordingId: "r" }]));
+  assert.deepEqual(await lists[3], [{ id: "b", recordingId: "r" }]);
+});
+
+test("an answer that never begins ends after two minutes, and the next read goes through; one that keeps arriving does not end", async (t) => {
+  const stored = device(t);
+  clock(t);
+  let stuck = true;
+  server(t, {
+    "/api/health": () => Response.json({ ok: true }),
+    "/api/library": () => (stuck ? new Promise<never>(() => {}) : Response.json([work("w")])),
+  });
+  const arriving = whileServerAnswers((_signal, heard) => new Promise<string>((resolve) => {
+    const pieces = setInterval(heard, 4_000);
+    setTimeout(() => { clearInterval(pieces); resolve("all of it"); }, 180_000);
+  }));
+  const read = refreshLibraryWorks(false);
+  assert.equal((await pass(t, 115, read)).settled, false);
+  assert.equal((await pass(t, 15, read)).settled, true);
+  stuck = false;
+  await pass(t, 5, refreshLibraryWorks(false));
+  assert.deepEqual(stored.works, [work("w")]);
+  await pass(t, 60, arriving);
+  assert.equal(await arriving, "all of it");
 });
 
 test("a library that falls silent half-way is given up, and what the device holds stays", async (t) => {

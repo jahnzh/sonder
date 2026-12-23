@@ -10,7 +10,7 @@ import { isKeptReaderFile, type ReaderFileRecord } from "./ebook-keep";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { connection, isNoAnswer, notReached } from "./connection";
-import { readJson, SILENCE_MS, timeLimit, within, type TimeLimits } from "./within";
+import { BEGIN_MS, readJson, SILENCE_MS, timeLimit, within, type TimeLimits } from "./within";
 import { chunkValidator, completeChunks } from "./device-chunks";
 import { deviceCopyUrl } from "./device-copy-url";
 import { getOfflineBackend } from "./offline-backend";
@@ -182,7 +182,8 @@ const serverAnswers = () =>
 /**
  * A request that may take the server long (it asks TorBox, or prepares a book's text), given up only when the server
  * answers nothing at all: every 5 s in which nothing of its answer arrived (`heard`), a small request decides whether
- * to wait on. An answer that began and then stays silent for SILENCE_MS is given up too.
+ * to wait on. An answer that has not begun after BEGIN_MS, or that began and then stays silent for SILENCE_MS, is given
+ * up too.
  *
  * The small request alone decides whether the shell calls the server out of reach. One slow or failing request while
  * others are answered would otherwise end and begin the connection over and over, and each beginning reads the library
@@ -192,10 +193,10 @@ export async function whileServerAnswers<T>(ask: (signal: AbortSignal, heard: ()
   const abort = new AbortController();
   let settled = false;
   let arrived = false;
-  let heardAt = Infinity;
+  let quiet = { since: Date.now(), most: BEGIN_MS };
   const heard = () => {
     arrived = true;
-    heardAt = Date.now();
+    quiet = { since: Date.now(), most: SILENCE_MS };
     connection.answered();
   };
   const asked = ask(abort.signal, heard).catch((error) => {
@@ -207,7 +208,7 @@ export async function whileServerAnswers<T>(ask: (signal: AbortSignal, heard: ()
     await within(everyMs, asked).catch(() => {});
     if (settled) return asked;
     if (arrived) continue;
-    const stalled = Date.now() - heardAt >= SILENCE_MS;
+    const stalled = Date.now() - quiet.since >= quiet.most;
     if (!stalled && ((await serverAnswers()) || arrived)) continue;
     if (settled) return asked;
     asked.catch(() => {});
@@ -536,14 +537,24 @@ export async function keepServerProgress(p: Progress) {
     if (!latest || latest.updatedAt < p.updatedAt) await progress.put({ ...p, pending: false });
   });
 }
-export async function loadBooks() {
+type BooksRead = { owner: number; done: Promise<Book[]> };
+let booksRead: BooksRead | null = null;
+/** `GET /api/books`. `share` joins a read under way, and reads again only if that one fails. */
+function readBooks(owner: number, share: boolean): Promise<Book[]> {
+  if (share && booksRead?.owner === owner) return booksRead.done.catch(() => readBooks(owner, true));
+  const read: BooksRead = { owner, done: patientApi<Book[]>("/books").finally(() => { if (booksRead === read) booksRead = null; }) };
+  booksRead = read;
+  return read.done;
+}
+/** `share`: nothing changed since a read under way began (the connection is back), so its answer will do. */
+export async function loadBooks(share = false) {
   await syncProgress().catch(() => {});
   // The account's own tables, so a sign-in as another account during the read cannot carry these books
   // into that account's database (or clear this one's).
   const { owner, db } = accountDatabase();
   let books: Book[];
   try {
-    books = await patientApi<Book[]>("/books");
+    books = await readBooks(owner, share);
     const fetched = books;
     await replaceForAccount(owner, db, [db.books], async (stillSignedIn) => {
       await db.books.clear();
