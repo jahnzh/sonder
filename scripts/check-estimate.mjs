@@ -8,6 +8,7 @@
 // prints one line a host and the verdict:
 //   estimate wsl 14.6min fixed=85s browser=789s repeat=0s
 //   estimate lisa 28.4min fixed=308s browser=1397s repeat=0s
+//   no_time 2 specs counted at the middle value of 42s: series-boards, pwa-shortcut   (only when the table lacks some)
 //   bar 30.0min fits=wsl,lisa judged=wsl,lisa over=none
 //
 // The figures: `fixedSeconds` (install, build, unit), the browser stage as its longest shard, the repeat stage over
@@ -127,7 +128,8 @@ export function readCommit(cwd, sha) {
     changed,
     targets: targets(changedFiles),
     scope: selectBrowserScope(changedFiles).scope,
-    unknown: files.filter((file) => !(Number.isFinite(table[file]) && table[file] > 0)).length,
+    unknown: files.filter((file) => !(Number.isFinite(table[file]) && table[file] > 0)),
+    middle,
   };
 }
 
@@ -153,6 +155,7 @@ export function estimateLines(commit, ids, config, env = process.env) {
     lines.push(`estimate ${id} ${minutes(estimate.seconds)} fixed=${estimate.fixed}s browser=${estimate.browser}s repeat=${estimate.repeat}s${commit.changed.length ? ` changed_specs=${commit.changed.length}` : ""}`);
     (!held || estimate.seconds <= bar ? fits : over).push(id);
   }
+  if (commit.unknown?.length) lines.push(`no_time ${commit.unknown.length} specs counted at the middle value of ${commit.middle}s: ${commit.unknown.map((file) => path.basename(file).replace(/\.(test|spec)\.\w+$/, "")).join(", ")}`);
   // `judged`: hosts with figures that fit. A host without figures is not evidence that the check fits anywhere.
   const judged = fits.filter((id) => config[id]?.estimate);
   lines.push(`bar ${minutes(bar)} fits=${fits.join(",") || "none"} judged=${judged.join(",") || "none"} over=${over.join(",") || "none"}`);

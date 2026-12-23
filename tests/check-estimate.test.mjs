@@ -47,6 +47,9 @@ test("the lines name each host's figures, the hosts that fit the bar and those o
     "bar 30.0min fits=deck judged=none over=wsl,lisa",
   ]);
   assert.deepEqual([result.fits, result.judged, result.over], [["deck"], [], ["wsl", "lisa"]]);
+  // The specs without a time are named: they are counted, but at a guess.
+  const guessed = estimateLines({ ...commit, middle: 42, unknown: ["tests/e2e/a.spec.ts", "tests/e2e/b.spec.ts"] }, ["lisa"], config, {});
+  assert.equal(guessed.lines[1], "no_time 2 specs counted at the middle value of 42s: a, b");
   const ordinary = estimateLines({ suite, changed: [], scope: "full" }, ["wsl", "lisa"], config, {});
   assert.equal(ordinary.lines.at(-1), "bar 30.0min fits=wsl,lisa judged=wsl,lisa over=none");
   // A full check (the nightly) is estimated with the whole suite and held to no bar (#905).
