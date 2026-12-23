@@ -3,7 +3,7 @@
 // area beside the contents and between the page arrows has room for two pages of the text's measure, the host spans
 // both and the prepared text lies in a spread of two columns; narrower, a larger font or Scroll mode give one page, and switching keeps the
 // place. The page arrows, bookmarks and search work across the spread; the dock and the footer keep their widths.
-// The narrated sentence's turn with two pages is in reader-page-turn.spec.ts (at 1920 by 1080).
+// The narrated sentence's turn with two pages is in reader-page-turn-layout.spec.ts (at 1920 by 1080).
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";

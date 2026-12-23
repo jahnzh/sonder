@@ -62,7 +62,8 @@ async function instrument(page:Page){
  await page.addInitScript(()=>{
   const elements:HTMLAudioElement[]=[];(window as any).__audio=elements;
   const NativeAudio=window.Audio;
-  window.Audio=class extends NativeAudio{constructor(src?:string){super(src);elements.push(this);}};
+  (window as any).__plays=0;
+  window.Audio=class extends NativeAudio{constructor(src?:string){super(src);elements.push(this);} play(){(window as any).__plays++;return super.play();}};
  });
 }
 const position=(page:Page)=>page.evaluate(()=>((window as any).__audio as HTMLAudioElement[]).find(a=>!!a.src)?.currentTime??0);
@@ -72,6 +73,7 @@ async function seek(page:Page,to:number){
   return position(page);
  }).toBeCloseTo(to,1);
 }
+const plays=(page:Page)=>page.evaluate(()=>(window as any).__plays as number);
 async function listenAt(page:Page,point:{x:number;y:number}){
  await doubleTap(page,point.x,point.y);
 }
@@ -134,8 +136,11 @@ test("the live check's double tap lands on the narrated sentence of a partly map
  await expect(message.getByRole("status")).toHaveText("Listening from here");
  await page.screenshot({path:`artifacts/reader-double-tap-listening-390-${test.info().project.name}.png`});
  await expect.poll(()=>position(page)).toBeGreaterThanOrEqual(narrated.start-0.5);
+ // Undo plays on from where the narration was, a moment after its press: paused once that play was asked for.
+ const played=await plays(page);
  await message.getByRole("button",{name:"Undo",exact:true}).click();
  await expect(message).toHaveCount(0);
+ await expect.poll(()=>plays(page)).toBeGreaterThan(played);
  await page.evaluate(()=>((window as any).__audio as HTMLAudioElement[]).forEach(a=>a.pause()));
  await seek(page,middle);
  await expect(room).toHaveAttribute("data-current-passage",NARRATED);

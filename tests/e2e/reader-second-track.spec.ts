@@ -160,8 +160,8 @@ test("Read follows the shared default's map over this device's edition, on the l
  expect((await audio(page))!.position).toBeCloseTo(middle(sample),0);
 });
 
-// Each of the passages is checked, every third one in each of the three tests.
-for(const part of [0,1,2])test(`each passage of the shared default's edition on the second track is the one highlighted, part ${part+1} of 3`,async({page})=>{
+// Each of the passages is checked, every fourth one in each of the four tests.
+for(const part of [0,1,2,3])test(`each passage of the shared default's edition on the second track is the one highlighted, part ${part+1} of 4`,async({page})=>{
  const {book,front,theirs,saved}=await chosenEdition(page);
  await savePlace(page,book,1,middle(saved));
  await page.goto("/");
@@ -170,7 +170,7 @@ for(const part of [0,1,2])test(`each passage of the shared default's edition on 
  // The check samples the map of the edition Read opens (scripts/live-check-recording.mjs `sharedEdition`): each of
  // its passages on the second track is the one highlighted.
  const shared=theirs.filter(i=>i.trackId===book.tracks[1].id&&i.end-i.start>1).sort((a,b)=>a.start-b.start);
- for(const passage of [...new Set(shared.map(i=>i.paragraphId))].filter((_,at)=>at%3===part).reverse())await seekTo(page,shared.find(i=>i.paragraphId===passage)!);
+ for(const passage of [...new Set(shared.map(i=>i.paragraphId))].filter((_,at)=>at%4===part).reverse())await seekTo(page,shared.find(i=>i.paragraphId===passage)!);
  await page.screenshot({path:`artifacts/reader-second-track-390-${test.info().project.name}.png`});
  await page.setViewportSize({width:1280,height:800});
  await seekTo(page,shared[0]!);

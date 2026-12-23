@@ -202,16 +202,14 @@ test.describe("on a stream",()=>{
 // seek to the saved place landed short and was held. Its fix must stay (now-playing-faces.spec.ts checks the switch).
 // With the service worker controlling the page the copy now plays from the worker's ranges (#783); paused seeks on
 // it must still move the highlight.
-test("paused seeks move the highlight on a device copy",async({page})=>{
+async function onDeviceCopy(page:Page,name:string){
  await instrument(page);
- const {book,saved,backwards,forwards}=await fixture(page,"Paused seek device");
+ const made=await fixture(page,name),{book,saved}=made;
+ await savePlace(page,book,middle(saved));
  await page.goto("/");
  await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
  await page.reload();
  await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
- await savePlace(page,book,middle(saved));
- await page.goto("about:blank");
- await page.goto("/");
  await openListen(page);
  const keep=listenFace(page).getByRole("switch",{name:"Keep on this device",exact:true});
  await keep.click();
@@ -223,7 +221,15 @@ test("paused seeks move the highlight on a device copy",async({page})=>{
  await openRead(page);
  await expectPlaysDeviceCopy(page,async()=>(await audio(page)).src,book.tracks[0].id);
  await expect(room(page)).toHaveAttribute("data-current-passage",saved.paragraphId,{timeout:READER_WAIT_MS.followHighlight});
+ return made;
+}
+test("paused seeks from the saved place move the highlight on a device copy",async({page})=>{
+ const {backwards,forwards}=await onDeviceCopy(page,"Paused seek device");
  await seekTo(page,backwards);
+ await seekTo(page,forwards);
+});
+test("paused seeks back to the saved place move the highlight on a device copy",async({page})=>{
+ const {saved,backwards,forwards}=await onDeviceCopy(page,"Paused seek device back");
  await seekTo(page,forwards);
  await seekTo(page,backwards);
  await seekTo(page,saved);

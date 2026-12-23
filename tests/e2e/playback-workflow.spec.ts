@@ -283,22 +283,20 @@ async function managed(page: Page, name: string) {
   const title=unique(name);
   const id=await importBook(page,{title,author:"Playback QA",file:{name:"Chapter.mp3",mimeType:"audio/mpeg",buffer:readFileSync("server/demo/alice-01.mp3")}});
   const book=(await(await page.request.get("/api/books")).json()).find((b:any)=>b.id===id);
+  // Its place is saved first, so the player opens on this book, paused there.
+  expect((await page.request.post("/api/progress",{data:{recordingId:book.recordingId,trackId:book.tracks[0].id,position:160,duration:book.tracks[0].duration,updatedAt:Date.now()}})).ok()).toBe(true);
   await page.goto("/");
   await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
   await page.reload();
   await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
-  await playAndPause(page,title);
-  await position(page,160);
   // Kept on this device, and played from the server's copy.
   await openListen(page);
-  await listenFace(page).getByRole("button",{name:"Open this book’s page",exact:true}).click();
-  const bookPage=page.getByRole("region",{name:"Book",exact:true});
-  await bookPage.getByRole("switch",{name:"Keep on this device",exact:true}).click();
-  await expect(page.locator("#book-keep-line")).toHaveText(/^Audiobook · /,{timeout:20000});
-  await page.goBack();
-  await expect(listenFace(page)).toBeVisible();
+  await listenFace(page).getByRole("switch",{name:"Keep on this device",exact:true}).click();
+  await expect(page.locator("#listen-keep-line")).toHaveText(/^Audiobook · /,{timeout:20000});
   await playFromListen(page,"Server copy");
   await expect.poll(async()=>(await audioState(page)).src).toContain("?source=server");
+  await expect.poll(async()=>(await audioState(page)).position).toBeCloseTo(160,0);
+  const bookPage=page.getByRole("region",{name:"Book",exact:true});
   // Flagging and removing a copy is the Audiobook page's (#530), and only the page.
   await listenFace(page).getByRole("button",{name:"Open this book’s page",exact:true}).click();
   await bookPage.getByRole("button",{name:/^Audiobook /}).click();
