@@ -41,7 +41,7 @@ async function book(page: Page, name: string) {
   imported.push(id);
   const entry = (await (await page.request.get("/api/books")).json()).find((b: { id: string }) => b.id === id);
   const uploaded = await page.request.post(`/api/ebooks/import?workId=${entry.workId}`, {
-    multipart: { file: { name: "Spread.epub", mimeType: "application/epub+zip", buffer: await longBookFixture({ chapters: 2, sentences: 300, title }) } },
+    multipart: { file: { name: "Spread.epub", mimeType: "application/epub+zip", buffer: await longBookFixture({ chapters: 2, sentences: 160, title }) } },
   });
   expect(uploaded.ok()).toBe(true);
   return { workId: entry.workId as string };
@@ -263,19 +263,27 @@ test("a narrower window and the contents beside the text show one page, and swit
   await kept();
 });
 
-test("a larger font and Scroll mode show one page, and back again two", async ({ page }) => {
+test("a larger font shows one page, and a smaller one again two", async ({ page }) => {
   const { reader, kept } = await threePagesIn(page, "One page larger");
   await reader.getByRole("button", { name: "Hide contents", exact: true }).click();
   await expectTwoPages(page);
   await kept();
   // A larger font needs a wider area: size 24 is one page at 1280; the docked panel keeps its own width.
   await openAppearance(page, reader);
-  const panel = appearancePanel(reader);
   near((await rect(reader.locator(".reader-dock > .reader-appearance-dock"))).width, 620);
   await setStepper(reader, "Size", 24);
   await expectOnePage(page);
   await setStepper(reader, "Size", 19);
   await expectTwoPages(page);
+});
+
+test("Scroll mode is one column, and Pages again two", async ({ page }) => {
+  const { reader, kept } = await threePagesIn(page, "One column");
+  await reader.getByRole("button", { name: "Hide contents", exact: true }).click();
+  await expectTwoPages(page);
+  await kept();
+  await openAppearance(page, reader);
+  const panel = appearancePanel(reader);
   // Scroll mode is one column.
   await panel.getByRole("radio", { name: "Scroll", exact: true }).click();
   await expect(host(page)).not.toHaveAttribute("data-spread", /.*/);

@@ -128,13 +128,16 @@ const shown=async(room:Locator,sentence:string,word:number)=>(await wordState(ro
 // The first mapped sentence of chapter 1 (after the first few) that crosses a page, with its break inside it,
 // starting on page `fromPage` of the chapter or later.
 async function crossingSentence(room:Locator,intervals:any[],text:(interval:any)=>string,fromPage=0){
+ // Twenty sentences at a time, each batch read in one walk over the text.
+ let layouts:(Layout|null)[]=[];
  for(const [at,interval] of intervals.entries()){
+  if(at%20===0)layouts=await layoutsOf(room,intervals.slice(at,at+20).map(text));
   if(at<3||at>=intervals.length-2)continue;
-  const sentence=text(interval),count=[...sentence.matchAll(/\S+/g)].length;
-  const first=await wordState(room,sentence,0),last=await wordState(room,sentence,count-1);
-  if(!first||!last||first.page===last.page||first.page<fromPage)continue;
-  let breakWord=-1;
-  for(let word=1;word<count;word++)if((await wordState(room,sentence,word))!.page>first.page){breakWord=word;break;}
+  const sentence=text(interval),laid=layouts[at%20]?.words;
+  if(!laid)continue;
+  const count=laid.length,first=laid[0]!,last=laid.at(-1)!;
+  if(last.page===first.page||first.page<fromPage)continue;
+  const breakWord=laid.findIndex(word=>word.page>first.page);
   if(last.page!==first.page+1||breakWord<2||breakWord>count-3)continue;
   const words=[...sentence.matchAll(/\S+/g)].map(m=>({text:m[0]}));
   // The break's time: the estimated start of its word, as the reader interpolates it.
@@ -183,6 +186,19 @@ test("in Page mode the page turns inside a crossing sentence when the narration 
   // The automatic turn is not the reader's own navigation: still following, and a pause (no new position) keeps the page.
   await expect(back).toBeDisabled();
   await expectStays(page,async()=>await shown(room,sentence,breakWord)&&!await shown(room,sentence,0));
+ });
+});
+
+test("in Page mode a jump back over the break inside a sentence turns back, one past it turns on, and the next sentence is followed",async({page},testInfo)=>{
+ const {book,intervals,text}=await longBook(page,`Page turn jumps ${testInfo.repeatEachIndex} ${randomUUID()}`);
+ await withReader(page,{mode:"paginated",font:"serif"},async()=>{
+  let room=await openAt(page,book,intervals[0],intervals[0].start+.05);
+  const {interval,next,sentence,breakWord,breakTime}=await crossingSentence(room,intervals,text);
+  room=await openAt(page,book,interval,interval.start+.05);
+  const back=room.getByRole("button",{name:"Back to narration",exact:true,includeHidden:true});
+  // Turned at the break first.
+  await narrateAt(page,breakTime+.02);
+  await expect.poll(()=>shown(room,sentence,breakWord),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
   // A jump back to before the break shows the first page; a jump past it the second.
   await narrateAt(page,interval.start+.1);
   await expect.poll(()=>shown(room,sentence,0),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
@@ -605,7 +621,14 @@ async function onSpread(page:Page,name:string,what:string,fits:(words:LaidWord[]
    const body=host.querySelector(".prepared-part");
    return body?parseFloat(getComputedStyle(body).columnWidth)/host.clientWidth:1;
   })).toBeLessThanOrEqual(.5);
-  const layouts=await layoutsOf(room,intervals.map(text));
+  // The layout once it holds still: the pictures arrive after the text and move the sentences behind them.
+  let layouts:(Layout|null)[]=[],last="";
+  await expect.poll(async()=>{
+   layouts=await layoutsOf(room,intervals.map(text));
+   const key=JSON.stringify(layouts.map(layout=>layout&&[layout.words[0]!.x,layout.words.at(-1)!.x,layout.pictures.map(picture=>picture.page)]));
+   const still=key===last;last=key;
+   return still;
+  },{timeout:READER_WAIT_MS.followHighlight,intervals:[500]}).toBe(true);
   for(const [at,interval] of intervals.entries()){
    if(at<1||at>=intervals.length-1)continue;
    const sentence=text(interval),layout=layouts[at];

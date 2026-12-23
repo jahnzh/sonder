@@ -276,10 +276,11 @@ test("playback opens the reader and title page; downloaded sources can be switch
   expect(response).toEqual({status:206,source:"server"});
 });
 
-test("downloaded sources can be flagged and removed on the Audiobook page",async({page})=>{
+/** A book kept on this device and playing from the server's copy, paused at 160 s, with its Audiobook page open. */
+async function managed(page: Page, name: string) {
   skipWithoutBlobStore();
   await instrument(page);
-  const title=unique("Managed copies story");
+  const title=unique(name);
   const id=await importBook(page,{title,author:"Playback QA",file:{name:"Chapter.mp3",mimeType:"audio/mpeg",buffer:readFileSync("server/demo/alice-01.mp3")}});
   const book=(await(await page.request.get("/api/books")).json()).find((b:any)=>b.id===id);
   await page.goto("/");
@@ -305,6 +306,20 @@ test("downloaded sources can be flagged and removed on the Audiobook page",async
   await expect(manager).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(manager.getByRole("button",{name:/^Plays from: Server copy$/})).toBeEnabled();
+  return {id,title,book,manager};
+}
+/** What a mark or a removal leaves alone: the entry, the place and the files. */
+async function expectKept(page: Page, id: string) {
+  expect((await audioState(page)).paused).toBe(true);
+  const stored=async()=>(await(await page.request.get("/api/books")).json()).find((b:any)=>b.id===id);
+  await expect.poll(async()=>(await stored()).progress?.position??-1).toBeGreaterThanOrEqual(160);
+  const after=await stored();
+  expect(after.inLibrary).toBe(true);
+  expect(after.tracks).toHaveLength(1);
+}
+
+test("a device copy marked faulty no longer plays, also after a reload",async({page})=>{
+  const {id,title,book,manager}=await managed(page,"Managed faulty copy");
   await report(page,manager,"Device copy");
   // The device copy's row says it is marked, and its dialog says so with the reason.
   const deviceRow=manager.getByRole("button",{name:"Device copy Marked faulty",exact:true});
@@ -326,6 +341,13 @@ test("downloaded sources can be flagged and removed on the Audiobook page",async
   await page.locator(".player-dock").getByRole("button",{name:"Pause",exact:true}).click();
   expect(isDeviceCopySrc((await audioState(page)).src,book.tracks[0].id)).toBe(false);
   await manage(page);
+  await expect(manager.getByRole("button",{name:"Device copy Marked faulty",exact:true})).toBeVisible();
+  await expectKept(page,id);
+});
+
+test("removing the device copy asks once and clears its mark",async({page})=>{
+  const {id,manager}=await managed(page,"Managed removed copy");
+  await report(page,manager,"Device copy");
   // Removing the device copy asks once, says what stays, and clears its mark.
   await manager.getByRole("button",{name:"Device copy Marked faulty",exact:true}).click();
   await page.getByRole("dialog",{name:"Device copy",exact:true}).getByRole("button",{name:"Remove from this device",exact:true}).click();
@@ -336,6 +358,11 @@ test("downloaded sources can be flagged and removed on the Audiobook page",async
   await expect(manager.getByRole("listitem").filter({hasText:"Device copy"})).toHaveText("Device copyNone");
   await expect(manager.getByRole("button",{name:/^Device copy/})).toHaveCount(0);
   await expect(manager.getByText("Marked faulty",{exact:true})).toHaveCount(0);
+  await expectKept(page,id);
+});
+
+test("a recording marked faulty rules out every source until the mark is cleared",async({page})=>{
+  const {id,book,manager}=await managed(page,"Managed faulty recording");
   await report(page,manager,"Recording","Wrong language");
   await expect(manager.getByText("Recording marked faulty",{exact:true})).toBeVisible();
   await expect(manager.getByRole("radio",{name:/Marked faulty/})).toHaveAttribute("aria-checked","true");
@@ -350,11 +377,7 @@ test("downloaded sources can be flagged and removed on the Audiobook page",async
   await manager.getByRole("button",{name:"Clear the mark",exact:true}).click();
   await expect(manager.getByText("Recording marked faulty",{exact:true})).toHaveCount(0);
   await expect(manager.getByRole("alert")).toHaveCount(0);
-  expect((await audioState(page)).paused).toBe(true);
-  const after=(await(await page.request.get("/api/books")).json()).find((b:any)=>b.id===id);
-  expect(after.inLibrary).toBe(true);
-  expect(after.progress.position).toBeGreaterThanOrEqual(160);
-  expect(after.tracks).toHaveLength(1);
+  await expectKept(page,id);
   await page.screenshot({path:"artifacts/playback-versions-mobile.png",fullPage:true});
 });
 
