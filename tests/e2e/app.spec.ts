@@ -247,6 +247,27 @@ test("Now playing: a speed of 2.4× shows in the time left and is kept after a r
 test("after a reload the mini player holds the book last played from its first moment", async ({ page }) => {
   const own = await importOwnBook(page, "Mini player");
   await page.goto(`/#book/${encodeURIComponent(own.workId)}`);
+  // The device stores the library as it is before the book is played, and reads it from the server again only after
+  // the look: a read in between would bring the book as started already.
+  await expect(page.getByRole("region", { name: "Book", exact: true }).getByRole("button", { name: "Listen", exact: true })).toBeEnabled();
+  await expect.poll(() => page.evaluate(async (workId) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open("sonder");
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const all = (store: string) => new Promise<{ workId: string }[]>((resolve, reject) => {
+      const read = db.transaction(store).objectStore(store).getAll();
+      read.onsuccess = () => resolve(read.result);
+      read.onerror = () => reject(read.error);
+    });
+    const [books, works] = [await all("books"), await all("works")];
+    db.close();
+    return [books, works].every((rows) => rows.some((row) => row.workId === workId));
+  }, own.workId)).toBe(true);
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route(/\/api\/(books|library)(\?|$)/, async (route) => { await held; await route.continue(); });
   await listenOnBookPage(page);
   const dock = page.locator(".player-dock");
   await expect
@@ -278,10 +299,6 @@ test("after a reload the mini player holds the book last played from its first m
       return request;
     } as typeof getAll;
   });
-  // The server's books come only after the look.
-  let answer = () => {};
-  const held = new Promise<void>((resolve) => { answer = resolve; });
-  await page.route("**/api/books", async (route) => { await held; await route.continue(); });
   await page.reload();
   await expect(dock.locator(".dock-book strong")).toHaveText(own.title);
   expect(await page.evaluate(() => (window as any).__placesHeld)).toBe(true);
