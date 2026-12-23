@@ -10,7 +10,7 @@ import { isKeptReaderFile, type ReaderFileRecord } from "./ebook-keep";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { connection, isNoAnswer } from "./connection";
-import { READ_LIMITS, timeLimit, type TimeLimits } from "./within";
+import { READ_LIMITS, timeLimit, within, type TimeLimits } from "./within";
 import { chunkValidator, completeChunks } from "./device-chunks";
 import { deviceCopyUrl } from "./device-copy-url";
 import { getOfflineBackend } from "./offline-backend";
@@ -171,6 +171,27 @@ async function request<T>(path: string, options: RequestInit, onAnswer?: () => v
       Number(response.headers.get("Retry-After")) || undefined,
     );
   return result as T;
+}
+/** Whether the server answers at all, from one small request. */
+const serverAnswers = () =>
+  api("/health", { cache: "no-store" }, { answer: 5_000, body: 5_000 }).then(() => true, (error) => error instanceof ApiError);
+/**
+ * A request that may take the server long (it asks TorBox, or prepares a book's text), given up only when the server
+ * answers nothing at all: every 5 s without its answer a small request decides whether to wait on.
+ */
+export async function whileServerAnswers<T>(ask: (signal: AbortSignal) => Promise<T>, everyMs = 5_000): Promise<T> {
+  const abort = new AbortController();
+  let settled = false;
+  const asked = ask(abort.signal).finally(() => { settled = true; });
+  for (;;) {
+    await within(everyMs, asked).catch(() => {});
+    if (settled) return asked;
+    if (await serverAnswers()) continue;
+    if (settled) return asked;
+    asked.catch(() => {});
+    abort.abort();
+    throw new DOMException("The server did not answer.", "TimeoutError");
+  }
 }
 export class SonderDB extends Dexie {
   books!: Table<Book, string>;

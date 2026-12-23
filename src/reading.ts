@@ -2,9 +2,9 @@ import { mayWarmText, stablePlayback } from "./playback-warming";
 import { userStorageKey } from "./lib";
 import { alignmentJobNeedsPolling, warmMap } from "./alignment-map-lifecycle";
 import { alignmentMapDeps } from "./alignment-map-deps";
-import { api, localDB, authDB, userId, AccountChanged } from "./lib";
+import { api, localDB, authDB, userId, AccountChanged, whileServerAnswers } from "./lib";
 import { apiUrl, getOrCreateDeviceId } from "./api-config";
-import { KEPT_COPY_WAIT_MS, READ_LIMITS, within } from "./within";
+import { KEPT_COPY_WAIT_MS, within } from "./within";
 import { EBOOK_DEVICE_EVENT, writesAsCache, type ReaderFileRecord } from "./ebook-keep";
 import type {
   AlignmentJob,
@@ -259,7 +259,7 @@ async function loadReaderState(id: string): Promise<ReaderState> {
   };
   const db = localDB.preferences;
   const offline = await stored();
-  const ask = () => api<ReaderState>(`/reader/${encodeURIComponent(id)}/state`, {}, READ_LIMITS);
+  const ask = () => whileServerAnswers((signal) => api<ReaderState>(`/reader/${encodeURIComponent(id)}/state`, { signal }));
   const asked = (offline ? ask() : patiently(ask)).then((state) => {
     void db.put({ key: stateKey(id), value: state }).catch(() => {});
     return state;

@@ -551,6 +551,7 @@ export function PlayerProvider({
       try {
         plan = await playbackInput(b, selected, failures.recent(), () =>
           failures.clear(),
+          !forceReload && current?.id === selected.id && el.readyState >= 1,
         );
       } catch (error) {
         if (superseded()) return;
