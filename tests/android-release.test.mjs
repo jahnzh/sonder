@@ -14,9 +14,15 @@ function executable(path, content) {
   chmodSync(path, 0o755);
 }
 
+// Like systemd 259, a scope started without --expand-environment=no loses the ${...} of its command.
+const expandScope = `expand=1
+while [ "$1" != "--unit" ]; do [ "$1" != "--expand-environment=no" ] || expand=0; shift; done
+if [ $expand = 1 ]; then case "$*" in *'\${'*) echo "systemd-run expanded the command" >&2; exit 1;; esac; fi
+`;
+
 function stubScopes(bin) {
   executable(join(bin, "systemctl"), '#!/bin/sh\ncase "$*" in *LoadState*) echo not-found;; *TasksCurrent*) echo 0;; esac\nexit 0\n');
-  executable(join(bin, "systemd-run"), '#!/bin/sh\nwhile [ "$1" != "--unit" ]; do shift; done\nshift 2\n[ "$1" != "--description" ] || shift 2\nexec "$@"\n');
+  executable(join(bin, "systemd-run"), '#!/bin/sh\n' + expandScope + 'shift 2\n[ "$1" != "--description" ] || shift 2\nexec "$@"\n');
 }
 
 function fixture() {
@@ -421,7 +427,7 @@ case "$1" in
 esac
 `);
   executable(join(bin, "npx"), '#!/bin/sh\nexit 0\n');
-  executable(join(bin, "systemd-run"), '#!/bin/sh\nwhile [ "$1" != "--unit" ]; do shift; done\nshift\nexport TEST_ACTIVE_SCOPE="$1"\nshift\n[ "$1" != "--description" ] || shift 2\nexec "$@"\n');
+  executable(join(bin, "systemd-run"), '#!/bin/sh\n' + expandScope + 'shift\nexport TEST_ACTIVE_SCOPE="$1"\nshift\n[ "$1" != "--description" ] || shift 2\nexec "$@"\n');
   executable(join(bin, "systemctl"), `#!/usr/bin/env bash
 shift
 if [[ $1 == kill ]]; then
@@ -478,6 +484,18 @@ exit 1
   const state = spawnSync("ps", ["-o", "stat=", "-p", String(child)], { encoding: "utf8" }).stdout.trim();
   assert.equal(Boolean(state && !state.startsWith("Z")), killFails);
   assert.doesNotThrow(() => process.kill(unrelated.pid, 0), "cleanup must not kill an unrelated process");
+});
+
+test("the scoped build command reaches bash with its variables unexpanded", () => {
+  const f = fixture();
+  stubScopes(f.bin);
+  const script = readFileSync(join(root, "scripts/android-release-remote.sh"), "utf8");
+  const runScoped = script.match(/^run_scoped\(\) \{\n[\s\S]*?^\}/m)[0];
+  const result = spawnSync("bash", ["-euo", "pipefail", "-c", `STAGE=$1\n${runScoped}
+    workload() { up=12.34; echo "$(( 10#\${up/./} * 10 ))"; }
+    run_scoped bash -c "$(declare -f workload); workload"`, "_", f.dir], { env: f.env, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "12340\n");
 });
 
 test("an existing scope is never reused or signalled", (t) => {

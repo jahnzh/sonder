@@ -38,7 +38,8 @@ run_scoped() {
   printf '%s\n' "$scope" > "$record"
   SCOPE=$scope
   SCOPE_DESCRIPTION="Sonder Android build ${record##*.}"
-  systemd-run --user --scope --quiet --unit "$scope" --description "$SCOPE_DESCRIPTION" "$@" 9>&-
+  # The command is a whole bash function. Without this, systemd (seen with 259) expands ${...} in it before bash runs.
+  systemd-run --user --scope --quiet --expand-environment=no --unit "$scope" --description "$SCOPE_DESCRIPTION" "$@" 9>&-
 }
 
 # Return 0 if empty, 1 if our scope is populated, and 2 if ownership or state is unknown.
