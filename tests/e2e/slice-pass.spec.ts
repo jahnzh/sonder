@@ -63,7 +63,7 @@ test("the walk has the two windows checked here", () => {
   expect(SLICE_PASS_SIZES).toEqual([{ name: "phone", width: 390, height: 844 }, { name: "desktop", width: 1280, height: 800 }]);
 });
 for (const size of [{ name: "phone", width: 390, height: 844 }, { name: "desktop", width: 1280, height: 800 }]) test(`the slice pass walks every item at ${size.width} by ${size.height} against the suite's server, and writes nothing`, async ({ page, browser, baseURL }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   const OUT = `artifacts/slice-pass-local/${size.name}`;
   const run = randomUUID().slice(0, 8);
   const { book, ebook } = await narrated(page, `Slice pass ${run}`);

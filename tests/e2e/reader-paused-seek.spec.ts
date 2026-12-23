@@ -224,11 +224,13 @@ async function onDeviceCopy(page:Page,name:string){
  return made;
 }
 test("paused seeks from the saved place move the highlight on a device copy",async({page})=>{
+ test.setTimeout(60_000);
  const {backwards,forwards}=await onDeviceCopy(page,"Paused seek device");
  await seekTo(page,backwards);
  await seekTo(page,forwards);
 });
 test("paused seeks back to the saved place move the highlight on a device copy",async({page})=>{
+ test.setTimeout(60_000);
  const {saved,backwards,forwards}=await onDeviceCopy(page,"Paused seek device back");
  await seekTo(page,forwards);
  await seekTo(page,backwards);

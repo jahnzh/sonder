@@ -138,7 +138,8 @@ async function choosePlaysFrom(page: Page, name: "Automatic" | "Device copy" | "
   await expect(listenFace(page).getByRole("button", { name: "Plays from", exact: true })).toHaveText(name);
 }
 
-test("Keep on, the save finishes, Listen: the book plays from the device copy, by Automatic and Device copy", async ({ page, context }) => {
+/** A book with its saved place minutes in, kept from its Book page, and Listen: it plays by Automatic at that place. */
+async function keptAndListened(page: Page, context: BrowserContext) {
   await watchAudio(page);
   const kept = await importBook(page);
   // The owner listens far into the book: the saved place is minutes in.
@@ -152,6 +153,11 @@ test("Keep on, the save finishes, Listen: the book plays from the device copy, b
   await book(page).getByRole("button", { name: "Listen", exact: true }).click();
   await expect(listenFace(page)).toBeVisible();
   await playsAtPlace(page, FAR);
+  return { kept, requests };
+}
+
+test("Keep on, the save finishes, Listen: the book plays from the device copy at its place", async ({ page, context }) => {
+  const { kept, requests } = await keptAndListened(page, context);
   // The load's own seek landed at the place at once: Firefox reads a Blob URL of the chunks only forward, so there
   // it landed short (about 33 s for 300 s) and a long book had to be read up to its place, or to an M4B's index at
   // its end, before it played.
@@ -160,8 +166,11 @@ test("Keep on, the save finishes, Listen: the book plays from the device copy, b
   await page.goBack();
   await expect(dock(page).getByLabel("Playback source")).toHaveText("Device cache");
   await expect(page.locator(".player-error")).toHaveCount(0);
+});
+
+test("a kept book plays on from the device copy by Device copy and by Automatic again, and a pause stores its place", async ({ page, context }) => {
+  const { kept, requests } = await keptAndListened(page, context);
   // Plays from › Device copy plays it on from where it is, and so does Automatic again.
-  await openListen(page);
   let place = (await audioState(page))!.time;
   await choosePlaysFrom(page, "Device copy");
   await playsAtPlace(page, place);

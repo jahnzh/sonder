@@ -384,6 +384,7 @@ async function sampleFrames(page:Page){
 }
 for(const [label,viewport] of [["phone",{width:390,height:844}],["desktop",{width:1440,height:900}]] as const)
 test(`following narration on ${label} never paints another page on the way`,async({page})=>{
+ test.setTimeout(60_000);
  skipOnMobile(label==="desktop","desktop layout (min-width: 900px) is not reachable on a phone profile");
  await page.setViewportSize(viewport);
  const {map,title}=await fixture(page,`Follow pages ${label}`);

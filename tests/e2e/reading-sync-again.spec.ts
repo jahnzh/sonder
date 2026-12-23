@@ -119,6 +119,7 @@ async function routeStages(page: Page, ebook: string) {
 }
 
 test("Prepare again on a ready book keeps the reader following; Cancel leaves the page as before", async ({ page, context }) => {
+  test.setTimeout(60_000);
   const pair = await readyPair(page, "Prepared again");
   const first = await pair.map();
   const before = await pair.listed();

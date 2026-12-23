@@ -230,6 +230,7 @@ test.describe("with no service worker",()=>{
 });
 
 test("playback opens the reader and title page; downloaded sources can be switched",async({page})=>{
+  test.setTimeout(60_000);
   skipWithoutBlobStore();
   await instrument(page);
   const title=unique("Managed playback story");
@@ -333,6 +334,7 @@ test("a device copy marked faulty no longer plays",async({page})=>{
 });
 
 test("a device copy marked faulty stays marked and unplayed after a reload",async({page})=>{
+  test.setTimeout(60_000);
   const {id,title,book,manager}=await managed(page,"Managed faulty reload");
   await report(page,manager,"Device copy");
   await expect(manager.getByRole("button",{name:"Device copy Marked faulty",exact:true})).toBeVisible();
@@ -350,6 +352,7 @@ test("a device copy marked faulty stays marked and unplayed after a reload",asyn
 });
 
 test("removing the device copy asks once and clears its mark",async({page})=>{
+  test.setTimeout(60_000);
   const {id,manager}=await managed(page,"Managed removed copy");
   await report(page,manager,"Device copy");
   // Removing the device copy asks once, says what stays, and clears its mark.

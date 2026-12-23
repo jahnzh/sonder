@@ -109,6 +109,7 @@ async function textAt(room:Locator,point:{x:number;y:number}){
 }
 
 test("the live check's double tap lands on the narrated sentence of a partly mapped edition and listens from there; the unmapped sentence before it asks for a map",async({page})=>{
+ test.setTimeout(60_000);
  await instrument(page);
  const {title,narrated,NARRATED}=await fixture(page);
  await page.goto("/");

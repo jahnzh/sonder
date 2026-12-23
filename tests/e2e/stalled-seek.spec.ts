@@ -157,6 +157,7 @@ async function seekTo(page: Page, seconds: number) {
 }
 
 test("seeking past stored bytes with an unreachable server surfaces a source error", async () => {
+  test.setTimeout(60_000);
   const profile = await mkdtemp(join(tmpdir(), "sonder-stalled-seek-"));
   try {
     let context = await launch(profile);

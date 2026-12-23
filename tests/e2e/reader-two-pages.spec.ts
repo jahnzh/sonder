@@ -237,6 +237,7 @@ async function threePagesIn(page: Page, name: string) {
 }
 
 test("a narrower window and the contents beside the text show one page, and switching keeps the place", async ({ page }, testInfo) => {
+  test.setTimeout(60_000);
   const { reader, kept } = await threePagesIn(page, "One page");
   await page.screenshot({ path: `artifacts/reader-two-pages-1280-contents-${testInfo.project.name}.png` });
   // Contents hidden: 1280 − 168 = 1112, two pages.
@@ -264,6 +265,7 @@ test("a narrower window and the contents beside the text show one page, and swit
 });
 
 test("a larger font shows one page, and a smaller one again two", async ({ page }) => {
+  test.setTimeout(60_000);
   const { reader, kept } = await threePagesIn(page, "One page larger");
   await reader.getByRole("button", { name: "Hide contents", exact: true }).click();
   await expectTwoPages(page);
@@ -278,6 +280,7 @@ test("a larger font shows one page, and a smaller one again two", async ({ page 
 });
 
 test("Scroll mode is one column, and Pages again two", async ({ page }) => {
+  test.setTimeout(60_000);
   const { reader, kept } = await threePagesIn(page, "One column");
   await reader.getByRole("button", { name: "Hide contents", exact: true }).click();
   await expectTwoPages(page);

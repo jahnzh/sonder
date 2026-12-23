@@ -14,6 +14,8 @@ import { installPageTurns, longBook, withReader, openAt, narrateAt, wordState, s
 test.use({serviceWorkers:"block"});
 installReaderFrames(test);
 installPageTurns(test);
+// WebKit opens the reader in 10 to 26 s on the ARM test host (#908).
+test.beforeEach(({browserName})=>{if(browserName==="webkit")test.setTimeout(120_000);});
 test("in Page mode the page turns inside a crossing sentence when the narration reaches its first word on the next page",async({page},testInfo)=>{
  const {book,intervals,text}=await longBook(page,`Page turn ${testInfo.repeatEachIndex} ${randomUUID()}`);
  await withReader(page,{mode:"paginated",font:"serif"},async()=>{
@@ -131,6 +133,7 @@ test("in Scroll mode a crossing sentence moves nothing inside it, as before",asy
 });
 
 test("a sentence over three pages turns at each page's end, and a jump back over both breaks shows its first page",async({page},testInfo)=>{
+ test.setTimeout(Math.max(60_000,test.info().timeout));
  const {book,chapter,text}=await turnBook(page,`Three pages ${testInfo.repeatEachIndex} ${randomUUID()}`);
  const intervals=chapter(0),at=intervals.findIndex((i:any)=>text(i)===longSentence(45));
  expect(at).toBeGreaterThan(0);

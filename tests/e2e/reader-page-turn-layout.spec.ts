@@ -13,6 +13,8 @@ import { installPageTurns, withReader, openAt, narrateAt, shown, followIn, expec
 test.use({serviceWorkers:"block"});
 installReaderFrames(test);
 installPageTurns(test);
+// WebKit opens the reader in 10 to 26 s on the ARM test host (#908).
+test.beforeEach(({browserName})=>{if(browserName==="webkit")test.setTimeout(120_000);});
 // The layout's width (the prepared text's and its columns') each time the reader measures where the narrated sentence
 // breaks (#588), kept through the reader's own timing hook (#509): a measurement read while the layout is changing
 // breaks the sentence elsewhere than it is drawn.
@@ -47,6 +49,7 @@ async function withLaidOut(page:Page,name:string,size:number,run:(at:{room:Locat
  });
 }
 test("after a change of text size the turn comes at the new break",async({page})=>{
+ test.setTimeout(Math.max(60_000,test.info().timeout));
  await withLaidOut(page,"New text size",18,async({room,interval,next,sentence,before,movedFrom})=>{
   // A larger text size, set in the reader's options while it follows the sentence's start.
   const topbar=room.locator(".reader-topbar");
@@ -147,6 +150,7 @@ test("at desktop width with two pages side by side nothing turns inside a senten
 });
 
 test("at desktop width with two pages side by side the turn comes when the narration leaves the second page, and Back to narration shows that pair",async({page},testInfo)=>{
+ test.setTimeout(Math.max(60_000,test.info().timeout));
  test.skip(!!testInfo.project.use.isMobile,"a desktop window");
  await onSpread(page,"Two pages left","a sentence that leaves the second page of a pair",
   (words,breaks,column)=>breaks.length===1&&breaks[0]!.character===0&&column(words[breaks[0]!.word-1]!)%2===1,

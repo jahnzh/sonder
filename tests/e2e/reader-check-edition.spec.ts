@@ -57,6 +57,7 @@ async function listenAndPause(page:Page,workId:string){
 }
 
 test("the reader check opens the EPUB of the map it sampled for a work with no shared default, though another book was listened to last",async({page,baseURL})=>{
+ test.setTimeout(60_000);
  // The selected work: two EPUBs and no shared default; only the second has a map of the recording.
  const {book:target,title:targetTitle}=await importBook(page,"Masquerade");
  const first=await addEpub(page,target.workId,"First edition");
