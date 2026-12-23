@@ -20,6 +20,7 @@ const line = (page: Page) => page.locator(".offline-line");
 /** The page does not scroll sideways (the Library's chips scroll inside their own row, as library-redesign.spec.ts measures). */
 const noSideways = async (page: Page) =>
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => window.innerWidth));
+type Box = { x: number; y: number; width: number; height: number };
 const box = async (page: Page, selector: string) => (await page.locator(selector).boundingBox())!;
 
 // The service worker would answer the app's own files while offline in one browser and not the other; the line is the
@@ -207,12 +208,17 @@ test("desktop: the offline line is the rail's last line", async ({ page, context
   await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
   await context.setOffline(true);
   await expect(line(page)).toHaveText(OFFLINE);
-  const rail = await box(page, ".shell-nav");
-  const offline = await box(page, ".offline-line");
+  // All three read at one moment: the mini player can come in between two reads, and it moves the rail's end and the
+  // line up together.
+  const [rail, offline, lastPlace] = await page.evaluate(() =>
+    [".shell-nav", ".offline-line", ".shell-nav button[aria-current='page']"].map((selector) => {
+      const { x, y, width, height } = document.querySelector(selector)!.getBoundingClientRect();
+      return { x, y, width, height };
+    }),
+  ) as [Box, Box, Box];
   expect(offline.x).toBe(rail.x);
   expect(offline.width).toBeCloseTo(rail.width, 0);
   expect(offline.y + offline.height).toBeCloseTo(rail.y + rail.height, 0);
-  const lastPlace = (await place(page, "Settings").boundingBox())!;
   expect(offline.y).toBeGreaterThan(lastPlace.y + lastPlace.height);
   await page.screenshot({ path: `${OUT}/shell-offline-desktop.png` });
   // The Library without a connection at a desktop width, beside LibraryOffline.dc.html for the slice's final check (#583).

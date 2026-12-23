@@ -389,10 +389,10 @@ test("a book without a recording: Bookmark removed takes the status line's place
   }
 });
 
-test("Bookmark removed from the head says so with Undo, and Undo puts the same bookmark back", async ({ page }) => {
-  const { title, ebook } = await fixture(page, "Bookmark undo");
-  const room = await openNowPlaying(page, title);
-  await toggleControls(page, room);
+// Bookmarks the sentence from the head and takes the bookmark away again: the notice shows for 8 s from here. A phone's
+// foot and the desktop's have a test each, so that each is measured within the notice's own time.
+async function removeBookmark(page: Page, room: Locator, ebook: string) {
+  if ((await room.getAttribute("data-controls-visible")) !== "true") await toggleControls(page, room);
   await room.getByRole("button", { name: "Bookmark current sentence", exact: true }).click();
   // Adding one says nothing.
   await expect(message(room)).toHaveCount(0);
@@ -400,7 +400,21 @@ test("Bookmark removed from the head says so with Undo, and Undo puts the same b
   const [saved] = await serverBookmarks(page, ebook);
   await room.getByRole("button", { name: "Remove bookmark from current sentence", exact: true }).click();
   await expect.poll(async () => (await serverBookmarks(page, ebook)).length).toBe(0);
+  return saved!;
+}
+test("Bookmark removed from the head says so with Undo", async ({ page }) => {
+  const { title, ebook } = await fixture(page, "Bookmark removed");
+  const room = await openNowPlaying(page, title);
+  await removeBookmark(page, room, ebook);
   await expectInFootBothWays(page, room, "notice", "Bookmark removed", ["Undo: keep the bookmark"]);
+});
+
+test("on the desktop Bookmark removed takes the timeline's row, and Undo puts the same bookmark back", async ({ page }) => {
+  const { title, ebook } = await fixture(page, "Bookmark undo");
+  const room = await openNowPlaying(page, title);
+  const saved = await removeBookmark(page, room, ebook);
+  // The window grows while the notice shows.
+  await expect(message(room)).toBeVisible();
   await page.setViewportSize({ width: 1280, height: 900 });
   const foot = room.locator(".reader-player");
   await expect(foot).toHaveAttribute("data-message-place", "timeline");
@@ -417,7 +431,7 @@ test("Bookmark removed from the head says so with Undo, and Undo puts the same b
   await expect(timelineOf(room)).toBeVisible();
   expect(await transport.boundingBox()).toEqual(transportBeforeUndo);
   await expect(message(room)).toHaveCount(0);
-  await expect.poll(async () => (await serverBookmarks(page, ebook)).map((entry) => entry.id)).toEqual([saved!.id]);
+  await expect.poll(async () => (await serverBookmarks(page, ebook)).map((entry) => entry.id)).toEqual([saved.id]);
   // And on this device: the reader's own list has it again.
   await expect.poll(() => page.evaluate(async (ebook) => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -432,7 +446,7 @@ test("Bookmark removed from the head says so with Undo, and Undo puts the same b
     });
     db.close();
     return ((row?.value || []) as { id: string }[]).map((entry) => entry.id);
-  }, ebook)).toEqual([saved!.id]);
+  }, ebook)).toEqual([saved.id]);
 });
 
 test("a bookmark the server rejects says so in the foot, and later bookmarks still sync", async ({ page }) => {

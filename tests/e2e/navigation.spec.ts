@@ -459,13 +459,15 @@ test.describe("with answers from the test", () => {
   });
 
   test("Back restores the Series chip's list at its scroll position", async ({ page }) => {
-    // Thirty saved series, so the chip's list scrolls; the answer comes slowly (1.5 s) and is counted (#567).
+    // Thirty saved series, so the chip's list scrolls; the answers are counted (#567). The one after Back is held until
+    // the page has been looked at without it: an answer 1.5 s late came before that look on a busy host.
     const many = Array.from({ length: 30 }, (_, index) => ({
       id: 990200 + index, name: `Scroll series ${String(index).padStart(2, "0")}`, author: "Filler", count: 3, finished: 0, total: 3, covers: [],
     }));
     let answeredSeries = 0;
+    let held: Promise<void> = Promise.resolve();
     await page.route("**/api/series", async (route) => {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await held;
       await route.fulfill({ json: many });
       answeredSeries++;
     });
@@ -485,6 +487,8 @@ test.describe("with answers from the test", () => {
       );
     const seen = await onScreen();
     expect(seen.length).toBeGreaterThan(0);
+    let answer = () => {};
+    held = new Promise((resolve) => { answer = resolve; });
     const before = answeredSeries;
     await tab(page, "Discover").click();
     await expect(shown(page)).toHaveText("Discover");
@@ -497,6 +501,7 @@ test.describe("with answers from the test", () => {
     expect(await onScreen()).toEqual(seen);
     expect(answeredSeries).toBe(before);
     // The list is read again; when the answer lands, the list must not move.
+    answer();
     await expect.poll(() => answeredSeries > before).toBe(true);
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     expect(await page.evaluate(() => scrollY)).toBe(target);
