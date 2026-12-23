@@ -20,6 +20,8 @@ for (const [layout, viewport, pages, chapters, each] of [
   ["one page of a book whose parts begin inside a chapter", { width: 700, height: 12000 }, "1", 4, 4000],
 ] as const)
   test(`reading on through many parts, ${layout}: parts come and go behind the reader and not a line of the page being read moves`, async ({ page }) => {
+    // 27 to 36 s alone in Firefox on the ARM test host.
+    test.setTimeout(60_000);
     await page.setViewportSize(viewport);
     const { ebook, sentences, manifest, ordinal } = await longBook(page, chapters, each);
     expect(manifest.parts.length).toBeGreaterThan(8);

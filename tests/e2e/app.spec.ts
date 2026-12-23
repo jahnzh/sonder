@@ -245,7 +245,9 @@ test("Now playing: a speed of 2.4× shows in the time left and is kept after a r
 // The books this device keeps are shown before the server has answered (#1080): the book started since they were
 // stored is the one in the mini player from its first moment, or a tap at once opens another book.
 test("after a reload the mini player holds the book last played from its first moment", async ({ page }) => {
-  const own = await importOwnBook(page, "Mini player");
+  // The device keeps its books in the order of their ids: of two books of its own the test plays the last, so that the
+  // first book of the library, the one shown when none is known as started, is never the right one by chance.
+  const own = [await importOwnBook(page, "Mini player"), await importOwnBook(page, "Mini player")].sort((a, b) => (a.id < b.id ? -1 : 1))[1]!;
   await page.goto(`/#book/${encodeURIComponent(own.workId)}`);
   // The device stores the library as it is before the book is played, and reads it from the server again only after
   // the look: a read in between would bring the book as started already.
