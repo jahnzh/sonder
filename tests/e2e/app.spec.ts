@@ -192,12 +192,12 @@ test("real audio playback, pause and recording-specific resume after reload", { 
     )
     .toBeGreaterThanOrEqual(before);
 });
-test("Now playing: speed, seek and sleep timer while it plays, and the speed after a reload", { tag: "@smoke" }, async ({ page }) => {
-  const own = await importOwnBook(page, "Playback speed");
+/** Starts a book of the test's own and shows Now playing's Listen face (#593): Speed is a Stepper row. */
+async function playOnListenFace(page: Page, title: string) {
+  const own = await importOwnBook(page, title);
   await page.goto(`/#book/${encodeURIComponent(own.workId)}`);
   await listenOnBookPage(page);
   await expect(page.locator(".player-dock").getByRole("button", { name: "Pause", exact: true })).toBeVisible();
-  // Now playing's Listen face (#593): Speed is a Stepper row, the sleep timer a row with a picker.
   await openListen(page);
   const listen = listenFace(page);
   const speed = listen.getByRole("spinbutton", { name: "Playback speed", exact: true });
@@ -206,6 +206,10 @@ test("Now playing: speed, seek and sleep timer while it plays, and the speed aft
       await listen.getByRole("button", { name: "Faster", exact: true }).click();
     await expect(speed).toHaveAttribute("aria-valuetext", text);
   };
+  return { own, listen, speed, stepTo };
+}
+test("Now playing: a seek at 1.5× is saved, and the sleep timer is a row with a picker", { tag: "@smoke" }, async ({ page }) => {
+  const { own, listen, stepTo } = await playOnListenFace(page, "Playback seek");
   await stepTo("1.5×");
   await page
     .getByRole("slider", { name: "Seek in audiobook", exact: true })
@@ -221,6 +225,9 @@ test("Now playing: speed, seek and sleep timer while it plays, and the speed aft
   await listen.getByRole("button", { name: "Sleep timer Off", exact: true }).click();
   await page.getByRole("dialog", { name: "Sleep timer", exact: true }).getByRole("radio", { name: "5 minutes", exact: true }).click();
   await expect(listen.getByRole("button", { name: /^Sleep timer / })).toHaveText(/5 min/);
+});
+test("Now playing: a speed of 2.4× shows in the time left and is kept after a reload", { tag: "@smoke" }, async ({ page }) => {
+  const { speed, stepTo } = await playOnListenFace(page, "Playback speed");
   await stepTo("2.4×");
   await expect(page.locator(".timeline-speed-left")).toContainText(
     "left at 2.4×",
@@ -228,7 +235,7 @@ test("Now playing: speed, seek and sleep timer while it plays, and the speed aft
   await page.getByRole("button", { name: "Close now playing", exact: true }).click();
   await page.reload();
   await openListen(page);
-  await expect(listenFace(page).getByRole("spinbutton", { name: "Playback speed", exact: true })).toHaveAttribute("aria-valuetext", "2.4×");
+  await expect(speed).toHaveAttribute("aria-valuetext", "2.4×");
   await page.getByRole("button", { name: "Close now playing", exact: true }).click();
 });
 // The Android app's player, on a bridge the test holds: each beside a page of its own that only asks the server.
