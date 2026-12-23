@@ -14,7 +14,7 @@ import { Group } from "../parts/Group";
 import { PageHeader } from "../parts/PageHeader";
 import { Row } from "../parts/Row";
 import { InfoMark } from "../parts/Tooltip";
-import { useTransport } from "../player";
+import { useOpenListen } from "../open-listen";
 import { normalizeSeriesLanguage } from "../series-selection";
 import { forgetSeriesAnswer, isNoConnection, keepSeriesAnswer, seriesAnswerKey, storedSeriesAnswer } from "../series-store";
 import { tip } from "../tooltip-texts";
@@ -97,7 +97,7 @@ function moving(series: SavedSeries | null) {
 
 export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved, onRemoved, beside = false, pickerOnly = false }: Props) {
   const address = useAddress();
-  const p = useTransport();
+  const openListen = useOpenListen();
   const library = useStoredWorksWithPlaces();
   // Which of the series' books are in the library decides what stands above Remove series (Match all automatically) and
   // each row's action: until the library is known the page is still loading, so its rows do not move under a tap (#820).
@@ -283,16 +283,11 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
       setDismissing(false);
     }
   };
-  const play = async (workId: string) => {
+  const play = (workId: string) => {
     const work = library.get(workId);
     const recording = work ? chosenRecording(work) : null;
     const book = recording && books.find((b) => b.recordingId === recording.recordingId);
-    if (!book) return;
-    if (p.book?.recordingId === book.recordingId) {
-      if (!p.playing) p.toggle();
-    } else await p.play(book);
-    // Now playing on its Listen face (#593).
-    address.navigate({ name: "listen", workId });
+    if (book) openListen(book);
   };
   const retry = (row: SeriesRow) =>
     run(async () => {
@@ -324,7 +319,7 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
           Retry
         </Button>
       ) : row.action?.kind === "play" ? (
-        <Button kind="primary" className="series-page-play" icon={<PlayIcon />} label={`Listen to ${row.title}`} onClick={() => void play(row.workId!)} />
+        <Button kind="primary" className="series-page-play" icon={<PlayIcon />} label={`Listen to ${row.title}`} onClick={() => play(row.workId!)} />
       ) : undefined;
     return (
       <BookRow
