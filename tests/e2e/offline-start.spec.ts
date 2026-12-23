@@ -202,3 +202,40 @@ test("the installed web app opens to the stored library on a network that never 
     silent.close();
   }
 });
+
+for (const network of ["airplane", "silent"] as const) {
+  test(`a signed-out device goes to Sign in without an answer from the server (${network})`, async ({ browser }) => {
+    const context = await openedOnce(browser);
+    const signedOut = await context.newPage();
+    await signedOut.goto("/icon.svg");
+    // What a refused session and Sign out both leave on the device.
+    await signedOut.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const open = indexedDB.open("sonder");
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const tx = open.result.transaction("preferences", "readwrite");
+            tx.objectStore("preferences").put({ key: "auth", value: { required: true, authenticated: false } });
+            tx.oncomplete = () => {
+              open.result.close();
+              resolve();
+            };
+          };
+        }),
+    );
+    await signedOut.close();
+    await lose(context, network);
+    const page = await context.newPage();
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible({ timeout: 13_000 });
+    await expect(page.getByLabel("Server URL")).toBeVisible();
+    // A sign-in without an answer says so, and not that the password is wrong.
+    if (network === "airplane") {
+      await page.getByLabel("Password", { exact: true }).fill("a password");
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      await expect(page.getByRole("alert")).toHaveText("No connection. The server did not answer.");
+    }
+    await context.close();
+  });
+}
