@@ -349,12 +349,10 @@ test("the heart and the Favorites chip agree", async ({ page }) => {
   await expect(page.getByRole("button", { name: `About ${book.title}`, exact: true })).toHaveCount(0);
 });
 
-test("the This device switch: on saves the recording and the EPUB; off asks with the size and keeps the place", async ({ page }) => {
+test("the This device switch: on saves the recording and the EPUB", async ({ page }) => {
+  test.setTimeout(60_000);
   skipWithoutBlobStore();
-  test.setTimeout(90_000);
   const book = await importBook(page, unique("Kept book"));
-  const place = { recordingId: book.recordingId, trackId: book.tracks[0].id, position: 33, duration: book.tracks[0].duration, updatedAt: Date.now() };
-  expect((await page.request.post("/api/progress", { data: place })).ok()).toBe(true);
   await page.goto(address(book.workId));
   await expect(keep(page)).toHaveAttribute("aria-checked", "false");
   await keep(page).click();
@@ -373,6 +371,16 @@ test("the This device switch: on saves the recording and the EPUB; off asks with
   expect(files).toBeGreaterThanOrEqual(1);
   await settled(page);
   await page.screenshot({ path: `${OUT}/book-kept-phone.png`, fullPage: true });
+});
+
+test("the This device switch: off asks with the size and keeps the place", async ({ page }) => {
+  skipWithoutBlobStore();
+  const book = await importBook(page, unique("Unkept book"));
+  const place = { recordingId: book.recordingId, trackId: book.tracks[0].id, position: 33, duration: book.tracks[0].duration, updatedAt: Date.now() };
+  expect((await page.request.post("/api/progress", { data: place })).ok()).toBe(true);
+  await page.goto(address(book.workId));
+  await keep(page).click();
+  await expect(region(page).locator("#book-keep-line")).toHaveText(/^Audiobook and ebook · [\d.]+ (KB|MB)$/, { timeout: 30_000 });
   await keep(page).click();
   // Off asks in place under the row (#553, board KeepOff.dc.html).
   const ask = region(page).getByRole("group", { name: "Turn off Keep on this device", exact: true });

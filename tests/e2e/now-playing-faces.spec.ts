@@ -126,7 +126,6 @@ const hashOf = (page: Page) => page.evaluate(() => location.hash);
 const historyLength = (page: Page) => page.evaluate(() => history.length);
 
 test("the first opening is Listen; Read is remembered; a face switch replaces the entry and Back closes Now playing", async ({ page }) => {
-  test.setTimeout(90_000);
   await instrument(page);
   const { title, workId } = await book(page, "Faces story");
   await page.goto("/");
@@ -468,7 +467,6 @@ for (const boundary of ["an embedded marker", "the next file", "a marker inside 
 }
 
 test("Plays from switches the source and keeps the place; the Keep switch works from Listen", async ({ page }) => {
-  test.setTimeout(120_000);
   await instrument(page);
   const { title, tracks } = await book(page, "Source story");
   await page.goto("/");
@@ -517,7 +515,6 @@ test("Plays from switches the source and keeps the place; the Keep switch works 
 });
 
 test("Earlier positions opens Position history and restores an entry; Chapters from Listen moves the narration and is recorded", async ({ page }) => {
-  test.setTimeout(90_000);
   await instrument(page);
   const { title, tracks } = await book(page, "History story");
   await page.goto("/");

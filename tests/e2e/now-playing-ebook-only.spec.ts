@@ -192,7 +192,6 @@ test("an ebook-only book: Read from the Book page opens Now playing on Read; its
 });
 
 test("with another book in the player, an ebook-only book's foot still has no Pause, transport or narration", async ({ page }) => {
-  test.setTimeout(90_000);
   const playing = await audioOnly(page, "Playing elsewhere");
   const book = await ebookOnly(page, "Ebook beside audio");
   await open(page, "#library");

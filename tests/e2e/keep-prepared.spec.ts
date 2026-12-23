@@ -76,8 +76,8 @@ const keptPaths = (page: Page, ebookId: string) =>
     return (await cache.keys()).map((request) => new URL(request.url).pathname).filter((path) => path.startsWith(`/api/reader/${encodeURIComponent(ebookId)}/prepared`)).sort();
   }, ebookId);
 
-test("a kept book reads offline at its place, with its pictures; Off removes its kept text", async ({ page, context }) => {
-  test.setTimeout(120_000);
+/** An ebook-only book of two chapters with a picture, its place saved on another device in the second chapter. */
+async function bookWithPlace(page: Page) {
   const title = `Kept text ${randomUUID().slice(0, 8)}`;
   const second = `The second chapter opens offline ${randomUUID().slice(0, 8)}.`;
   const epub = await preparedFixture({
@@ -99,7 +99,11 @@ test("a kept book reads offline at its place, with its pictures; Off removes its
   expect(saved.ok()).toBe(true);
   const manifest = await (await page.request.get(`/api/reader/${encodeURIComponent(ebookId)}/prepared`)).json();
   const address = await readAddressOf(page, ebookId);
+  return { second, ebookId, workId, sentences, manifest, address };
+}
 
+test("a kept book keeps its prepared text and pictures, not the EPUB; Search finds a sentence offline", async ({ page, context }) => {
+  const { ebookId, workId, sentences, manifest, address } = await bookWithPlace(page);
   const epubFile: string[] = [];
   page.on("request", (request) => request.url().includes(`/api/ebooks/${encodeURIComponent(ebookId)}/file`) && epubFile.push(request.url()));
   await page.goto(`/#book/${encodeURIComponent(workId)}`);
@@ -119,6 +123,27 @@ test("a kept book reads offline at its place, with its pictures; Off removes its
   expect(await keptPaths(page, ebookId)).toEqual(
     [`${base}/${manifest.key}/manifest`, ...manifest.parts.map((part: { index: number }) => `${base}/${manifest.key}/parts/${part.index}`), `${base}/${manifest.key}/pictures/${record.pictures[0]}`].sort(),
   );
+
+  // The service worker controls the page, so the app opens without a connection.
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+  await page.evaluate(([workId, ebookId]) => localStorage.setItem(`reader-ebook:${workId}`, ebookId), [workId, ebookId] as const);
+  await context.setOffline(true);
+  await page.goto(`/${address}`);
+  await expect(band(page)).toHaveAttribute("data-view", "prepared", { timeout: 30_000 });
+  // Search finds a sentence without a connection: from the sentences kept with the text.
+  const room = page.locator(".reader-room");
+  await revealControls(page, room);
+  await room.locator(".reader-topbar").getByRole("button", { name: "Search this book", exact: true }).click();
+  await page.getByRole("searchbox", { name: "Search this book" }).fill("second one follows");
+  await expect(page.locator(".reader-pages-result").filter({ hasText: "A second one follows it." }).first()).toBeVisible({ timeout: 10_000 });
+});
+
+test("a kept book reads offline at its place, with its pictures; Off removes its kept text", async ({ page, context }) => {
+  const { second, ebookId, workId, address } = await bookWithPlace(page);
+  await page.goto(`/#book/${encodeURIComponent(workId)}`);
+  await keep(page).click();
+  await expect(line(page)).toHaveText(/^Ebook · \d+ KB$/, { timeout: 30_000 });
 
   // The service worker controls the page, so the app opens without a connection.
   await page.evaluate(() => navigator.serviceWorker.ready);
@@ -144,12 +169,6 @@ test("a kept book reads offline at its place, with its pictures; Off removes its
   expect(pictureAnswers.every(Boolean)).toBe(true);
   // The text before the place is there too.
   await expect(band(page).getByText("A first sentence of the kept book.")).toBeAttached({ timeout: 30_000 });
-  // Search finds a sentence without a connection: from the sentences kept with the text.
-  const room = page.locator(".reader-room");
-  await revealControls(page, room);
-  await room.locator(".reader-topbar").getByRole("button", { name: "Search this book", exact: true }).click();
-  await page.getByRole("searchbox", { name: "Search this book" }).fill("second one follows");
-  await expect(page.locator(".reader-pages-result").filter({ hasText: "A second one follows it." }).first()).toBeVisible({ timeout: 10_000 });
 
   // Back online, Off removes the kept text; the place stays the server's.
   await context.setOffline(false);
@@ -164,7 +183,6 @@ test("a kept book reads offline at its place, with its pictures; Off removes its
 });
 
 test("an EPUB kept before #806 is replaced by its prepared text", async ({ page }) => {
-  test.setTimeout(30_000);
   const title = `Kept before ${randomUUID().slice(0, 8)}`;
   const epub = await preparedFixture({ chapters: { "one.xhtml": `<h1>${title}</h1><p>A sentence kept as an EPUB before. Another one follows.</p>` } });
   const { ebookId, workId } = await importEbookOnly(page, epub, `${title}.epub`);
