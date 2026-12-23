@@ -78,6 +78,8 @@ WEB_COUNT=0
 WEB_INDEX=1
 TRACES=""
 TRACE_BYTES=0
+# 1 while this batch may have traces on the host whose end is not yet in trace-transfer.txt.
+TRACES_OPEN=0
 if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
   source "$ROOT/scripts/lib/fleet.sh" || exit 2
   source "$ROOT/scripts/lib/ci-native.sh" || exit 2
@@ -465,17 +467,18 @@ REMOTE
 # this run's directory on the host.
 cleanup_remote() {
   [[ -n $REMOTE_RUN_DIR ]] || return 0
-  local dir=$REMOTE_RUN_DIR
+  local dir=$REMOTE_RUN_DIR script out rc line
   if (( WEB_COUNT )) && [[ -z ${FULL_ACTIVE:-} || $FULL_ACTIVE != "$FLEET_ID" || $FLEET_HOST != ao ]]; then
     log "No active ao lease. Deferring removal of $dir"
+    traces_unconfirmed "$dir" "the run directory was not removed"
     return 1
   fi
   if [[ -n ${SONDER_FLEET_TARGET:-} && ${FLEET_IN_USE:-0} == 1 ]]; then
-    fleet_cleanup || return 1
+    fleet_cleanup || { traces_unconfirmed "$dir" "the run directory was not removed"; return 1; }
     FLEET_IN_USE=0
   fi
-  remote_bash_capped cleanup "$dir" <<'REMOTE'
-run_dir=$2
+  script=$(declare -f set_aside_traces prune_traces; cat <<'REMOTE'
+run_dir=$2 open=$4 found=""
 case "$run_dir" in
   */sonder-ci-*) ;;
   *) echo "refusing to clean $run_dir"; exit 1 ;;
@@ -490,6 +493,16 @@ if [ -s "$run_dir/check.pid" ]; then
       if [ "$pgid" = "$pid" ]; then kill -KILL -- "-$pid" 2>/dev/null; else kill -KILL "$pid" 2>/dev/null; fi
     fi
   fi
+fi
+# Traces that no copy has dealt with yet must outlive the run directory. Their line goes out before the deletes,
+# which can take long.
+if [ "$open" = 1 ]; then
+  found=$(set_aside_traces "$run_dir" "$3")
+  case "$found" in
+    "") ;;
+    */traces-aside) echo "$found no_store" ;;
+    *) path=${found##* }; echo "$found $(prune_traces "${path%/*}" "$5" "$6" "${path##*/}")" ;;
+  esac
 fi
 # What the check left running in its own checkout folder: Playwright starts its web server in a process group of
 # its own, so the kill above does not reach it when the check was killed before it could stop it itself (ten such
@@ -507,7 +520,17 @@ case "$checkout" in
 esac
 rm -rf "$run_dir"
 REMOTE
-  local rc=$?
+  )
+  out=$(remote_bash_capped cleanup "$dir" "$WEB_INDEX" "${TRACES_OPEN:-1}" "$TRACE_KEEP_DAYS" "$TRACE_KEEP_MIB" <<<"$script")
+  rc=$?
+  while IFS= read -r line; do
+    if [[ $line =~ ^traces\ ([0-9]+)\ (/[^ ]+)\ ([a-z_]+)$ ]]; then
+      settle_traces "${BASH_REMATCH[3]}" "host=$SONDER_CI_HOST path=${BASH_REMATCH[2]} bytes=${BASH_REMATCH[1]}" "the run ended before they were copied"
+    elif [[ -n $line ]]; then
+      log "$line"
+    fi
+  done <<<"$out"
+  if (( rc != 0 )); then traces_unconfirmed "$dir" "the clean-up did not finish"; fi
   if (( rc == 0 )); then REMOTE_RUN_DIR=""; fi
   return "$rc"
 }
@@ -636,29 +659,64 @@ transfer() {
   fi
 }
 
-# The results: JSON, logs, receipts and dist.tar. The traces are first moved out of the report directory on the host
-# (a rename), so that their size cannot hold up the results. They are then in ci-traces-kept beside the run
-# directory, which cleanup_remote does not touch: whatever ends this run, they stay for a later fetch.
+# Runs on the host: set_aside_traces <run dir> <batch> moves the traces out of the report directory (a rename) to
+# ci-traces-kept beside the run directory. When that cannot be used they go to traces-aside in the run directory, so
+# that they never travel with the results. Prints `traces <bytes> <path>` when there are any.
+set_aside_traces() {
+  local kept="${1%/*}/ci-traces-kept/${1##*/}-$2" aside="$1/traces-aside" dir
+  for dir in "$1"/report/test-results* "$1"/report/playwright-report "$1"/report/blob-report "$1"/report/artifacts "$aside"/*; do
+    [ -d "$dir" ] && [ -n "$(ls -A "$dir")" ] || continue
+    if { mkdir -p -m 700 "${kept%/*}" "$kept" && mv "$dir" "$kept/"; } 2>/dev/null; then continue; fi
+    case "$dir" in "$aside"/*) ;; *) mkdir -p "$aside" && mv "$dir" "$aside/" ;; esac
+  done
+  rmdir "$kept" "$aside" 2>/dev/null
+  for dir in "$kept" "$aside"; do
+    if [ -d "$dir" ]; then echo "traces $(du -sb "$dir" | cut -f1) $dir"; return 0; fi
+  done
+}
+
+# Runs on the host: prune_traces <root> <days> <MiB> <name> deletes the sets past their age and then the oldest past
+# the total size. Prints what became of the named set: kept, expired or size (deleted here for that limit), or missing.
+prune_traces() {
+  local root=$1 oldest=$(($(date +%s) - $2 * 86400)) max=$(($3 * 1024)) total=0 state=kept mtime dir size why
+  while read -r mtime dir; do
+    size=$(du -sk "$dir" 2>/dev/null | cut -f1)
+    if [ "${mtime%.*}" -lt "$oldest" ]; then
+      why=expired
+    elif [ $((total + ${size:-0})) -gt "$max" ]; then
+      why=size
+    else
+      total=$((total + ${size:-0}))
+      continue
+    fi
+    rm -rf "$dir"
+    [ "$dir" != "$root/$4" ] || state=$why
+  done < <(find "$root" -mindepth 1 -maxdepth 1 -type d -name 'sonder-ci-*' -printf '%T@ %p\n' 2>/dev/null | sort -rn)
+  if [ "$state" = kept ] && [ ! -d "$root/$4" ]; then state=missing; fi
+  rmdir "$root" 2>/dev/null
+  echo "$state"
+}
+
+# The results: JSON, logs, receipts and dist.tar. The traces are set aside first, so that their size cannot hold up
+# the results. When this step fails, cleanup_remote sets them aside before it deletes the run directory.
 retrieve_report() {
   mkdir -p "$LOCAL_REPORT_DIR"
-  local copied=1 out
+  local copied=1 out script
   TRACES=""
   log "Retrieving report from ${SONDER_CI_HOST}"
-  if out=$(remote_bash_capped has_report "$REMOTE_RUN_DIR" "$WEB_INDEX" <<'REMOTE'
+  script=$(declare -f set_aside_traces; cat <<'REMOTE'
 test -d "$2/report" || exit 1
-kept="${2%/*}/ci-traces-kept/${2##*/}-$3"
-for dir in "$2"/report/test-results* "$2"/report/playwright-report "$2"/report/blob-report "$2"/report/artifacts; do
-  [ -d "$dir" ] && [ -n "$(ls -A "$dir")" ] || continue
-  mkdir -p -m 700 "${kept%/*}" "$kept" && mv "$dir" "$kept/" || echo "could not set $dir aside" >&2
-done
-if [ -d "$kept" ]; then echo "traces $(du -sb "$kept" | cut -f1) $kept"; fi
+set_aside_traces "$2" "$3"
 exit 0
 REMOTE
-  ); then
+  )
+  if out=$(remote_bash_capped has_report "$REMOTE_RUN_DIR" "$WEB_INDEX" <<<"$script"); then
     out=${out##*$'\n'}
-    if [[ $out =~ ^traces\ ([0-9]+)\ (/.*/ci-traces-kept/sonder-ci-[A-Za-z0-9]+-[0-9]+)$ ]]; then
+    if [[ $out =~ ^traces\ ([0-9]+)\ (/[^ ]+)$ ]]; then
       TRACE_BYTES=${BASH_REMATCH[1]}
       TRACES=${BASH_REMATCH[2]}
+    else
+      TRACES_OPEN=0
     fi
     if transfer 115 -C -q "${SSH_OPTS[@]}" -r "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/report/." "$LOCAL_REPORT_DIR/"; then
       copied=0
@@ -670,7 +728,7 @@ REMOTE
   fi
   local file="$LOCAL_REPORT_DIR/remote-check.log"
   if (( WEB_COUNT )); then file="$LOCAL_REPORT_DIR/web-lease-$WEB_INDEX.log"; fi
-  if ! transfer 85 -q "${SSH_OPTS[@]}" "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/check.log" "$file" 2>/dev/null; then
+  if ! transfer 85 -C -q "${SSH_OPTS[@]}" "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/check.log" "$file" 2>/dev/null; then
     log "Could not retrieve the remote log"
     if (( WEB_COUNT )); then copied=1; fi
   fi
@@ -682,31 +740,53 @@ REMOTE
 }
 
 # trace_store <root> prune|delete|keep <name>: on the host, delete the named set (delete: its copy has arrived), then
-# every set past its age, then the oldest ones past the total size. keep prints whether the named set is still there.
+# apply the limits. Prints what became of the named set (prune_traces).
 trace_store() {
-  remote_bash_capped traces "$1" "$2" "$3" "$TRACE_KEEP_DAYS" "$TRACE_KEEP_MIB" <<'REMOTE'
-root=$2 action=$3 name=$4 days=$5 mib=$6
+  local script
+  script=$(declare -f prune_traces; cat <<'REMOTE'
+root=$2 action=$3 name=$4
 case "$root" in */ci-traces-kept) ;; *) exit 1 ;; esac
-[ -d "$root" ] || exit 0
 case "$action:$name" in delete:sonder-ci-*) rm -rf "${root:?}/$name" ;; esac
-sets() { find "$root" -mindepth 1 -maxdepth 1 -type d -name 'sonder-ci-*' "$@"; }
-sets -mmin "+$((days * 1440))" -exec rm -rf {} +
-total=0
-while read -r _ dir; do
-  size=$(du -sk "$dir" | cut -f1)
-  if [ $((total + size)) -gt $((mib * 1024)) ]; then rm -rf "$dir"; else total=$((total + size)); fi
-done < <(sets -printf '%T@ %p\n' | sort -rn)
-if [ "$action" = keep ]; then
-  if [ -d "$root/$name" ]; then echo kept; else echo dropped; fi
-fi
-rmdir "$root" 2>/dev/null
-exit 0
+prune_traces "$root" "$5" "$6" "$name"
 REMOTE
+  )
+  remote_bash_capped traces "$1" "$2" "$3" "$TRACE_KEEP_DAYS" "$TRACE_KEEP_MIB" <<<"$script"
 }
 
 note_traces() {
+  mkdir -p "$LOCAL_REPORT_DIR"
   log "Traces of batch $WEB_INDEX: $*"
   echo "batch=$WEB_INDEX $*" >>"$LOCAL_REPORT_DIR/trace-transfer.txt"
+}
+
+# settle_traces <state from the host> <host= path= bytes=> <reason>: note the end of traces that were not copied.
+settle_traces() {
+  local lost
+  TRACES_OPEN=0
+  case $1 in
+    kept)
+      note_traces "state=kept $2 reason=\"$3\""
+      local path=${2#* path=}
+      note_traces "fetch: scp -r $SONDER_CI_HOST:${path% bytes=*}/. <directory> (deleted after $TRACE_KEEP_DAYS days, or sooner when newer ones need the $TRACE_KEEP_MIB MiB)"
+      return 0
+      ;;
+    size) lost="deleted on the host: kept traces may take $TRACE_KEEP_MIB MiB in total" ;;
+    expired) lost="deleted on the host: older than $TRACE_KEEP_DAYS days" ;;
+    missing) lost="no longer on the host, cause unknown; another run may have pruned them" ;;
+    no_store) lost="deleted with the run directory: ci-traces-kept cannot be used on the host" ;;
+    *)
+      TRACES_OPEN=1
+      note_traces "state=unconfirmed $2 reason=\"$3\" (they should still be on the host, but it did not answer)"
+      return 0
+      ;;
+  esac
+  note_traces "state=lost $2 reason=\"$3\" ($lost)"
+}
+
+# The clean-up said nothing about traces that may be there: name the places to look.
+traces_unconfirmed() {
+  [[ ${TRACES_OPEN:-1} == 1 ]] || return 0
+  note_traces "state=unconfirmed host=$SONDER_CI_HOST path=$1 reason=\"$2\" (traces, if any, are in its report or traces-aside directory, or in ${1%/*}/ci-traces-kept/${1##*/}-$WEB_INDEX)"
 }
 
 # The traces, after the results and separately. Never part of the verdict: every outcome is written to the log and to
@@ -715,6 +795,9 @@ note_traces() {
 retrieve_traces() {
   [[ -n $TRACES ]] || return 0
   local path=$TRACES partial="$LOCAL_REPORT_DIR/traces-incomplete-$WEB_INDEX" cap=$TRACE_TIMEOUT rc=0 reason state
+  # Without a usable ci-traces-kept the traces are still in the run directory. cleanup_remote then notes their end.
+  local in_store=1
+  if [[ $path == */traces-aside ]]; then in_store=0; fi
   TRACES=""
   local where="host=$SONDER_CI_HOST path=$path bytes=$TRACE_BYTES"
   if [[ $1 != 0 ]]; then
@@ -735,7 +818,8 @@ retrieve_traces() {
       if cp -a "$partial/." "$LOCAL_REPORT_DIR/"; then
         rm -rf "$partial"
         note_traces "state=copied bytes=$TRACE_BYTES"
-        trace_store "${path%/*}" delete "${path##*/}" >/dev/null 2>&1 || log "Could not delete the copied traces on $SONDER_CI_HOST"
+        TRACES_OPEN=0
+        (( ! in_store )) || trace_store "${path%/*}" delete "${path##*/}" >/dev/null 2>&1 || log "Could not delete the copied traces on $SONDER_CI_HOST"
         return 0
       fi
       reason="could not store them here"
@@ -746,15 +830,12 @@ retrieve_traces() {
     fi
     reason+="; $(basename "$partial") holds a part, its last file can be cut short"
   fi
+  if (( ! in_store )); then
+    note_traces "state=not_copied $where reason=\"$reason\""
+    return 0
+  fi
   state=$(trace_store "${path%/*}" keep "${path##*/}" 2>/dev/null) || state=""
-  case $state in
-    kept)
-      note_traces "state=kept $where reason=\"$reason\""
-      note_traces "fetch: scp -r $SONDER_CI_HOST:$path/. <directory> (deleted after $TRACE_KEEP_DAYS days, or sooner when newer ones need the $TRACE_KEEP_MIB MiB)"
-      ;;
-    dropped) note_traces "state=lost $where reason=\"$reason\" (larger than the $TRACE_KEEP_MIB MiB kept on the host)" ;;
-    *) note_traces "state=unconfirmed $where reason=\"$reason\" (they should still be on the host, but it did not answer)" ;;
-  esac
+  settle_traces "$state" "$where" "$reason"
   return 0
 }
 
@@ -820,6 +901,7 @@ release_web() {
 run_web_job() {
   local rc
   log "Starting the check on ${SONDER_CI_HOST}"
+  TRACES_OPEN=1
   # The wrapper must not run under `set -e`: a failing check still has to write
   # check.exit, or the wait loop can only conclude that the run died.
   # The host's shard count (its `estimate.shards`), unless the caller set one for this run.

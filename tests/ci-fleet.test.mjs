@@ -102,8 +102,17 @@ function fixture(split = false, actual = false) {
           mkdir -p "$run_dir/report/test-results/one" "$run_dir/report/test-results-rerun-1"
           echo trace >"$run_dir/report/test-results/one/trace.zip"
           echo rerun >"$run_dir/report/test-results-rerun-1/trace.zip"
+          if [[ $STORE == blocked ]]; then echo file >"$HOME/remote/ci-traces-kept"; fi
           echo "$run_dir"; exit 0 ;;
-        *" -- has_report "*|*" -- traces "*|*" -- cleanup "*) exec bash -c "\${!#}" ;;
+        *" -- has_report "*)
+          # lost: the step never ran. late: it ran, but its answer did not come back.
+          if [[ $HAS_REPORT == lost ]]; then cat >/dev/null; exit 255; fi
+          bash -c "\${!#}" || exit
+          [[ $HAS_REPORT != late ]] || exit 255
+          exit 0 ;;
+        *" -- probe "*)
+          if [[ $TRACE_MODE == term ]]; then kill -TERM "$(cat artifacts/ci/*/sonder-ci-*/ci-ssh.pid)"; echo running; exit 0; fi ;;
+        *" -- traces "*|*" -- cleanup "*) exec bash -c "\${!#}" ;;
       esac
     fi
     case "\${!#}" in
@@ -120,11 +129,12 @@ function fixture(split = false, actual = false) {
     stub("scp", `if [[ "$*" == *"/report/."* || "$*" == *"/check.log "* ]]; then
       if [[ -n $TRACE_MODE && $* == *"/report/."* && -n $(ls -d "$HOME"/remote/sonder-ci-fake/report/test-results* 2>/dev/null) ]]; then exit 9; fi
       node transfer.mjs "\${!#}"
-    elif [[ "$*" == *"/ci-traces-kept/"* ]]; then
+    elif [[ "$*" == *"/ci-traces-kept/"* || "$*" == *"/traces-aside/"* ]]; then
       if [[ $TRACE_MODE != copy ]]; then echo part >"\${!#}/cut.zip"; fi
       case $TRACE_MODE in
         slow) exec sleep 30 ;;
         fail) exit 1 ;;
+        vanish) from="\${@: -2:1}"; from=\${from#*:}; rm -rf "\${from%/.}"; exit 1 ;;
         copy) from="\${@: -2:1}"; cp -r "\${from#*:}" "\${!#}" ;;
       esac
     fi`);
@@ -414,6 +424,44 @@ for (const [traces, mode, failedStage, expectedExit] of [
       assert.equal(readFileSync(join(kept, "test-results-rerun-1/trace.zip"), "utf8"), "rerun\n");
       assert.ok(!existsSync(join(dir, "test-results")), "a part is never taken for the whole");
     }
+  });
+}
+
+// Traces that never got as far as their own copy must outlive the clean-up, and a note must say where they are.
+for (const [name, env, expectedExit, expected] of [
+  ["the step that sets them aside failed", { TRACE_MODE: "copy", HAS_REPORT: "lost" }, 4, "kept"],
+  ["that step's answer was lost", { TRACE_MODE: "copy", HAS_REPORT: "late" }, 4, "kept"],
+  ["the run was interrupted before retrieval", { TRACE_MODE: "term" }, 143, "kept"],
+  ["ci-traces-kept is unusable and the copy arrives", { TRACE_MODE: "copy", STORE: "blocked" }, 0, "copied"],
+  ["ci-traces-kept is unusable and the copy fails", { TRACE_MODE: "fail", STORE: "blocked" }, 0, "no_store"],
+  ["the set is gone", { TRACE_MODE: "vanish" }, 0, "missing"],
+  ["the set is over the size limit", { TRACE_MODE: "fail", SONDER_CI_TRACE_KEEP_MIB: "0" }, 0, "size"],
+]) {
+  test("full traces: " + name, () => {
+    const f = fixture(true);
+    const { args, env: base } = splitRun(f, null, "passed");
+    const run = f.ci(args, { ...base, ...env });
+    const log = run.stdout + run.stderr;
+    assert.equal(run.status, expectedExit, log);
+    const dir = join(f.cwd, f.shell("echo artifacts/ci/*/sonder-ci-*/").stdout.trim());
+    const kept = join(f.cwd, "remote/ci-traces-kept/sonder-ci-fake-1");
+    const note = readFileSync(join(dir, "trace-transfer.txt"), "utf8");
+    assert.ok(!existsSync(join(f.cwd, "remote/sonder-ci-fake")), "the run directory itself is gone");
+    assert.equal(existsSync(join(dir, "test-results/one/trace.zip")), expected === "copied");
+    assert.equal(existsSync(join(kept, "test-results-rerun-1/trace.zip")), expected === "kept");
+    if (expected === "kept") {
+      assert.ok(note.includes(`state=kept host=ao path=${kept} bytes=`), note);
+      assert.match(note, /fetch: scp -r ao:/);
+      assert.equal(readFileSync(join(kept, "test-results/one/trace.zip"), "utf8"), "trace\n");
+    } else if (expected === "copied") {
+      assert.match(note, /state=copied/);
+      assert.doesNotMatch(note, /state=(kept|lost)/);
+    } else {
+      assert.match(note, { no_store: /state=lost .*ci-traces-kept cannot be used/, missing: /state=lost .*cause unknown/, size: /state=lost .*may take 0 MiB in total/ }[expected]);
+      assert.equal(note.match(/state=lost/g).length, 1);
+      if (expected === "missing") assert.doesNotMatch(note, /MiB/);
+    }
+    if (expectedExit === 0) assert.match(f.calls(), /scp -C -q .*\/report\/\.[^]*scp -C -q .*\/check\.log/);
   });
 }
 
