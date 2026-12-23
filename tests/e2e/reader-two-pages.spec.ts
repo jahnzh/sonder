@@ -19,6 +19,10 @@ test.beforeEach(async ({ page }, testInfo) => {
   test.skip(!!testInfo.project.use.isMobile || testInfo.project.name.startsWith("mobile-"), "a desktop window");
   savedAppearance = await (await page.request.get("/api/appearance")).json();
 });
+// WebKit draws the reader several times slower than the others on the ARM test host (#908).
+test.beforeEach(({ browserName }) => {
+  if (browserName === "webkit") test.setTimeout(120_000);
+});
 test.afterEach(async ({ page }) => {
   if (savedAppearance) await page.request.put("/api/appearance", { data: savedAppearance });
   for (const id of imported.splice(0)) expect((await page.request.delete(`/api/library/${id}`)).ok()).toBe(true);
@@ -237,7 +241,7 @@ async function threePagesIn(page: Page, name: string) {
 }
 
 test("a narrower window and the contents beside the text show one page, and switching keeps the place", async ({ page }, testInfo) => {
-  test.setTimeout(60_000);
+  test.setTimeout(Math.max(60_000, test.info().timeout));
   const { reader, kept } = await threePagesIn(page, "One page");
   await page.screenshot({ path: `artifacts/reader-two-pages-1280-contents-${testInfo.project.name}.png` });
   // Contents hidden: 1280 − 168 = 1112, two pages.
@@ -265,7 +269,7 @@ test("a narrower window and the contents beside the text show one page, and swit
 });
 
 test("a larger font shows one page, and a smaller one again two", async ({ page }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(Math.max(60_000, test.info().timeout));
   const { reader, kept } = await threePagesIn(page, "One page larger");
   await reader.getByRole("button", { name: "Hide contents", exact: true }).click();
   await expectTwoPages(page);
@@ -280,7 +284,7 @@ test("a larger font shows one page, and a smaller one again two", async ({ page 
 });
 
 test("Scroll mode is one column, and Pages again two", async ({ page }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(Math.max(60_000, test.info().timeout));
   const { reader, kept } = await threePagesIn(page, "One column");
   await reader.getByRole("button", { name: "Hide contents", exact: true }).click();
   await expectTwoPages(page);
