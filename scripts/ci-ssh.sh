@@ -962,6 +962,9 @@ run_web_job() {
   local limits=""
   if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
     limits=$(fleet_command detached)
+    local cores
+    cores=$(fleet_cores)
+    if [[ -n $cores ]]; then limits+=" --setenv=SONDER_PIN_CORES=$cores"; fi
     if (( WEB_COUNT )); then
       local remaining
       remaining=$(full_limit 210 "$SONDER_CI_MAX_WAIT") || return 124
@@ -1005,6 +1008,7 @@ setsid nohup "${prefix[@]}" bash -c '
     echo "cpu.max=$(cat "$cg/cpu.max") memory.max=$(cat "$cg/memory.max") memory.swap.max=$(cat "$cg/memory.swap.max")"
     source scripts/lib/fleet.sh || exit 4
     trap fleet_metrics EXIT
+    if [[ -n ${SONDER_PIN_CORES:-} ]]; then fleet_pin "$SONDER_PIN_CORES"; fi
     if [[ -n ${SONDER_WEB_BATCH:-} ]]; then
       echo "batch=$SONDER_WEB_BATCH run=$SONDER_WEB_RUN sha=$1 lease=${SONDER_WEB_LEASES##*,}"
     fi

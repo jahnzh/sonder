@@ -79,6 +79,64 @@ fleet_command() {
   if [[ ${1:-} != detached ]]; then printf '%s' '--setenv=PATH="$PATH" '; fi
 }
 
+# The cores a check on this lease is held to: one more than its CPUs, or
+# nothing for no limit. CPUQuota limits time, not cores. A browser that sees
+# all 12 cores of ao spreads its threads over them, uses the quota up early in
+# each period and then stands still. Lisa is reserved alone and not limited.
+# The user manager on ao has no cpuset controller, so AllowedCPUs= does
+# nothing there: fleet_pin sets the affinity on the host.
+fleet_cores() {
+  if [[ $FLEET_HOST == ao ]]; then echo "$((FLEET_CPU + 1))"; fi
+}
+
+# fleet_pick_cores <count>: on stdin the cores this run may use, then on a line
+# each the cores of the other runs. Prints the least claimed ones. A run on
+# every core claims all alike, which changes nothing.
+fleet_pick_cores() {
+  awk -v count="$1" '
+    function read_cores(list, set,    parts, ends, n, i, c, size) {
+      split("", set)
+      n = split(list, parts, ",")
+      for (i = 1; i <= n; i++) {
+        if (split(parts[i], ends, "-") == 1) ends[2] = ends[1]
+        for (c = ends[1] + 0; c <= ends[2] + 0; c++) { set[c] = 1; size++ }
+      }
+      return size
+    }
+    NR == 1 { total = read_cores($0, mine); next }
+    { read_cores($0, other); for (c in other) claims[c]++ }
+    END {
+      if (count < 1 || count >= total) exit
+      for (level = 0; level < NR && found < count; level++)
+        for (c = 0; c < 1024 && found < count; c++)
+          if ((c in mine) && claims[c] + 0 == level) { printf "%s%d", found++ ? "," : "", c }
+      print ""
+    }'
+}
+
+# fleet_pin <count>: runs on the host, inside the service. Holds this shell and
+# all it starts to that many cores, away from the other Sonder checks there.
+# The lock makes two checks that start together choose one after the other. A
+# check that cannot be held to cores runs without the limit, and says so.
+fleet_pin() {
+  local count=$1 cores
+  if cores=$(
+    exec 9>"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/sonder-cores.lock" && flock -w 20 9 || exit 1
+    cores=$({
+      sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' "/proc/$$/status"
+      for pid in $(systemctl --user show 'fleet-*.service' -p MainPID --value); do
+        [[ $pid != 0 && $pid != "$$" ]] || continue
+        sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null
+      done
+    } | fleet_pick_cores "$count") && [[ -n $cores ]] || exit 1
+    taskset -cp "$cores" "$$" >/dev/null && echo "$cores"
+  ); then
+    echo "cores=$cores"
+  else
+    echo "cores=all (could not hold the check to $count)"
+  fi
+}
+
 # Persist the service counters before systemd collects its cgroup.
 fleet_metrics() {
   local cg key name value

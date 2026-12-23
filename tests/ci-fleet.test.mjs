@@ -178,6 +178,7 @@ function fixture(split = false, actual = false) {
   }
   return {
     cwd,
+    run,
     shell: (cmd) => run("bash", ["-c", cmd]),
     ci: (args, extra) => run("bash", ["scripts/ci-run.sh", ...args], extra),
     calls: () => readFileSync(join(cwd, "calls"), "utf8"),
@@ -244,6 +245,54 @@ test("the check service enforces its allocation and stops before expiry", () => 
     assert.match(full.stdout, new RegExp(`-p CPUQuota=${cpu}00% -p MemoryMax=${mib}M -p MemorySwapMax=0 -p TasksMax=${tasks} `));
   }
   assert.equal(f.shell("source scripts/lib/fleet.sh && FLEET_END=$(($(date +%s)+30)) fleet_command detached").stdout, "false\n");
+});
+
+test("a check on ao is held to one core more than its CPUs, on lisa to none", () => {
+  const f = fixture();
+  const cores = (host, cpu) => f.shell(`source scripts/lib/fleet.sh; FLEET_HOST=${host} FLEET_CPU=${cpu}; fleet_cores`).stdout;
+  assert.equal(cores("ao", 5), "6\n");
+  assert.equal(cores("ao", 3), "4\n");
+  assert.equal(cores("lisa", 3), "");
+});
+
+test("a check takes the cores no other check is held to, and shares only when none are left", () => {
+  const f = fixture();
+  const pick = (count, ...lines) => {
+    const result = f.shell(`source scripts/lib/fleet.sh; printf '%s\\n' ${lines.join(" ")} | fleet_pick_cores ${count}`);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  assert.equal(pick(6, "0-11"), "0,1,2,3,4,5");
+  // A second run beside the first, and a third in the gap between them.
+  assert.equal(pick(6, "0-11", "0-5"), "6,7,8,9,10,11");
+  assert.equal(pick(4, "0-11", "0-5"), "6,7,8,9");
+  assert.equal(pick(4, "0-11", "0-1,4,6-9"), "2,3,5,10");
+  // Two cores free, so two are shared, with one run and not with two.
+  assert.equal(pick(4, "0-11", "0-5", "4-9"), "10,11,0,1");
+  // A job on every core changes nothing.
+  assert.equal(pick(4, "0-11", "0-11", "0-3"), "4,5,6,7");
+  // Only the cores this run may use; as many as it may use or more is no limit.
+  assert.equal(pick(2, "4-7", "0-5"), "6,7");
+  assert.equal(pick(12, "0-11"), "");
+});
+
+test("the check holds itself and what it starts to its cores, and runs without the limit when it cannot", () => {
+  const f = fixture();
+  const run = (script, env = {}) => f.run("bash", ["-c", "source scripts/lib/fleet.sh; " + script], { XDG_RUNTIME_DIR: f.cwd, ...env });
+  // Another check, held to the first core this test may use.
+  const systemctl = "systemctl() { echo 0; echo; echo $other; }; ";
+  const first = "all=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status); one=${all%%[-,]*}; ";
+  const other = "taskset -c $one sleep 20 & other=$!; sleep 0.3; ";
+  const cores = Number(f.run("nproc", []).stdout);
+  if (cores > 2) {
+    const held = run(first + other + systemctl + "fleet_pin 1; echo child=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status) first=$one; kill $other");
+    const [, chosen, child, one] = held.stdout.match(/^cores=(\d+)\nchild=(\d+) first=(\d+)$/m) ?? [];
+    assert.ok(chosen, held.stdout + held.stderr);
+    assert.equal(child, chosen);
+    assert.notEqual(chosen, one);
+  }
+  const refused = run("systemctl() { :; }; taskset() { return 1; }; fleet_pin 1; echo rc=$?");
+  assert.match(refused.stdout, /^cores=all \(could not hold the check to 1\)\nrc=0$/m);
 });
 
 test("native receipt distinguishes setup and npm errors from JUnit failures", () => {
