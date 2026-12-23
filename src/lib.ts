@@ -554,7 +554,8 @@ export async function downloadTrack(
   signal: AbortSignal,
   onProgress: (loaded: number, total: number) => void,
 ) {
-  if (await getDownloadedBlob(track.id)) return;
+  const entry = await localDB.downloads.get(track.id);
+  if (entry?.storage === "native" ? await nativeFileHeld(track.id) : await getDownloadedBlob(track.id)) return;
   const { downloadInChunks } = await import("./media-download");
   return downloadInChunks(track, signal, onProgress);
 }
@@ -640,6 +641,15 @@ async function savedFile(entry: Download) {
   const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("sonder-audio");
   return (await directory.getFileHandle(`${entry.trackId}.audio`)).getFile();
 }
+/**
+ * Whether a track's file is in the app's storage. Only a certain "no such file" is a no: when the device could not tell
+ * (the plugin failed or is not there), the record stands and the next check asks again.
+ */
+async function nativeFileHeld(trackId: string) {
+  const offline = getOfflineBackend();
+  if (!offline) return true;
+  return offline.audioSize(trackId).then((size) => size !== null, () => true);
+}
 const validChunks = chunkValidator();
 
 /** The shell and the saver want metadata only. Limit simultaneous IndexedDB reads for long recordings. */
@@ -649,7 +659,7 @@ export async function validatedDownloads(rows: Download[]) {
     try {
       const complete =
         item.storage === "native"
-          ? (await getOfflineBackend()?.hasAudio(item.trackId)) === true
+          ? await nativeFileHeld(item.trackId)
           : item.storage === "chunks"
             ? await validChunks(item, localDB.downloadChunks.where("trackId").equals(item.trackId))
             : (await savedFile(item))?.size === item.size;
@@ -672,7 +682,8 @@ export async function validatedDownloads(rows: Download[]) {
 
 export async function getDownloadedBlob(trackId: string) {
   const entry = await localDB.downloads.get(trackId);
-  if (!entry) return null;
+  // A file in the app's storage is no Blob here, and says nothing of whether it is complete.
+  if (!entry || entry.storage === "native") return null;
   try {
     if (entry.storage === "chunks") {
       const chunks = await localDB.downloadChunks.where("trackId").equals(trackId).toArray();

@@ -4,6 +4,7 @@ import { alignmentJobNeedsPolling, warmMap } from "./alignment-map-lifecycle";
 import { alignmentMapDeps } from "./alignment-map-deps";
 import { api, localDB, authDB, userId, AccountChanged } from "./lib";
 import { apiUrl, getOrCreateDeviceId } from "./api-config";
+import { KEPT_COPY_WAIT_MS, READ_LIMITS, within } from "./within";
 import { EBOOK_DEVICE_EVENT, writesAsCache, type ReaderFileRecord } from "./ebook-keep";
 import type {
   AlignmentJob,
@@ -256,19 +257,15 @@ async function loadReaderState(id: string): Promise<ReaderState> {
     const local = await readingState(id);
     return local?.checkpoint ? { ...state, checkpoint: local.checkpoint } : state;
   };
-  if (!navigator.onLine) {
-    const offline = await stored();
-    if (offline) return offline;
-  }
-  try {
-    const state = await patiently(() => api<ReaderState>(`/reader/${encodeURIComponent(id)}/state`));
-    void localDB.preferences.put({ key: stateKey(id), value: state }).catch(() => {});
+  const db = localDB.preferences;
+  const offline = await stored();
+  const ask = () => api<ReaderState>(`/reader/${encodeURIComponent(id)}/state`, {}, READ_LIMITS);
+  const asked = (offline ? ask() : patiently(ask)).then((state) => {
+    void db.put({ key: stateKey(id), value: state }).catch(() => {});
     return state;
-  } catch (error) {
-    const offline = await stored();
-    if (offline) return offline;
-    throw error;
-  }
+  });
+  // Read again after the wait: the place saved here may have moved meanwhile.
+  return offline ? within(KEPT_COPY_WAIT_MS, asked).catch(async () => (await stored()) ?? offline) : asked;
 }
 const readerTexts = new Map<string, Promise<ReaderBook["sections"]>>();
 /**

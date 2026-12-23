@@ -9,11 +9,14 @@ export type OfflineAudioDownloadOptions = {
   headers?: Record<string, string>;
   mimeType?: string;
   signal?: AbortSignal;
+  /** The size the server names: a file of another size is not kept. */
+  expectedSize?: number | null;
   onProgress?: (loaded: number, total: number) => void;
 };
 
 export interface OfflineBackend {
-  hasAudio(trackId: string): Promise<boolean>;
+  /** The size of a track's file, or null when it is certain that there is none. Throws when the device could not tell. */
+  audioSize(trackId: string): Promise<number | null>;
   getAudioUrl(trackId: string): Promise<string | null>;
   downloadAudio(options: OfflineAudioDownloadOptions): Promise<{ size: number; mimeType: string }>;
   removeAudio(recordingId: string): Promise<void>;

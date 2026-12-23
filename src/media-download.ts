@@ -2,6 +2,7 @@ import { localDB } from "./lib";
 import { apiUrl, getAuthToken, getOrCreateDeviceId } from "./api-config";
 import { getOfflineBackend } from "./offline-backend";
 import type { DownloadPart, Track } from "./types";
+import { READ_LIMITS, timeLimit } from "./within";
 import { STALL_MS, isQuota, stallGuard, type Failing, type SaveFailure, type StallClock } from "./keep";
 const CHUNK_SIZE = 4 * 1024 * 1024;
 /** The source refused, or storage ran out: trying again does not help (`isRefusal` in keep.ts). */
@@ -111,6 +112,24 @@ async function retryDelay(ms: number, signal: AbortSignal) {
     signal.addEventListener("abort", abort, { once: true });
   });
 }
+/** The size of a track's file as the server names it now, or null when it does not. */
+async function serverSize(track: Track, signal: AbortSignal): Promise<number | null> {
+  const limit = timeLimit(READ_LIMITS);
+  try {
+    const response = await fetch(apiUrl(`/api/media/${encodeURIComponent(track.id)}`), {
+      signal: AbortSignal.any([signal, limit.signal]),
+      headers: { "X-Sonder-Download": "complete", Range: "bytes=0-0" },
+    });
+    void response.body?.cancel().catch(() => {});
+    const size = response.status === 206 ? /^bytes 0-0\/(\d+)$/.exec(response.headers.get("content-range") || "") : null;
+    return size ? Number(size[1]) : null;
+  } catch {
+    signal.throwIfAborted();
+    return null;
+  } finally {
+    limit.done();
+  }
+}
 export async function downloadInChunks(
   track: Track,
   signal: AbortSignal,
@@ -126,12 +145,17 @@ export async function downloadInChunks(
       "X-Sonder-Device-Id": getOrCreateDeviceId(),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     };
-    const result = await offline.downloadAudio({
+    // A file whose record was lost: its record is restored when the server names the same size. Otherwise it stays
+    // in place until the new download is complete.
+    const held = await offline.audioSize(track.id).catch(() => null);
+    const expectedSize = await serverSize(track, signal);
+    const result = held !== null && held === expectedSize ? { size: held, mimeType: "audio/mpeg" } : await offline.downloadAudio({
       trackId: track.id,
       recordingId: track.recordingId,
       url: apiUrl(`/api/media/${encodeURIComponent(track.id)}`),
       headers,
       signal,
+      expectedSize,
       onProgress,
     });
     signal.throwIfAborted();

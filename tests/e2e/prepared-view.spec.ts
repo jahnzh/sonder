@@ -559,7 +559,7 @@ test("without a connection the reader says in its own words that this view needs
     await expect(page.locator("nav[aria-label='Main']").first()).toBeVisible();
     await context.setOffline(true);
     await page.evaluate((workId) => { location.hash = `#read/${encodeURIComponent(workId)}`; }, book.workId);
-    await expect(footError(page)).toHaveText("This book needs a connection to be read.", { timeout: 20000 });
+    await expect(footError(page)).toHaveText("No connection. This book is not on this device.", { timeout: 20000 });
     await expect(page.locator(".reader-room")).not.toContainText(/Failed to fetch|NetworkError/);
     // Back online, Retry opens the book.
     await context.setOffline(false);

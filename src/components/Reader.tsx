@@ -1,4 +1,5 @@
 import { isAdmin } from "../lib";
+import { notReached } from "../connection";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   ArrowLeft,
@@ -363,7 +364,7 @@ export function ReaderView({
       setConflict(state?.conflict || null);
     } catch (error) {
       // The waiting line stays until the text is in the band, or until the book could not be opened.
-      messages.error(!navigator.onLine || error instanceof TypeError ? "book-offline" : "book-load");
+      messages.error(notReached(error) ? "book-offline" : "book-load");
       setLoading(false);
     }
   };
@@ -451,7 +452,7 @@ export function ReaderView({
   // device cannot be read (a kept one reads its kept text, #805); anything else is a part or the book
   // that could not be loaded.
   const loadError = (error: unknown): ReaderError =>
-    !navigator.onLine || error instanceof TypeError ? "book-offline" : engine.current?.firstInView() ? "text-load" : "book-load";
+    notReached(error) ? "book-offline" : engine.current?.firstInView() ? "text-load" : "book-load";
   const staleReloads = useRef(0);
   // Raised by Retry when the book's first part could not be shown: the view is opened again.
   const [openAttempt, setOpenAttempt] = useState(0);
