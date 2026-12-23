@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { tempDir } from "./temp-dir.ts";
@@ -30,7 +30,7 @@ function fixture(split = false, actual = false) {
   const stub = (name, body) => writeFileSync(join(cwd, name), '#!/bin/bash\necho "' + name + ' $*" >>calls\n' + body, { mode: 0o755 });
   stub("fleet", `case "$1" in
     reserve)
-      [[ -z $BUSY ]] || exit 75
+      if [[ -n $BUSY ]]; then echo "shlvl=$SHLVL" >>levels; exit 75; fi
       until_epoch=$(($(date +%s) + 5100))
       if [[ $3 == sonder-native-* ]]; then
         [[ $MODE != timeout ]] || exit 75
@@ -94,7 +94,19 @@ function fixture(split = false, actual = false) {
   }
   if (split) {
     assert.equal(run("git", ["update-ref", "refs/remotes/origin/main", "HEAD"]).status, 0);
-    stub("ssh", `case "\${!#}" in
+    // With TRACE_MODE the steps that handle traces run for real, on a "host" that is a directory of this fixture.
+    stub("ssh", `if [[ -n $TRACE_MODE ]]; then
+      run_dir=$HOME/remote/sonder-ci-fake
+      case "\${!#}" in
+        *" -- make_run_dir "*)
+          mkdir -p "$run_dir/report/test-results/one" "$run_dir/report/test-results-rerun-1"
+          echo trace >"$run_dir/report/test-results/one/trace.zip"
+          echo rerun >"$run_dir/report/test-results-rerun-1/trace.zip"
+          echo "$run_dir"; exit 0 ;;
+        *" -- has_report "*|*" -- traces "*|*" -- cleanup "*) exec bash -c "\${!#}" ;;
+      esac
+    fi
+    case "\${!#}" in
       *" -- make_run_dir "*) echo /tmp/sonder-ci-fake ;;
       *" -- probe "*)
         if [[ $SONDER_WEB_COUNT == 2 && $SONDER_WEB_LEASES != *,* ]]; then echo exited 77; else echo exited 76; fi ;;
@@ -106,7 +118,15 @@ function fixture(split = false, actual = false) {
         [[ $MODE != late-* ]] || exit 255 ;;
     esac`);
     stub("scp", `if [[ "$*" == *"/report/."* || "$*" == *"/check.log "* ]]; then
+      if [[ -n $TRACE_MODE && $* == *"/report/."* && -n $(ls -d "$HOME"/remote/sonder-ci-fake/report/test-results* 2>/dev/null) ]]; then exit 9; fi
       node transfer.mjs "\${!#}"
+    elif [[ "$*" == *"/ci-traces-kept/"* ]]; then
+      if [[ $TRACE_MODE != copy ]]; then echo part >"\${!#}/cut.zip"; fi
+      case $TRACE_MODE in
+        slow) exec sleep 30 ;;
+        fail) exit 1 ;;
+        copy) from="\${@: -2:1}"; cp -r "\${from#*:}" "\${!#}" ;;
+      esac
     fi`);
   }
   if (actual) {
@@ -239,6 +259,34 @@ SCRIPT
     [["npm", 7, 0, 0], ["android", 2, 0, 0], ["tests", 1, 3, 1], ["tests", 0, 3, 0]]);
 });
 
+// The pending web report, the native receipt and the arguments of one stubbed full run.
+function splitRun(f, failedStage, mode) {
+  const sha = f.shell("git rev-parse HEAD").stdout.trim();
+  const startedAt = new Date().toISOString();
+  const identity = { sha, runId: "run-fixture", startedAt, distSha256: createHash("sha256").update("build").digest("hex") };
+  const pending = {
+    ...identity, level: "full", ok: false, result: "awaiting_android", webResult: failedStage ? "failed" : "passed",
+    failedStage, selection: { baseSha: sha, browser: "full", targets: ["web", "android", "cpu", "wsl", "modal", "contract"] },
+    workerChecks: { required: true, results: { cpu: "passed", wsl: "passed", modal: "passed", contract: "passed" } },
+    stages: ["install", "build", "android-input", "unit", "browser"].map(name =>
+      ({ name, status: name === failedStage ? "failed" : "passed" })),
+  };
+  const phase = ["android", "npm"].includes(mode) ? mode : "tests";
+  const passed = mode === "two" || mode === "passed" || mode === "late-passed";
+  const receipt = {
+    ...identity, host: "lisa", completedAt: startedAt, exitCode: passed ? 0 : 1, phase,
+    junit: { tests: phase === "tests" ? 1 : 0, failures: phase === "tests" && !passed ? 1 : 0, errors: 0, skipped: 0 },
+  };
+  if (mode === "invalid" || mode === "late-invalid") receipt.runId = "run-stale";
+  const args = ["--level", "full", "HEAD"];
+  if (mode === "wrong-sha") pending.sha = "0".repeat(40);
+  const second = mode === "conflict" ? { ...pending, runId: "run-other" } : pending;
+  const env = { MODE: mode, ESTIMATE_SECONDS: ["two", "second-timeout", "term-checkpoint"].includes(mode) ? "7333" : "100", PENDING: JSON.stringify(pending),
+    SECOND: mode === "truncated" ? "{" : JSON.stringify(second),
+    RECEIPT: mode === "late-malformed" ? "{" : JSON.stringify(receipt) };
+  return { args, env, sha, receipt };
+}
+
 // Exercise ci-run, ci-ssh, receipt validation and the next dispatch together.
 // SSH, SCP and fleet are local stubs. No host is contacted by this fixture.
 for (const [failedStage, mode, nativeError, expectedExit] of [
@@ -276,29 +324,8 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
 ]) {
   test(`split dispatch with ${failedStage ?? "clean web"} and native ${mode} records the correct retry policy`, () => {
     const f = fixture(true);
-    const sha = f.shell("git rev-parse HEAD").stdout.trim();
-    const startedAt = new Date().toISOString();
-    const identity = { sha, runId: "run-fixture", startedAt, distSha256: createHash("sha256").update("build").digest("hex") };
-    const pending = {
-      ...identity, level: "full", ok: false, result: "awaiting_android", webResult: failedStage ? "failed" : "passed",
-      failedStage, selection: { baseSha: sha, browser: "full", targets: ["web", "android", "cpu", "wsl", "modal", "contract"] },
-      workerChecks: { required: true, results: { cpu: "passed", wsl: "passed", modal: "passed", contract: "passed" } },
-      stages: ["install", "build", "android-input", "unit", "browser"].map(name =>
-        ({ name, status: name === failedStage ? "failed" : "passed" })),
-    };
-    const phase = ["android", "npm"].includes(mode) ? mode : "tests";
-    const passed = mode === "two" || mode === "passed" || mode === "late-passed";
-    const receipt = {
-      ...identity, host: "lisa", completedAt: startedAt, exitCode: passed ? 0 : 1, phase,
-      junit: { tests: phase === "tests" ? 1 : 0, failures: phase === "tests" && !passed ? 1 : 0, errors: 0, skipped: 0 },
-    };
-    if (mode === "invalid" || mode === "late-invalid") receipt.runId = "run-stale";
-    const args = ["--level", "full", "HEAD"];
-    if (mode === "wrong-sha") pending.sha = "0".repeat(40);
-    const second = mode === "conflict" ? { ...pending, runId: "run-other" } : pending;
-    const run = f.ci(args, { MODE: mode, ESTIMATE_SECONDS: ["two", "second-timeout", "term-checkpoint"].includes(mode) ? "7333" : "100", PENDING: JSON.stringify(pending),
-      SECOND: mode === "truncated" ? "{" : JSON.stringify(second),
-      RECEIPT: mode === "late-malformed" ? "{" : JSON.stringify(receipt) });
+    const { args, env, sha, receipt } = splitRun(f, failedStage, mode);
+    const run = f.ci(args, env);
     assert.equal(run.status, expectedExit, run.stdout + run.stderr);
     const dir = f.shell('echo artifacts/ci/*/sonder-ci-*/').stdout.trim();
     const read = name => readFileSync(join(f.cwd, dir, name), "utf8");
@@ -343,6 +370,77 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
     if (expectedExit === 1) assert.match(next.stdout + next.stderr, /already failed/);
   });
 }
+
+// The traces come after the results and never decide the run or keep Android from starting.
+for (const [traces, mode, failedStage, expectedExit] of [
+  ["slow", "two", null, 0],
+  ["fail", "passed", null, 0],
+  ["fail", "passed", "browser", 1],
+  ["copy", "passed", null, 0],
+  ["copy", "partial", null, 4],
+]) {
+  test(`full traces: ${traces} with ${failedStage ?? "clean web"} and results ${mode}`, () => {
+    const f = fixture(true);
+    const { args, env } = splitRun(f, failedStage, mode);
+    const run = f.ci(args, { ...env, TRACE_MODE: traces, SONDER_CI_TRACE_TIMEOUT: traces === "slow" ? "1" : "20" });
+    const log = run.stdout + run.stderr;
+    assert.equal(run.status, expectedExit, log);
+    const dir = join(f.cwd, f.shell("echo artifacts/ci/*/sonder-ci-*/").stdout.trim());
+    const kept = join(f.cwd, "remote/ci-traces-kept/sonder-ci-fake-1");
+    const note = readFileSync(join(dir, "trace-transfer.txt"), "utf8");
+    const calls = f.calls();
+    assert.ok(!existsSync(join(f.cwd, "remote/sonder-ci-fake")), "the run directory itself is gone");
+    const report = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
+    if (mode === "partial") {
+      // The results' own failure still fails the run; the traces wait on the host.
+      assert.equal(report.webError, "remote_setup_failed");
+      assert.doesNotMatch(calls, /scp .*ci-traces-kept|fleet reserve .*sonder-native-/);
+    } else {
+      assert.equal(report.androidComplete, true);
+      assert.equal(report.failedStage, failedStage);
+      const order = [/scp .*\/report\/\./, /scp .*\/check\.log /, /scp .*\/ci-traces-kept\//, /fleet release a{32}/, /fleet reserve .*sonder-native-/]
+        .map(pattern => calls.search(pattern));
+      assert.ok(order.every((at, i) => at >= 0 && (!i || at > order[i - 1])), order.join());
+    }
+    if (traces === "copy" && mode === "passed") {
+      assert.match(note, /state=copied/);
+      assert.equal(readFileSync(join(dir, "test-results/one/trace.zip"), "utf8"), "trace\n");
+      assert.ok(!existsSync(kept) && !existsSync(join(dir, "traces-incomplete-1")));
+    } else {
+      assert.match(note, /state=kept host=ao path=\S+ bytes=\d+ reason="/);
+      assert.match(note, traces === "slow" ? /too slow/ : mode === "partial" ? /results did not arrive/ : /copy failed with status 1/);
+      assert.match(log, /Traces of batch 1: state=kept/);
+      assert.equal(readFileSync(join(kept, "test-results/one/trace.zip"), "utf8"), "trace\n");
+      assert.equal(readFileSync(join(kept, "test-results-rerun-1/trace.zip"), "utf8"), "rerun\n");
+      assert.ok(!existsSync(join(dir, "test-results")), "a part is never taken for the whole");
+    }
+  });
+}
+
+test("kept traces are bounded by age and total size, and nothing else is deleted", () => {
+  const f = fixture(true);
+  const { args, env } = splitRun(f, null, "passed");
+  const made = f.shell(`cd "$HOME" && mkdir -p remote/ci-traces-kept/{sonder-ci-old-1,sonder-ci-big-1,sonder-ci-new-1,mine} &&
+    head -c 1500000 /dev/urandom | tee remote/ci-traces-kept/sonder-ci-big-1/t remote/ci-traces-kept/sonder-ci-new-1/t >/dev/null &&
+    touch -d "8 days ago" remote/ci-traces-kept/{sonder-ci-old-1,mine} && touch -d "2 hours ago" remote/ci-traces-kept/sonder-ci-big-1 &&
+    touch -d "1 hour ago" remote/ci-traces-kept/sonder-ci-new-1`);
+  assert.equal(made.status, 0, made.stderr);
+  const run = f.ci(args, { ...env, TRACE_MODE: "fail", SONDER_CI_TRACE_KEEP_MIB: "2" });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.deepEqual(readdirSync(join(f.cwd, "remote/ci-traces-kept")).sort(), ["mine", "sonder-ci-fake-1", "sonder-ci-new-1"]);
+});
+
+test("the caller's shell level survives into the runner, so ~/.bashrc is not read again", () => {
+  const f = fixture();
+  assert.equal(f.shell("echo 'touch \"$HOME/bashrc-read\"' >.bashrc").status, 0);
+  for (const args of [["HEAD"], ["--level", "full", "HEAD"]]) {
+    assert.equal(f.ci(args, { ANDROID: "1", BUSY: "1", SHLVL: "10" }).status, 75);
+  }
+  const levels = readFileSync(join(f.cwd, "levels"), "utf8").match(/shlvl=(\d+)/g).map(level => Number(level.slice(6)));
+  assert.equal(levels.length, 2);
+  assert.ok(levels.every(level => level >= 10), levels.join());
+  assert.ok(!existsSync(join(f.cwd, "bashrc-read")));
+});
 
 test("full refuses an impossible plan or exhausted deadline before contacting fleet", () => {
   const f = fixture(true);

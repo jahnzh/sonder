@@ -23,6 +23,8 @@
 # SONDER_CI_MAX_PARALLEL (unset uses configured host maxParallel),
 # SONDER_CI_HOST_CONFIG (default scripts/ci-hosts.json),
 # SONDER_CI_LOOPBACK_PORT (default 4399),
+# SONDER_CI_TRACE_TIMEOUT (seconds for the traces' own copy, default 300),
+# SONDER_CI_TRACE_KEEP_DAYS and SONDER_CI_TRACE_KEEP_MIB (traces kept on the host, default 7 and 2048),
 # SONDER_CI_KNOWN_FAILURES (repository path, default tests/known-failures.wsl-host.json),
 # SONDER_CI_ALLOW_STALE_SCRIPTS (1 skips the check that scripts/ci-ssh.sh and scripts/lib match the commit),
 # SONDER_CI_DISPATCH (when set, records the finished check on that worker history
@@ -59,6 +61,11 @@ POLL_FAILURE_LIMIT=3
 POLL_CALL_TIMEOUT=60
 # Hard cap for one scp transfer (the bundle upload, the report download).
 TRANSFER_TIMEOUT=${SONDER_CI_TRANSFER_TIMEOUT:-600}
+# Traces are copied after the results, for at most this long. ao sends about 60 KB/s to andi, and one failed test's
+# trace can take 18 MB. What is not copied stays on the host for a week, up to the size below for all runs together.
+TRACE_TIMEOUT=${SONDER_CI_TRACE_TIMEOUT:-300}
+TRACE_KEEP_DAYS=${SONDER_CI_TRACE_KEEP_DAYS:-7}
+TRACE_KEEP_MIB=${SONDER_CI_TRACE_KEEP_MIB:-2048}
 # The run itself is detached, so no SSH call has to stay open for long. Polling calls have a hard cap
 # (POLL_CALL_TIMEOUT). Other calls and transfers may take longer while data moves, and a connection that
 # goes idle is dropped after about 15 s by ServerAliveInterval and ServerAliveCountMax below.
@@ -69,6 +76,8 @@ if [[ $(hostname -s) == andi && -z ${SONDER_FLEET_TARGET:-} ]]; then
 fi
 WEB_COUNT=0
 WEB_INDEX=1
+TRACES=""
+TRACE_BYTES=0
 if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
   source "$ROOT/scripts/lib/fleet.sh" || exit 2
   source "$ROOT/scripts/lib/ci-native.sh" || exit 2
@@ -201,6 +210,8 @@ fi
 [[ $MAX_WAIT =~ ^[0-9]+$ ]] || { echo "[ci-ssh] SONDER_CI_MAX_WAIT must be whole seconds" >&2; exit 2; }
 [[ $POLL_INTERVAL =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "[ci-ssh] SONDER_CI_POLL_INTERVAL must be a number of seconds" >&2; exit 2; }
 [[ $LOOPBACK_PORT =~ ^[0-9]+$ ]] || { echo "[ci-ssh] SONDER_CI_LOOPBACK_PORT must be a port number" >&2; exit 2; }
+[[ $TRACE_TIMEOUT =~ ^[1-9][0-9]*$ && $TRACE_KEEP_DAYS =~ ^[0-9]+$ && $TRACE_KEEP_MIB =~ ^[0-9]+$ ]] \
+  || { echo "[ci-ssh] SONDER_CI_TRACE_TIMEOUT, SONDER_CI_TRACE_KEEP_DAYS and SONDER_CI_TRACE_KEEP_MIB must be whole numbers" >&2; exit 2; }
 [[ $MAX_PARALLEL =~ ^[0-9]+$ ]] || { echo "[ci-ssh] SONDER_CI_MAX_PARALLEL must be a whole number" >&2; exit 2; }
 # The list path goes into the remote command line, so keep it to a plain relative path.
 [[ $KNOWN_FAILURES =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ && $KNOWN_FAILURES != *..* ]] \
@@ -276,6 +287,7 @@ remote_bash_capped() {
     case $1 in
       cleanup) prefix=(full_timeout 20 20) ;;
       has_report) prefix=(full_timeout 160 15) ;;
+      traces) prefix=(full_timeout 85 15) ;;
       *) prefix=(full_timeout 210 "$POLL_CALL_TIMEOUT") ;;
     esac
   fi
@@ -624,15 +636,31 @@ transfer() {
   fi
 }
 
+# The results: JSON, logs, receipts and dist.tar. The traces are first moved out of the report directory on the host
+# (a rename), so that their size cannot hold up the results. They are then in ci-traces-kept beside the run
+# directory, which cleanup_remote does not touch: whatever ends this run, they stay for a later fetch.
 retrieve_report() {
   mkdir -p "$LOCAL_REPORT_DIR"
-  local copied=1
+  local copied=1 out
+  TRACES=""
   log "Retrieving report from ${SONDER_CI_HOST}"
-  if remote_bash_capped has_report "$REMOTE_RUN_DIR" <<'REMOTE'
-test -d "$2/report"
+  if out=$(remote_bash_capped has_report "$REMOTE_RUN_DIR" "$WEB_INDEX" <<'REMOTE'
+test -d "$2/report" || exit 1
+kept="${2%/*}/ci-traces-kept/${2##*/}-$3"
+for dir in "$2"/report/test-results* "$2"/report/playwright-report "$2"/report/blob-report "$2"/report/artifacts; do
+  [ -d "$dir" ] && [ -n "$(ls -A "$dir")" ] || continue
+  mkdir -p -m 700 "${kept%/*}" "$kept" && mv "$dir" "$kept/" || echo "could not set $dir aside" >&2
+done
+if [ -d "$kept" ]; then echo "traces $(du -sb "$kept" | cut -f1) $kept"; fi
+exit 0
 REMOTE
-  then
-    if transfer 115 -q "${SSH_OPTS[@]}" -r "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/report/." "$LOCAL_REPORT_DIR/"; then
+  ); then
+    out=${out##*$'\n'}
+    if [[ $out =~ ^traces\ ([0-9]+)\ (/.*/ci-traces-kept/sonder-ci-[A-Za-z0-9]+-[0-9]+)$ ]]; then
+      TRACE_BYTES=${BASH_REMATCH[1]}
+      TRACES=${BASH_REMATCH[2]}
+    fi
+    if transfer 115 -C -q "${SSH_OPTS[@]}" -r "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/report/." "$LOCAL_REPORT_DIR/"; then
       copied=0
     else
       log "Could not retrieve the report directory"
@@ -651,6 +679,83 @@ REMOTE
     log "transfer batch=$WEB_INDEX lease=$FLEET_ID report_and_log_exit=$copied"
   fi
   return "$copied"
+}
+
+# trace_store <root> prune|delete|keep <name>: on the host, delete the named set (delete: its copy has arrived), then
+# every set past its age, then the oldest ones past the total size. keep prints whether the named set is still there.
+trace_store() {
+  remote_bash_capped traces "$1" "$2" "$3" "$TRACE_KEEP_DAYS" "$TRACE_KEEP_MIB" <<'REMOTE'
+root=$2 action=$3 name=$4 days=$5 mib=$6
+case "$root" in */ci-traces-kept) ;; *) exit 1 ;; esac
+[ -d "$root" ] || exit 0
+case "$action:$name" in delete:sonder-ci-*) rm -rf "${root:?}/$name" ;; esac
+sets() { find "$root" -mindepth 1 -maxdepth 1 -type d -name 'sonder-ci-*' "$@"; }
+sets -mmin "+$((days * 1440))" -exec rm -rf {} +
+total=0
+while read -r _ dir; do
+  size=$(du -sk "$dir" | cut -f1)
+  if [ $((total + size)) -gt $((mib * 1024)) ]; then rm -rf "$dir"; else total=$((total + size)); fi
+done < <(sets -printf '%T@ %p\n' | sort -rn)
+if [ "$action" = keep ]; then
+  if [ -d "$root/$name" ]; then echo kept; else echo dropped; fi
+fi
+rmdir "$root" 2>/dev/null
+exit 0
+REMOTE
+}
+
+note_traces() {
+  log "Traces of batch $WEB_INDEX: $*"
+  echo "batch=$WEB_INDEX $*" >>"$LOCAL_REPORT_DIR/trace-transfer.txt"
+}
+
+# The traces, after the results and separately. Never part of the verdict: every outcome is written to the log and to
+# trace-transfer.txt, and the function always succeeds. $1 is the exit status of the results' copy: when that failed,
+# the link is not tried again with something larger.
+retrieve_traces() {
+  [[ -n $TRACES ]] || return 0
+  local path=$TRACES partial="$LOCAL_REPORT_DIR/traces-incomplete-$WEB_INDEX" cap=$TRACE_TIMEOUT rc=0 reason state
+  TRACES=""
+  local where="host=$SONDER_CI_HOST path=$path bytes=$TRACE_BYTES"
+  if [[ $1 != 0 ]]; then
+    reason="not tried, the results did not arrive"
+  else
+    note_traces "state=started $where"
+    mkdir -p "$partial"
+    # Traces are zip files, so compressing them again gains nothing.
+    if (( WEB_COUNT )); then
+      full_timeout 105 "$cap" scp -q "${SSH_OPTS[@]}" -r "$SONDER_CI_HOST:$path/." "$partial/" || rc=$?
+    else
+      if [[ -n ${SONDER_FLEET_TARGET:-} ]] && (( FLEET_END - $(date +%s) - 180 < cap )); then
+        cap=$((FLEET_END - $(date +%s) - 180))
+      fi
+      if (( cap < 1 )); then rc=124; else timeout -k 2 "$cap" scp -q "${SSH_OPTS[@]}" -r "$SONDER_CI_HOST:$path/." "$partial/" || rc=$?; fi
+    fi
+    if (( rc == 0 )); then
+      if cp -a "$partial/." "$LOCAL_REPORT_DIR/"; then
+        rm -rf "$partial"
+        note_traces "state=copied bytes=$TRACE_BYTES"
+        trace_store "${path%/*}" delete "${path##*/}" >/dev/null 2>&1 || log "Could not delete the copied traces on $SONDER_CI_HOST"
+        return 0
+      fi
+      reason="could not store them here"
+    elif (( rc == 124 || rc == 137 )); then
+      reason="too slow, stopped at the time limit"
+    else
+      reason="copy failed with status $rc"
+    fi
+    reason+="; $(basename "$partial") holds a part, its last file can be cut short"
+  fi
+  state=$(trace_store "${path%/*}" keep "${path##*/}" 2>/dev/null) || state=""
+  case $state in
+    kept)
+      note_traces "state=kept $where reason=\"$reason\""
+      note_traces "fetch: scp -r $SONDER_CI_HOST:$path/. <directory> (deleted after $TRACE_KEEP_DAYS days, or sooner when newer ones need the $TRACE_KEEP_MIB MiB)"
+      ;;
+    dropped) note_traces "state=lost $where reason=\"$reason\" (larger than the $TRACE_KEEP_MIB MiB kept on the host)" ;;
+    *) note_traces "state=unconfirmed $where reason=\"$reason\" (they should still be on the host, but it did not answer)" ;;
+  esac
+  return 0
 }
 
 cleanup_stale_remote_dirs() {
@@ -840,6 +945,7 @@ REMOTE
     return 5
   fi
   log "Remote run directory: ${SONDER_CI_HOST}:${REMOTE_RUN_DIR}"
+  trace_store "${REMOTE_RUN_DIR%/*}/ci-traces-kept" prune "" >/dev/null 2>&1 || log "Could not prune kept traces on ${SONDER_CI_HOST}"
 
   if ! transfer 210 -q "${SSH_OPTS[@]}" "$BUNDLE_PATH" "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/${bundle_name}"; then
     log "Could not copy the bundle to ${SONDER_CI_HOST}"
@@ -886,8 +992,15 @@ REMOTE
     if (( ! WEB_COUNT )); then break; fi
     retrieve_report
     report_transfer=$?
-    if [[ $WAIT_RESULT != exited ]]; then break; fi
-    if (( report_transfer != 0 )) || ! full_evidence web "$REMOTE_EXIT"; then
+    if [[ $WAIT_RESULT != exited ]]; then
+      retrieve_traces "$report_transfer"
+      break
+    fi
+    local web_ok=1
+    if (( report_transfer != 0 )) || ! full_evidence web "$REMOTE_EXIT"; then web_ok=0; fi
+    # The checkpoint is on disk now. The time limit leaves the later jobs their windows.
+    retrieve_traces "$report_transfer"
+    if (( ! web_ok )); then
       full_incomplete remote_setup_failed 4
       return $?
     fi
@@ -907,13 +1020,14 @@ REMOTE
       if (( ! WEB_COUNT )); then
         retrieve_report
         report_transfer=$?
+        retrieve_traces "$report_transfer"
       fi
       ;;
     died)
       log "Host failure: the remote run is gone without writing check.exit (${WAIT_DETAIL})"
       exit_code=4
       result=remote_run_died
-      if (( ! WEB_COUNT )); then retrieve_report; fi
+      if (( ! WEB_COUNT )); then retrieve_report; retrieve_traces "$?"; fi
       ;;
     connectivity)
       log "Host failure: lost SSH connectivity while waiting (${WAIT_DETAIL}); the host verdict is unknown and the check is not rerun locally"
@@ -924,7 +1038,7 @@ REMOTE
       log "Host failure: timed out waiting for the remote check (${WAIT_DETAIL})"
       exit_code=124
       result=timeout
-      if (( ! WEB_COUNT )); then retrieve_report; fi
+      if (( ! WEB_COUNT )); then retrieve_report; retrieve_traces "$?"; fi
       # Which stage was running and how far it had come, from the log just fetched (#845).
       CUT_OFF=$(node --input-type=module -e '
           const { cutOffSummary } = await import(process.argv[1]);

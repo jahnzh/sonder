@@ -39,9 +39,10 @@ exec bash -c "$*"
 
 const scpStub = `#!/usr/bin/env bash
 [[ \${STUB_SCP_MODE:-} == hang ]] && exec sleep 30
+[[ $* == *"/ci-traces-kept/"* && \${STUB_TRACES:-} == fail ]] && exit 1
 args=()
 while [[ $# -gt 0 ]]; do
-  case "$1" in -q|-r) shift ;; -o) shift 2 ;; *) args+=("$1"); shift ;; esac
+  case "$1" in -q|-r|-C) shift ;; -o) shift 2 ;; *) args+=("$1"); shift ;; esac
 done
 strip() { if [[ $1 != /* && $1 == *:* ]]; then echo "\${1#*:}"; else echo "$1"; fi; }
 cp -r "$(strip "\${args[0]}")" "$(strip "\${args[1]}")"
@@ -66,6 +67,9 @@ if [[ $1 == run && $2 == check ]]; then
       # A check that got as far as a stage, as check-local.mjs marks it, and failed there.
       out=""; prev=""; for arg in "$@"; do [[ $prev == --output-dir ]] && out=$arg; prev=$arg; done
       echo started >"$out/stage-started"; exit "\${STUB_NPM_EXIT:-7}" ;;
+    traces)
+      out=""; prev=""; for arg in "$@"; do [[ $prev == --output-dir ]] && out=$arg; prev=$arg; done
+      mkdir -p "$out/test-results/one"; echo trace >"$out/test-results/one/trace.zip"; echo '{"ok":true}' >"$out/report.json" ;;
     die) kill -KILL "$PPID"; sleep 5 ;;
     vanish) rm -rf "$(dirname "$PWD")"; sleep 5 ;;
     hang) sleep 60 ;;
@@ -255,6 +259,21 @@ function ciStopHangEnv(f: ReturnType<typeof fixture>) {
 }
 
 describe("scripts/ci-ssh.sh", { concurrency: false }, () => {
+
+for (const traces of ["copy", "fail"]) {
+  test(`traces are copied on their own after the report: ${traces}`, (t) => {
+    const f = fixture(t);
+    const run = f.run(f.first, { STUB_NPM_MODE: "traces", STUB_TRACES: traces });
+    assert.equal(run.status, 0, run.output);
+    const root = path.join(f.repo, "artifacts", "ci", f.first);
+    const dir = path.join(root, fs.readdirSync(root).find((name) => name.startsWith("sonder-ci-"))!);
+    assert.ok(fs.existsSync(path.join(dir, "report.json")));
+    assert.equal(fs.existsSync(path.join(dir, "test-results/one/trace.zip")), traces === "copy");
+    assert.match(f.read(path.join(dir, "trace-transfer.txt")), traces === "copy" ? /state=copied/ : /state=kept/);
+    // Only the kept traces are left on the host.
+    assert.deepEqual(fs.readdirSync(f.remote), traces === "copy" ? [] : ["ci-traces-kept"]);
+  });
+}
 
 test("ci-stop stops a hung ci-ssh run and cleans up the remote run dir", async (t) => {
   const f = fixture(t);
