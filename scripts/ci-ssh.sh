@@ -80,6 +80,7 @@ TRACES=""
 TRACE_BYTES=0
 # 1 while this batch may have traces on the host whose end is not yet in trace-transfer.txt.
 TRACES_OPEN=0
+RESULTS_OPEN=0
 if [[ -n ${SONDER_FLEET_TARGET:-} ]]; then
   source "$ROOT/scripts/lib/fleet.sh" || exit 2
   source "$ROOT/scripts/lib/ci-native.sh" || exit 2
@@ -477,8 +478,8 @@ cleanup_remote() {
     fleet_cleanup || { traces_unconfirmed "$dir" "the run directory was not removed"; return 1; }
     FLEET_IN_USE=0
   fi
-  script=$(declare -f set_aside_traces prune_traces; cat <<'REMOTE'
-run_dir=$2 open=$4 found="" no_store=""
+  script=$(declare -f set_aside_traces set_aside_results prune_traces; cat <<'REMOTE'
+run_dir=$2 open=$4 results_open=$7 found="" no_store="" results="" kept="" state=""
 case "$run_dir" in
   */sonder-ci-*) ;;
   *) echo "refusing to clean $run_dir"; exit 1 ;;
@@ -494,20 +495,25 @@ if [ -s "$run_dir/check.pid" ]; then
     fi
   fi
 fi
-# Traces that no copy has dealt with yet must outlive the run directory. Their line goes out before the deletes,
-# which can take long; the line that says they were deleted goes out after them.
-if [ "$open" = 1 ]; then
-  found=$(set_aside_traces "$run_dir" "$3")
-  case "$found" in
+# The check wrote the name of its own checkout folder in the report directory, which can be moved next.
+checkout=$(cat "$run_dir/report/checkout-dir" 2>/dev/null)
+# Traces and results that no copy has dealt with yet must outlive the run directory. Their lines go out before the
+# deletes, which can take long; a line that says they were deleted goes out after them.
+[ "$open" != 1 ] || found=$(set_aside_traces "$run_dir" "$3" stopped)
+[ "$results_open" != 1 ] || results=$(set_aside_results "$run_dir" "$3")
+kept="${run_dir%/*}/ci-traces-kept/${run_dir##*/}-$3"
+if [ -d "$kept" ]; then state=$(prune_traces "${kept%/*}" "$5" "$6" "${kept##*/}"); fi
+for line in "$found" "$results"; do
+  case "$line" in
     "") ;;
-    */traces-aside) no_store="$found no_store" ;;
-    *) path=${found##* }; echo "$found $(prune_traces "${path%/*}" "$5" "$6" "${path##*/}")" ;;
+    *" $kept" | *" $kept/uncounted-results") echo "$line $state" ;;
+    *) no_store="$no_store$line no_store
+" ;;
   esac
-fi
+done
 # What the check left running in its own checkout folder: Playwright starts its web server in a process group of
 # its own, so the kill above does not reach it when the check was killed before it could stop it itself (ten such
-# servers stood on lisa for up to 27 hours, each holding its port). The check wrote the folder's name.
-checkout=$(cat "$run_dir/report/checkout-dir" 2>/dev/null)
+# servers stood on lisa for up to 27 hours, each holding its port).
 case "$checkout" in
   /*/sonder-local-check-*)
     for proc in /proc/[0-9]*; do
@@ -519,14 +525,19 @@ case "$checkout" in
     ;;
 esac
 rm -rf "$run_dir" || exit 1
-[ -z "$no_store" ] || echo "$no_store"
+printf %s "$no_store"
 REMOTE
   )
-  out=$(remote_bash_capped cleanup "$dir" "$WEB_INDEX" "${TRACES_OPEN:-1}" "$TRACE_KEEP_DAYS" "$TRACE_KEEP_MIB" <<<"$script")
+  out=$(remote_bash_capped cleanup "$dir" "$WEB_INDEX" "${TRACES_OPEN:-1}" "$TRACE_KEEP_DAYS" "$TRACE_KEEP_MIB" "${RESULTS_OPEN:-1}" <<<"$script")
   rc=$?
   while IFS= read -r line; do
     if [[ $line =~ ^traces\ ([0-9]+)\ (/[^ ]+)\ ([a-z_]+)$ ]]; then
       settle_traces "${BASH_REMATCH[3]}" "host=$SONDER_CI_HOST path=${BASH_REMATCH[2]} bytes=${BASH_REMATCH[1]}" "the run ended before they were copied"
+    elif [[ $line =~ ^results\ ([0-9]+)\ (/[^ ]+)\ ([a-z_]+)$ ]]; then
+      local open=$TRACES_OPEN
+      settle_traces "${BASH_REMATCH[3]}" "what=results host=$SONDER_CI_HOST path=${BASH_REMATCH[2]} bytes=${BASH_REMATCH[1]}" "the run ended before they were copied; they do not count as a result"
+      TRACES_OPEN=$open
+      RESULTS_OPEN=0
     elif [[ $line == split\ * ]]; then
       note_split "$line"
     elif [[ -n $line ]]; then
@@ -662,22 +673,45 @@ transfer() {
   fi
 }
 
-# Runs on the host: set_aside_traces <run dir> <batch> moves the traces out of the report directory (a rename) to
+# Runs on the host: set_aside_traces <run dir> <batch> [stopped] moves the traces out of the report directory (a rename) to
 # ci-traces-kept beside the run directory. When that cannot be used they go to traces-aside in the run directory, so
 # that they never travel with the results. Prints `traces <bytes> <path>` when there are any, and before it
-# `split <bytes> <path>` for those that could not be moved when others could.
+# `split <bytes> <path>` for those that could not be moved when others could. With `stopped` the check no longer runs,
+# and what it left in the checkout of a full check goes too: the traces of an earlier batch wait there for the last one.
 set_aside_traces() {
   local kept="${1%/*}/ci-traces-kept/${1##*/}-$2" aside="$1/traces-aside" dir
+  if [ "${3:-}" = stopped ]; then
+    for dir in "$1"/sonder-local-check-full/test-results*; do
+      [ -d "$dir" ] && [ -n "$(ls -A "$dir")" ] || continue
+      # Not beside those of the report, which can have the same names.
+      { mkdir -p -m 700 "${kept%/*}" "$kept" "$kept/checkout" && mv "$dir" "$kept/checkout/"; } 2>/dev/null ||
+        { mkdir -p "$aside/checkout" && mv "$dir" "$aside/checkout/"; }
+    done
+  fi
   for dir in "$1"/report/test-results* "$1"/report/playwright-report "$1"/report/blob-report "$1"/report/artifacts "$aside"/*; do
     [ -d "$dir" ] && [ -n "$(ls -A "$dir")" ] || continue
     if { mkdir -p -m 700 "${kept%/*}" "$kept" && mv "$dir" "$kept/"; } 2>/dev/null; then continue; fi
     case "$dir" in "$aside"/*) ;; *) mkdir -p "$aside" && mv "$dir" "$aside/" ;; esac
   done
-  rmdir "$kept" "$aside" 2>/dev/null
+  rmdir "$kept/checkout" "$kept" "$aside" 2>/dev/null
   if [ -d "$kept" ] && [ -d "$aside" ]; then echo "split $(du -sb "$aside" | cut -f1) $aside"; fi
   for dir in "$kept" "$aside"; do
     if [ -d "$dir" ]; then echo "traces $(du -sb "$dir" | cut -f1) $dir"; return 0; fi
   done
+}
+
+# Runs on the host: set_aside_results <run dir> <batch> moves the report directory and the log to uncounted-results in
+# the same set, for a person to read: nothing takes a verdict from there. Prints `results <bytes> <path>` when there
+# are any, with the run directory as the path when they could not be moved.
+set_aside_results() {
+  local kept="${1%/*}/ci-traces-kept/${1##*/}-$2" to item there=""
+  to="$kept/uncounted-results"
+  for item in "$1/report" "$1/check.log"; do
+    if [ -d "$item" ]; then [ -n "$(ls -A "$item")" ] || continue; else [ -s "$item" ] || continue; fi
+    there="$to"
+    { mkdir -p -m 700 "${kept%/*}" "$kept" "$to" && mv "$item" "$to/"; } 2>/dev/null || { there=$1; break; }
+  done
+  [ -z "$there" ] || echo "results $(du -sb "$there" | cut -f1) $there"
 }
 
 # Runs on the host: prune_traces <root> <days> <MiB> <name> deletes the sets past their age and then the oldest past
@@ -721,8 +755,9 @@ REMOTE
     if [[ $out =~ ^traces\ ([0-9]+)\ (/[^ ]+)$ ]]; then
       TRACE_BYTES=${BASH_REMATCH[1]}
       TRACES=${BASH_REMATCH[2]}
-    elif [[ $WAIT_RESULT == exited ]]; then
-      # A check that still runs copies its traces only when cleanup_remote stops it.
+    elif [[ $WAIT_RESULT == exited ]] && (( WEB_INDEX >= WEB_COUNT )); then
+      # A check that still runs copies its traces only when cleanup_remote stops it, and an earlier batch leaves them
+      # in its checkout for the last one.
       TRACES_OPEN=0
     fi
     if transfer 115 -C -q "${SSH_OPTS[@]}" -r "${SONDER_CI_HOST}:${REMOTE_RUN_DIR}/report/." "$LOCAL_REPORT_DIR/"; then
@@ -743,6 +778,8 @@ REMOTE
     cat "$file" >>"$LOCAL_REPORT_DIR/remote-check.log" || copied=1
     log "transfer batch=$WEB_INDEX lease=$FLEET_ID report_and_log_exit=$copied"
   fi
+  # A check that still runs writes its last results when cleanup_remote stops it.
+  if (( copied == 0 )) && [[ $WAIT_RESULT == exited ]]; then RESULTS_OPEN=0; fi
   return "$copied"
 }
 
@@ -799,9 +836,9 @@ settle_traces() {
 
 # The clean-up said nothing about traces that may be there: name the places to look, once for each run directory.
 traces_unconfirmed() {
-  [[ ${TRACES_OPEN:-1} == 1 && ${TRACES_UNCONFIRMED:-} != "$1" ]] || return 0
+  [[ ${TRACES_OPEN:-1} == 1 || ${RESULTS_OPEN:-1} == 1 ]] && [[ ${TRACES_UNCONFIRMED:-} != "$1" ]] || return 0
   TRACES_UNCONFIRMED=$1
-  note_traces "state=unconfirmed host=$SONDER_CI_HOST path=$1 reason=\"$2\" (traces, if any, are in its report or traces-aside directory, or in ${1%/*}/ci-traces-kept/${1##*/}-$WEB_INDEX)"
+  note_traces "state=unconfirmed host=$SONDER_CI_HOST path=$1 reason=\"$2\" (traces and results that were not copied, if any, are in its report, traces-aside or sonder-local-check-full directory, or in ${1%/*}/ci-traces-kept/${1##*/}-$WEB_INDEX)"
 }
 
 # The traces, after the results and separately. Never part of the verdict: every outcome is written to the log and to
@@ -917,6 +954,7 @@ run_web_job() {
   local rc
   log "Starting the check on ${SONDER_CI_HOST}"
   TRACES_OPEN=1
+  RESULTS_OPEN=1
   # The wrapper must not run under `set -e`: a failing check still has to write
   # check.exit, or the wait loop can only conclude that the run died.
   # The host's shard count (its `estimate.shards`), unless the caller set one for this run.

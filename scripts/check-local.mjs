@@ -1005,7 +1005,9 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     await termination;
     let preservedArtifacts = [];
     let artifactError = null;
-    try { if (!batch?.more || batchError) preservedArtifacts = preserveArtifacts(disposableDir, outputDir); }
+    // A batch that hands over to the next one keeps its checkout, and the traces in it. Any other end deletes the checkout.
+    const handsOver = batch?.more && manifestDigest && !batchError && !interruptedSignal;
+    try { if (!handsOver) preservedArtifacts = preserveArtifacts(disposableDir, outputDir); }
     catch (error) { artifactError = error.message; }
 
     // 6b. Only the full browser suite can be tolerated by the known-failures list.

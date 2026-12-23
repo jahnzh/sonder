@@ -1060,10 +1060,11 @@ export function preserveArtifacts(disposableDir, outputDir) {
 
   fs.mkdirSync(outputDir, { recursive: true });
 
-  // Each rerun of a failing browser test alone (#792) writes its own test-results-rerun-<n>.
+  // Each rerun of a failing browser test alone (#792) writes its own test-results-rerun-<n>. A stopped stage can
+  // leave the shards' own directories, not yet merged into test-results.
   try {
     for (const name of fs.readdirSync(disposableDir).sort()) {
-      if (/^test-results-rerun-\d+$/.test(name)) candidateDirs.push(name);
+      if (/^test-results-(rerun|shard)-\d+$/.test(name)) candidateDirs.push(name);
     }
   } catch {
     // no snapshot directory: nothing to preserve

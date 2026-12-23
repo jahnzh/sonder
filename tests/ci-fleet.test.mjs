@@ -102,6 +102,14 @@ function fixture(split = false, actual = false) {
           mkdir -p "$run_dir/report/test-results/one" "$run_dir/report/test-results-rerun-1"
           echo trace >"$run_dir/report/test-results/one/trace.zip"
           echo rerun >"$run_dir/report/test-results-rerun-1/trace.zip"
+          echo '{"ok":true,"result":"passed"}' >"$run_dir/report/report.json"
+          echo log >"$run_dir/check.log"
+          echo "$run_dir/sonder-local-check-full" >"$run_dir/report/checkout-dir"
+          if [[ $TRACE_MODE == second ]]; then
+            # A first batch copies no traces into its report. They wait in the checkout.
+            mkdir "$run_dir/sonder-local-check-full"
+            mv "$run_dir"/report/test-results* "$run_dir/sonder-local-check-full/"
+          fi
           if [[ $STORE == blocked ]]; then echo file >"$HOME/remote/ci-traces-kept"; fi
           # A set of that name that is not empty is in the way of this one.
           if [[ $STORE == split ]]; then mkdir -p "$HOME/remote/ci-traces-kept/sonder-ci-fake-1/test-results-rerun-1/x"; fi
@@ -114,7 +122,7 @@ function fixture(split = false, actual = false) {
           [[ $HAS_REPORT != late ]] || exit 255
           exit 0 ;;
         *" -- probe "*)
-          if [[ $TRACE_MODE == term ]]; then kill -TERM "$(cat artifacts/ci/*/sonder-ci-*/ci-ssh.pid)"; echo running; exit 0; fi
+          if [[ $TRACE_MODE == term || ( $TRACE_MODE == second && $SONDER_WEB_LEASES == *,* ) ]]; then kill -TERM "$(cat artifacts/ci/*/sonder-ci-*/ci-ssh.pid)"; echo running; exit 0; fi
           if [[ $TRACE_MODE == running ]]; then touch "$HOME/near-end"; echo running; exit 0; fi ;;
         *"systemctl --user stop"*)
           # The stopped check copies its traces before it exits.
@@ -464,6 +472,14 @@ for (const [name, env, expectedExit, expected] of [
       assert.ok(note.includes(`state=kept host=ao path=${kept} bytes=`), note);
       assert.match(note, /fetch: scp -r ao:/);
       assert.equal(readFileSync(join(kept, "test-results/one/trace.zip"), "utf8"), "trace\n");
+      // The results were never copied either: kept with the traces, apart from anything a verdict is read from.
+      assert.ok(note.includes(`state=kept what=results host=ao path=${kept}/uncounted-results bytes=`), note);
+      assert.match(note, /they do not count as a result/);
+      assert.match(readFileSync(join(kept, "uncounted-results/report/report.json"), "utf8"), /"ok":true/);
+      assert.equal(readFileSync(join(kept, "uncounted-results/check.log"), "utf8"), "log\n");
+      const report = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
+      assert.equal(report.ok, false);
+      assert.equal(report.result, "incomplete");
     } else if (expected === "copied") {
       assert.match(note, /state=copied/);
       assert.doesNotMatch(note, /state=(kept|lost)/);
@@ -472,9 +488,23 @@ for (const [name, env, expectedExit, expected] of [
       assert.equal(note.match(/state=lost/g).length, 1);
       if (expected === "missing") assert.doesNotMatch(note, /MiB/);
     }
+    if (expectedExit === 0) assert.doesNotMatch(note, /what=results/);
     if (expectedExit === 0) assert.match(f.calls(), /scp -C -q .*\/report\/\.[^]*scp -C -q .*\/check\.log/);
   });
 }
+
+test("full traces: those of batch 1 wait in the checkout and outlive a run that is interrupted in batch 2", () => {
+  const f = fixture(true);
+  const { args, env } = splitRun(f, null, "two");
+  const run = f.ci(args, { ...env, TRACE_MODE: "second" });
+  assert.equal(run.status, 143, run.stdout + run.stderr);
+  const dir = join(f.cwd, f.shell("echo artifacts/ci/*/sonder-ci-*/").stdout.trim());
+  const kept = join(f.cwd, "remote/ci-traces-kept/sonder-ci-fake-2");
+  assert.ok(!existsSync(join(f.cwd, "remote/sonder-ci-fake")), "the run directory itself is gone");
+  assert.equal(readFileSync(join(kept, "checkout/test-results/one/trace.zip"), "utf8"), "trace\n");
+  assert.equal(readFileSync(join(kept, "checkout/test-results-rerun-1/trace.zip"), "utf8"), "rerun\n");
+  assert.ok(readFileSync(join(dir, "trace-transfer.txt"), "utf8").includes(`state=kept host=ao path=${kept} bytes=`));
+});
 
 test("full traces: a check that still runs at the time limit writes its traces when it is stopped", () => {
   const f = fixture(true);

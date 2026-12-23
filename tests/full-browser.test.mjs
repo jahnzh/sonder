@@ -6,7 +6,7 @@ import test from "node:test";
 import { casesOf, reconcile } from "../scripts/lib/full-browser.mjs";
 import { tempDir } from "./temp-dir.ts";
 
-test("two real check-local processes use one install/build/unit and the same immutable input", () => {
+function batches() {
   const cwd = tempDir("sonder-batches-");
   const out = join(cwd, "report");
   const git = (...args) => {
@@ -35,6 +35,14 @@ if (args[1] === "build") {
   fs.mkdirSync("dist");
   fs.writeFileSync("dist/index.html", "build");
 }
+if (args.includes("test:browser") && process.env.STOPPED) {
+  for (const dir of ["test-results/one", "test-results-shard-2/two"]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(dir + "/trace.zip", "trace");
+  }
+  process.kill(process.ppid, "SIGTERM");
+  await new Promise(done => setTimeout(done, 20000));
+}
 if (args.includes("--list") || args.includes("test:browser")) {
   const listing = args.includes("--list");
   const filters = listing ? ["."] : JSON.parse(process.env.SONDER_FULL_PARTS).flat();
@@ -49,11 +57,26 @@ if (args.includes("--list") || args.includes("test:browser")) {
   const leases = ["a".repeat(32), "b".repeat(32)];
   const calls = join(cwd, "calls");
   const read = file => JSON.parse(readFileSync(join(out, file), "utf8"));
+  const run = (index, extra = {}) => spawnSync(process.execPath, [resolve("scripts/check-local.mjs"), "--ref", sha, "--output-dir", out],
+    { cwd, encoding: "utf8", env: { ...process.env, PATH: cwd + ":" + process.env.PATH, CALLS: calls,
+      SONDER_SPLIT_ANDROID: "1", SONDER_CHECK_LEVEL: "full", SONDER_BROWSER_SHARDS: "3",
+      SONDER_WEB_RUN: "run-fixture", SONDER_WEB_BATCH: index + "/2", SONDER_WEB_LEASES: leases.slice(0, index).join(","), ...extra } });
+  return { cwd, out, calls, leases, read, run };
+}
+
+test("a first batch that is stopped copies its traces into the report before its checkout is deleted", () => {
+  const { cwd, out, run } = batches();
+  const result = run(1, { STOPPED: "1" });
+  assert.equal(result.status, 4, result.stdout + result.stderr);
+  assert.ok(!existsSync(join(cwd, "sonder-local-check-full")));
+  assert.equal(readFileSync(join(out, "test-results/one/trace.zip"), "utf8"), "trace");
+  assert.equal(readFileSync(join(out, "test-results-shard-2/two/trace.zip"), "utf8"), "trace");
+});
+
+test("two real check-local processes use one install/build/unit and the same immutable input", () => {
+  const { cwd, calls, leases, read, run } = batches();
   for (const index of [1, 2]) {
-    const result = spawnSync(process.execPath, [resolve("scripts/check-local.mjs"), "--ref", sha, "--output-dir", out],
-      { cwd, encoding: "utf8", env: { ...process.env, PATH: cwd + ":" + process.env.PATH, CALLS: calls,
-        SONDER_SPLIT_ANDROID: "1", SONDER_CHECK_LEVEL: "full", SONDER_BROWSER_SHARDS: "3",
-        SONDER_WEB_RUN: "run-fixture", SONDER_WEB_BATCH: index + "/2", SONDER_WEB_LEASES: leases.slice(0, index).join(",") } });
+    const result = run(index);
     assert.equal(result.status, index === 1 ? 77 : 76, result.stdout + result.stderr);
     assert.equal(existsSync(join(cwd, "sonder-local-check-full")), index === 1);
   }
