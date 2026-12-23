@@ -9,7 +9,8 @@ import type { StoredSeriesAnswer } from "./series-store";
 import { isKeptReaderFile, type ReaderFileRecord } from "./ebook-keep";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { connection, isNoAnswer } from "./connection";
+import { connection, isNoAnswer, notReached } from "./connection";
+import { readJson, SILENCE_MS, timeLimit, within, type TimeLimits } from "./within";
 import { chunkValidator, completeChunks } from "./device-chunks";
 import { deviceCopyUrl } from "./device-copy-url";
 import { getOfflineBackend } from "./offline-backend";
@@ -127,7 +128,20 @@ export class ApiError extends Error {
 export async function api<T = unknown>(
   path: string,
   options: RequestInit = {},
+  limits?: TimeLimits,
 ): Promise<T> {
+  if (limits) {
+    const limit = timeLimit(limits);
+    try {
+      return await request<T>(path, { ...options, signal: limit.signal }, limit.heard);
+    } finally {
+      limit.done();
+    }
+  }
+  return request<T>(path, options);
+}
+/** `reports` false: a failure without an answer is the caller's to report (`whileServerAnswers`). */
+async function request<T>(path: string, options: RequestInit, heard?: () => void, reports = true): Promise<T> {
   let response: Response;
   try {
     response = await fetch(apiUrl(`/api${path}`), {
@@ -142,13 +156,14 @@ export async function api<T = unknown>(
     });
   } catch (error) {
     // No answer at all: the shell's offline line shows until a request is answered again (#581).
-    if (isNoAnswer(error)) connection.unanswered();
+    if (reports && isNoAnswer(error)) connection.unanswered();
     throw error;
   }
+  heard?.();
   connection.answered();
   if (response.status === 401)
     window.dispatchEvent(new Event("sonder:unauthorized"));
-  const result = await response.json();
+  const result = await (heard ? readJson(response, heard) : response.json());
   if (!response.ok)
     throw new ApiError(
       result.error || "Could not connect. Please try again.",
@@ -158,6 +173,51 @@ export async function api<T = unknown>(
     );
   return result as T;
 }
+let checking: Promise<boolean> | null = null;
+/** Whether the server answers at all, from one small request that everyone who asks meanwhile shares. */
+const serverAnswers = () =>
+  (checking ??= api("/health", { cache: "no-store" }, { answer: 5_000, silence: 5_000 })
+    .then(() => true, (error) => error instanceof ApiError)
+    .finally(() => { checking = null; }));
+/**
+ * A request that may take the server long (it asks TorBox, or prepares a book's text), given up only when the server
+ * answers nothing at all: every 5 s in which nothing of its answer arrived (`heard`), a small request decides whether
+ * to wait on. An answer that began and then stays silent for SILENCE_MS is given up too.
+ *
+ * The small request alone decides whether the shell calls the server out of reach. One slow or failing request while
+ * others are answered would otherwise end and begin the connection over and over, and each beginning reads the library
+ * again (`connection.onBack`).
+ */
+export async function whileServerAnswers<T>(ask: (signal: AbortSignal, heard: () => void) => Promise<T>, everyMs = 5_000): Promise<T> {
+  const abort = new AbortController();
+  let settled = false;
+  let arrived = false;
+  let heardAt = Infinity;
+  const heard = () => {
+    arrived = true;
+    heardAt = Date.now();
+    connection.answered();
+  };
+  const asked = ask(abort.signal, heard).catch((error) => {
+    if (notReached(error, true)) void serverAnswers();
+    throw error;
+  }).finally(() => { settled = true; });
+  for (;;) {
+    arrived = false;
+    await within(everyMs, asked).catch(() => {});
+    if (settled) return asked;
+    if (arrived) continue;
+    const stalled = Date.now() - heardAt >= SILENCE_MS;
+    if (!stalled && ((await serverAnswers()) || arrived)) continue;
+    if (settled) return asked;
+    asked.catch(() => {});
+    abort.abort();
+    throw new DOMException("The server did not answer.", "TimeoutError");
+  }
+}
+/** `api` for a read that may take long, on a slow server or a slow line: see `whileServerAnswers`. */
+export const patientApi = <T = unknown>(path: string, options: RequestInit = {}): Promise<T> =>
+  whileServerAnswers((signal, heard) => request<T>(path, { ...options, signal }, heard, false));
 export class SonderDB extends Dexie {
   books!: Table<Book, string>;
   /** The library by work on the device (#528): one record per work of `GET /api/library`. */
@@ -224,7 +284,8 @@ export async function cleanRetiredGuide() {
 const sharedDB = new SonderDB();
 let personalDB = sharedDB;
 export function selectUserStorage(id: number, role: "admin" | "user" = "admin") {
-  personalDB = id === 1 ? sharedDB : new SonderDB(`sonder-user-${id}`);
+  // The start names the account twice, from the device and from the server: its open database stays (#1080).
+  if (id !== currentUserId) personalDB = id === 1 ? sharedDB : new SonderDB(`sonder-user-${id}`);
   currentUserId = id;
   userKnown = true;
   currentRole = role;
@@ -425,7 +486,7 @@ export async function syncProgress() {
       const pending = await progress.filter((p) => !!p.pending).toArray();
       if (!pending.length) break;
       for (const p of pending) {
-        const result = await api<{ progress: Progress }>("/progress", {
+        const result = await patientApi<{ progress: Progress }>("/progress", {
           method: "POST",
           headers: { "X-Sonder-User-Id": String(owner) },
           body: JSON.stringify(p),
@@ -482,7 +543,7 @@ export async function loadBooks() {
   const { owner, db } = accountDatabase();
   let books: Book[];
   try {
-    books = await api<Book[]>("/books");
+    books = await patientApi<Book[]>("/books");
     const fetched = books;
     await replaceForAccount(owner, db, [db.books], async (stillSignedIn) => {
       await db.books.clear();
@@ -493,6 +554,15 @@ export async function loadBooks() {
     books = await db.books.toArray();
     if (!books.length) throw error;
   }
+  return withDevicePlaces(books, db);
+}
+/** The books this device keeps for the signed-in account, without asking the server (#1080). */
+export async function storedBooks() {
+  const { db } = accountDatabase();
+  return withDevicePlaces(await db.books.toArray(), db);
+}
+/** Lays this device's newer places over the books. */
+async function withDevicePlaces(books: Book[], db: SonderDB) {
   const progress = new Map((await db.progress.toArray()).map((p) => [p.recordingId, p]));
   return books.map((b) => {
     const local = progress.get(b.recordingId);
@@ -530,7 +600,11 @@ export async function downloadTrack(
   signal: AbortSignal,
   onProgress: (loaded: number, total: number) => void,
 ) {
-  if (await getDownloadedBlob(track.id)) return;
+  const entry = await localDB.downloads.get(track.id);
+  if (entry) {
+    if (await copyHeld(entry)) return;
+    if (entry.storage !== "native") await removeIncomplete(entry);
+  }
   const { downloadInChunks } = await import("./media-download");
   return downloadInChunks(track, signal, onProgress);
 }
@@ -611,30 +685,49 @@ async function removeIncomplete(entry: Download) {
   if (removed) window.dispatchEvent(new Event("sonder:downloads-changed"));
 }
 
-async function savedFile(entry: Download) {
+/** The copy's file, undefined when there certainly is none; rejects when the browser could not tell. */
+async function savedFile(entry: Download): Promise<Blob | undefined> {
   if (entry.storage !== "opfs") return entry.blob;
-  const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("sonder-audio");
-  return (await directory.getFileHandle(`${entry.trackId}.audio`)).getFile();
+  try {
+    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("sonder-audio");
+    return await (await directory.getFileHandle(`${entry.trackId}.audio`)).getFile();
+  } catch (error) {
+    if ((error as Error)?.name === "NotFoundError") return undefined;
+    throw error;
+  }
+}
+/**
+ * Whether a track's file is in the app's storage. Only a certain "no such file" is a no: when the device could not tell
+ * (the plugin failed or is not there), the record stands and the next check asks again.
+ */
+async function nativeFileHeld(trackId: string) {
+  const offline = getOfflineBackend();
+  if (!offline) return true;
+  return offline.audioSize(trackId).then((size) => size !== null, () => true);
 }
 const validChunks = chunkValidator();
+/**
+ * Whether the device holds a track's complete copy. Only a certain no is a no, in the browser's storage as in the app's:
+ * after a read that failed the record and the copy stand, and the next check asks again.
+ */
+async function copyHeld(item: Download): Promise<boolean> {
+  if (item.storage === "native") return nativeFileHeld(item.trackId);
+  try {
+    return item.storage === "chunks"
+      ? await validChunks(item, localDB.downloadChunks.where("trackId").equals(item.trackId))
+      : (await savedFile(item))?.size === item.size;
+  } catch {
+    return true;
+  }
+}
 
 /** The shell and the saver want metadata only. Limit simultaneous IndexedDB reads for long recordings. */
 export async function validatedDownloads(rows: Download[]) {
   const valid: Download[] = [];
   const check = async (item: Download) => {
-    try {
-      const complete =
-        item.storage === "native"
-          ? (await getOfflineBackend()?.hasAudio(item.trackId)) === true
-          : item.storage === "chunks"
-            ? await validChunks(item, localDB.downloadChunks.where("trackId").equals(item.trackId))
-            : (await savedFile(item))?.size === item.size;
-      if (complete) {
-        const { blob, ...metadata } = item;
-        return metadata;
-      }
-    } catch {
-      // An inaccessible file cannot count as a complete device copy.
+    if (await copyHeld(item)) {
+      const { blob, ...metadata } = item;
+      return metadata;
     }
     await removeIncomplete(item);
     return null;
@@ -648,7 +741,8 @@ export async function validatedDownloads(rows: Download[]) {
 
 export async function getDownloadedBlob(trackId: string) {
   const entry = await localDB.downloads.get(trackId);
-  if (!entry) return null;
+  // A file in the app's storage is no Blob here, and says nothing of whether it is complete.
+  if (!entry || entry.storage === "native") return null;
   try {
     if (entry.storage === "chunks") {
       const chunks = await localDB.downloadChunks.where("trackId").equals(trackId).toArray();
@@ -659,7 +753,8 @@ export async function getDownloadedBlob(trackId: string) {
       if (blob && blob.size === entry.size) return new Blob([blob], { type: entry.mime || blob.type || "audio/mpeg" });
     }
   } catch {
-    // An inaccessible file is handled just like an incomplete one.
+    // The browser could not read it now: that says nothing of whether the copy is complete.
+    return null;
   }
   await removeIncomplete(entry);
   return null;

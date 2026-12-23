@@ -42,16 +42,24 @@ export function isNoAnswer(error: unknown): boolean {
   return !(error instanceof Error && error.name === "AbortError");
 }
 
+/** Whether a failed read means the server was not reached: no network, a failed request, or no answer in time. */
+export function notReached(error: unknown, online = typeof navigator === "undefined" ? true : navigator.onLine): boolean {
+  return !online || error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError");
+}
+
 type Listener = (state: ConnectionState) => void;
 
 /** One store for the tab: `api()` reports to it, the shell reads it. */
 export function connectionStore(initialOnline: boolean) {
   let state: ConnectionState = { browserOnline: initialOnline, reached: true };
   const listeners = new Set<Listener>();
+  const backListeners = new Set<() => void>();
   const set = (next: ConnectionState) => {
     if (next.browserOnline === state.browserOnline && next.reached === state.reached) return;
+    const back = next.reached && !state.reached && state.browserOnline;
     state = next;
     for (const listener of listeners) listener(state);
+    if (back) for (const listener of backListeners) listener();
   };
   return {
     get: () => state,
@@ -59,8 +67,13 @@ export function connectionStore(initialOnline: boolean) {
     answered: () => set({ ...state, reached: true }),
     /** A request got no answer. */
     unanswered: () => set({ ...state, reached: false }),
-    /** The browser's `online` and `offline` events. */
-    browser: (online: boolean) => set({ ...state, browserOnline: online }),
+    /** The browser's `online` and `offline` events. Online again, the next request tells whether the server answers. */
+    browser: (online: boolean) => set({ browserOnline: online, reached: state.reached || (online && !state.browserOnline) }),
+    /** Requests are answered again while the browser said it was online all along, so no `online` event tells it (#1080). */
+    onBack(listener: () => void) {
+      backListeners.add(listener);
+      return () => void backListeners.delete(listener);
+    },
     subscribe(listener: Listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);

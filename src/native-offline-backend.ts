@@ -20,6 +20,7 @@ export type NativeFilesystemDeps = {
       recursive?: boolean;
     }): Promise<{ path?: string }>;
     deleteFile(options: { path: string; directory: unknown }): Promise<void>;
+    rename(options: { from: string; to: string; directory: unknown; toDirectory: unknown }): Promise<void>;
     addListener(
       eventName: "progress",
       listenerFunc: (progress: { url: string; bytes: number; contentLength: number }) => void,
@@ -68,6 +69,15 @@ export function pictureStoragePath(apiPath: string): string {
   return `sonder-pictures/${sanitizeOfflineKey(withoutExt || clean)}${ext}`;
 }
 
+/** Whether the Filesystem plugin says for certain that there is no such file; any other failure tells nothing of it. */
+export function isMissingFile(error: unknown): boolean {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return code === "OS-PLUG-FILE-0008" || (typeof message === "string" && /\bdoes not exist\b/i.test(message));
+}
+
+/** Where a download is written until it is complete: never the path of a file already kept. */
+export const partialPath = (path: string) => `${path}.part`;
+
 async function loadCapacitorFilesystemDeps(): Promise<NativeFilesystemDeps> {
   const [{ Capacitor }, { Directory, Filesystem }] = await Promise.all([
     import("@capacitor/core"),
@@ -106,21 +116,57 @@ export async function createNativeOfflineBackend(
     }
   };
 
+  /** A file's size; null when there is certainly none (or an empty one). Throws when the plugin could not tell. */
+  const sizeOf = async (path: string): Promise<number | null> => {
+    try {
+      const { size } = await filesystem.stat({ path, directory });
+      if (typeof size !== "number") throw new Error("The device did not tell the file's size.");
+      return size > 0 ? size : null;
+    } catch (error) {
+      if (isMissingFile(error)) return null;
+      throw error;
+    }
+  };
+
+  /**
+   * Downloads to a path of its own and puts the file in place once it is complete, so a file already there stays until
+   * then; a download that fails removes only what it wrote.
+   */
+  const downloadInto = async (
+    path: string,
+    options: { url: string; headers?: Record<string, string>; progress: boolean; signal?: AbortSignal; expectedSize?: number | null; empty: string },
+  ): Promise<number> => {
+    const partial = partialPath(path);
+    try {
+      await filesystem.downloadFile({
+        url: options.url,
+        path: partial,
+        directory,
+        ...(options.headers ? { headers: options.headers } : {}),
+        progress: options.progress,
+        recursive: true,
+      });
+      options.signal?.throwIfAborted();
+      const size = await sizeOf(partial);
+      if (size === null) throw new Error(options.empty);
+      if (options.expectedSize && size !== options.expectedSize) throw new Error("The downloaded file is incomplete.");
+      await filesystem.rename({ from: partial, to: path, directory, toDirectory: directory });
+      return size;
+    } catch (error) {
+      await deleteSafe(partial);
+      throw error;
+    }
+  };
+
   return {
-    async hasAudio(trackId: string): Promise<boolean> {
-      try {
-        const info = await filesystem.stat({ path: audioStoragePath(trackId), directory });
-        return typeof info.size === "number" && info.size > 0;
-      } catch {
-        return false;
-      }
-    },
+    audioSize: (trackId) => sizeOf(audioStoragePath(trackId)),
 
     async getAudioUrl(trackId: string): Promise<string | null> {
       const path = audioStoragePath(trackId);
       try {
-        const info = await filesystem.stat({ path, directory });
-        if (!(typeof info.size === "number" && info.size > 0)) return null;
+        // A failed check says nothing of the file: the player tries it.
+        const missing = await sizeOf(path).then((size) => size === null, () => false);
+        if (missing) return null;
         const { uri } = await filesystem.getUri({ path, directory });
         return uri || null;
       } catch {
@@ -144,27 +190,15 @@ export async function createNativeOfflineBackend(
             }
           });
         }
-        await filesystem.downloadFile({
+        const size = await downloadInto(path, {
           url: options.url,
-          path,
-          directory,
-          ...(options.headers ? { headers: options.headers } : {}),
+          headers: options.headers,
           progress: !!options.onProgress,
-          recursive: true,
+          signal: options.signal,
+          expectedSize: options.expectedSize,
+          empty: "Downloaded audio file is empty.",
         });
-        if (options.signal?.aborted) {
-          await deleteSafe(path);
-          options.signal.throwIfAborted();
-        }
-        const info = await filesystem.stat({ path, directory });
-        if (!(typeof info.size === "number" && info.size > 0)) {
-          await deleteSafe(path);
-          throw new Error("Downloaded audio file is empty.");
-        }
-        return { size: info.size, mimeType: options.mimeType || "audio/mpeg" };
-      } catch (error) {
-        await deleteSafe(path);
-        throw error;
+        return { size, mimeType: options.mimeType || "audio/mpeg" };
       } finally {
         if (handle) {
           await handle.remove().catch((error) => {
@@ -175,7 +209,9 @@ export async function createNativeOfflineBackend(
     },
 
     async removeAudio(id: string): Promise<void> {
-      await deleteSafe(audioStoragePath(id));
+      const path = audioStoragePath(id);
+      await deleteSafe(path);
+      await deleteSafe(partialPath(path));
     },
 
     async getPictureUrl(apiPath: string): Promise<string | null> {
@@ -196,32 +232,10 @@ export async function createNativeOfflineBackend(
       headers?: Record<string, string>,
     ): Promise<number> {
       const path = pictureStoragePath(apiPath);
-      try {
-        const existing = await filesystem.stat({ path, directory });
-        if (typeof existing.size === "number" && existing.size > 0) return existing.size;
-      } catch {
-        // Not cached yet; download below.
-      }
+      const existing = await sizeOf(path).catch(() => null);
+      if (existing !== null) return existing;
       await ensureParent(path);
-      try {
-        await filesystem.downloadFile({
-          url,
-          path,
-          directory,
-          ...(headers ? { headers } : {}),
-          progress: false,
-          recursive: true,
-        });
-        const info = await filesystem.stat({ path, directory });
-        if (!(typeof info.size === "number" && info.size > 0)) {
-          await deleteSafe(path);
-          throw new Error("Downloaded picture file is empty.");
-        }
-        return info.size;
-      } catch (error) {
-        await deleteSafe(path);
-        throw error;
-      }
+      return downloadInto(path, { url, headers, progress: false, empty: "Downloaded picture file is empty." });
     },
 
     async removePicture(apiPath: string): Promise<void> {

@@ -9,6 +9,7 @@ import { installReaderWaitBudget, READER_WAIT_MS } from "./timing";
 import { highlightShown, textShown } from "./reader-view";
 import { gotoRead } from "./read-face";
 import { doubleTap, tapHead } from "./reader-controls";
+import { placeAt } from "./prepared-pages";
 // The reading view in scroll mode (#802, step 3 of the reader plan #799; ADR 0025; the only view since #806): the
 // server's prepared text in the application's own page. What is its own is checked here: what an open asks the
 // server for, the guard on a part's HTML, the text's length against the manifest, and that places and bookmarks,
@@ -519,11 +520,11 @@ test("a book whose manifest, saved place or first part cannot be loaded says so 
     await page.goto("/api/health");
     if (what === "the saved place") {
       // The opens before stored what the user saved on this device, and the reader takes that when the server does
-      // not answer (#805): the book opens, after the same three tries, and says nothing.
+      // not answer (#805): the book opens after 2 s, while the same three tries go on, and says nothing.
       await gotoRead(page, ebook);
       await expect(band(page).locator(".prepared-text p").first(), "the stored state").toBeVisible({ timeout: 20000 });
       await expect(footError(page)).toHaveCount(0);
-      expect(asked, "the stored state").toBe(3);
+      await expect.poll(() => asked, { message: "the stored state", timeout: 10000 }).toBe(3);
       // A device that has not stored it, as one that never opened the book, cannot open it without the server.
       await page.goto("/api/health");
       await forgetStoredState(page, ebook);
@@ -623,6 +624,63 @@ for (const how of ["Retry", "a choice once the server answers"] as const)
     await expect.poll(() => highlightShown(room)).toBe(true);
   });
 
+/**
+ * A book this device opened at `here`, whose place another device then moved to `further`. The reader's requests for
+ * the place fail as long as `failing()` says so, with short waits between its tries.
+ */
+async function movedElsewhere(page: Page, failing: () => boolean) {
+  await page.addInitScript(() => {
+    localStorage.setItem("sonder-follow-narration", "off");
+    (window as any).__sonderLoadWaits = [50, 50];
+  });
+  const title = `Two devices ${randomUUID()}`;
+  const { ebook, sentences } = await bookWith(page, title, await longBookFixture({ chapters: 4, sentences: 200, title }));
+  const place = (section: number, paragraph: number) => sentences.sections[section].paragraphs[paragraph] as { id: string; text: string };
+  const here = place(1, 40);
+  const further = place(3, 60);
+  const room = page.locator(".reader-room");
+  await placeAt(page, ebook, sentences, here.id);
+  await gotoRead(page, ebook);
+  await expect.poll(() => textShown(room, here.text), { timeout: 15000 }).toBe(true);
+  await page.goto("/api/health");
+  await placeAt(page, ebook, sentences, further.id);
+  await page.route(new RegExp(`/api/reader/${ebook}/state$`), (route) => (failing() ? route.fulfill({ status: 503, json: { error: "Busy" } }) : route.continue()));
+  const saved = async () => (await (await page.request.get(`/api/reader/${ebook}/state`)).json()).checkpoint;
+  return { ebook, room, here, further, saved, conflict: room.locator('.reader-player > .reader-message[data-kind="conflict"]') };
+}
+
+test("a place another device saved further on is never overwritten from the older one stored here", async ({ page }) => {
+  const { ebook, room, here, further, saved, conflict } = await movedElsewhere(page, () => true);
+  const newer = await saved();
+  expect(newer.locator.paragraphId).toBe(further.id);
+  await gotoRead(page, ebook);
+  await expect.poll(() => textShown(room, here.text), { timeout: 15000 }).toBe(true);
+  // Reading on from the older place: the server keeps the newer one, and the reader offers it.
+  const refused = page.waitForResponse((response) => response.request().method() === "PUT" && pathOf(response.request()) === `/api/reader/${ebook}/progress`);
+  await band(page).hover();
+  await page.waitForTimeout(1500);
+  await page.mouse.wheel(0, 3000);
+  expect((await refused).status()).toBe(409);
+  await expect(conflict).toBeVisible();
+  expect(await saved()).toEqual(newer);
+  // More reading does not send the older place again.
+  await page.mouse.wheel(0, 1500);
+  await page.waitForTimeout(1500);
+  expect(await saved()).toEqual(newer);
+  await conflict.getByRole("button", { name: /^Go to the place/ }).click();
+  await expect.poll(() => textShown(room, further.text), { timeout: 15000 }).toBe(true);
+  await expect(conflict).toHaveCount(0);
+});
+
+test("one failed answer still finds the place another device saved", async ({ page }) => {
+  let failures = 1;
+  const { ebook, room, further, conflict } = await movedElsewhere(page, () => failures-- > 0);
+  await gotoRead(page, ebook);
+  await expect.poll(() => textShown(room, further.text), { timeout: 15000 }).toBe(true);
+  expect(failures).toBeLessThan(0);
+  await expect(conflict).toHaveCount(0);
+});
+
 test("without a connection the reader says in its own words that this view needs one", async ({ page, context }) => {
   const { book, ebook } = await bookWith(page, `Offline ${randomUUID()}`, await readerFixture({ title: `Offline ${randomUUID()}` }));
   // The app is loaded and the book chosen; then the connection goes and Read is opened.
@@ -647,7 +705,7 @@ test("without a connection the reader says in its own words that this view needs
     await expect(page.locator("nav[aria-label='Main']").first()).toBeVisible();
     await context.setOffline(true);
     await page.evaluate((workId) => { location.hash = `#read/${encodeURIComponent(workId)}`; }, book.workId);
-    await expect(footError(page)).toHaveText("This book needs a connection to be read.", { timeout: 20000 });
+    await expect(footError(page)).toHaveText("No connection. This book is not on this device.", { timeout: 20000 });
     await expect(page.locator(".reader-room")).not.toContainText(/Failed to fetch|NetworkError/);
     // Back online, Retry opens the book.
     await context.setOffline(false);

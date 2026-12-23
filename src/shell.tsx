@@ -81,7 +81,7 @@ export function useConnection(): ConnectionState {
     if (state.reached || !state.browserOnline) return;
     const timer = setInterval(() => {
       if (document.visibilityState !== "visible") return;
-      fetch(apiUrl("/api/health"), { cache: "no-store" }).then(
+      fetch(apiUrl("/api/health"), { cache: "no-store", signal: AbortSignal.timeout(RETRY_MS - 1_000) }).then(
         () => connection.answered(),
         () => {},
       );

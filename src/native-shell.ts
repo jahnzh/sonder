@@ -10,6 +10,7 @@ import {
 import { registerAudioBackendFactory } from "./audio-backend";
 import { registerOfflineBackend } from "./offline-backend";
 import { canNavigateBack, goBack } from "./navigation";
+import { within } from "./within";
 
 const PREF_KEYS: Record<NativeConfigKey, string> = {
   serverOrigin: "sonder-server-origin",
@@ -37,6 +38,9 @@ export type NativeShellPlugins = {
   };
   platform?: string;
 };
+
+/** How long the first screen waits for a native plugin; the localStorage mirrors stand in for Preferences (#1080). */
+export const PLUGIN_ANSWER_MS = 2_000;
 
 let initialized = false;
 let unsubscribeConfig: (() => void) | null = null;
@@ -83,11 +87,11 @@ export async function initNativeShell(
 
   // 1. Hydrate synchronous localStorage mirrors from Capacitor Preferences.
   try {
-    const [origin, token, device] = await Promise.all([
+    const [origin, token, device] = await within(PLUGIN_ANSWER_MS, Promise.all([
       plugins.preferences.get({ key: PREF_KEYS.serverOrigin }),
       plugins.preferences.get({ key: PREF_KEYS.authToken }),
       plugins.preferences.get({ key: PREF_KEYS.deviceId }),
-    ]);
+    ]));
     hydrateNativeConfig({
       ...(origin.value ? { serverOrigin: origin.value } : {}),
       ...(token.value ? { authToken: token.value } : {}),
@@ -109,15 +113,42 @@ export async function initNativeShell(
     });
   });
 
-  // 3. Configure dark status bar matching Sonder's dark background (#101510).
+  // 3. Register native Android Media3 ExoPlayer audio backend.
+  if (plugins.platform === "android") {
+    try {
+      const { NativeAudioBackend } = await import("./native-audio-backend");
+      registerAudioBackendFactory(() => new NativeAudioBackend());
+    } catch (error) {
+      console.warn("native-shell: failed to register NativeAudioBackend", error);
+    }
+  }
+
+  // 4. Register native filesystem offline storage backend.
+  if (plugins.platform) {
+    try {
+      const { createNativeOfflineBackend } = await import("./native-offline-backend");
+      registerOfflineBackend(await createNativeOfflineBackend());
+    } catch (error) {
+      console.warn("native-shell: failed to register NativeOfflineBackend", error);
+    }
+  }
+
+  // 5. The status bar and Back: neither holds the first screen when a plugin does not answer (#1080).
+  await Promise.all([styleStatusBar(plugins), wireBackButton(plugins)].map((step) => within(PLUGIN_ANSWER_MS, step).catch(() => {})));
+}
+
+/** Dark status bar matching Sonder's dark background (#101510). */
+async function styleStatusBar(plugins: NativeShellPlugins): Promise<void> {
   try {
     await plugins.statusBar.setStyle({ style: plugins.statusBar.darkStyle });
     await plugins.statusBar.setBackgroundColor({ color: "#101510" });
   } catch (error) {
     console.warn("native-shell: failed to configure StatusBar", error);
   }
+}
 
-  // 4. Wire Android hardware/gesture Back to in-app navigation, minimizing at root.
+/** Android hardware/gesture Back goes to in-app navigation, minimizing at root. */
+async function wireBackButton(plugins: NativeShellPlugins): Promise<void> {
   try {
     await plugins.app.addListener("backButton", () => {
       if (canNavigateBack()) {
@@ -130,25 +161,5 @@ export async function initNativeShell(
     });
   } catch (error) {
     console.warn("native-shell: failed to register backButton listener", error);
-  }
-
-  // 5. Register native Android Media3 ExoPlayer audio backend.
-  if (plugins.platform === "android") {
-    try {
-      const { NativeAudioBackend } = await import("./native-audio-backend");
-      registerAudioBackendFactory(() => new NativeAudioBackend());
-    } catch (error) {
-      console.warn("native-shell: failed to register NativeAudioBackend", error);
-    }
-  }
-
-  // 6. Register native filesystem offline storage backend.
-  if (plugins.platform) {
-    try {
-      const { createNativeOfflineBackend } = await import("./native-offline-backend");
-      registerOfflineBackend(await createNativeOfflineBackend());
-    } catch (error) {
-      console.warn("native-shell: failed to register NativeOfflineBackend", error);
-    }
   }
 }

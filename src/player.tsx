@@ -93,6 +93,8 @@ type PlayerState = {
   sleep: SleepRemaining;
   sleepFade: boolean;
   error: string | null;
+  /** The recording last asked to play: `error` is about it, also when it could not be loaded. */
+  askedRecordingId: string | null;
   /**
    * `kind: null` moves without recording the position left. `onRecord` sees each
    * history entry the move writes, so a caller can take it back. `saveAfterLoad`
@@ -175,6 +177,7 @@ export function PlayerProvider({
   sleepFadeRef.current = sleepFade;
   const [webFade] = useState(() => backend instanceof WebAudioBackend ? new SleepFade(backend.element) : null);
   const [error, setError] = useState<string | null>(null);
+  const [askedRecordingId, setAskedRecordingId] = useState<string | null>(null);
   const [source, setSource] = useState<PlayerState["source"]>(null);
   const sourceRef = useRef(source);
   sourceRef.current = source;
@@ -521,6 +524,7 @@ export function PlayerProvider({
       const onlyPaused = () => pauses.current !== pausedBefore && playRequests.current - request === pauses.current - pausedBefore;
       const superseded = () => request !== playRequests.current && !onlyPaused();
       const el = audio.current;
+      setAskedRecordingId(b.recordingId);
       await checkpointReady.current;
       if (superseded()) return;
       if (!b.tracks.length) {
@@ -547,6 +551,7 @@ export function PlayerProvider({
       try {
         plan = await playbackInput(b, selected, failures.recent(), () =>
           failures.clear(),
+          !forceReload && current?.id === selected.id && el.readyState >= 1,
         );
       } catch (error) {
         if (superseded()) return;
@@ -1577,6 +1582,7 @@ export function PlayerProvider({
         sleep,
         sleepFade,
         error,
+        askedRecordingId,
         source,
         play: playFromPage,
         prepare: (book)=>play(book,undefined,0,false),

@@ -163,7 +163,7 @@ test("a kept book reads offline at its place, with its pictures; Off removes its
   const picture = band(page).locator(".prepared-text img");
   await expect(picture).toBeVisible();
   await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
-  await expect(page.getByText("This book needs a connection to be read.")).toHaveCount(0);
+  await expect(page.getByText("No connection. This book is not on this device.")).toHaveCount(0);
   expect(partRequests).toEqual([]);
   expect(pictureAnswers.length).toBeGreaterThan(0);
   expect(pictureAnswers.every(Boolean)).toBe(true);
