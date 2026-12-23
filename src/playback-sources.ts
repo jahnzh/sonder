@@ -1,4 +1,4 @@
-import { api, localDB, userId, accountDatabase, AccountChanged, whileServerAnswers } from "./lib";
+import { api, localDB, userId, accountDatabase, AccountChanged, patientApi } from "./lib";
 import { isNativeApp } from "./api-config";
 import { notReached } from "./connection";
 import { getOfflineBackend } from "./offline-backend";
@@ -81,7 +81,7 @@ if (typeof window !== "undefined" && window.addEventListener) {
 }
 
 const sourcesRequest = (recording: string) =>
-  whileServerAnswers((signal) => api<RecordingSources>(`/recordings/${encodeURIComponent(recording)}/sources`, { signal }));
+  patientApi<RecordingSources>(`/recordings/${encodeURIComponent(recording)}/sources`);
 
 export function warmNextSources(book: Book, next: Track) {
   const owner = userId();

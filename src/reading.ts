@@ -2,7 +2,7 @@ import { mayWarmText, stablePlayback } from "./playback-warming";
 import { userStorageKey } from "./lib";
 import { alignmentJobNeedsPolling, warmMap } from "./alignment-map-lifecycle";
 import { alignmentMapDeps } from "./alignment-map-deps";
-import { api, localDB, authDB, userId, AccountChanged, whileServerAnswers } from "./lib";
+import { api, localDB, authDB, userId, AccountChanged, patientApi } from "./lib";
 import { apiUrl, getOrCreateDeviceId } from "./api-config";
 import { KEPT_COPY_WAIT_MS, within } from "./within";
 import { EBOOK_DEVICE_EVENT, writesAsCache, type ReaderFileRecord } from "./ebook-keep";
@@ -259,7 +259,7 @@ async function loadReaderState(id: string): Promise<ReaderState> {
   };
   const db = localDB.preferences;
   const offline = await stored();
-  const ask = () => whileServerAnswers((signal) => api<ReaderState>(`/reader/${encodeURIComponent(id)}/state`, { signal }));
+  const ask = () => patientApi<ReaderState>(`/reader/${encodeURIComponent(id)}/state`);
   // Another device may have read further, so a request that failed quickly is tried again, while the wait below still
   // opens the book in time. A device that says it is offline asks once.
   const asked = (offline && !navigator.onLine ? ask() : patiently(ask, undefined, offline ? KEPT_COPY_WAIT_MS : undefined)).then((state) => {

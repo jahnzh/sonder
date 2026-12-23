@@ -54,6 +54,30 @@ test("only a certain \"no such file\" ends a kept track's record", async (t) => 
   assert.equal(held.size, 0);
 });
 
+test("in the browser too, only a certain \"not there\" ends a kept track's record, and an unreadable copy is not saved over", async (t) => {
+  const failed = (name: string) => Object.assign(new Error(name), { name });
+  let answer = (): any => { throw failed("InvalidStateError"); };
+  t.mock.method(localDB.downloadChunks, "where", () => ({ equals: () => ({ count: async () => answer().length, toArray: async () => answer() }) }));
+  Object.defineProperty(navigator, "storage", { configurable: true, value: { getDirectory: async () => answer() } });
+  t.after(() => { delete (navigator as any).storage; });
+  let asked = 0;
+  t.mock.method(globalThis, "fetch", async () => { asked++; throw new TypeError("Failed to fetch"); });
+  for (const storage of ["chunks", "opfs"] as const) {
+    const copy: Row = { ...row, trackId: `t-${storage}`, storage };
+    const held = downloads(t, copy);
+    answer = () => { throw failed("InvalidStateError"); };
+    assert.deepEqual(await validatedDownloads([copy]), [copy], `${storage}: the read failed`);
+    await downloadTrack({ ...track, id: copy.trackId }, new AbortController().signal, () => {});
+    assert.deepEqual([held.size, asked], [1, 0], `${storage}: the copy stands`);
+    answer = () => { if (storage === "chunks") return []; throw failed("NotFoundError"); };
+    assert.deepEqual(await validatedDownloads([copy]), [], `${storage}: certainly not there`);
+    assert.equal(held.size, 0);
+    t.mock.restoreAll();
+    t.mock.method(localDB.downloadChunks, "where", () => ({ equals: () => ({ count: async () => answer().length, toArray: async () => answer() }) }));
+    t.mock.method(globalThis, "fetch", async () => { asked++; throw new TypeError("Failed to fetch"); });
+  }
+});
+
 test("a kept file whose record was lost gets it back when the server names its size, and is replaced otherwise", async (t) => {
   const held = downloads(t);
   const saved = storage(t, () => 1024);

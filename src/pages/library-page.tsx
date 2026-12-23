@@ -18,6 +18,7 @@ import { ProgressBar } from "../parts/ProgressBar";
 import { Segmented } from "../parts/Segmented";
 import { useTransport } from "../player";
 import { SEARCH_KEY_EVENT } from "../keyboard";
+import type { LibraryUnread } from "../library-works-store";
 import { NO_CONNECTION_LINE } from "../status-lines";
 import type { Book, LibraryWork } from "../types";
 import { chosenRecording } from "./book-model";
@@ -91,8 +92,8 @@ export function LibraryPage({
    * empty library, and neither the Continue block nor the chips are drawn: the chips do not move once they are shown.
    */
   decided: boolean;
-  /** This device holds no works and the server gave none (#1080): there is no library to call empty. */
-  unread: boolean;
+  /** This device holds no works and the server gave none (#1080), and why: there is no library to call empty. */
+  unread: LibraryUnread | null;
   onRetry: () => void;
   /** `GET /api/books` as the player knows it: Continue's Play plays the chosen recording's entry. */
   books: Book[];
@@ -291,8 +292,10 @@ export function LibraryPage({
             )
           ) : unread ? (
             <div className="library-empty">
-              <h3 className="type-heading">{NO_CONNECTION_LINE}</h3>
-              <p className="library-empty-hint type-body">The server did not answer, and no library is stored on this device.</p>
+              <h3 className="type-heading">{unread === "unreached" ? NO_CONNECTION_LINE : "The library could not be loaded"}</h3>
+              <p className="library-empty-hint type-body">
+                {unread === "unreached" ? "The server did not answer" : "The server could be reached but gave no library"}, and no library is stored on this device.
+              </p>
               <Button kind="primary" onClick={onRetry}>
                 Retry
               </Button>

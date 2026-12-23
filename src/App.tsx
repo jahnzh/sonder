@@ -29,6 +29,7 @@ import {
   userStorageKey,
   bytes,
   downloadTrack,
+  patientApi,
   validatedDownloads,
   clock,
   listOfflineEbookCopies,
@@ -51,7 +52,6 @@ import type {
 } from "./types";
 import { SignIn, Unreachable, type Account } from "./components/SignIn";
 import { startSession, type AuthState } from "./session-start";
-import { READ_LIMITS } from "./within";
 import { mayGetMedia } from "./access";
 import { Join } from "./components/Join";
 import { PlayerDock } from "./components/Player";
@@ -484,7 +484,7 @@ function LibraryApp({
       if (Array.isArray(row?.value)) setSavedEbooks((current) => (current.length ? current : (row.value as SavedEbook[])));
     }).catch(() => {});
     try {
-      const value = await api<SavedEbook[]>("/ebooks", {}, READ_LIMITS);
+      const value = await patientApi<SavedEbook[]>("/ebooks");
       await localDB.preferences.put({ key: "ebooks", value });
       setSavedEbooks(value);
     } catch {
@@ -536,7 +536,7 @@ function LibraryApp({
   }, [serverActivity.activity, refresh]);
   const refreshSettings = useCallback(
     () =>
-      void api<SettingsData>("/settings")
+      void patientApi<SettingsData>("/settings")
         .then(setSettings)
         .catch(() => {}),
     [],

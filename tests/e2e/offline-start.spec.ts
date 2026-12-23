@@ -148,7 +148,8 @@ for (const network of ["airplane", "silent"] as const) {
   });
 }
 
-test("an account whose library is not on this device says so, and Retry reads it", async ({ browser }) => {
+for (const [why, heading] of [["no connection", "No connection"], ["an error of the server", "The library could not be loaded"]] as const)
+test(`an account whose library is not on this device says so, and Retry reads it (${why})`, async ({ browser }) => {
   const context = await openedOnce(browser);
   const cleared = await context.newPage();
   // The app's own icon: a page of its origin that runs none of its code.
@@ -171,12 +172,14 @@ test("an account whose library is not on this device says so, and Retry reads it
       }),
   );
   await cleared.close();
-  await lose(context, "airplane");
+  if (why === "no connection") await lose(context, "airplane");
+  else await context.route("**/api/library", (route) => route.fulfill({ status: 500, json: { error: "Broken" } }));
   const page = await context.newPage();
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "No connection" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+  await expect(page.getByText("The server did not answer")).toHaveCount(why === "no connection" ? 1 : 0);
   await expect(page.getByText("No books yet")).toHaveCount(0);
-  await context.unroute("**/api/**");
+  await context.unrouteAll();
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await libraryShown(page);
   await context.close();
@@ -198,7 +201,7 @@ test("the library is read again when the server answers, with no word from the b
   await context.route("**/api/**", (route) => route.abort("connectionrefused"));
   const page = await context.newPage();
   await page.goto("/");
-  await libraryShown(page, 4_000);
+  await libraryShown(page);
   await expect(page.locator(".offline-line")).toBeVisible();
   await context.unroute("**/api/**");
   const answered = (path: string) => page.waitForResponse((response) => new URL(response.url()).pathname === path, { timeout: 15_000 });

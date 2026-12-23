@@ -5,10 +5,10 @@
 // A page module: the server imports none of it.
 import { liveQuery } from "dexie";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { accountDatabase, localDB, replaceForAccount, userId, type SonderDB } from "./lib";
+import { accountDatabase, localDB, replaceForAccount, userId, whileServerAnswers, type SonderDB } from "./lib";
 import { apiUrl } from "./api-config";
-import { connection } from "./connection";
-import { READ_LIMITS, timeLimit } from "./within";
+import { connection, notReached } from "./connection";
+import { readJson } from "./within";
 import { MOVING_REFRESH_MS, overlayDevicePlaces, workIsMoving, type DevicePlaces, type DeviceReadingPlace } from "./library-works-overlay";
 import type { PendingReading } from "./reading";
 import type { LibraryWork } from "./types";
@@ -74,8 +74,10 @@ let loadingFor = 0;
 let again = false;
 /** The user whose library the server has answered for, or could not be reached for, at least once since the app opened. */
 let answeredFor = 0;
-/** The user whose last read of the library brought nothing: no answer, or an error. */
-let unreadFor = 0;
+/** Why a read brought no library: the server was not reached, or it was and still gave none. */
+export type LibraryUnread = "unreached" | "refused";
+/** The user whose last read of the library brought nothing, and why. */
+let unread: { owner: number; why: LibraryUnread } | null = null;
 /** This device's own places have been read once (`useDevicePlaces`). */
 let placesRead = false;
 /** Tells the pages that one of the two became known; the works themselves are as they were. */
@@ -92,19 +94,18 @@ export function refreshLibraryWorks(afterChange = true): Promise<void> {
     return loading;
   }
   loading = (async () => {
-    let read = false;
+    let missed: LibraryUnread | null = "refused";
     try {
       do {
         loadingFor = userId();
         again = false;
-        read = await loadOnce();
+        missed = await loadOnce();
       } while (again);
     } finally {
       loading = null;
       const owner = loadingFor;
-      const unread = read ? 0 : owner;
-      const changed = unread !== unreadFor;
-      unreadFor = unread;
+      const changed = missed !== (unread?.owner === owner ? unread.why : null);
+      unread = missed && { owner, why: missed };
       // Answered, refused or out of reach: what the device holds now is all there is to decide by.
       if (owner === userId() && (answeredFor !== owner || changed)) {
         answeredFor = owner;
@@ -115,34 +116,31 @@ export function refreshLibraryWorks(afterChange = true): Promise<void> {
   return loading;
 }
 
-/** Resolves false when the server gave no library: no answer in time, or an error. */
-async function loadOnce(): Promise<boolean> {
+/** Resolves why the server gave no library, or null when it did. */
+async function loadOnce(): Promise<LibraryUnread | null> {
   // This account's device database, fixed now: `localDB` would follow a sign-in as another account mid-read.
   const { owner, db } = accountStorage();
   await readStore();
   const tag = (await db.preferences.get(TAG_KEY).catch(() => undefined))?.value;
-  const limit = timeLimit(READ_LIMITS);
   let response: Response;
-  let works: LibraryWork[] | null = null;
+  let works: LibraryWork[] | null;
   try {
-    response = await fetch(apiUrl("/api/library"), {
-      cache: "no-store",
-      signal: limit.signal,
-      headers: typeof tag === "string" && tag ? { "If-None-Match": tag } : {},
-    });
-    limit.answered();
-    connection.answered();
-    if (response.ok) works = (await response.json().catch(() => null)) as LibraryWork[] | null;
-  } catch {
-    connection.unanswered();
-    return false; // No connection: the stored works stay.
-  } finally {
-    limit.done();
+    ({ response, works } = await whileServerAnswers(async (signal, heard) => {
+      const response = await fetch(apiUrl("/api/library"), {
+        cache: "no-store",
+        signal,
+        headers: typeof tag === "string" && tag ? { "If-None-Match": tag } : {},
+      });
+      heard();
+      return { response, works: response.ok ? ((await readJson(response, heard)) as LibraryWork[]) : null };
+    }));
+  } catch (error) {
+    return notReached(error) ? "unreached" : "refused"; // The stored works stay.
   }
-  if (owner !== userId()) return true;
-  if (response.status === 304) return true;
+  if (owner !== userId()) return null;
+  if (response.status === 304) return null;
   if (response.status === 401) window.dispatchEvent(new Event("sonder:unauthorized"));
-  if (!Array.isArray(works)) return false;
+  if (!Array.isArray(works)) return "refused";
   // What Keep on this device saves from: the recordings and their tracks, and which is chosen; the ebook editions and
   // the shared default; the reading sync jobs as far as a map's readiness and identity go (#551), so an EPUB that
   // arrives, a map that becomes ready and a map prepared again are saved without a tap.
@@ -161,11 +159,11 @@ async function loadOnce(): Promise<boolean> {
         .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
     );
   const before = snapshot.owner === owner && snapshot.stored ? keepFacts(snapshot.works.values()) : null;
-  if (!(await storeLibraryWorks(owner, db, works, response.headers.get("ETag")))) return true;
+  if (!(await storeLibraryWorks(owner, db, works, response.headers.get("ETag")))) return null;
   publish({ owner, stored: true, works: byId(works) });
   // A read that changed the library: Keep on this device saves what arrived (#550, `keep-runtime.ts`).
   if (before !== keepFacts(works)) window.dispatchEvent(new Event("sonder:library-works-stored"));
-  return true;
+  return null;
 }
 
 /**
@@ -211,7 +209,7 @@ export function startLibraryWorks() {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") read();
   });
-  // Queued behind a read the lost connection still holds, which its time limit ends.
+  // Queued behind a read the lost connection still holds, which ends once the server answers nothing.
   const back = () => void refreshLibraryWorks().catch(() => {});
   window.addEventListener("online", back);
   connection.onBack(back);
@@ -356,11 +354,11 @@ export function useLibraryDecided(): boolean {
   return decided;
 }
 
-/** This device holds no works and the server's last read brought none (#1080): the library is not known to be empty. */
-export function useLibraryUnread(): boolean {
+/** This device holds no works and the server's last read brought none (#1080), and why: the library is not known to be empty. */
+export function useLibraryUnread(): LibraryUnread | null {
   const store = useSyncExternalStore(subscribe, current);
   const owner = userId();
-  return store.stored && store.owner === owner && !store.works.size && unreadFor === owner;
+  return store.stored && store.owner === owner && !store.works.size && unread?.owner === owner ? unread.why : null;
 }
 
 /**

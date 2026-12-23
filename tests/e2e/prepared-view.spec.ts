@@ -536,62 +536,60 @@ test("a book whose manifest, saved place or first part cannot be loaded says so 
   }
 });
 
-test("a place another device saved further on is never overwritten from the older one stored here, and one failed answer still finds it", async ({ page }) => {
-  test.setTimeout(150000);
-  await page.addInitScript(() => localStorage.setItem("sonder-follow-narration", "off"));
+/**
+ * A book this device opened at `here`, whose place another device then moved to `further`. The reader's requests for
+ * the place fail as long as `failing()` says so, with short waits between its tries.
+ */
+async function movedElsewhere(page: Page, failing: () => boolean) {
+  await page.addInitScript(() => {
+    localStorage.setItem("sonder-follow-narration", "off");
+    (window as any).__sonderLoadWaits = [50, 50];
+  });
   const title = `Two devices ${randomUUID()}`;
-  const { ebook, sentences } = await bookWith(page, title, await longBookFixture({ chapters: 8, sentences: 300, title }));
-  const paragraphs = sentences.sections.flatMap((section: any) => section.paragraphs);
-  const textOf = (id: string) => paragraphs.find((paragraph: any) => paragraph.id === id).text;
-  const saved = async () => (await (await page.request.get(`/api/reader/${ebook}/state`)).json()).checkpoint;
+  const { ebook, sentences } = await bookWith(page, title, await longBookFixture({ chapters: 4, sentences: 200, title }));
+  const place = (section: number, paragraph: number) => sentences.sections[section].paragraphs[paragraph] as { id: string; text: string };
+  const here = place(1, 40);
+  const further = place(3, 60);
   const room = page.locator(".reader-room");
-  const conflict = room.locator('.reader-player > .reader-message[data-kind="conflict"]');
-  const scroll = async () => {
-    await band(page).hover();
-    await page.waitForTimeout(1500);
-    await page.mouse.wheel(0, 5000);
-  };
-  // Read on this device: its place is saved here and on the server.
+  await placeAt(page, ebook, sentences, here.id);
   await gotoRead(page, ebook);
-  await expect(band(page).locator(".prepared-text p").first()).toBeVisible();
-  await scroll();
-  await expect.poll(async () => (await saved())?.origin, { timeout: 15000 }).toBe("reading");
+  await expect.poll(() => textShown(room, here.text), { timeout: 15000 }).toBe(true);
   await page.goto("/api/health");
-  await page.waitForTimeout(500);
-  const here = (await saved()).locator.paragraphId;
+  await placeAt(page, ebook, sentences, further.id);
+  await page.route(new RegExp(`/api/reader/${ebook}/state$`), (route) => (failing() ? route.fulfill({ status: 503, json: { error: "Busy" } }) : route.continue()));
+  const saved = async () => (await (await page.request.get(`/api/reader/${ebook}/state`)).json()).checkpoint;
+  return { ebook, room, here, further, saved, conflict: room.locator('.reader-player > .reader-message[data-kind="conflict"]') };
+}
 
-  // Another device reads on, and the server cannot give the place when this one opens the book.
-  const further = sentences.sections[5].paragraphs[40].id;
-  await placeAt(page, ebook, sentences, further);
+test("a place another device saved further on is never overwritten from the older one stored here", async ({ page }) => {
+  const { ebook, room, here, further, saved, conflict } = await movedElsewhere(page, () => true);
   const newer = await saved();
-  expect(newer.locator.paragraphId).toBe(further);
-  let failures = Infinity;
-  await page.route(new RegExp(`/api/reader/${ebook}/state$`), (route) => (failures-- > 0 ? route.fulfill({ status: 503, json: { error: "Busy" } }) : route.continue()));
+  expect(newer.locator.paragraphId).toBe(further.id);
   await gotoRead(page, ebook);
-  await expect.poll(() => textShown(room, textOf(here)), { timeout: 15000 }).toBe(true);
-  expect(await saved()).toEqual(newer);
+  await expect.poll(() => textShown(room, here.text), { timeout: 15000 }).toBe(true);
   // Reading on from the older place: the server keeps the newer one, and the reader offers it.
   const refused = page.waitForResponse((response) => response.request().method() === "PUT" && pathOf(response.request()) === `/api/reader/${ebook}/progress`);
-  await scroll();
+  await band(page).hover();
+  await page.waitForTimeout(1500);
+  await page.mouse.wheel(0, 3000);
   expect((await refused).status()).toBe(409);
   await expect(conflict).toBeVisible();
   expect(await saved()).toEqual(newer);
   // More reading does not send the older place again.
-  await scroll();
-  await page.waitForTimeout(2500);
+  await page.mouse.wheel(0, 1500);
+  await page.waitForTimeout(1500);
   expect(await saved()).toEqual(newer);
   await conflict.getByRole("button", { name: /^Go to the place/ }).click();
-  await expect.poll(() => textShown(room, textOf(further)), { timeout: 15000 }).toBe(true);
+  await expect.poll(() => textShown(room, further.text), { timeout: 15000 }).toBe(true);
   await expect(conflict).toHaveCount(0);
+});
 
-  // One failed answer: the next try has the place of the other device, and the book opens there.
-  await page.goto("/api/health");
-  await page.waitForTimeout(500);
-  const last = sentences.sections[2].paragraphs[60].id;
-  await placeAt(page, ebook, sentences, last);
-  failures = 1;
+test("one failed answer still finds the place another device saved", async ({ page }) => {
+  let failures = 1;
+  const { ebook, room, further, conflict } = await movedElsewhere(page, () => failures-- > 0);
   await gotoRead(page, ebook);
-  await expect.poll(() => textShown(room, textOf(last)), { timeout: 15000 }).toBe(true);
+  await expect.poll(() => textShown(room, further.text), { timeout: 15000 }).toBe(true);
+  expect(failures).toBeLessThan(0);
   await expect(conflict).toHaveCount(0);
 });
 
