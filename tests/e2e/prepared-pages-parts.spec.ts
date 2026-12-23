@@ -38,8 +38,8 @@ for (const [layout, viewport, pages, chapters, each] of [
       const now = await turn(page, 1, still);
       // And the page turned to begins where that page ended, also across a part taken out behind the reader.
       expectJoined(still, now, ordinal, `turn ${turns}, parts ${still.parts} then ${now.parts}`);
-      // Two parts may go in one turn.
-      drops += Math.max(0, partsOf(now)[0]! - partsOf(still)[0]!);
+      // Two parts may go in one turn, and one may go between two turns: counted from the page after the last turn.
+      drops += Math.max(0, partsOf(now)[0]! - partsOf(shown)[0]!);
       for (const part of partsOf(now)) seen.add(part);
       expect(partsOf(now).length).toBeLessThanOrEqual(5);
       shown = now;

@@ -260,6 +260,23 @@ test("after a reload the mini player holds the book last played from its first m
       const title = document.querySelector(".player-dock .dock-book strong")?.textContent;
       if (title && titles.at(-1) !== title) titles.push(title);
     }).observe(document, { childList: true, subtree: true, characterData: true });
+    // The places saved on this device come late: the read of its reading places, the last part of that read, is
+    // answered only once the test has looked. Its transaction is kept open with reads of its own until then.
+    const getAll = IDBObjectStore.prototype.getAll;
+    IDBObjectStore.prototype.getAll = function (this: IDBObjectStore, ...args: any[]) {
+      const request = (getAll as any).apply(this, args) as IDBRequest;
+      const query = args[0];
+      if ((query?.lower ?? query?.query?.lower) !== "reader-position:" || (window as any).__placesFree) return request;
+      (window as any).__placesHeld = true;
+      let done: ((event: Event) => void) | null = null;
+      Object.defineProperty(request, "onsuccess", { get: () => done, set: (handler) => { done = handler; } });
+      const wait = () => {
+        if ((window as any).__placesFree) done?.call(request, { target: request, type: "success", preventDefault() {}, stopPropagation() {} } as unknown as Event);
+        else this.get("").onsuccess = wait;
+      };
+      request.addEventListener("success", wait);
+      return request;
+    } as typeof getAll;
   });
   // The server's books come only after the look.
   let answer = () => {};
@@ -267,6 +284,8 @@ test("after a reload the mini player holds the book last played from its first m
   await page.route("**/api/books", async (route) => { await held; await route.continue(); });
   await page.reload();
   await expect(dock.locator(".dock-book strong")).toHaveText(own.title);
+  expect(await page.evaluate(() => (window as any).__placesHeld)).toBe(true);
+  await page.evaluate(() => { (window as any).__placesFree = true; });
   const answered = page.waitForResponse("**/api/books");
   answer();
   await (await answered).finished();
@@ -274,12 +293,12 @@ test("after a reload the mini player holds the book last played from its first m
   expect(await page.evaluate(() => (window as any).__dockTitles)).toEqual([own.title]);
 });
 // The Android app's player, on a bridge the test holds: each beside a page of its own that only asks the server.
-test("the Android app: an external seek while the first one is on its way wins and is saved", async ({ page, browser }) => {
+test("the Android app: an external seek while the first one is on its way wins and is saved", { tag: "@smoke" }, async ({ page, browser }) => {
   const own = await importOwnBook(page, "External seek");
   await page.goto("/");
   await externalSeekDuringLanding(page, browser, own.id, own.workId);
 });
-test("the Android app: the sleep timer's stop during a pending seek keeps the place it stopped at", async ({ page, browser }) => {
+test("the Android app: the sleep timer's stop during a pending seek keeps the place it stopped at", { tag: "@smoke" }, async ({ page, browser }) => {
   const own = await importOwnBook(page, "Sleep during seek");
   await page.goto("/");
   await sleepDuringPendingSeek(page, browser, own.id);
