@@ -58,12 +58,35 @@ function sandboxEnv(overrides = {}) {
   return { ...env, ...overrides };
 }
 
+/** A fixed Claude reading for the recommender. The rate-limited attempt after it makes the recommender take the reading
+ *  on file instead of asking the provider, so these tests never depend on what this machine's account has used. */
+function fixedUsage(stateDir) {
+  const store = new UsageStore(stateDir);
+  const attemptedAt = new Date();
+  const reading = {
+    provider: "claude",
+    observedAt: attemptedAt.toISOString(),
+    status: "available",
+    reason: null,
+    detail: null,
+    source: { kind: "claude-oauth-usage-endpoint" },
+    scope: { host: "fixture", accountUuid: "fixture-account" },
+    windows: [{ kind: "session", label: "Current session", appliesTo: "all", usedPercent: 20, resetsAt: new Date(attemptedAt.getTime() + 5 * 3600_000).toISOString() }],
+    exhaustedWindows: [],
+  };
+  store.recordAttempt({ provider: "claude", origin: "poll", attemptedAt, observation: reading });
+  store.recordAttempt({ provider: "claude", origin: "poll", attemptedAt, observation: { ...reading, status: "unavailable", reason: "rate_limited", windows: null } });
+  store.close();
+}
+
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "orca-history-"));
+  const home = join(root, "home");
+  const usageState = join(root, "usage-state");
   const stub = join(root, "stub");
   const bin = join(root, "bin");
   const history = join(root, "history");
-  for (const dir of [stub, bin]) mkdirSync(dir);
+  for (const dir of [stub, bin, home]) mkdirSync(dir);
   const orca = join(bin, "orca");
   writeFileSync(orca, stubSource.replace("#!/usr/bin/env node", `#!${process.execPath}`));
   chmodSync(orca, 0o755);
@@ -73,7 +96,11 @@ function sandbox() {
     stub,
     history,
     bin,
+    usageState,
     env: sandboxEnv({
+      HOME: home,
+      CLAUDE_CONFIG_DIR: join(home, ".claude"),
+      ORCA_USAGE_STATE_DIR: usageState,
       PATH: `${bin}:${process.env.PATH ?? ""}`,
       ORCA_CLI_COMMAND: orca,
       ORCA_STUB_DIR: stub,
@@ -165,6 +192,13 @@ const BASELINE = `# Verified Subagent Models
 | claude | \`claude-sonnet-5-5\` | \`medium\`, \`high\`        | standard        | Analysis and scripts |
 `;
 
+/** The recommender took the fixed reading and asked no provider. */
+function assertFixedUsage(result) {
+  assert.deepEqual(result.usageByAgent.claude.refresh, { attempted: false, ok: false, reason: "rate_limited_backoff" });
+  assert.equal(result.usageByAgent.claude.status, "fresh");
+  assert.equal(result.usageByAgent.claude.windows[0].usedPercent, 20);
+}
+
 /** Runs a script without blocking the event loop, so a fake Jev in this process can answer it. */
 function runAsync(args, env) {
   return new Promise((done) => {
@@ -181,11 +215,14 @@ function runAsync(args, env) {
 async function recommendation(box, extra = [], env = {}) {
   const models = join(box.root, "models.md");
   writeFileSync(models, BASELINE);
+  fixedUsage(box.usageState);
   const run = await runAsync([recommendScript, "--task", "111", "--summary", "Scripted change with a clear spec", "--kind", "feature", "--files", "3", "--models", models, ...extra], { ...box.env, ...env });
   assert.equal(run.status, 0, run.err);
   const file = join(box.root, `recommendation-${Math.random().toString(36).slice(2)}.json`);
   writeFileSync(file, run.out);
-  return { file, result: JSON.parse(run.out) };
+  const result = JSON.parse(run.out);
+  assertFixedUsage(result);
+  return { file, result };
 }
 
 test("capture records what Orca reports for a running worker and marks the rest unknown", () => {
@@ -750,8 +787,10 @@ test("the recommender sends Jev nothing from the history, transcripts included",
     await withFakeJev(async (url, requests) => {
       const models = join(box.root, "models.md");
       writeFileSync(models, BASELINE);
+      fixedUsage(box.usageState);
       const run = await runAsync([recommendScript, "--task", "111", "--summary", "Scripted change with a clear spec", "--kind", "feature", "--models", models], { ...box.env, TYPESAFE_API_KEY: "k-test-key", ORCA_RECOMMEND_JEV_URL: url });
       assert.equal(run.status, 0, run.err);
+      assertFixedUsage(JSON.parse(run.out));
       assert.equal(requests.length, 1);
       const sent = requests[0];
       assert.ok(!sent.includes("unique-transcript-marker-9137") && !sent.includes("history-source-marker-5521") && !sent.includes("ctx_a"));
