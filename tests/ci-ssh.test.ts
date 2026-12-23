@@ -641,7 +641,10 @@ test("a server the check left running in its checkout folder is stopped with the
   };
   assert.equal(alive(), false, `the left server ${pid} is stopped`);
   assert.equal(fs.existsSync(checkout), false, "its checkout folder is removed");
-  assert.deepEqual(fs.readdirSync(f.remote), []);
+  // What the check wrote when it was stopped was never copied: that is all that stays, apart from any verdict.
+  assert.deepEqual(fs.readdirSync(f.remote), ["ci-traces-kept"]);
+  const [kept] = fs.readdirSync(path.join(f.remote, "ci-traces-kept"));
+  assert.deepEqual(fs.readdirSync(path.join(f.remote, "ci-traces-kept", kept!)), ["uncounted-results"]);
 });
 
 test("a host whose closed port does not refuse fails fast without running tests", (t) => {
