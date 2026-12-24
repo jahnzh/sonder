@@ -13,6 +13,7 @@ import { connection, isNoAnswer, notReached } from "./connection";
 import { BEGIN_MS, readJson, SILENCE_MS, timeLimit, within, type TimeLimits } from "./within";
 import { chunkValidator, completeChunks } from "./device-chunks";
 import { deviceCopyUrl } from "./device-copy-url";
+import { UNREADABLE_KEY_PREFIX, bytesReadable, copyName, failedAgain, failuresOf, isLasting, type UnreadableCopy } from "./unreadable-copies";
 import { getOfflineBackend } from "./offline-backend";
 import {
   apiUrl,
@@ -631,8 +632,12 @@ export async function downloadTrack(
 ) {
   const entry = await localDB.downloads.get(track.id);
   if (entry) {
-    if (await copyHeld(entry)) return;
-    if (entry.storage !== "native") await removeIncomplete(entry);
+    if (await copyHeld(entry)) {
+      // A copy lost for good (#1082) is saved again beside the old one, unless it reads after all.
+      if (!isLasting(await copyFailures(entry))) return;
+      const answer = await checkCopy(entry);
+      if (answer !== "unreadable") return void (await noteCheck(entry, answer));
+    } else if (entry.storage !== "native") await removeIncomplete(entry);
   }
   const { downloadInChunks } = await import("./media-download");
   return downloadInChunks(track, signal, onProgress);
@@ -694,13 +699,14 @@ export async function deleteDownloads(recordingId: string) {
       } catch {}
     }
     await localDB.downloads.delete(item.trackId);
-    await localDB.downloadChunks.where("trackId").equals(item.trackId).delete();
+    await localDB.downloadChunks.where("trackId").anyOf(item.trackId, item.chunks ?? item.trackId).delete();
+    await sharedDB.preferences.delete(UNREADABLE_KEY_PREFIX + item.trackId);
   }
   for (const item of await localDB.downloadParts
     .where("recordingId")
     .equals(recordingId)
     .toArray())
-    await localDB.downloadChunks.where("trackId").equals(item.trackId).delete();
+    await localDB.downloadChunks.where("trackId").anyOf(item.trackId, item.into ?? item.trackId).delete();
   await localDB.downloadParts.where("recordingId").equals(recordingId).delete();
 }
 async function removeIncomplete(entry: Download) {
@@ -735,6 +741,7 @@ async function nativeFileHeld(trackId: string) {
   return offline.audioSize(trackId).then((size) => size !== null, () => true);
 }
 const validChunks = chunkValidator();
+const chunksOf = (item: Download) => localDB.downloadChunks.where("trackId").equals(item.chunks ?? item.trackId);
 /**
  * Whether the device holds a track's complete copy. Only a certain no is a no, in the browser's storage as in the app's:
  * after a read that failed the record and the copy stand, and the next check asks again.
@@ -743,18 +750,84 @@ async function copyHeld(item: Download): Promise<boolean> {
   if (item.storage === "native") return nativeFileHeld(item.trackId);
   try {
     return item.storage === "chunks"
-      ? await validChunks(item, localDB.downloadChunks.where("trackId").equals(item.trackId))
+      ? await validChunks(item, chunksOf(item))
       : (await savedFile(item))?.size === item.size;
   } catch {
     return true;
   }
 }
 
-/** The shell and the saver want metadata only. Limit simultaneous IndexedDB reads for long recordings. */
+/** The failed checks of this copy (#1082); null when it has none, or when the device could not tell. */
+async function copyFailures(item: Download): Promise<UnreadableCopy | null> {
+  if (item.storage === "native") return null;
+  const row = await sharedDB.preferences.get(UNREADABLE_KEY_PREFIX + item.trackId).catch(() => undefined);
+  return failuresOf(item, row?.value);
+}
+/** Whether the last check of this copy could not read it: play the server's while it answers. */
+export const copyUnreadable = async (item: Download | undefined) => !!item && !!(await copyFailures(item));
+/** Reads a copy's bytes now. A copy that is certainly incomplete is `validatedDownloads`' to remove, not a failure here. */
+async function checkCopy(item: Download): Promise<"readable" | "unreadable" | "incomplete"> {
+  try {
+    if (item.storage === "chunks") {
+      const chunks = await chunksOf(item).toArray();
+      if (!completeChunks(chunks, item.size)) return "incomplete";
+      return (await bytesReadable(chunks.map((chunk) => chunk.blob))) ? "readable" : "unreadable";
+    }
+    const file = await savedFile(item);
+    if (!file || !file.size || file.size !== item.size) return "incomplete";
+    return (await bytesReadable([file])) ? "readable" : "unreadable";
+  } catch {
+    return "unreadable";
+  }
+}
+/**
+ * Notes what a check found. A copy that reads again loses its failures and whatever was saved to replace it. Answers
+ * whether the copy became lost for good, or no longer is.
+ */
+async function noteCheck(item: Download, answer: "readable" | "unreadable" | "incomplete", now = Date.now()): Promise<boolean> {
+  if (answer === "incomplete") return false;
+  const { downloads, downloadParts, downloadChunks, preferences } = sharedDB;
+  const key = UNREADABLE_KEY_PREFIX + item.trackId;
+  return sharedDB.transaction("rw", downloads, downloadParts, downloadChunks, preferences, async () => {
+    // Removed or saved again while it was read: that failure says nothing.
+    const current = await downloads.get(item.trackId);
+    if (!current || copyName(current) !== copyName(item)) return false;
+    const stored = (await preferences.get(key))?.value;
+    const lasting = isLasting(failuresOf(item, stored));
+    if (answer === "unreadable") {
+      const failures = failedAgain(item, stored, now);
+      await preferences.put({ key, value: failures });
+      return isLasting(failures) !== lasting;
+    }
+    if (stored) await preferences.delete(key);
+    const part = await downloadParts.get(item.trackId);
+    if (part?.into) {
+      await downloadChunks.where("trackId").equals(part.into).delete();
+      await downloadParts.delete(item.trackId);
+    }
+    return lasting;
+  });
+}
+/**
+ * The check at a start of Sonder (#1082): reads each copy in the browser's storage, one after another, and notes the
+ * failures. Answers whether a copy became lost for good, or no longer is.
+ */
+export async function checkDeviceCopies(): Promise<boolean> {
+  let changed = false;
+  for (const item of await sharedDB.downloads.toArray())
+    if (item.storage !== "native" && (await noteCheck(item, await checkCopy(item)))) changed = true;
+  return changed;
+}
+
+/**
+ * The shell and the saver want metadata only. Limit simultaneous IndexedDB reads for long recordings. A copy lost for
+ * good (#1082) is left out, so its book is not complete and Keep saves it again; its record stands until then.
+ */
 export async function validatedDownloads(rows: Download[]) {
   const valid: Download[] = [];
   const check = async (item: Download) => {
     if (await copyHeld(item)) {
+      if (isLasting(await copyFailures(item))) return null;
       const { blob, ...metadata } = item;
       return metadata;
     }
@@ -774,7 +847,7 @@ export async function getDownloadedBlob(trackId: string) {
   if (!entry || entry.storage === "native") return null;
   try {
     if (entry.storage === "chunks") {
-      const chunks = await localDB.downloadChunks.where("trackId").equals(trackId).toArray();
+      const chunks = await chunksOf(entry).toArray();
       if (completeChunks(chunks, entry.size))
         return new Blob(chunks.map((chunk) => chunk.blob), { type: entry.mime || "audio/mpeg" });
     } else {

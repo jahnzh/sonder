@@ -92,15 +92,17 @@ async function readChunks(item, read) {
 
 async function chunkOffsets(item) {
   const id = item.trackId;
+  // A copy saved beside an unreadable one has its chunks under a key of its own (#1082).
+  const key = item.chunks ?? id;
   const known = chunkTables.get(id);
   if (known && sameCopy(known.item, item)) {
     // Even an unrelated missing chunk makes a device copy incomplete.
-    const count = await readChunks(item, (store) => store.index("trackId").count(id));
+    const count = await readChunks(item, (store) => store.index("trackId").count(key));
     if (count === known.offsets.length - 1) return known.offsets;
   }
   chunkTables.delete(id);
   // An index lookup for one track returns rows in primary-key order ([trackId, offset]).
-  const chunks = await readChunks(item, (store) => store.index("trackId").getAll(id));
+  const chunks = await readChunks(item, (store) => store.index("trackId").getAll(key));
   const offsets = [0];
   for (const chunk of chunks) {
     if (chunk.offset !== offsets.at(-1) || !chunk.blob?.size) throw new Error("Incomplete device copy.");
@@ -119,7 +121,7 @@ async function chunkStream(item, offsets, start, stop) {
   async function next() {
     const offset = offsets[index];
     const end = offsets[++index];
-    const chunk = await readChunks(item, (store) => store.get([item.trackId, offset]));
+    const chunk = await readChunks(item, (store) => store.get([item.chunks ?? item.trackId, offset]));
     if (chunk?.blob?.size !== end - offset) {
       chunkTables.delete(item.trackId);
       throw new Error("Incomplete device copy.");
@@ -254,7 +256,11 @@ async function media(request, event) {
     return new Response(null, { status: 404, headers: { "Cache-Control": "private, no-store" } });
   }
   if(choice && choice!=="auto")return fetch(request);
-  const local = await localMedia(id, request);
+  const item = await getRecord("downloads", id);
+  const failures = item && (await getRecord("preferences", `unreadable-copy:${id}`))?.value;
+  // The last check could not read this copy (#1082, src/unreadable-copies.ts): the server first, the copy if it fails.
+  const unreadable = !!failures && failures.copy === (item.generation ?? String(item.completedAt));
+  const local = unreadable ? null : await localMedia(id, request);
   if (local) {
     reportSource(event, id, "device");
     return local;
@@ -299,6 +305,11 @@ async function media(request, event) {
       const status = Number(headers.get("X-Sonder-Status")) || 200;
       headers.delete("X-Sonder-Status");
       return new Response(cached.body, { status, headers });
+    }
+    const kept = unreadable ? await localMedia(id, request) : null;
+    if (kept) {
+      reportSource(event, id, "device");
+      return kept;
     }
     throw error;
   }

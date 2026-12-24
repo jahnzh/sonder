@@ -1,4 +1,4 @@
-import { api, localDB, userId, accountDatabase, AccountChanged, patientApi } from "./lib";
+import { api, localDB, userId, accountDatabase, AccountChanged, patientApi, copyUnreadable } from "./lib";
 import { isNativeApp } from "./api-config";
 import { notReached } from "./connection";
 import { getOfflineBackend } from "./offline-backend";
@@ -151,7 +151,7 @@ export async function playbackInput(
     deviceFault(book.recordingId),
     localDB.downloads.get(track.id),
   ]);
-  const known: LocalFacts = { chosen, deviceFault: fault, download, recentFailure };
+  const known: LocalFacts = { chosen, deviceFault: fault, download, recentFailure, copyUnreadable: await copyUnreadable(download) };
   // A recent outage sends an explicit stream straight to the device copy, so
   // the load must not wait for a request to a server that just failed. The
   // sources are read from the cache and refreshed in the background; if the

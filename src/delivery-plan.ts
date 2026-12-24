@@ -31,6 +31,8 @@ export type LocalFacts = {
   /** The track's download row; whether its bytes are complete is learnt later. */
   download: unknown;
   recentFailure: boolean;
+  /** The last check could not read the device copy (#1082): Automatic plays a stream while the server answers. */
+  copyUnreadable?: boolean;
 };
 
 export type DeliveryFacts = LocalFacts & {
@@ -130,7 +132,7 @@ export function deliveryPlan(facts: DeliveryFacts): DeliveryDecision {
     preference === "device"
       ? [device]
       : preference === "auto"
-        ? fault
+        ? fault || (facts.copyUnreadable && facts.online && !recentFailure && (server || original))
           ? [stream]
           : [device, stream]
         : remembered

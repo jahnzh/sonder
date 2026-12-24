@@ -175,7 +175,10 @@ export async function downloadInChunks(
     onProgress(result.size, result.size);
     return;
   }
-  const saved = await localDB.downloadParts.get(track.id);
+  let saved = await localDB.downloadParts.get(track.id);
+  // A copy the browser no longer reads (#1082) stands until this one is complete: the new chunks go beside its own.
+  const replaces = !!(await localDB.downloads.get(track.id));
+  if (replaces && !saved?.into) saved = undefined;
   let part: DownloadPart = saved || {
     trackId: track.id,
     recordingId: track.recordingId,
@@ -183,7 +186,9 @@ export async function downloadInChunks(
     total: 0,
     mime: "audio/mpeg",
     version: null,
+    ...(replaces ? { into: `${track.id}~${crypto.randomUUID()}` } : {}),
   };
+  const chunksKey = part.into ?? track.id;
   const reset = async () => {
     await localDB.transaction(
       "rw",
@@ -191,8 +196,8 @@ export async function downloadInChunks(
       localDB.downloadChunks,
       localDB.downloads,
       async () => {
-        await localDB.downloads.delete(track.id);
-        await localDB.downloadChunks.where("trackId").equals(track.id).delete();
+        if (!part.into) await localDB.downloads.delete(track.id);
+        await localDB.downloadChunks.where("trackId").equals(chunksKey).delete();
         part = { ...part, loaded: 0, total: 0, version: null };
         await localDB.downloadParts.put(part);
       },
@@ -207,7 +212,7 @@ export async function downloadInChunks(
       localDB.downloadChunks,
       async () => {
         await localDB.downloadChunks.put({
-          trackId: track.id,
+          trackId: chunksKey,
           offset: part.loaded,
           blob,
         });
@@ -401,7 +406,12 @@ export async function downloadInChunks(
       "rw",
       localDB.downloads,
       localDB.downloadParts,
+      localDB.downloadChunks,
       async () => {
+        if (part.into) {
+          const old = await localDB.downloads.get(track.id);
+          await localDB.downloadChunks.where("trackId").anyOf(track.id, old?.chunks ?? track.id).delete();
+        }
         await localDB.downloads.put({
           recordingId: track.recordingId,
           trackId: track.id,
@@ -411,6 +421,7 @@ export async function downloadInChunks(
           mime: part.mime,
           completedAt: Date.now(),
           generation: crypto.randomUUID(),
+          ...(part.into ? { chunks: part.into } : {}),
         });
         await localDB.downloadParts.delete(track.id);
       },

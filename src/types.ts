@@ -330,6 +330,8 @@ export type Download = {
   generation?: string;
   mime?: string;
   blob?: Blob;
+  /** The key its chunks are stored under when it was saved beside an unreadable copy (#1082); else the track's id. */
+  chunks?: string;
 };
 export type DownloadPart = {
   trackId: string;
@@ -338,6 +340,8 @@ export type DownloadPart = {
   total: number;
   mime: string;
   version: string | null;
+  /** The key of its chunks while the copy it replaces still stands (#1082); else the track's id. */
+  into?: string;
 };
 export type Settings = {
   torboxConfigured: boolean;

@@ -14,7 +14,7 @@ import { isKeptReaderFile, type ReaderFileRecord } from "./ebook-keep";
 import { loadReader, saveEpubOffline } from "./reading";
 import { apiUrl } from "./api-config";
 import { KeepSaver, type KeepJob, type KeepTrigger, type LockManager, type SaverMessage } from "./keep-saver";
-import { accountDatabase, api, authDB, deleteDownloads, downloadTrack, validatedDownloads, listDeviceSaveRecords, listOfflineEbookCopies, listOfflineEbookEditionIds, localDB, removeOfflineEbook, writeDeviceSaveRecord } from "./lib";
+import { accountDatabase, api, authDB, checkDeviceCopies, deleteDownloads, downloadTrack, validatedDownloads, listDeviceSaveRecords, listOfflineEbookCopies, listOfflineEbookEditionIds, localDB, removeOfflineEbook, writeDeviceSaveRecord } from "./lib";
 import { deviceBook, type DeviceBook } from "./keep-device";
 import { keepText, keptTextSize, listKeptTexts, removeKeptText } from "./keep-text-store";
 import { removeEbookFromDevice } from "./ebook-device-copy";
@@ -238,7 +238,18 @@ export function startKeepSaver(account: number): KeepSaver {
   };
   created.start();
   void dropReadingCaches();
+  void checkCopiesOnce(() => trigger("foreground"));
   return created;
+}
+
+let copiesChecked = false;
+/** Once per start of Sonder (#1082), whichever account signs in: whether the browser still reads the kept audio. */
+async function checkCopiesOnce(save: () => void) {
+  if (copiesChecked) return;
+  copiesChecked = true;
+  if (!(await checkDeviceCopies().catch(() => false))) return;
+  window.dispatchEvent(new Event("sonder:downloads-changed"));
+  save();
 }
 
 /**
