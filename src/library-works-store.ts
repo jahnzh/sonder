@@ -78,8 +78,12 @@ let answeredFor = 0;
 export type LibraryUnread = "unreached" | "refused";
 /** The user whose last read of the library brought nothing, and why. */
 let unread: { owner: number; why: LibraryUnread } | null = null;
-/** This device's own places have been read once (`useDevicePlaces`). */
-let placesRead = false;
+/**
+ * The places last read from this device, and whose they are (`useDevicePlaces`): what was read for one account says
+ * nothing about the next one's, who can sign in without a reload (#1088).
+ */
+let lastPlaces: { owner: number; places: DevicePlaces } | null = null;
+const placesRead = () => lastPlaces?.owner === userId();
 /** Tells the pages that one of the two became known; the works themselves are as they were. */
 const known = () => publish({ ...snapshot });
 
@@ -231,12 +235,18 @@ const noPlaces: DevicePlaces = { listening: [], reading: [] };
 
 /** Every place saved on this device, kept current as the device saves new ones. */
 function useDevicePlaces(): DevicePlaces {
-  const [places, setPlaces] = useState(noPlaces);
+  // Each use reads for itself, but all show the places last read by any: one that is still reading would otherwise be
+  // without places in the moment another's read decides what is shown (`useLibraryDecided`).
+  const [, setPlaces] = useState(noPlaces);
   useEffect(() => {
-    const seen = () => {
-      if (placesRead) return;
-      placesRead = true;
-      known();
+    const owner = userId();
+    const seen = (value: DevicePlaces) => {
+      // A read that ends once another account has signed in is not that account's.
+      if (owner !== userId()) return;
+      const first = !placesRead();
+      lastPlaces = { owner, places: value };
+      setPlaces(value);
+      if (first) known();
     };
     const subscription = liveQuery(async (): Promise<DevicePlaces> => {
       const listening = await localDB.progress.toArray();
@@ -254,15 +264,14 @@ function useDevicePlaces(): DevicePlaces {
       }
       return { listening, reading };
     }).subscribe({
-      next: (value) => {
-        setPlaces(value);
-        seen();
+      next: seen,
+      error: () => {
+        if (!placesRead()) seen(noPlaces);
       },
-      error: seen,
     });
     return () => subscription.unsubscribe();
   }, []);
-  return places;
+  return placesRead() ? lastPlaces!.places : noPlaces;
 }
 
 export type WorkRead = {
@@ -345,8 +354,8 @@ export function useLibraryDecided(): boolean {
   const store = useSyncExternalStore(subscribe, current);
   const owner = userId();
   const own = store.stored && store.owner === owner;
-  const decided = libraryDecided({ stored: own, works: own ? store.works.size : 0, placesRead, answered: answeredFor === owner });
-  const waiting = own && placesRead && !decided;
+  const decided = libraryDecided({ stored: own, works: own ? store.works.size : 0, placesRead: placesRead(), answered: answeredFor === owner });
+  const waiting = own && placesRead() && !decided;
   useEffect(() => {
     // Asked for when the app opened; asked again here in case that answer was another account's.
     if (waiting) void refreshLibraryWorks(false).catch(() => {});

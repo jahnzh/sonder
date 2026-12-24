@@ -305,3 +305,110 @@ test("one account's position history is not shown to or undoable by another", as
   // Undoing here took nothing from the other account's history.
   expect((await stored("sonder", book.recordingId))[0]).toEqual(adminHistory);
 });
+
+// The places read for one account say nothing about the next one's (#1088): signed in without a reload, as after a
+// session that ended, the second account's mini player holds the book it last played from its first moment.
+test("a second account signed in without a reload finds its own last book in the mini player at once", async ({ page }) => {
+  const login = async (data: { username?: string; password: string }) =>
+    expect((await page.request.post(`${base}/api/auth/login`, { data })).ok()).toBe(true);
+  const name = `second-${Date.now()}`;
+  await login({ password: "admin-password" });
+  const created = await page.request.post(`${base}/api/users`, { data: { username: name, password: "second-password" } });
+  expect(created.ok()).toBe(true);
+  const database = `sonder-user-${(await created.json()).id}`;
+  const ids: string[] = [];
+  for (const title of ["Second account one", "Second account two"]) {
+    const response = await page.request.post(`${base}/api/import`, {
+      multipart: { title, author: "Sonder test", file0: { name: "Track 1.mp3", mimeType: "audio/mpeg", buffer: readFileSync("server/demo/alice-01.mp3") } },
+    });
+    expect(response.ok()).toBe(true);
+    ids.push((await response.json()).id);
+  }
+  // The device keeps its books in the order of their ids: the last of the two is never the one shown by chance.
+  const own = (await (await page.request.get(`${base}/api/books`)).json()).find((b: { id: string }) => b.id === ids.sort().at(-1));
+  // This device has the second account's library, and a place in one book that its stored library does not have.
+  await login({ username: name, password: "second-password" });
+  await page.goto(base);
+  await expect.poll(() => page.evaluate(({ database, workId }) => new Promise<boolean>((resolve) => {
+    const open = indexedDB.open(database);
+    open.onerror = () => resolve(false);
+    open.onsuccess = () => {
+      const db = open.result;
+      if (!["books", "works"].every((store) => db.objectStoreNames.contains(store))) { db.close(); return resolve(false); }
+      const tx = db.transaction(["books", "works"]);
+      const reads = ["books", "works"].map((store) => tx.objectStore(store).getAll());
+      tx.oncomplete = () => { db.close(); resolve(reads.every((read) => read.result.some((row: { workId: string }) => row.workId === workId))); };
+    };
+  }), { database, workId: own.workId })).toBe(true);
+  await page.evaluate(({ database, recordingId, trackId }) => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open(database);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction("progress", "readwrite");
+      tx.objectStore("progress").put({ recordingId, trackId, position: 100, duration: 640, updatedAt: Date.now(), pending: false });
+      tx.oncomplete = () => { open.result.close(); resolve(); };
+      tx.onerror = () => reject(tx.error);
+    };
+  }), { database, recordingId: own.recordingId, trackId: own.tracks[0].id });
+  // The administrator has the app open, with the places read, when the session ends.
+  // Its page does not open the second account's database first, as this device's last account would.
+  await login({ password: "admin-password" });
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open("sonder");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction("preferences", "readwrite");
+      tx.objectStore("preferences").put({ key: "auth", value: { required: true, authenticated: true, user: { id: 1, username: "admin", role: "admin" } } });
+      tx.oncomplete = () => { open.result.close(); resolve(); };
+      tx.onerror = () => reject(tx.error);
+    };
+  }));
+  await page.goto("about:blank");
+  await page.goto(base);
+  const dock = page.locator(".player-dock .dock-book strong");
+  await expect(dock).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__sameDocument = true;
+    // The next reads of the places on this device are answered only once the test has looked.
+    const getAll = IDBObjectStore.prototype.getAll;
+    IDBObjectStore.prototype.getAll = function (this: IDBObjectStore, ...args: any[]) {
+      const request = (getAll as any).apply(this, args) as IDBRequest;
+      const query = args[0];
+      if (!w.__hold || (query?.lower ?? query?.query?.lower) !== "reader-position:") return request;
+      w.__placesHeld = true;
+      let done: ((event: Event) => void) | null = null;
+      Object.defineProperty(request, "onsuccess", { get: () => done, set: (handler) => { done = handler; } });
+      const wait = () => {
+        if (!w.__hold) done?.call(request, { target: request, type: "success", preventDefault() {}, stopPropagation() {} } as unknown as Event);
+        else this.get("").onsuccess = wait;
+      };
+      request.addEventListener("success", wait);
+      return request;
+    } as typeof getAll;
+  });
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route(/\/api\/(books|library)(\?|$)/, async (route) => { await held; await route.continue().catch(() => {}); });
+  await page.evaluate(() => window.dispatchEvent(new Event("sonder:unauthorized")));
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as any;
+    const titles: string[] = (w.__dockTitles = []);
+    new MutationObserver(() => {
+      const title = document.querySelector(".player-dock .dock-book strong")?.textContent;
+      if (title && titles.at(-1) !== title) titles.push(title);
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+    w.__hold = true;
+  });
+  await page.getByLabel("Username").fill(name);
+  await page.getByLabel("Password", { exact: true }).fill("second-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__placesHeld)).toBe(true);
+  await expect(dock).toHaveText(own.title);
+  await page.evaluate(() => { (window as any).__hold = false; });
+  answer();
+  await expect(dock).toHaveText(own.title);
+  expect(await page.evaluate(() => (window as any).__dockTitles)).toEqual([own.title]);
+  expect(await page.evaluate(() => (window as any).__sameDocument)).toBe(true);
+});
