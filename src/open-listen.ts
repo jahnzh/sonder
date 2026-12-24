@@ -23,6 +23,8 @@ export function useOpenListen(): (book: Book) => void {
   }, [opening, taken]);
   return (book) => {
     if (p.book?.recordingId === book.recordingId) {
+      // A book asked for before this one no longer opens Now playing.
+      setOpening(null);
       p.resume();
       navigate({ name: "listen", workId: book.workId });
       return;

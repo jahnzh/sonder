@@ -289,6 +289,47 @@ test("Listen pressed again while the audio is on its way leaves the book loading
   await expect.poll(async () => (await audioState(page))?.paused).toBe(false);
 });
 
+for (const paused of [false, true])
+  test(`Listen on the ${paused ? "paused" : "playing"} book, pressed while another book is on its way, wins`, async ({ page }) => {
+    const first = await importBook(page, unique("Pressed last"));
+    const second = await importBook(page, unique("Pressed before"));
+    await instrument(page);
+    // The wait for the second book's sources: where its load is when the first book is asked for again.
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    let waiting = 0;
+    await page.route((url) => url.pathname === `/api/recordings/${encodeURIComponent(second.recordingId)}/sources`, async (route) => {
+      waiting++;
+      await held;
+      await route.continue().catch(() => {});
+    });
+    const nowPlaying = page.getByRole("dialog", { name: "Now playing", exact: true });
+    const listen = region(page).getByRole("button", { name: "Listen", exact: true });
+    await page.goto(address(first.workId));
+    await listen.click();
+    await expect.poll(async () => (await audioState(page))?.startedAt ?? null).not.toBeNull();
+    if (paused) {
+      await nowPlaying.getByRole("button", { name: "Pause", exact: true }).click();
+      await expect.poll(async () => (await audioState(page))?.paused).toBe(true);
+    }
+    await page.goBack();
+    await page.goto(address(second.workId));
+    await listen.click();
+    await expect.poll(() => waiting).toBeGreaterThan(0);
+    await page.goto(address(first.workId));
+    await expect(region(page).getByRole("heading", { name: first.title, exact: true })).toBeVisible();
+    await listen.click();
+    await expect(nowPlaying.getByRole("heading", { name: first.title, exact: true })).toBeVisible();
+    const answered = page.waitForResponse((response) => response.url().endsWith(`${encodeURIComponent(second.recordingId)}/sources`));
+    answer();
+    await (await answered).finished();
+    // The second book's load would take the player as soon as it has its answer.
+    await page.waitForTimeout(1_500);
+    await expect(nowPlaying.getByRole("heading", { name: first.title, exact: true })).toBeVisible();
+    await expect.poll(async () => (await audioState(page))?.paused).toBe(false);
+    expect((await audioState(page))!.src).toContain(encodeURIComponent(first.tracks[0].id));
+  });
+
 test("Listen after the audio failed asks for it again", async ({ page }) => {
   const book = await importBook(page, unique("Failed Listen book"));
   await instrument(page);
