@@ -127,6 +127,7 @@ public class SonderAudioService extends MediaSessionService {
             boolean fromBridge = fromBridge();
             if (!fromBridge) seekGeneration++;
             action.run();
+            if (!fromBridge) SonderSleepTimer.INSTANCE.placeReached();
             if (!fromBridge && externalSeekListener != null && player != null) {
                 externalSeekListener.onExternalSeek(player, jumpedFromMs);
             }

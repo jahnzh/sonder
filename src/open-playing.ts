@@ -1,5 +1,5 @@
 // A tap on the Android app's media notification opens Now playing on the book that plays.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isAndroidUpdateApp } from "./native-app-update";
 import { useAddress } from "./navigation";
 import { useOpenListen } from "./open-listen";
@@ -24,20 +24,17 @@ export function openedByTap(tap: PlayingTap, held: Pick<Book, "workId"> | null, 
   return tap.playing ? { play: book } : { workId: book.workId };
 }
 
-/** In the app inside the player: listens for the tap. */
-export function OpenPlaying({ books }: { books: readonly Book[] }) {
-  const { navigate, route } = useAddress();
-  const player = usePlayer();
-  const openListen = useOpenListen();
-  const [tap, setTap] = useState<PlayingTap | null>(null);
+/** Tells of each tap; the one that opened the app is held by the plugin until something listens. */
+function usePlayingTap(heard: (tap: PlayingTap) => void) {
+  const latest = useRef(heard);
+  latest.current = heard;
   useEffect(() => {
     if (!isAndroidUpdateApp()) return;
     let live = true;
     let handle: Promise<{ remove: () => Promise<void> }> | null = null;
     void import("@capacitor/core")
       .then(({ registerPlugin }) => {
-        // The tap that opened the app is held by the plugin until something listens.
-        if (live) return (handle = registerPlugin<TapPlugin>("SonderAudio").addListener("openPlaying", (event) => { if (live) setTap(event); }));
+        if (live) return (handle = registerPlugin<TapPlugin>("SonderAudio").addListener("openPlaying", (event) => { if (live) latest.current(event); }));
       })
       .catch((error) => console.warn("open-playing: the notification's tap is not heard", error));
     return () => {
@@ -45,14 +42,31 @@ export function OpenPlaying({ books }: { books: readonly Book[] }) {
       void handle?.then((listener) => listener.remove()).catch(() => {});
     };
   }, []);
+}
+
+/** On the Sign in page: a tap opens nothing, and is not kept for whoever signs in. */
+export function DropPlayingTap() {
+  usePlayingTap(() => {});
+  return null;
+}
+
+/** In the app inside the player: listens for the tap. `read`: the first read of the library has ended. */
+export function OpenPlaying({ books, read }: { books: readonly Book[]; read: boolean }) {
+  const { navigate, route } = useAddress();
+  const player = usePlayer();
+  const openListen = useOpenListen();
+  const [tap, setTap] = useState<PlayingTap | null>(null);
+  usePlayingTap(setTap);
   const opened = tap ? openedByTap(tap, player.book, books) : null;
   useEffect(() => {
+    // A book this account does not have opens nothing, also not once another one is played.
+    if (tap && !opened && read) setTap(null);
     if (!opened) return;
     setTap(null);
     if ("play" in opened) return openListen(opened.play);
     // Reading along with the book that plays is already at it.
     if (route.name === "read" && route.workId === opened.workId) return;
     navigate({ name: "listen", workId: opened.workId });
-  }, [opened]);
+  }, [tap, opened, read]);
   return null;
 }

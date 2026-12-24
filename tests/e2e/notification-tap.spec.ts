@@ -73,3 +73,28 @@ test("a page that holds no book shows the paused one, and does not play it", asy
   await shows(page, book);
   await expect.poll(() => native(page)).toEqual({ paused: true, at: 160, loads: 1 });
 });
+
+test("a tap for a book this account does not have opens nothing, also not once another book plays", async ({ page }) => {
+  const book = await openApp(page);
+  await expect(page.locator(".library-page").getByText(book.title).first()).toBeVisible();
+  await tap(page, "a-recording-of-another-account", true);
+  await page.locator(".player-dock").getByRole("button", { name: "Play", exact: true }).click();
+  await expect.poll(async () => (await native(page)).paused).toBe(false);
+  await expect(page.getByRole("dialog", { name: "Now playing", exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => location.hash)).toBe("#library");
+});
+
+test("a tap while signed out is not kept for whoever signs in", async ({ page }) => {
+  await page.route("**/api/auth/status", (route) => route.fulfill({ json: { required: true, authenticated: false, user: null } }));
+  await page.route("**/api/auth/login", (route) => route.fulfill({ json: { ok: true, token: "fixture" } }));
+  const book = await openApp(page);
+  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+  // Something listens here too, so the plugin does not keep the tap.
+  await tap(page, book.recordingId, true);
+  await page.unroute("**/api/auth/status");
+  await page.getByLabel("Password", { exact: true }).fill("fixture");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.locator(".library-page").getByText(book.title).first()).toBeVisible();
+  expect(await native(page)).toEqual({ paused: true, at: 0, loads: 0 });
+  await expect(page.getByRole("dialog", { name: "Now playing", exact: true })).toHaveCount(0);
+});

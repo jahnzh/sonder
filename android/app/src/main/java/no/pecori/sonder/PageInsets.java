@@ -1,5 +1,6 @@
 package no.pecori.sonder;
 
+import android.os.Build;
 import android.view.View;
 import android.webkit.WebView;
 import androidx.core.graphics.Insets;
@@ -26,9 +27,14 @@ final class PageInsets {
         boolean[] told = { false };
         ViewCompat.setOnApplyWindowInsetsListener(frame, (view, insets) -> {
             // The largest at each side: the keyboard covers the navigation bar, so the two are not added up.
-            Insets room = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
-                | WindowInsetsCompat.Type.ime());
-            boolean keyboard = insets.isVisible(WindowInsetsCompat.Type.ime());
+            int bars = WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout();
+            Insets room = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? insets.getInsets(bars | WindowInsetsCompat.Type.ime())
+                // Before Android 11 the height of a keyboard lower than the navigation bar is reported with that bar,
+                // which the window has already left out. The window's own insets hold the keyboard without it.
+                : Insets.max(insets.getInsets(bars), insets.getSystemWindowInsets());
+            // By its height: a floating keyboard, or one over the other app of a split screen, is visible and takes no room.
+            boolean keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom > 0;
             if (keyboard != told[0]) {
                 told[0] = keyboard;
                 page.evaluateJavascript("document.documentElement.toggleAttribute('data-keyboard'," + keyboard + ")", null);
