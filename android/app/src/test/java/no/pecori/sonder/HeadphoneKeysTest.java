@@ -65,7 +65,8 @@ public class HeadphoneKeysTest extends HeadphoneTest {
         assertEquals("book", kept.optString("recordingId"));
         assertEquals(330.0, kept.optDouble("position"), 0.001);
         assertEquals(0, after(10_000, KeyEvent.KEYCODE_MEDIA_PREVIOUS));
-        assertEquals(MINUTES_10, after(590_000, KeyEvent.KEYCODE_MEDIA_NEXT));
+        // The player holds a seek to the end one millisecond before it.
+        assertEquals(MINUTES_10 - 1, after(590_000, KeyEvent.KEYCODE_MEDIA_NEXT));
     }
 
     @Test public void theLockScreenAndBluetoothAreOfferedBothJumps() {
