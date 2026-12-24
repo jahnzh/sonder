@@ -379,6 +379,23 @@ test("a test that never ran is no known failure even when it is listed, and neve
   assert.equal(applyReruns(quiet, [{ test: quiet.newFailures[0], report: rerun }]).result, "passed_with_flaky");
 });
 
+test("rerun: the tests behind one failed hook count as one towards the bound, and come after those that ran", () => {
+  const at = (file, title) => ({ project: "chromium", file: `tests/e2e/${file}.spec.ts`, title });
+  const behind = (file, count) => Array.from({ length: count }, (_, i) => ({ ...at(file, `behind ${i}`), neverRan: true }));
+  const plan = (newFailures, max = 12) => planReruns({ result: "failed", newFailures }, { max });
+  const hook = [at("a", "hook"), ...behind("a", 15)];
+  const others = Array.from({ length: 11 }, (_, i) => at("b", `failure ${i}`));
+  const { tests } = plan([...hook, ...others]);
+  assert.equal(tests.length, 27);
+  assert.ok(tests.slice(0, 12).every((t) => !t.neverRan) && tests.slice(12).every((t) => t.neverRan));
+  // The group is one, not none.
+  assert.match(plan([...hook, ...others, at("c", "one more")]).skipped, /^13 failures/);
+  // Behind a hook whose own failure is a known one, a group still counts. Another project is another group.
+  assert.equal(plan(behind("a", 5), 1).tests.length, 5);
+  assert.equal(plan([...behind("a", 5), ...behind("d", 2)], 1).tests.length, 0);
+  assert.equal(plan([...behind("a", 5), { ...at("a", "x"), project: "firefox", neverRan: true }], 1).tests.length, 0);
+});
+
 test("rerun: a rerun without a report, or whose report lacks the test, is not a pass", () => {
     const gate = classifyBrowserRun({entries: [], report: playwrightReport([failing("chromium", READER, "long-press reaches a sentence", 125)]), stageExitCode: 1});
     const [planned] = planReruns(gate).tests;

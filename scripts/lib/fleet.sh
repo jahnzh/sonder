@@ -73,13 +73,15 @@ fleet_cleanup() {
 }
 
 # Recompute the deadline before each sequential step. The user manager does
-# not inherit the login shell's NVM path on ao.
+# not inherit the login shell's NVM path on ao. OOMPolicy=continue: by default
+# one child killed for memory stops the whole service, and with it the results
+# and the counters. The run goes on and fails on memory.events instead.
 fleet_command() {
   local remaining=$((FLEET_END - $(date +%s) - 60)) tasks=768
   (( remaining > 0 )) || { echo false; return; }
   # WEB_COUNT stays set during the Lisa handoff, so check the host too.
   if (( ${WEB_COUNT:-0} )) && [[ $FLEET_HOST == ao ]]; then tasks=1536; fi
-  printf 'systemd-run --user --pipe --wait --collect --quiet --expand-environment=no --unit=fleet-%s.service -p RuntimeMaxSec=%s -p TimeoutStopSec=10 -p KillMode=control-group -p CPUQuota=%s%% -p MemoryMax=%sM -p MemorySwapMax=0 -p TasksMax=%s -p Nice=10 --same-dir ' \
+  printf 'systemd-run --user --pipe --wait --collect --quiet --expand-environment=no --unit=fleet-%s.service -p RuntimeMaxSec=%s -p TimeoutStopSec=10 -p KillMode=control-group -p CPUQuota=%s%% -p MemoryMax=%sM -p MemorySwapMax=0 -p TasksMax=%s -p OOMPolicy=continue -p Nice=10 --same-dir ' \
     "$FLEET_ID" "$remaining" "$((100 * FLEET_CPU))" "$FLEET_MIB" "$tasks"
   if [[ ${1:-} != detached ]]; then printf '%s' '--setenv=PATH="$PATH" '; fi
 }

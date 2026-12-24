@@ -329,18 +329,25 @@ export const DEFAULT_MAX_RERUNS = 12;
 /**
  * Which failures of a classified browser run to rerun alone. Only a run that failed on unlisted tests
  * and whose report accounts for every failure is rerun; above `max` failures, or with `max` 0, none is.
+ * The tests that never ran behind one failed hook count with the failure of that hook, not each on its own, so there
+ * can be more than `max` reruns. They come last: when the time runs out, the tests that did fail have been rerun.
  * Returns `{ tests, skipped }`: `skipped` says why nothing is rerun when there were candidates.
  */
 export function planReruns(gate, { max = DEFAULT_MAX_RERUNS } = {}) {
   if (!gate || gate.result !== "failed" || gate.error || gate.newFailures.length === 0) {
     return { tests: [], skipped: null };
   }
-  const count = gate.newFailures.length;
+  const fileOf = (f) => JSON.stringify([f.project, f.file]);
+  const ran = gate.newFailures.filter((f) => !f.neverRan);
+  const behind = gate.newFailures.filter((f) => f.neverRan);
+  // The failure of the hook itself can be a known one, which is not counted here. Then its group is one.
+  const counted = new Set(ran.map(fileOf));
+  const count = ran.length + new Set(behind.map(fileOf).filter((key) => !counted.has(key))).size;
   if (max <= 0) return { tests: [], skipped: "reruns are off (--max-reruns 0)" };
   if (count > max) {
     return { tests: [], skipped: `${count} failures exceed the rerun bound of ${max}, so none was rerun` };
   }
-  return { tests: gate.newFailures.map((f) => ({ ...f })), skipped: null };
+  return { tests: [...ran, ...behind].map((f) => ({ ...f })), skipped: null };
 }
 
 function escapeRegExp(text) {

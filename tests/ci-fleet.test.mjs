@@ -247,7 +247,7 @@ test("the check service enforces its allocation and stops before expiry", () => 
   for (const [label, host, cpu, mib, tasks] of [["check-web-1", "ao", 5, 6144, 1536], ["sonder-native-check", "lisa", 1, 2048, 768]]) {
     const full = f.shell(`source scripts/lib/fleet.sh && WEB_COUNT=2 && fleet_reserve ${label} ${host} ${cpu} ${mib} 900 && fleet_command`);
     assert.equal(full.status, 0, full.stderr);
-    assert.match(full.stdout, new RegExp(`-p CPUQuota=${cpu}00% -p MemoryMax=${mib}M -p MemorySwapMax=0 -p TasksMax=${tasks} `));
+    assert.match(full.stdout, new RegExp(`-p CPUQuota=${cpu}00% -p MemoryMax=${mib}M -p MemorySwapMax=0 -p TasksMax=${tasks} -p OOMPolicy=continue `));
   }
   assert.equal(f.shell("source scripts/lib/fleet.sh && FLEET_END=$(($(date +%s)+30)) fleet_command detached").stdout, "false\n");
 });
@@ -409,6 +409,7 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
   ["unit", "second-timeout", "invalid_input", 1],
   ["unit", "term-checkpoint", "invalid_input", 1],
   ["unit", "missing-probe", null, 1],
+  [null, "missing-probe", "invalid_input", 4],
   ["unit", "unsafe-counters", null, 1],
   [null, "second-timeout", "invalid_input", 75],
 ]) {
@@ -430,7 +431,7 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
     const report = JSON.parse(read("report.json"));
     assert.equal(report.androidComplete, !nativeError);
     assert.equal(report.nativeError, nativeError);
-    const nativeFailed = ["failed", "late-failed", "unsafe-counters", "missing-probe"].includes(mode);
+    const nativeFailed = ["failed", "late-failed", "unsafe-counters"].includes(mode) || (mode === "missing-probe" && !!failedStage);
         if (mode === "unsafe-counters") assert.deepEqual(report.limitEvents, ["web-lease-1.log memory.events.oom=1"]);
     assert.equal(report.failedStage, failedStage ?? (nativeFailed ? "android" : null));
     if (["second-timeout", "term-checkpoint"].includes(mode)) {
@@ -453,7 +454,7 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
       assert.match(f.calls(), /fleet release a{32}\nfleet reserve .*web-2-of-2 .*--host ao .*--cpu 5 --mib 6144 --seconds 5100 --wait 1800/);
       assert.match(f.calls(), /fleet release c{32}\nfleet reserve .*sonder-native-/);
       assert.equal(f.calls().match(/ -- setup /g).length, 1);
-    } else if (mode.startsWith("partial") || ["missing-counters", "second-timeout", "term-checkpoint", "truncated"].includes(mode)) assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
+    } else if (mode.startsWith("partial") || (mode === "missing-probe" && !failedStage) || ["missing-counters", "second-timeout", "term-checkpoint", "truncated"].includes(mode)) assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
     else assert.match(f.calls(), /fleet release a{32}\nfleet reserve .*sonder-native-/);
     const next = f.ci(args, { BUSY: "1" });
     assert.equal(next.status, expectedExit === 1 ? 1 : 75, next.stdout + next.stderr);

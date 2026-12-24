@@ -933,6 +933,8 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
         const plan = planReruns(gate, { max: maxReruns });
         browserReruns = { max: maxReruns, skipped: plan.skipped, tests: [] };
         const reruns = [];
+        // Tests behind one failed hook can make more than `maxReruns` reruns. Without a lease those get ten minutes.
+        const rerunsEndMs = Date.now() + (overrides.extraRerunsMs ?? 600000);
         for (const [n, test] of plan.tests.entries()) {
           if (interruptedSignal) break;
           const rerunIndex = n + 1;
@@ -943,6 +945,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
           let rerunRes, target, refused;
           const retryStart = performance.now();
           try {
+            if (!batch && n >= maxReruns && Date.now() > rerunsEndMs) throw new Error("no time was left for this rerun");
             target = batch?.retry(test, rerunIndex, rerunArgs);
             rerunRes = await runStageProcess({
               command: "npm",
@@ -976,6 +979,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
               console.error(`[check-local] No answer from the rerun of ${test.project} ${test.file} › ${test.title}: ${read.reportError}`);
             }
           }
+          if (!batch && refused) read.reportError = refused.message;
           reruns.push({ test, ...read });
           browserReruns.tests.push({
             ...(batch ? { caseId: target?.id, limitMs: target?.limitMs, incomplete: !!read.reportError } : {}),

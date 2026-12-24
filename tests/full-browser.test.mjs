@@ -147,6 +147,12 @@ test("full retries isolate a single project and parameter, including same-line v
   const timedOut = variant("forest");
   Object.assign(timedOut.tests[0], { status: "unexpected", results: [{ retry: 0, status: "timedOut" }] });
   validateRetry(target, { specs: [timedOut], stats: { expected: 0, unexpected: 1, skipped: 0, flaky: 0 } }, { exitCode: 1 }, 90000);
+  // Only a test that never ran may turn out to skip itself. One that failed must not.
+  const skips = variant("forest");
+  Object.assign(skips.tests[0], { status: "skipped", expectedStatus: "skipped", results: [{ retry: 0, status: "skipped" }] });
+  const skipped = { specs: [skips], stats: { expected: 0, unexpected: 0, skipped: 1, flaky: 0 } };
+  assert.throws(() => validateRetry(target, skipped, { exitCode: 0 }, 1000), /disagree/);
+  assert.equal(validateRetry({ ...target, neverRan: true }, skipped, { exitCode: 0 }, 1000), "skipped_alone");
   // An unnamed describe is in the title, but not in the path that --test-list compares.
   const unnamed = { suites: [{ suites: [{ title: "", specs: [variant("light")] }, { title: "compact", specs: [variant("forest")] }] }] };
   assert.equal(retryCase(unnamed, { ...test, title: " › light" }).selector, "[firefox] › gallery.spec.ts › light");

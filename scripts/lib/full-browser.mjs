@@ -262,12 +262,11 @@ export function replayGate(dir, report, merged, last, unitFailed, initial) {
   return gate;
 }
 
-// A probe that did not succeed belongs to a failed unit stage: check-local
-// fails the stage for it even when the suite passed.
+// Every probe has a result. A missing one belongs to a failed unit stage:
+// check-local fails the stage for it, and verifyWeb accepts it nowhere else.
 function probed(report) {
-  const unitFailed = report.stages.some(s => s.name === "unit" && s.status === "failed");
   return report.workerChecks?.required === true && ["cpu", "wsl", "modal", "contract"].every(t =>
-    report.workerChecks.results?.[t] === "passed" || (report.workerChecks.results?.[t] === "missing" && unitFailed));
+    ["passed", "missing"].includes(report.workerChecks.results?.[t]));
 }
 
 function verifyEarlyFailure(dir, report, plan, leases, count) {

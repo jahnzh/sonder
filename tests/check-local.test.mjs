@@ -1856,6 +1856,28 @@ test("rerun: a test that never ran is rerun alone even when Playwright exited 0 
     }
 });
 
+test("rerun: the tests behind one failed hook are rerun beyond the bound while there is time, and else stay failed with the reason", async () => {
+    for (const extraRerunsMs of [60000, -1]) {
+        const fixture = setupGitFixture();
+        try {
+            const at = (line, state) => ({...status("chromium", SPEC, `test ${line}`, state), line});
+            const suite = [at(10, "unexpected"), at(20, "skipped"), at(30, "skipped")];
+            const {env, reportFile} = writeRerunFixture(fixture, suite, [10, 20, 30].map((line) => at(line, "expected")));
+            const report = playwrightReport(suite);
+            for (const spec of report.suites[0].specs) spec.tests[0].expectedStatus = "passed";
+            fs.writeFileSync(reportFile, JSON.stringify(report));
+            const result = await runCheckLocal(["--silent", "--max-reruns", "1"], {cwd: fixture.repoDir, env, extraRerunsMs});
+            const {flaky, new: failed} = result.report.browserFailures;
+            const enough = extraRerunsMs > 0;
+            assert.equal(result.report.result, enough ? "passed_with_flaky" : "failed");
+            assert.deepEqual(flaky.map((f) => f.title), enough ? ["test 10", "test 20", "test 30"] : ["test 10"]);
+            assert.deepEqual(failed.map((f) => f.rerunError), enough ? [] : Array(2).fill("no time was left for this rerun"));
+        } finally {
+            fixture.cleanup();
+        }
+    }
+});
+
 test("rerun: a test failing twice keeps the check red with the stage's exit code", async () => {
     const fixture = setupGitFixture();
     try {
