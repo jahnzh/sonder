@@ -115,7 +115,7 @@ test("full retries isolate a single project and parameter, including same-line v
   const { retryCase, validateRetry } = await import("../scripts/lib/full-browser.mjs");
   const { planReruns } = await import("../scripts/known-failures.mjs");
   const variant = (id, projectName = "firefox") => ({ id, file: "gallery.spec.ts", line: 147, title: id,
-    tests: [{ projectName, expectedStatus: "passed", status: "expected", results: [{ retry: 0, status: "passed" }] }] });
+    tests: [{ projectName, timeout: 60000, expectedStatus: "passed", status: "expected", results: [{ retry: 0, status: "passed" }] }] });
   const specs = [variant("forest"), variant("light"), variant("forest", "chromium")];
   const inventory = { suites: [{ suites: [{ title: "compact", specs }] }] };
   const test = { title: "compact › forest", project: "firefox", file: "tests/e2e/gallery.spec.ts", line: 147 };
@@ -129,8 +129,22 @@ test("full retries isolate a single project and parameter, including same-line v
   assert.throws(() => retry([specs[2]]));
   assert.throws(() => retry([]));
   assert.throws(() => retry(specs.slice(0, 2)));
-  assert.throws(() => retry([specs[0]], { exitCode: 0, tooSlow: true }));
-  assert.throws(() => retry([specs[0]], undefined, 70001));
+  // The rerun has the limit of its own test, and a minute for the server, the browser and the clean-up.
+  assert.equal(target.limitMs, 120000);
+  retry([specs[0]], undefined, 110000);
+  assert.throws(() => retry([specs[0]], undefined, 125001), /longer than its limit/);
+  assert.throws(() => retry([specs[0]], { exitCode: 1, tooSlow: true, signal: "SIGTERM" }, 120000), /stopped after 120 s/);
+  assert.throws(() => retry([specs[0]], { exitCode: 1, signal: "SIGKILL" }), /ended by SIGKILL/);
+  // A test that times out again has failed again.
+  const timedOut = variant("forest");
+  Object.assign(timedOut.tests[0], { status: "unexpected", results: [{ retry: 0, status: "timedOut" }] });
+  validateRetry(target, { specs: [timedOut], stats: { expected: 0, unexpected: 1, skipped: 0, flaky: 0 } }, { exitCode: 1 }, 90000);
+  // An unnamed describe is in the title, but not in the path that --test-list compares.
+  const unnamed = { suites: [{ suites: [{ title: "", specs: [variant("light")] }, { title: "compact", specs: [variant("forest")] }] }] };
+  assert.equal(retryCase(unnamed, { ...test, title: " › light" }).selector, "[firefox] › gallery.spec.ts › light");
+  // The same path outside the unnamed describe is the same selector.
+  unnamed.suites.push({ specs: [{ ...variant("light"), id: "other" }] });
+  assert.throws(() => retryCase(unnamed, { ...test, title: " › light" }), /ambiguous/);
   assert.throws(() => retryCase(inventory, { ...test, title: "missing" }));
   specs.push(variant("forest"));
   assert.throws(() => retryCase(inventory, test));

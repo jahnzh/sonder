@@ -66,16 +66,28 @@ if (action === "start") {
   }
 } else if (action === "playwright" || arg === "test:browser") {
   if (mode === "unit-no-browser") process.exit(1);
-  const retry = process.argv.some(s => s.startsWith("--test-list="));
-  const failed = !retry || mode === "failed-again";
+  const list = process.argv.find(s => s.startsWith("--test-list="))?.slice(12);
+  const retry = !!list;
+  if (retry && mode === "retry-killed") {
+    process.kill(process.pid, "SIGTERM");
+    await new Promise(() => setInterval(() => {}, 1000));
+  }
+  if (retry && mode === "retry-silent") process.exit(1);
+  // Playwright leaves an unnamed describe out of the title path it compares.
+  if (retry && fs.readFileSync(list, "utf8") !== "[firefox] › 1.spec.ts › first\n") process.exit(2);
+  if (retry && mode === "traces-stuck") {
+    fs.mkdirSync("test-results", { recursive: true });
+    fs.writeFileSync(join(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, "../test-results"), "in the way");
+  }
+  const failed = !retry || ["failed-again", "retry-timeout"].includes(mode);
   const listed = action === "playwright" && count === 2 ? 6 : 3;
   const specs = ["first", "second", "third", "fourth", "fifth", "sixth"].slice(0, retry ? 1 : listed).map((id, i) => ({
     id, title: id, file: (i + 1) + ".spec.ts", line: 123, tests: [{ projectName: "firefox",
       expectedStatus: "passed", status: !i && failed ? "unexpected" : "expected",
-      results: [{ retry: 0, status: !i && failed ? "failed" : "passed" }] }],
+      results: [{ retry: 0, status: i || !failed ? "passed" : mode === "retry-timeout" ? "timedOut" : "failed" }] }],
   }));
   const data = { config: { configFile: "/app/playwright.config.ts", rootDir: "/app/tests/e2e" },
-    suites: [{ specs }], errors: [], stats: { expected: specs.length - Number(failed),
+    suites: [mode === "unnamed-describe" ? { suites: [{ title: "", specs }] } : { specs }], errors: [], stats: { expected: specs.length - Number(failed),
       unexpected: Number(failed), skipped: 0, flaky: 0, duration: 1 } };
   if (action === "playwright") console.log(JSON.stringify(data));
   else {

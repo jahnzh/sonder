@@ -57,7 +57,12 @@ fleet_finish() {
     echo "cleanup unconfirmed, retaining $FLEET_ID until expiry" >&2
     return
   fi
-  fleet_cli release "$FLEET_ID" >&2 || echo "release failed for $FLEET_ID" >&2
+  if ! fleet_cli release "$FLEET_ID" >&2; then
+    echo "release failed for $FLEET_ID" >&2
+  elif (( ${WEB_COUNT:-0} )); then
+    # The same line as full_release: the log of a full run shows each release in order, however the run ends.
+    echo "released host=$FLEET_HOST id=$FLEET_ID"
+  fi
 }
 
 fleet_cleanup() {
@@ -124,7 +129,7 @@ fleet_pin() {
     exec 9>"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/sonder-cores.lock" && flock -w 20 9 || exit 1
     cores=$({
       sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' "/proc/$$/status"
-      for pid in $(systemctl --user show 'fleet-*.service' -p MainPID --value); do
+      for pid in $(timeout 10 systemctl --user show 'fleet-*.service' -p MainPID --value); do
         [[ $pid != 0 && $pid != "$$" ]] || continue
         sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null
       done

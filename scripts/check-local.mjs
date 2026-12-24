@@ -351,6 +351,8 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     process.env.SONDER_CHECK_LEVEL === "full"
     ? (await import("./lib/full-browser.mjs")).openBatch(process.env, path.resolve(callerDir, options.outputDir), options.ref)
     : null;
+  // When the wait for a full batch ends (ci-ssh.sh). Reruns that no longer fit are not started.
+  const leaseEndMs = batch && Number(process.env.SONDER_WEB_UNTIL) > 0 ? Number(process.env.SONDER_WEB_UNTIL) * 1000 : Infinity;
   const previous = batch?.previous;
   const runId = batch?.runId || overrides.runId || generateRunId();
   const callerDirty = checkCallerDirty(callerDir);
@@ -933,15 +935,17 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
           const rerunReportName = `playwright-rerun-${rerunIndex}.json`;
           const rerunArgs = ["run", "test:browser", "--", ...rerunPlaywrightArgs(test, rerunIndex)];
           if (!options.silent) console.log(`\n=== [Rerun ${rerunIndex}/${plan.tests.length} alone] ${test.project} ${test.file} › ${test.title} ===`);
-          let rerunRes, target;
+          let rerunRes, target, refused;
           const retryStart = performance.now();
           try {
             target = batch?.retry(test, rerunIndex, rerunArgs);
+            // Time left in the lease, less two minutes to write the report and set the traces aside.
+            const left = leaseEndMs - Date.now() - 120000;
+            if (left < 30000) throw new Error("no time was left in the lease for this rerun");
             rerunRes = await runStageProcess({
               command: "npm",
               args: rerunArgs,
-              // Include selector setup and leave 2s for terminateProcessTree plus 1s overhead.
-              limitMs: batch ? Math.max(1, 67000 - (performance.now() - retryStart)) : 0,
+              limitMs: batch ? Math.min(target.limitMs, left) : 0,
               cwd: disposableDir,
               env: {...stageEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: path.join(outputDir, rerunReportName)},
               logFilePath: path.join(outputDir, rerunLogName),
@@ -951,22 +955,27 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
               },
             });
           } catch (err) {
+            refused = err;
             rerunRes = { exitCode: 1, signal: null, durationMs: 0, stderr: err.message };
           } finally {
             activeChild = null;
           }
           const read = readPlaywrightReport(path.join(outputDir, rerunReportName));
           if (batch) {
-            try { batch.validateRetry(target, read.report, rerunRes, performance.now() - retryStart); }
-            catch (error) {
-              batchError = error.message;
+            // A rerun without an answer leaves the failure of the full run standing. The run is still complete.
+            try {
+              if (refused) throw refused;
+              batch.validateRetry(target, read.report, rerunRes, performance.now() - retryStart);
+            } catch (error) {
               read.report = null;
-              read.reportError = batchError;
+              read.reportError = error.message.replace(/^Incomplete full check: /, "");
+              console.error(`[check-local] No answer from the rerun of ${test.project} ${test.file} › ${test.title}: ${read.reportError}`);
             }
           }
           reruns.push({ test, ...read });
           browserReruns.tests.push({
-            ...(batch ? { caseId: target?.id, incomplete: !!read.reportError } : {}),
+            ...(batch ? { caseId: target?.id, limitMs: target?.limitMs, incomplete: !!read.reportError } : {}),
+            ...(batch && read.reportError ? { reason: read.reportError } : {}),
             project: test.project,
             file: test.file,
             title: test.title,
@@ -1025,11 +1034,13 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
 
     const completedAt = new Date().toISOString();
     const totalDurationMs = Date.now() - startTime;
-    const isOverallSuccess = !blockingStage && !interruptedSignal && !artifactError;
+    // Traces never decide a full run on the fleet: artifactError only notes that they could not be set aside.
+    const artifactFailure = batch ? null : artifactError;
+    const isOverallSuccess = !blockingStage && !interruptedSignal && !artifactFailure;
     // Without the flag the failed stage's own exit code is kept; with it, a failed gate is a plain 1.
     const blockingExitCode = knownFailures && blockingStage === browserStage ? 1 : (blockingStage?.exitCode ?? 1);
     const finalExitCode = interruptedSignal ? (interruptedSignal === "SIGINT" ? 130 : 143)
-      : blockingStage ? blockingExitCode : artifactError ? 1 : 0;
+      : blockingStage ? blockingExitCode : artifactFailure ? 1 : 0;
     const result = interruptedSignal ? "aborted"
       : isOverallSuccess ? (toleratedStage ? gate.result : "passed") : "failed";
 
@@ -1095,8 +1106,8 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     if (batch) {
       Object.assign(report, { browserBatchCount: batch.count, browserBatches: batch.batches,
         browserManifestSha256: manifestDigest, browserComplete: !!manifestDigest && !batch.more && !batchError });
-      if (batchError || !manifestDigest || interruptedSignal || artifactError || batch.more) {
-        checkpointed = !!manifestDigest && batch.more && !interruptedSignal && !artifactError;
+      if (batchError || !manifestDigest || interruptedSignal || batch.more) {
+        checkpointed = !!manifestDigest && batch.more && !interruptedSignal;
         const pending = checkpointed ? "awaiting_browser" : "incomplete";
         Object.assign(report, { ok: false, result: pending, finalResult: pending, batchError,
           distSha256: batch.batches.at(-1)?.distSha256 });
@@ -1107,7 +1118,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
     }
 
     // Nightly collects independent Android evidence even when unit or browser failed.
-    const failedFull = level === "full" && !interruptedSignal && !artifactError &&
+    const failedFull = level === "full" && !interruptedSignal && !artifactFailure &&
       ["unit", "browser"].includes(blockingStage?.name);
     if (splitAndroid && (isOverallSuccess || failedFull)) {
       const digest = execFileSync("sha256sum", [path.join(outputDir, "dist.tar")], { encoding: "utf8" }).split(" ")[0];
@@ -1122,7 +1133,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
       if (isOverallSuccess && !toleratedStage) {
         console.log(`\n[check-local] All checks PASSED successfully.`);
       } else if (!isOverallSuccess) {
-        console.error(`\n[check-local] Checks failed: ${interruptedSignal || artifactError || blockingStage?.name}.`);
+        console.error(`\n[check-local] Checks failed: ${interruptedSignal || artifactFailure || blockingStage?.name}.`);
       }
       if (gate) for (const line of browserSummaryLines(gate)) console.log(`[check-local] ${line}`);
       if (workerTestsLine) console.log(`[check-local] ${workerTestsLine}`);

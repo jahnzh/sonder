@@ -22,7 +22,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 /** The failing tests of a check's report.json: its browser stage's failures that are not flaky or known. */
 export function failingTests(report) {
   const failures = report?.browserFailures?.new ?? report?.knownFailures?.new ?? [];
-  const tests = failures.map((failure) => ({ project: failure.project, file: failure.file, title: failure.title, line: failure.line ?? null, message: failure.message ?? "" }));
+  const tests = failures.map((failure) => ({ project: failure.project, file: failure.file, title: failure.title, line: failure.line ?? null, message: failure.message ?? "",
+    ...(failure.rerunError ? { rerunError: failure.rerunError } : {}) }));
   // A check that failed with no failing test to name (a stage before the browser, a stage stopped as too slow).
   if (!tests.length && report && !String(report.result ?? "").startsWith("passed")) {
     const stage = report.failedStage ?? "unknown";
@@ -44,6 +45,7 @@ export function issueBody(failure, sha) {
     `The nightly full check of origin/main at ${sha} failed: ${where}.`,
     "",
     ...(message ? ["```", message, "```", ""] : []),
+    ...(failure.rerunError ? [`Rerun alone: ${failure.rerunError.split("\n")[0]}`, ""] : []),
     "Filed by the nightly check (scripts/ci-nightly.mjs). Fix forward; the nightly never blocks a landing.",
   ].join("\n");
 }

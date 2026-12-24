@@ -279,19 +279,26 @@ test("a check takes the cores no other check is held to, and shares only when no
 test("the check holds itself and what it starts to its cores, and runs without the limit when it cannot", () => {
   const f = fixture();
   const run = (script, env = {}) => f.run("bash", ["-c", "source scripts/lib/fleet.sh; " + script], { XDG_RUNTIME_DIR: f.cwd, ...env });
-  // Another check, held to the first core this test may use.
-  const systemctl = "systemctl() { echo 0; echo; echo $other; }; ";
+  // Another check, held to the first core this test may use. The list is read under the lock and with a time limit.
+  writeFileSync(join(f.cwd, "systemctl"), `#!/bin/bash
+    if [[ $(ps -o comm= -p $PPID) == timeout ]]; then echo limited >>pin-calls; fi
+    flock -n sonder-cores.lock true || echo locked >>pin-calls
+    echo 0; echo; echo $other\n`, { mode: 0o755 });
   const first = "all=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status); one=${all%%[-,]*}; ";
-  const other = "taskset -c $one sleep 20 & other=$!; sleep 0.3; ";
+  const other = "taskset -c $one sleep 20 & export other=$!; " +
+    "until grep -q $'^Cpus_allowed_list:[[:space:]]*'$one'$' /proc/$other/status; do sleep 0.02; done; ";
   const cores = Number(f.run("nproc", []).stdout);
   if (cores > 2) {
-    const held = run(first + other + systemctl + "fleet_pin 1; echo child=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status) first=$one; kill $other");
+    const held = run(first + other + "fleet_pin 1; echo child=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status) first=$one; kill $other");
     const [, chosen, child, one] = held.stdout.match(/^cores=(\d+)\nchild=(\d+) first=(\d+)$/m) ?? [];
     assert.ok(chosen, held.stdout + held.stderr);
     assert.equal(child, chosen);
     assert.notEqual(chosen, one);
+    assert.equal(readFileSync(join(f.cwd, "pin-calls"), "utf8"), "limited\nlocked\n");
   }
-  const refused = run("systemctl() { :; }; taskset() { return 1; }; fleet_pin 1; echo rc=$?");
+  // The next check waits for the lock, so it sees the cores this one took.
+  assert.equal(run("fleet_pin 1 >/dev/null; flock -n sonder-cores.lock true; echo rc=$?").stdout, "rc=0\n");
+  const refused = run("taskset() { return 1; }; fleet_pin 1; echo rc=$?");
   assert.match(refused.stdout, /^cores=all \(could not hold the check to 1\)\nrc=0$/m);
 });
 
@@ -642,11 +649,13 @@ test("full refuses an impossible plan or exhausted deadline before contacting fl
 // process has already classified a passing retry. No issue command runs.
 for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id", "wrong-outcome",
   "wrong-gate", "lost-probe", "unsafe-counters", "second-timeout", "term-checkpoint",
+  "retry-timeout", "retry-killed", "retry-silent", "no-lease-time", "unnamed-describe", "traces-stuck",
   "near-report", "near-log", "near-native", "build-failure", "unit-no-browser", "release-unsafe"]) {
   test("full dispatch and issue decision: " + mode, () => {
     const f = fixture(true, true);
     const checkpoint = ["second-timeout", "term-checkpoint"].includes(mode);
-    const run = f.ci(["--level", "full", "HEAD"], { MODE: mode, ESTIMATE_SECONDS: checkpoint ? "7333" : "100" });
+    const run = f.ci(["--level", "full", "HEAD"], { MODE: mode, ESTIMATE_SECONDS: checkpoint ? "7333" : "100",
+      ...(mode === "no-lease-time" ? { SONDER_WEB_UNTIL: String(Math.floor(Date.now() / 1000) + 100) } : {}) });
     const dir = f.shell('echo artifacts/ci/*/sonder-ci-*/').stdout.trim();
     const log = run.stdout + run.stderr;
     const decision = () => {
@@ -675,9 +684,16 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
       assert.deepEqual(decision().failures, []);
       return;
     }
-    const valid = ["clean-retry", "failed-again"].includes(mode);
+    // Why the one rerun gave no answer. The failure of the full run stands then, and nothing else stops.
+    const reason = {
+      "retry-killed": "the rerun was ended by SIGTERM",
+      "retry-silent": "the rerun wrote no result",
+      "no-lease-time": "no time was left in the lease for this rerun",
+    }[mode];
+    const clean = ["clean-retry", "unnamed-describe", "traces-stuck"].includes(mode);
+    const valid = clean || !!reason || ["failed-again", "retry-timeout"].includes(mode);
     const unsafe = ["unsafe-counters", "lost-probe"].includes(mode);
-    assert.equal(run.status, mode === "clean-retry" ? 0 : unsafe ? 4 : 1, log);
+    assert.equal(run.status, clean ? 0 : unsafe ? 4 : 1, log);
     if (checkpoint) {
       assert.equal(report.webError, mode === "term-checkpoint" ? "interrupted" : "host_admission_timeout");
       assert.equal(report.failedStage, "browser");
@@ -686,10 +702,33 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
     if (unsafe) assert.equal(report.failedStage, null);
     assert.equal(report.browserComplete, valid, log);
     assert.equal(report.androidComplete, valid, log);
+    // Each lease shows its release in order, also one that only the EXIT trap gives back.
+    if (!checkpoint) {
+      const steps = log.split("\n").filter(line => /^(\[ci-ssh\] transfer batch=|released host=)/.test(line));
+      assert.deepEqual(steps, [`[ci-ssh] transfer batch=1 lease=${"a".repeat(32)} report_and_log_exit=0`,
+        `released host=ao id=${"a".repeat(32)}`, ...(valid ? [`released host=lisa id=${"b".repeat(32)}`] : [])], log);
+    }
+    if (mode === "traces-stuck") assert.ok(report.artifactError);
     const issues = decision();
     if (valid) {
-      assert.equal(issues.result, mode === "clean-retry" ? "passed_with_flaky" : "failed", JSON.stringify(issues));
-      assert.equal(issues.failures.length, mode === "clean-retry" ? 0 : 1);
+      assert.equal(issues.result, clean ? "passed_with_flaky" : "failed", JSON.stringify(issues));
+      assert.equal(issues.failures.length, clean ? 0 : 1);
+      const [record] = report.browserReruns.tests;
+      assert.equal(record.outcome, reason ? "incomplete" : clean ? "passed_alone" : "failed_again");
+      if (reason) {
+        assert.equal(record.reason, reason);
+        assert.equal(report.browserFailures.new[0].rerunError, reason);
+        assert.ok(log.includes("No answer from the rerun of firefox tests/e2e/1.spec.ts › first: " + reason), log);
+        // Without its reason the record is no longer evidence.
+        for (const name of ["verified-web.json", "report.json", "check-report.json"]) {
+          const file = join(f.cwd, dir, name);
+          const copy = JSON.parse(readFileSync(file, "utf8"));
+          copy.browserReruns.tests[0].reason = "";
+          writeFileSync(file, JSON.stringify(copy));
+        }
+        assert.equal(decision().result, "incomplete");
+        return;
+      }
       if (mode === "failed-again") {
         for (const name of ["playwright-batch-1.json", "android.json", "android.log", "web-lease-1.log"]) {
           const file = join(f.cwd, dir, name);
@@ -719,6 +758,29 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
     assert.deepEqual(decision().failures, []);
   });
 }
+
+test("the start script passes the cores and the time of the wait, and the check uses them", () => {
+  const f = fixture(true, true);
+  const run = f.ci(["--level", "full", "HEAD"], { MODE: "clean-retry", ESTIMATE_SECONDS: "100" });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const start = f.calls().split("\n").find(line => / -- start /.test(line));
+  assert.match(start, /--setenv=SONDER_PIN_CORES=6\b/);
+  const seconds = Number(start.match(/--setenv=SONDER_WEB_SECONDS=(\d+)/)[1]);
+  assert.ok(seconds > 4000 && seconds < 5100, String(seconds));
+
+  const script = readFileSync(new URL("../scripts/ci-ssh.sh", import.meta.url), "utf8");
+  const inner = script.split("setsid nohup \"${prefix[@]}\" bash -c '\n")[1].split("\n' _ \"$sha\"")[0];
+  const dir = tempDir("sonder-pin-launch-");
+  mkdirSync(join(dir, "checkout/scripts/lib"), { recursive: true });
+  writeFileSync(join(dir, "checkout/scripts/lib/fleet.sh"), 'fleet_pin() { echo "pin $1"; }; fleet_metrics() { :; }\n');
+  writeFileSync(join(dir, "checkout/scripts/setup-fleet-python.sh"), "");
+  writeFileSync(join(dir, "npm"), '#!/bin/bash\necho "check left=$((SONDER_WEB_UNTIL - $(date +%s)))"\n', { mode: 0o755 });
+  const check = spawnSync("bash", ["-c", inner, "_", "sha", join(dir, "report"), join(dir, "check.exit"), "known", "", "",
+    join(dir, "python/bin/python3"), "", "", "full"], { cwd: join(dir, "checkout"), encoding: "utf8",
+    env: { PATH: dir + ":" + process.env.PATH, SONDER_PIN_CORES: "6", SONDER_WEB_SECONDS: "500" } });
+  assert.match(check.stdout, /^pin 6\n(.*\n)*check left=(500|49\d)$/m, check.stdout + check.stderr);
+  assert.equal(readFileSync(join(dir, "check.exit"), "utf8"), "0\n");
+});
 
 test("detached web launcher forwards only a nonempty remote Firefox pulse server in each batch", () => {
   const script = readFileSync(new URL("../scripts/ci-ssh.sh", import.meta.url), "utf8");

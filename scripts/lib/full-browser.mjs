@@ -63,14 +63,20 @@ export function reconcile(manifest, batches, merged, leases) {
   requireEvidence(isDeepStrictEqual(actual, all) && (batches.length < count || actual.length === cases.length), "merged coverage");
 }
 
+// A rerun gets its test's own limit plus this, for the web server (30 s at
+// most), the browser, and the hooks and clean-up after a test that timed out.
+const RETRY_OVERHEAD_MS = 60000;
+
 // --test-list matches title paths by prefix. Check every path including
 // describe blocks against the complete inventory before starting a retry.
+// Playwright leaves an unnamed describe out of that path.
 export function retryCase(report, test) {
   const paths = [];
   function visit(suite, trail) {
     for (const spec of suite.specs ?? []) for (const item of spec.tests) {
       if (item.projectName === test.project && "tests/e2e/" + spec.file === test.file)
-        paths.push({ id: spec.id, file: spec.file, project: item.projectName, titles: [...trail, spec.title] });
+        paths.push({ id: spec.id, file: spec.file, project: item.projectName, titles: [...trail, spec.title],
+          timeout: item.timeout });
     }
     for (const child of suite.suites ?? []) visit(child, [...trail, child.title]);
   }
@@ -78,21 +84,29 @@ export function retryCase(report, test) {
   const matches = paths.filter(p => p.titles.join(" › ") === test.title);
   requireEvidence(matches.length === 1, "missing or ambiguous retry");
   const target = matches[0];
-  const tokens = ["[" + target.project + "]", target.file, ...target.titles];
-  requireEvidence(tokens.every(t => t && t.trim() === t && !/[\r\n›]/.test(t)) &&
-    paths.filter(p => target.titles.every((title, i) => title === p.titles[i])).length === 1,
-    "ambiguous retry selector");
-  return { id: target.id, project: target.project, file: target.file, selector: tokens.join(" › ") };
+  const named = target.titles.filter(Boolean);
+  const tokens = ["[" + target.project + "]", target.file, ...named];
+  requireEvidence(target.titles.at(-1) && tokens.every(t => t.trim() === t && !/[\r\n›]/.test(t)) &&
+    paths.filter(p => {
+      const titles = p.titles.filter(Boolean);
+      return p.file === target.file && named.every((title, i) => title === titles[i]);
+    }).length === 1, "ambiguous retry selector");
+  // The report holds the limit the test ran with. 0 is no limit.
+  const limitMs = (target.timeout > 0 ? Math.min(target.timeout, 180000) : 180000) + RETRY_OVERHEAD_MS;
+  return { id: target.id, project: target.project, file: target.file, limitMs, selector: tokens.join(" › ") };
 }
 
 export function validateRetry(target, report, result, elapsedMs) {
-  requireEvidence(target && report && !result.signal && !result.tooSlow && elapsedMs <= 70000,
-    "missing or timed out retry");
+  requireEvidence(!result.tooSlow, "the rerun was stopped after " + Math.round(elapsedMs / 1000) + " s without a result");
+  requireEvidence(!result.signal, "the rerun was ended by " + result.signal);
+  // Stopping a process tree takes up to 3 s.
+  requireEvidence(elapsedMs <= target.limitMs + 5000, "the rerun took longer than its limit");
+  requireEvidence(report, "the rerun wrote no result");
   const actual = casesOf(report);
   const [entry] = actual;
   requireEvidence(actual.length === 1 && entry.project === target.project && entry.id === target.id &&
     entry.file === target.file && entry.attempts.length === 1 && ["expected", "unexpected"].includes(entry.status) &&
-    entry.attempts[0] !== "timedOut" && result.exitCode === Number(entry.status === "unexpected"),
+    result.exitCode === Number(entry.status === "unexpected"),
     "wrong retry identity or outcome");
 }
 
@@ -201,15 +215,23 @@ export function replayGate(dir, report, merged, last, unitFailed, initial) {
   const planned = last && !unitFailed ? planReruns(initial).tests : [];
   const records = report.browserReruns?.tests ?? [];
   const files = fs.readdirSync(dir).filter(name => /^playwright-rerun-.*\.json$/.test(name));
-  requireEvidence(Array.isArray(records) && records.length === planned.length && files.length === planned.length,
-    "retry cardinality");
+  requireEvidence(Array.isArray(records) && records.length === planned.length &&
+    files.every(name => records.some(record => record.reportFile === name)), "retry cardinality");
   const reruns = planned.map((test, i) => {
     const record = records[i];
-    const target = retryCase(merged, test);
     const file = "playwright-rerun-" + (i + 1) + ".json";
-    requireEvidence(record.reportFile === file && record.caseId === target.id && !record.incomplete &&
+    requireEvidence(record.reportFile === file &&
       record.project === test.project && record.file === test.file && record.title === test.title &&
       Number.isFinite(record.durationMs) && record.durationMs >= 0, "misattributed retry");
+    // A rerun without an answer clears nothing: the failure of the full run
+    // stands. So its record needs no proof, but it has to say why.
+    if (record.incomplete) {
+      requireEvidence(typeof record.reason === "string" && record.reason && record.outcome === "incomplete",
+        "unexplained retry without an answer");
+      return { test, report: null, reportError: record.reason };
+    }
+    const target = retryCase(merged, test);
+    requireEvidence(record.caseId === target.id, "misattributed retry");
     const retry = read(join(dir, file));
     validateRetry(target, retry, record, record.durationMs);
     requireEvidence(retryCase(retry, test).id === target.id &&

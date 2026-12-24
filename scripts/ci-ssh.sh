@@ -973,7 +973,7 @@ run_web_job() {
         return $?
       fi
       MAX_WAIT=$remaining
-      limits+=" --setenv=SONDER_WEB_BATCH=$WEB_INDEX/$WEB_COUNT --setenv=SONDER_WEB_RUN=$SONDER_WEB_RUN --setenv=SONDER_WEB_LEASES=$SONDER_WEB_LEASES"
+      limits+=" --setenv=SONDER_WEB_BATCH=$WEB_INDEX/$WEB_COUNT --setenv=SONDER_WEB_SECONDS=$remaining --setenv=SONDER_WEB_RUN=$SONDER_WEB_RUN --setenv=SONDER_WEB_LEASES=$SONDER_WEB_LEASES"
     fi
     if [[ ${SONDER_SPLIT_ANDROID:-} == 1 ]]; then
       [[ $FLEET_HOST == ao ]] || return 2
@@ -1003,6 +1003,7 @@ setsid nohup "${prefix[@]}" bash -c '
   if [ -n "$8" ]; then export SONDER_WORKER_TORCH="$8"; fi
   if [ -n "$9" ]; then export SONDER_BROWSER_ESTIMATE_SECONDS="$9"; fi
   if [ -n "${10}" ]; then export SONDER_CHECK_LEVEL="${10}"; fi
+  if [[ -n ${SONDER_WEB_SECONDS:-} ]]; then export SONDER_WEB_UNTIL=$(($(date +%s) + SONDER_WEB_SECONDS)); fi
   if [[ $7 == "${PWD%/*}/python/bin/python3" ]]; then
     cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
     echo "cpu.max=$(cat "$cg/cpu.max") memory.max=$(cat "$cg/memory.max") memory.swap.max=$(cat "$cg/memory.swap.max")"
