@@ -49,6 +49,17 @@ public class HeadphoneKeysTest extends HeadphoneTest {
         assertEquals(240_000, after(300_000, previous, previous, previous, next));
     }
 
+    @Test public void aHeldKeyMakesOneJump() {
+        for (int key : new int[]{KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_REWIND}) {
+            boolean ahead = key == KeyEvent.KEYCODE_MEDIA_NEXT || key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD;
+            after(300_000);
+            hold(key, 5);
+            assertEquals("key " + key, ahead ? 330_000 : 270_000, player.getCurrentPosition());
+            press(key);
+            assertEquals("the next press of key " + key, ahead ? 360_000 : 240_000, player.getCurrentPosition());
+        }
+    }
+
     @Test public void playAndPauseStayAsTheyWere() {
         assertEquals(300_000, after(300_000, KeyEvent.KEYCODE_MEDIA_PLAY));
         assertTrue(player.getPlayWhenReady());

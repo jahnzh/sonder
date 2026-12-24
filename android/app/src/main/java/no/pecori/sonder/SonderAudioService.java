@@ -4,8 +4,10 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.os.Process;
 import android.os.SystemClock;
+import android.view.KeyEvent;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.IntentCompat;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
@@ -42,6 +44,8 @@ public class SonderAudioService extends MediaSessionService {
         void onExternalSeek(@NonNull Player player, long jumpedFromMs);
         /** A jump past the start or end of the file, for the app to make; false when nobody there listens. */
         boolean onJumpPastFile(@NonNull Player player, long deltaMs);
+        /** Whether the page has a book open, and so saves its places itself. */
+        boolean holdsBook();
     }
 
     static void setExternalSeekListener(@Nullable ExternalSeekListener listener) {
@@ -51,6 +55,8 @@ public class SonderAudioService extends MediaSessionService {
     static void clearExternalSeekListener(@NonNull ExternalSeekListener listener) {
         if (externalSeekListener == listener) externalSeekListener = null;
     }
+
+    static boolean pageHoldsBook() { return externalSeekListener != null && externalSeekListener.holdsBook(); }
 
     static long getSeekGeneration() {
         return seekGeneration;
@@ -152,6 +158,24 @@ public class SonderAudioService extends MediaSessionService {
         @Override long nowMs() { return SystemClock.elapsedRealtime(); }
     }
 
+    /** Media3 acts on every repeat Android sends while a key of wired headphones is held; a jump is one per press. */
+    private static final MediaSession.Callback ONE_JUMP_PER_PRESS = new MediaSession.Callback() {
+        @Override public boolean onMediaButtonEvent(@NonNull MediaSession session, @NonNull MediaSession.ControllerInfo caller,
+                                                    @NonNull Intent intent) {
+            KeyEvent key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent.class);
+            if (key == null || key.getRepeatCount() == 0) return false;
+            switch (key.getKeyCode()) {
+                case KeyEvent.KEYCODE_MEDIA_NEXT:
+                case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                case KeyEvent.KEYCODE_MEDIA_REWIND:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+    };
+
     @Nullable
     private ExoPlayer player;
 
@@ -208,6 +232,7 @@ public class SonderAudioService extends MediaSessionService {
         Intent openPlaying = new Intent(this, MainActivity.class).putExtra(OPEN_PLAYING_EXTRA, true)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         mediaSession = new MediaSession.Builder(this, new SessionPlayer(player))
+            .setCallback(ONE_JUMP_PER_PRESS)
             .setSessionActivity(PendingIntent.getActivity(this, 0, openPlaying,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
             .build();

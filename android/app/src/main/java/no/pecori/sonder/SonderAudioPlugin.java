@@ -192,6 +192,8 @@ public class SonderAudioPlugin extends Plugin {
             notifyListeners("jump", status);
             return true;
         }
+
+        @Override public boolean holdsBook() { return currentLoadId != null; }
     };
     private final Runnable externalTransportListener = () -> {
         JSObject event = new JSObject();
@@ -206,6 +208,13 @@ public class SonderAudioPlugin extends Plugin {
         SonderAudioService.setExternalTransportListener(externalTransportListener);
     }
 
+    /** Capacitor calls this as a page starts, also when the same activity loads it again: the new page holds no book. */
+    @Override
+    public void removeAllListeners() {
+        super.removeAllListeners();
+        currentLoadId = null;
+    }
+
     /** A tap on the media notification: the page is told which recording is in the player, once it listens. */
     @Override
     protected void handleOnNewIntent(Intent intent) {
@@ -218,7 +227,7 @@ public class SonderAudioPlugin extends Plugin {
         String recordingId = SonderSleepTimer.INSTANCE.recordingId();
         if (player == null || recordingId == null) return;
         // A page that holds no book (the app was swiped away) opens the book anew: at this place, not its last save.
-        if (currentLoadId == null) SonderSleepTimer.INSTANCE.savePlace();
+        SonderSleepTimer.INSTANCE.savePlace();
         JSObject event = new JSObject();
         event.put("recordingId", recordingId);
         event.put("playing", player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED);
@@ -744,10 +753,14 @@ public class SonderAudioPlugin extends Plugin {
 
     @PluginMethod
     public void getCheckpoint(PluginCall call) {
-        JSObject result = new JSObject();
-        JSObject checkpoint = NativeSleepCheckpoint.read(getContext());
-        if (checkpoint != null) result.put("checkpoint", checkpoint);
-        call.resolve(result);
+        mainHandler.post(() -> {
+            // The app was swiped away and opened again: the service may have played on since it last kept its place.
+            if (currentLoadId == null) SonderSleepTimer.INSTANCE.savePlace();
+            JSObject result = new JSObject();
+            JSObject checkpoint = NativeSleepCheckpoint.read(getContext());
+            if (checkpoint != null) result.put("checkpoint", checkpoint);
+            call.resolve(result);
+        });
     }
 
     @PluginMethod
@@ -810,6 +823,8 @@ public class SonderAudioPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         SonderAudioService.clearExternalSeekListener(externalSeekListener);
+        // From here on the service keeps the place; the page's last save may be some seconds old.
+        if (currentLoadId != null) SonderSleepTimer.INSTANCE.savePlace();
         SonderAudioService.clearExternalTransportListener(externalTransportListener);
         stopTicker();
         SonderSleepTimer.INSTANCE.clearListener(sleepFinished);
