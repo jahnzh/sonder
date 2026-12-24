@@ -21,4 +21,10 @@
 .discover-linked-row:has(.discover-row-open:hover) { background: var(--raised); }
 /* Covers and marks that are positioned lie over the button: a tap on them goes through to it, only a link takes its own. */
 .discover-linked-row > :not(.discover-row-open) { pointer-events: none; }
-.discover-linked-row .author-link { z-index: 1; pointer-events: auto; }
+/* The link's tap area reaches down over the space under the line, never up over the title; the line, which cuts what
+   does not fit, keeps that space inside its box without growing the row. */
+.discover-linked-row .author-link { z-index: 1; pointer-events: auto; padding-bottom: var(--space-8); }
+.discover-linked-row :is(.part-book-row-status, .library-series-line):has(.author-link) {
+  padding-bottom: var(--space-8);
+  margin-bottom: calc(-1 * var(--space-8));
+}

@@ -291,8 +291,10 @@ export function DiscoverPage({
   for (const source of [state.openlibrary, state.audiobookdb]) {
     if (source.state === "done") for (const hit of source.value) credits.set(hit.workId, hit.authors);
   }
+  // The server has a work's authors as one text; its catalogue hit with the same text names them one by one.
   for (const source of [state.works, start]) {
-    if (source.state === "done") for (const work of source.value) credits.set(work.workId, [work.author]);
+    if (source.state === "done")
+      for (const work of source.value) if (credits.get(work.workId)?.join(", ") !== work.author) credits.set(work.workId, [work.author]);
   }
   const rows = (list: DiscoverRow[]) =>
     list.map((listed) => {

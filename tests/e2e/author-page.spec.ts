@@ -84,6 +84,40 @@ test("a series' author opens the page with the author's series", async ({ page }
   await expect(page).toHaveURL(/#series\/702$/);
 });
 
+test("the author's tap area in a row reaches under the line and leaves the title to the row", async ({ page }) => {
+  await search(page, "banks");
+  const results = page.getByRole("region", { name: "Discover", exact: true });
+  const item = results.getByRole("listitem").filter({ hasText: "Excession" });
+  const link = item.getByRole("link", { name: "Iain M. Banks", exact: true });
+  await link.scrollIntoViewIfNeeded();
+  const area = (await link.boundingBox())!;
+  const title = (await item.getByText("Excession", { exact: true }).boundingBox())!;
+  expect(area.height).toBeGreaterThanOrEqual(24);
+  expect(area.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
+  const opens = (y: number) => page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.className, { x: area.x + 20, y });
+  expect(await opens(title.y + title.height - 3)).toBe("discover-row-open");
+  expect(await opens(area.y + 2)).toBe("author-link");
+  // Its lowest point, under the letters, takes the tap: no box above cuts it off.
+  await page.mouse.click(area.x + 20, area.y + area.height - 2);
+  await expect(page).toHaveURL(/#discover\/author\/Iain%20M\.%20Banks$/);
+});
+
+test("the page of a book's two authors shows their book, whose row links each of them", async ({ page }) => {
+  const both = "Terry Pratchett, Neil Gaiman";
+  const hit = { provider: "audiobookdb", title: "Good Omens", year: 1990, cover: null };
+  const omens = { ...hit, id: "bk-omens", authors: ["Terry Pratchett", "Neil Gaiman"], workId: "w-omens", onServer: true };
+  const mort = { ...hit, id: "bk-mort", title: "Mort", authors: ["Terry Pratchett"], workId: "work-abdb-bk-mort", onServer: false };
+  await page.route("**/api/discover/audiobookdb?**", (route) => route.fulfill({ json: { books: [omens, mort] } }));
+  await page.route("**/api/works?q=**", (route) =>
+    route.fulfill({ json: { works: [{ workId: "w-omens", title: "Good Omens", author: both, cover: "", hasAudiobook: true, hasEbook: false, inLibrary: false }] } }));
+  await page.goto(`/#discover/author/${encodeURIComponent(both)}`);
+  const shown = author(page, both).getByRole("list", { name: "Books · 1", exact: true });
+  await expect(shown.getByRole("button", { name: /^Good Omens Terry Pratchett, Neil Gaiman/ })).toBeVisible();
+  await expect(shown.getByRole("link")).toHaveText(["Terry Pratchett", "Neil Gaiman"]);
+  await shown.getByRole("link", { name: "Terry Pratchett", exact: true }).click();
+  await expect(author(page, "Terry Pratchett").getByRole("list", { name: "Books · 2", exact: true })).toBeVisible();
+});
+
 test("a source that fails says so with Retry beside the author's other books, and no connection says so", async ({ page, context }) => {
   let failing = true;
   await page.route("**/api/discover/audiobookdb?**", (route) =>

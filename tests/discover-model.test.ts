@@ -258,3 +258,23 @@ test("an author's page keeps what is credited to the author, not what only match
   assert.equal(creditedTo([{ author: null }], "Iain M. Banks").length, 0);
   assert.equal(creditedTo(works).length, 3);
 });
+
+test("the page of authors joined in one text keeps their books, also those that name them one by one", () => {
+  const both = "Terry Pratchett, Neil Gaiman";
+  const hits = [
+    abdb("a", "Good Omens", { authors: ["Terry Pratchett", "Neil Gaiman"] }),
+    abdb("b", "Mort", { authors: ["Terry Pratchett"] }),
+    abdb("c", "Stardust", { authors: ["Neil Gaiman"] }),
+  ];
+  assert.deepEqual(creditedTo(hits, both).map((hit) => hit.id), ["a"]);
+  assert.deepEqual(creditedTo([work("1", "Good Omens", { author: both }), work("2", "Mort", { author: "Terry Pratchett" })], both).map((entry) => entry.workId), ["1"]);
+  assert.deepEqual(creditedTo(hits, "Neil Gaiman").map((hit) => hit.id), ["a", "c"]);
+});
+
+test("names without letters or numbers are compared as written", () => {
+  const books = ["!!", "🦊", "C#", "C", "c#"].map((author) => ({ author }));
+  assert.deepEqual(creditedTo(books, "!!"), [{ author: "!!" }]);
+  assert.deepEqual(creditedTo(books, "🦊"), [{ author: "🦊" }]);
+  assert.deepEqual(creditedTo(books, "C#"), [{ author: "C#" }, { author: "c#" }]);
+  assert.equal(sameBook({ title: "Signs", authors: ["!!"] }, { title: "Signs", authors: ["🦊"] }), false);
+});

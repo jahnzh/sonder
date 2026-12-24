@@ -101,21 +101,31 @@ const fold = (text: string) =>
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
-/** Keep author pages scoped to actual credits, excluding title-only search matches. */
+/** One name in two spellings; a name with less than two letters or numbers in it ("!!", "C#") is compared as written. */
+function sameName(a: string, b: string): boolean {
+  const key = fold(a);
+  if (key.length < 2) return a.trim().toLowerCase() === b.trim().toLowerCase();
+  return key === fold(b);
+}
+/**
+ * Keep author pages scoped to actual credits, excluding title-only search matches. `author` can be the names of several
+ * authors as the server stores them, joined with ", ": then the books credited to all of them.
+ */
 export function creditedTo<T extends { author: string | null } | { authors: string[] }>(items: T[], author?: string): T[] {
   if (!author) return items;
-  const key = fold(author);
   return items.filter((item) => {
     const names = "authors" in item ? item.authors : [item.author ?? ""];
-    return names.some((name) => fold(name) === key || name.split(/\s*[,;&]\s*/).some((part) => fold(part) === key));
+    return (
+      sameName(author, names.join(", ")) ||
+      names.some((name) => sameName(author, name) || name.split(/\s*[,;&]\s*/).some((part) => sameName(author, part)))
+    );
   });
 }
 
 /** The same book: the same title (folded) and one author in common. */
 export function sameBook(a: Pick<CatalogueHit, "title" | "authors">, b: Pick<CatalogueHit, "title" | "authors">): boolean {
   if (fold(a.title) !== fold(b.title)) return false;
-  const names = new Set(a.authors.map(fold));
-  return !a.authors.length || !b.authors.length || b.authors.some((name) => names.has(fold(name)));
+  return !a.authors.length || !b.authors.length || b.authors.some((name) => a.authors.some((other) => sameName(name, other)));
 }
 
 /**
