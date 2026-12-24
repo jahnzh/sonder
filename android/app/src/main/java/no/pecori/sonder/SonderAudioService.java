@@ -139,8 +139,8 @@ public class SonderAudioService extends MediaSessionService {
         @Override public void seekToDefaultPosition(int index) { sessionSeek(() -> super.seekToDefaultPosition(index)); }
         @Override void jumpWithinFile(long targetMs, long fromMs) {
             sessionSeek(() -> super.seekTo(targetMs), fromMs);
-            // Without the app's page nobody else saves the place; the app takes it over when it opens.
-            if (externalSeekListener == null) SonderSleepTimer.INSTANCE.savePlace();
+            // The app's page may be gone, stand still or hold no book. It takes this place over when its own is older.
+            SonderSleepTimer.INSTANCE.savePlace();
         }
         @Override boolean jumpInApp(long deltaMs) {
             return externalSeekListener != null && player != null && externalSeekListener.onJumpPastFile(player, deltaMs);

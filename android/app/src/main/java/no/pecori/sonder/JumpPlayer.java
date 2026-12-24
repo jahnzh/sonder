@@ -7,7 +7,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
-import java.util.IdentityHashMap;
+import java.util.HashMap;
 import java.util.Map;
 
 /**
@@ -22,7 +22,8 @@ abstract class JumpPlayer extends ForwardingPlayer {
     /** After a jump past an edge the app loads another file and finds its place there; until then it makes every jump. */
     private static final long HANDOVER_MS = 5_000L;
 
-    private final Map<Player.Listener, Player.Listener> listeners = new IdentityHashMap<>();
+    // By equality: Media3 removes a listener by a new object equal to the one it added.
+    private final Map<Player.Listener, Player.Listener> listeners = new HashMap<>();
     private long appJumpsUntilMs = Long.MIN_VALUE;
 
     JumpPlayer(@NonNull Player player) { super(player); }

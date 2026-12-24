@@ -114,6 +114,7 @@ export class NativeAudioBackend implements AudioBackend {
   private readonly externalPlaybackListeners = new Set<() => void>();
   private readonly pluginHandles: Promise<PluginListenerHandle>[] = [];
   private destroyed = false;
+  private listensForJumps = false;
 
   private _src = "";
   private loadId: string | null = null;
@@ -154,13 +155,6 @@ export class NativeAudioBackend implements AudioBackend {
   private attachPluginListeners(): void {
     this.pluginHandles.push(this.plugin.addListener("feedbackTransport", (status) => {
       this.observeFeedbackIntent(status);
-    }));
-    this.pluginHandles.push(this.plugin.addListener("jump", (status) => {
-      if (typeof status.jumpSeconds !== "number" || !Number.isFinite(status.jumpSeconds)) return;
-      // The jump counts from where the player is now, not from the last tick the page saw. While another file loads
-      // the status is the old file's and is left out, but the press still counts.
-      this.applyStatus(status);
-      if (!this.destroyed) for (const handler of [...this.externalJumpListeners]) handler(status.jumpSeconds);
     }));
     this.pluginHandles.push(
       this.plugin.addListener("state", (status) => {
@@ -547,7 +541,21 @@ export class NativeAudioBackend implements AudioBackend {
     return this._playbackRate;
   }
 
+  /** Jumps past a file's edge come here only once a book is loaded: until then the service has to make them itself. */
+  private listenForJumps(): void {
+    if (this.listensForJumps) return;
+    this.listensForJumps = true;
+    this.pluginHandles.push(this.plugin.addListener("jump", (status) => {
+      if (typeof status.jumpSeconds !== "number" || !Number.isFinite(status.jumpSeconds)) return;
+      // The jump counts from where the player is now, not from the last tick the page saw. While another file loads
+      // the status is the old file's and is left out, but the press still counts.
+      this.applyStatus(status);
+      if (!this.destroyed) for (const handler of [...this.externalJumpListeners]) handler(status.jumpSeconds);
+    }));
+  }
+
   load(source: AudioBackendSource): void {
+    this.listenForJumps();
     this.clearSeekCheck();
     this.feedbackResumeToken = null;
     const loadId = `${loadSession}-${++nextLoadId}`;

@@ -1145,6 +1145,27 @@ test("a jump from headphones tells the player the place it left", () => {
   }
 });
 
+test("a page that has loaded nothing takes no jump from the playback service", () => {
+  const { plugin } = makeMockPlugin();
+  const heard: string[] = [];
+  const addListener = plugin.addListener;
+  plugin.addListener = ((name: string, listener: (status: SonderAudioStatus) => void) => {
+    heard.push(name);
+    return addListener(name, listener);
+  }) as typeof addListener;
+  const backend = new NativeAudioBackend(plugin);
+  const jumps = () => heard.filter((name) => name === "jump").length;
+  try {
+    assert.ok(heard.includes("seeked"));
+    assert.equal(jumps(), 0, "the service makes the jump itself while nobody listens");
+    backend.load({ url: "https://example.test/first" });
+    backend.load({ url: "https://example.test/second" });
+    assert.equal(jumps(), 1);
+  } finally {
+    backend.destroy();
+  }
+});
+
 test("a jump past the file's edge is the player's, from the place native playback has reached", async () => {
   const { plugin, emit } = makeMockPlugin();
   const backend = new NativeAudioBackend(plugin);

@@ -185,7 +185,8 @@ public class SonderAudioPlugin extends Plugin {
         }
 
         @Override public boolean onJumpPastFile(@NonNull Player player, long deltaMs) {
-            if (!hasListeners("jump")) return false;
+            // A page that holds no book (the app was swiped away and opened again) cannot make the jump.
+            if (currentLoadId == null || !hasListeners("jump")) return false;
             JSObject status = buildStatus(player);
             status.put("jumpSeconds", deltaMs / 1000.0);
             notifyListeners("jump", status);
