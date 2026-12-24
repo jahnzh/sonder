@@ -181,6 +181,8 @@ export function PlayerProvider({
   const [webFade] = useState(() => backend instanceof WebAudioBackend ? new SleepFade(backend.element) : null);
   const [error, setError] = useState<string | null>(null);
   const [askedRecordingId, setAskedRecordingId] = useState<string | null>(null);
+  /** The same, known at once: a load waits for the server before the player takes its book. */
+  const asked = useRef<string | null>(null);
   const [source, setSource] = useState<PlayerState["source"]>(null);
   const sourceRef = useRef(source);
   sourceRef.current = source;
@@ -555,9 +557,16 @@ export function PlayerProvider({
       const onlyPaused = () => pauses.current !== pausedBefore && playRequests.current - request === pauses.current - pausedBefore;
       const superseded = () => request !== playRequests.current && !onlyPaused();
       const el = audio.current;
+      asked.current = b.recordingId;
       setAskedRecordingId(b.recordingId);
       await checkpointReady.current;
       if (superseded()) return;
+      // A page that holds no book did not hear the jumps of headphones since it opened: the service kept their place.
+      if (!state.current.book) {
+        await restoreNativeCheckpoint(() => !superseded())
+          .catch((error) => console.warn("Could not restore native playback progress", error));
+        if (superseded()) return;
+      }
       if (!b.tracks.length) {
         setError("No audio is available for this book yet.");
         return;
@@ -785,7 +794,7 @@ export function PlayerProvider({
         }
       }
     },
-    [persist, speedFor, applyRate, recoverAfterError, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, aim, pendingItem],
+    [persist, restoreNativeCheckpoint, speedFor, applyRate, recoverAfterError, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, aim, pendingItem],
   );
   const play = useCallback(
     async (
@@ -1022,7 +1031,16 @@ export function PlayerProvider({
   const resumeFromPause = useCallback(() => {
     invalidateFeedbackLease();
     const el = audio.current;
-    if (!el.src || !el.paused) return;
+    if (!el.src) return;
+    // Another book was asked for last and is still on its way: this press comes after it, so that load is dropped.
+    const own = state.current.book?.recordingId;
+    if (own && asked.current && asked.current !== own) {
+      asked.current = own;
+      setAskedRecordingId(own);
+      ++playRequests.current;
+      setError(null);
+    }
+    if (!el.paused) return;
     setError(null);
     const requests = playRequests.current;
     let spinning = false;

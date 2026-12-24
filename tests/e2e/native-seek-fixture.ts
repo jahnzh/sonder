@@ -20,7 +20,7 @@ export function nativeSeekBridge(holdSeeks: boolean) {
   w.Capacitor = {
     isNativePlatform: () => true,
     PluginHeaders: [
-      { name: "SonderAudio", methods: methods(["load", "play", "pause", "seek", "getStatus", "setMetadata", "setPlaybackRate"]) },
+      { name: "SonderAudio", methods: methods(["load", "play", "pause", "seek", "getStatus", "setMetadata", "setPlaybackRate", "getCheckpoint", "clearCheckpoint"]) },
       { name: "Preferences", methods: methods(["get", "set", "remove"]) },
       { name: "StatusBar", methods: methods(["setStyle", "setBackgroundColor"]) },
       { name: "App", methods: methods(["minimizeApp"]) },
@@ -39,6 +39,14 @@ export function nativeSeekBridge(holdSeeks: boolean) {
         return Promise.resolve({ value: options.key === "sonder-server-origin" ? location.origin : null });
       if (plugin === "Filesystem" && method === "stat") return Promise.reject(new Error("not kept"));
       if (plugin !== "SonderAudio") return Promise.resolve({});
+      if (method === "getCheckpoint") {
+        w.__nativeSeekFixture.checkpointReads++;
+        return Promise.resolve({ checkpoint: w.__nativeSeekFixture.checkpoint });
+      }
+      if (method === "clearCheckpoint") {
+        w.__nativeSeekFixture.checkpoint = undefined;
+        return Promise.resolve({});
+      }
       if (method === "load") {
         loads.push({ url: options.url, loadId: options.loadId });
         Object.assign(state, { src: options.url, loadId: options.loadId, currentTime: 0, paused: true, seeking: false });
@@ -76,6 +84,8 @@ export function nativeSeekBridge(holdSeeks: boolean) {
       emit("seeked", { ...state, seekOrigin: "external", jumpedFrom: from });
     },
     state,
+    /** The place the service keeps after a jump it made itself. */
+    checkpoint: undefined, checkpointReads: 0,
     staleSameSource: () => emit("seeked", { ...state, loadId: loads[0].loadId,
       currentTime: 30, seekGeneration: 2, seekOrigin: "external" }),
     external: (position: number) => {
