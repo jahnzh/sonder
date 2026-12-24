@@ -18,14 +18,22 @@ export function listeningChapters(book: Pick<Book, "tracks">): ListeningChapter[
       : [{ track, title: track.title, start: 0, end: track.duration }],
   );
 }
-export function currentChapter(book: Book, trackId: string, position: number) {
+/** Which of `all` the place is in: the last that has started, so of chapters at one second the last; -1 without one. */
+export function currentChapterIndex(all: ListeningChapter[], trackId: string, position: number) {
+  const started = all.reduce((last, c, index) => (c.track.id === trackId && c.start <= position ? index : last), -1);
+  return started >= 0 ? started : all.findIndex((c) => c.track.id === trackId);
+}
+export function currentChapter(book: Book, trackId: string, position: number): ListeningChapter | undefined {
   const all = listeningChapters(book);
-  const matching = all.filter(
-    (c) => c.track.id === trackId && c.start <= position,
-  );
-  return (
-    matching[matching.length - 1] || all.find((c) => c.track.id === trackId)
-  );
+  return all[currentChapterIndex(all, trackId, position)];
+}
+/** The nearest chapter before or after `index` that starts at another place: one at the same second goes nowhere. */
+export function chapterBeside(all: ListeningChapter[], index: number, direction: -1 | 1): ListeningChapter | undefined {
+  const from = all[index];
+  if (!from) return undefined;
+  let at = index + direction;
+  while (all[at] && all[at].track.id === from.track.id && all[at].start === from.start) at += direction;
+  return all[at];
 }
 /** Listening time to the chapter's end at `speed`; the whole chapter unless `position` is inside it. */
 export function chapterTimeLeft(

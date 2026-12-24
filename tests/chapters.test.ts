@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { normalizeChapters } from "../server/chapters.ts";
 import {
+  chapterBeside,
+  currentChapterIndex,
   listeningChapters,
   currentChapter,
   relativeSeekTarget,
@@ -98,4 +100,25 @@ test("chapter navigation retains physical track identity and selects boundary of
   assert.equal(currentChapter(book, "one-file", 19)?.title, "First");
   assert.equal(currentChapter(book, "one-file", 20)?.title, "Second");
   assert.equal(currentChapter(book, "next-file", 0)?.title, "A bonus chapter");
+});
+
+test("the chapter beside the current one starts at another place, also with chapters at one second", () => {
+  const book = {
+    tracks: [
+      { id: "a", title: "A", duration: 60, chapters: [{ title: "1", start: 0 }, { title: "2", start: 0 }, { title: "3", start: 0 }] },
+      { id: "b", title: "B", duration: 60, chapters: [{ title: "4", start: 0 }, { title: "5", start: 20 }, { title: "6", start: 20 }] },
+    ],
+  } as unknown as Book;
+  const all = listeningChapters(book);
+  const at = (track: string, position: number) => {
+    const index = currentChapterIndex(all, track, position);
+    // The line on Listen and the buttons beside Play speak of one chapter.
+    assert.equal(all[index].title, currentChapter(book, track, position)?.title);
+    return [chapterBeside(all, index, -1)?.title, all[index].title, chapterBeside(all, index, 1)?.title];
+  };
+  assert.deepEqual(at("a", 5), [undefined, "3", "4"]);
+  assert.deepEqual(at("b", 5), ["3", "4", "5"]);
+  assert.deepEqual(at("b", 30), ["4", "6", undefined]);
+  assert.equal(currentChapterIndex(all, "gone", 5), -1);
+  assert.equal(chapterBeside(all, -1, 1), undefined);
 });
