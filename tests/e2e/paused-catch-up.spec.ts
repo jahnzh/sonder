@@ -70,6 +70,9 @@ const audioState = (page: Page) =>
     const audio = ((window as any).__audioElements as HTMLAudioElement[]).find((a) => !!a.src)!;
     return { position: audio.currentTime, paused: audio.paused, src: audio.src };
   });
+/** The place of the file in the player; -1 while the book is still being opened. */
+const openedAt = (page: Page) =>
+  page.evaluate(() => ((window as any).__audioElements as HTMLAudioElement[]).find((a) => !!a.src)?.currentTime ?? -1);
 const setPosition = (page: Page, value: number) =>
   page.evaluate((value) => {
     const audio = ((window as any).__audioElements as HTMLAudioElement[]).find((a) => !!a.src)!;
@@ -184,6 +187,73 @@ test("back in view, paused device A shows B's later place before play, and play 
   await dock(page).getByRole("button", { name: "Pause", exact: true }).click();
   await expect.poll(async () => (await serverPlace(page, release))!.updatedAt).toBeGreaterThan(later.updatedAt);
   expect((await serverPlace(page, release))!.position).toBeGreaterThanOrEqual(later.position);
+});
+
+/** Device A listened to 100 s and was closed; device B then saved 400 s. Resolves to B's save. */
+async function closedThenLaterElsewhere(page: Page, browser: Browser, release: Release) {
+  await listenAndPause(page, release, 100);
+  await expect.poll(async () => (await serverPlace(page, release))?.position ?? -1).toBeCloseTo(100, 0);
+  // Closed only once its own save is in and marked so: A has nothing left to send.
+  await expect.poll(async () => (await localRow(page, release.recordingId))?.pending).toBe(false);
+  await page.goto("about:blank");
+  const own = (await serverPlace(page, release))!;
+  const b = await deviceB(browser);
+  await b.goto("/");
+  const saved = await b.request.post("/api/progress", {
+    data: { recordingId: release.recordingId, trackId: release.tracks[0], position: 400, duration: 640, updatedAt: Math.max(Date.now(), own.updatedAt + 1) },
+  });
+  expect((await saved.json()).conflict).toBe(false);
+  return (await serverPlace(page, release))!;
+}
+
+test("a book opened from the stored library, before the server's books arrive, opens at the place another device saved later", async ({ page, browser }) => {
+  await instrument(page);
+  const release = await importRelease(page);
+  const later = await closedThenLaterElsewhere(page, browser, release);
+  // The books of the server do not arrive: the mini player holds the book as this device stored it, at 100 s (#1080).
+  let letBooks!: () => void;
+  const held = new Promise<void>((resolve) => { letBooks = resolve; });
+  await page.route("**/api/books", async (route) => { await held; await route.continue().catch(() => {}); });
+  await page.goto("/");
+  await openListen(page);
+  await expect.poll(() => openedAt(page)).toBeCloseTo(400, 0);
+  expect((await audioState(page)).paused).toBe(true);
+  letBooks();
+  // Opening never puts the older place back on the server.
+  await expect.poll(async () => (await localRow(page, release.recordingId))?.position ?? -1).toBeCloseTo(400, 0);
+  expect((await serverPlace(page, release))!.position).toBeCloseTo(later.position, 0);
+  await listenFace(page).getByRole("button", { name: "Play", exact: true }).click();
+  await expect.poll(async () => (await audioState(page)).paused).toBe(false);
+  expect((await audioState(page)).position).toBeGreaterThanOrEqual(399);
+});
+
+test("a book opened while the server's place does not arrive keeps that place on the server, and play goes on from it", async ({ page, browser }) => {
+  await instrument(page);
+  const release = await importRelease(page);
+  const later = await closedThenLaterElsewhere(page, browser, release);
+  await page.route("**/api/books", () => {});
+  // The first read of the place, as the book opens, is not answered.
+  let reads = 0;
+  await page.route(`**/api/progress/${encodeURIComponent(release.recordingId)}`, (route) => (++reads > 1 ? route.continue() : undefined));
+  const sent: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/progress") sent.push(request.postDataJSON());
+  });
+  await page.goto("/");
+  await openListen(page);
+  // The place stored here, since nothing newer is known.
+  await expect.poll(() => openedAt(page)).toBeCloseTo(100, 0);
+  // The player's own ticks save nothing while it stands at that place.
+  await page.evaluate(() => ((window as any).__audioElements as HTMLAudioElement[]).find((a) => !!a.src)!.dispatchEvent(new Event("timeupdate")));
+  await expect(listenFace(page).getByRole("button", { name: "Play", exact: true })).toBeEnabled();
+  expect(sent).toEqual([]);
+  expect((await serverPlace(page, release))!).toEqual(expect.objectContaining({ position: later.position, updatedAt: later.updatedAt }));
+  await listenFace(page).getByRole("button", { name: "Play", exact: true }).click();
+  await expect.poll(async () => (await audioState(page)).paused).toBe(false);
+  await expect.poll(async () => (await audioState(page)).position).toBeGreaterThanOrEqual(399);
+  await listenFace(page).getByRole("button", { name: "Pause", exact: true }).click();
+  await expect.poll(async () => (await serverPlace(page, release))!.updatedAt).toBeGreaterThan(later.updatedAt);
+  expect((await serverPlace(page, release))!.position).toBeGreaterThanOrEqual(399);
 });
 
 test("Media Session play on paused device A starts from B's later place on another track without the app in view", async ({ page, browser }) => {

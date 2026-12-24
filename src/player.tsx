@@ -16,6 +16,7 @@ import { chapterSleepPlan, chapterStop, type SleepChoice, type SleepRemaining } 
 import { fadeTarget, fadeWindow, SleepFade } from "./sleep-fade";
 import { createProgressClock } from "./progress-clock";
 import { accountDatabase, api, deviceCopyPlayUrl, forgetPositionHistory, keepServerProgress, localDB, peekPositionHistory, releaseDeviceCopyUrl, positionHistorySettled, prunePositionHistory, saveProgress, serverProgressOf, syncProgress, updatePositionHistory, userId, userStorageKey } from "./lib";
+import { connection } from "./connection";
 import { catchUpDecision, CATCH_UP_TIMEOUT_MS } from "./paused-catch-up";
 import { HISTORY_LIFETIME, planUndo, recentPositions, restored, type JumpKind, type PositionEntry } from "./position-history";
 import {
@@ -208,6 +209,9 @@ export function PlayerProvider({
   const saveWhenSeekLands = useRef(false);
   // The seek a load made from `loadedmetadata`, held as the place until it is seen to land (src/seek-landing.ts).
   const landing = useRef<Landing | null>(null);
+  // A place the player opened without the server's answer. Until the player leaves it, it is not saved: a save is stamped
+  // now, and would replace a place another device saved later.
+  const unconfirmed = useRef<{ recordingId: string; trackId: string; position: number } | null>(null);
   const generation = useRef(0);
   const pendingItem = useCallback(() => {
     const { book, track } = state.current;
@@ -357,6 +361,9 @@ export function PlayerProvider({
       return;
     }
     saveWhenSeekLands.current = false;
+    const opened = unconfirmed.current;
+    if (opened?.recordingId === book.recordingId && opened.trackId === track.id && Math.abs(elementPlace() - opened.position) < 0.5) return;
+    unconfirmed.current = null;
     const p = {
       recordingId: book.recordingId,
       trackId: track.id,
@@ -531,15 +538,23 @@ export function PlayerProvider({
         setError("No audio is available for this book yet.");
         return;
       }
-      const [saved, rate] = await Promise.all([
+      // A book opened at its saved place: the server's place is read first, as before a resume (#773). `b` can be the
+      // book as this device stored it (#1080) or as the server gave it hours ago, and another device read on since.
+      const opens = !t && state.current.book?.id !== b.id;
+      const [saved, rate, server] = await Promise.all([
         localDB.progress.get(b.recordingId),
         speedFor(b.recordingId),
+        opens && connection.get().reached ? serverProgressOf(b.recordingId, CATCH_UP_TIMEOUT_MS) : undefined,
       ]);
       if (superseded()) return;
-      const progress =
+      const known =
         saved && saved.updatedAt > (b.progress?.updatedAt || 0)
           ? saved
           : b.progress;
+      const newer = !!server && server.updatedAt > (known?.updatedAt || 0) && b.tracks.some((track) => track.id === server.trackId);
+      const progress = newer ? server : known;
+      // Its saves are stamped after the place it was opened at.
+      if (newer) b = { ...b, progress: server };
       const current =
         state.current.book?.id === b.id ? state.current.track : null;
       const selected =
@@ -682,6 +697,8 @@ export function PlayerProvider({
           })
           .catch(() => {});
       pendingSeek.current = targetPosition;
+      unconfirmed.current = opens && server === undefined
+        ? { recordingId: b.recordingId, trackId: selected.id, position: targetPosition } : null;
       failedLoad.current = null;
       persistAfterLoad.current = saveAfterLoad;
       setBook(b);
