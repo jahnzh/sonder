@@ -226,13 +226,18 @@ export async function layoutsOf(room:Locator,sentences:string[]){
     const onScreen=(r:Box)=>({left:box.left+r.left,right:box.left+r.right,top:box.top+r.top,bottom:box.top+r.bottom});
     const tokens=[...sentence.matchAll(/\S+/g)];
     const words=tokens.map(m=>{
-     const rects=[...m[0]].map((_,k)=>rectOf(chars[at+m.index!+k]!));
-     const page=pageOf(rects[0]!),later=rects.findIndex(r=>pageOf(r)>page);
+     const characterRect=(k:number)=>rectOf(chars[at+m.index!+k]!);
+     const first=characterRect(0),page=pageOf(first);
+     // Text runs forward through the columns, so a word whose last character is on its first one's page is not split;
+     // only a split one is read character by character (each box read is slow in WebKit, #908).
+     let later=-1;
+     if(m[0].length>1&&pageOf(characterRect(m[0].length-1))>page){later=1;while(pageOf(characterRect(later))<=page)later++;}
+     const rest=later<0?null:characterRect(later);
      return {
-      text:m[0],page,x:rects[0]!.left+scroll,
-      shown:overlap(onScreen(rects[0]!),bounds),
-      highlighted:marks.some(mark=>overlap(onScreen(rects[0]!),mark)),
-      split:later<0?null:{at:later,page:pageOf(rects[later]!),shown:overlap(onScreen(rects[later]!),bounds)},
+      text:m[0],page,x:first.left+scroll,
+      shown:overlap(onScreen(first),bounds),
+      highlighted:marks.some(mark=>overlap(onScreen(first),mark)),
+      split:rest?{at:later,page:pageOf(rest),shown:overlap(onScreen(rest),bounds)}:null,
      };
     });
     const pictures=[...block.querySelectorAll("img")].map(img=>({
