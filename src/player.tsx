@@ -300,6 +300,8 @@ export function PlayerProvider({
     armChapter(pendingSeek.current ?? elementPlace());
   }, [book, track, armChapter, elementPlace]);
   const playRequests = useRef(0);
+  // Signing out takes the player away: a load that still waits does not go on to play.
+  useEffect(() => () => { ++playRequests.current; }, []);
   /**
    * How often the listener paused. Each pause also counts in `playRequests`, so that whatever waits for a request
    * sees it; a load can tell from the two whether a pause was all that came while it waited.

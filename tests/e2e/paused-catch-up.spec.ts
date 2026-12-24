@@ -290,6 +290,21 @@ test("a later place in a file the stored book does not have stays on the server 
   expect(await serverPlace(page, release)).toEqual(later);
 });
 
+test("signing out while a book waits for the server's place starts no sound", async ({ page }) => {
+  await instrument(page);
+  const release = await importRelease(page);
+  let reads = 0;
+  await page.route(`**/api/progress/${encodeURIComponent(release.recordingId)}`, () => { reads++; });
+  await page.goto(`/#book/${encodeURIComponent(release.workId)}`);
+  await page.getByRole("region", { name: "Book", exact: true }).getByRole("button", { name: "Listen", exact: true }).click();
+  await expect.poll(() => reads).toBe(1);
+  await page.evaluate(() => window.dispatchEvent(new Event("sonder:unauthorized")));
+  await expect(page.locator(".app-shell")).toHaveCount(0);
+  // Past the 1.5 s the book waits.
+  await page.waitForTimeout(2500);
+  expect(await page.evaluate(() => (window as any).__plays)).toEqual([]);
+});
+
 test("Media Session play on paused device A starts from B's later place on another track without the app in view", async ({ page, browser }) => {
   await instrument(page);
   const release = await importRelease(page);
