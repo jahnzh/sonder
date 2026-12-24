@@ -382,9 +382,9 @@ async function sampleFrames(page:Page){
   requestAnimationFrame(tick);
  });
 }
-// Two tests a window, joined at the start of chapter two, so each jump of the row is made in one of them.
+// Three tests a window, each beginning with the jump the one before ended with, so every step of the row is made.
 for(const [label,viewport] of [["phone",{width:390,height:844}],["desktop",{width:1440,height:900}]] as const)
-for(const [row,way] of [["near","sentence by sentence and across a chapter end"],["far","by long jumps in both directions"]] as const)
+for(const [row,way] of [["near","sentence by sentence"],["over","across a chapter end and to the next one"],["far","by long jumps in both directions"]] as const)
 test(`following narration on ${label} ${way} never paints another page on the way`,async({page})=>{
  skipOnMobile(label==="desktop","desktop layout (min-width: 900px) is not reachable on a phone profile");
  await page.setViewportSize(viewport);
@@ -400,18 +400,17 @@ test(`following narration on ${label} ${way} never paints another page on the wa
  const usable=map.intervals.filter((i:any)=>at(i)<i.end);
  const one=usable.filter((i:any)=>i.section===0),two=usable.filter((i:any)=>i.section===1);
  const late=one.length-6;
- // Sentence by sentence on a later page of a chapter and across the chapter end; or long jumps in both directions.
- const jumps:[string,any][]=row==="near"?[
+ const steps:[string,any][]=[
+  // Sentence by sentence on a later page of a chapter, across the chapter end, and long jumps in both directions.
   ["chapter one late",one[late]],
   ["next sentence",one[late+1]],
   ["next sentence again",one[late+2]],
-  ["chapter two start",two[0]],
- ]:[
   ["chapter two start",two[0]],
   ["chapter two end",two[two.length-1]],
   ["chapter one end",one[one.length-1]],
   ["chapter two end again",two[two.length-1]],
  ];
+ const from={near:0,over:2,far:4}[row],jumps=steps.slice(from,from+3);
  for(const [name,interval] of jumps){
   await page.evaluate((mark)=>{(window as any).__mark=mark;},name);
   await showControls(page,".inline-reader");
