@@ -1,13 +1,13 @@
 // The Library (#577, spec #572 "The Library"; boards Library.dc.html, LibraryList.dc.html, DesktopLibrary.dc.html):
-// the library by work (#528) with this device's newer places, one tile per work. The head (Title, Search, the plus),
-// Continue, the chips (the Series chip's list is #567's), the heading named by the chip, and the tiles with the cover
-// marks of #556 or the list rows with the Book page's place line. One control, "<sort> · <view>", opens the
+// the library by work (#528) with this device's newer places, one row or tile per work. The head (Title, Search, the
+// plus), the chips (the Series chip's list is #567's), Continue and Continue a series, the heading named by the chip,
+// and the list rows (the author, the place and where the book plays from) or the tiles with the cover marks of #556. One control, "<sort> · <view>", opens the
 // sort-and-view Picker (#578; boards LibrarySort.dc.html, LibraryShelf.dc.html, LibraryList.dc.html): Sort, View and
 // the Shelf (Want to read, Reading, Finished; #721 part c1, in place of Hardcover's shelf and list); a shelf in use is a
 // chip under the heading that clears it.
 // What it shows is in library-filter.ts.
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ArrowRight, Compass, Pause, Play, Search, Plus, X, Loader2 } from "lucide-react";
+import { ArrowRight, CircleArrowDown, Cloud, Compass, Pause, Play, Search, Plus, X, Loader2 } from "lucide-react";
 import { coverMarks, COVER_MARK_NAMES, type CoverMark, type CoverMarks } from "../cover-marks";
 import { BookRow } from "../parts/BookRow";
 import { Button } from "../parts/Button";
@@ -26,13 +26,13 @@ import {
   ALL_CHIP,
   chipLabel,
   continueShown,
-  continueWork,
+  libraryShortcuts,
+  librarySource,
   controlLabel,
   emptyShelf,
   filterLibrary,
   LIBRARY_CHIPS,
-  listLine,
-  listRowLine,
+  shortPlace,
   NO_SHELF,
   progressFraction,
   SHELF_NAMES,
@@ -81,6 +81,7 @@ export function LibraryPage({
   beside,
   favorites,
   onDevice,
+  online,
   openWork,
   navigate,
 }: {
@@ -89,7 +90,7 @@ export function LibraryPage({
   /**
    * The works decide what stands above the chips (`libraryDecided`, #841): the device's stored works and places have
    * been read, and a device that holds no works has the server's first answer. Until then an empty list is not an
-   * empty library, and neither the Continue block nor the chips are drawn: the chips do not move once they are shown.
+   * empty library. The chips stay above Continue as the library changes.
    */
   decided: boolean;
   /** This device holds no works and the server gave none (#1080), and why: there is no library to call empty. */
@@ -120,6 +121,7 @@ export function LibraryPage({
   favorites: string[];
   /** Works kept on this device and complete. */
   onDevice: ReadonlySet<string>;
+  online: boolean;
   /** Opens `#book/<workId>`. */
   openWork: (workId: string) => void;
   navigate: (page: Page) => void;
@@ -150,7 +152,8 @@ export function LibraryPage({
   };
   const input = { chip, query, favorites, onDevice, shelf };
   const shown = sortLibrary(filterLibrary(works, input), sort);
-  const featured = continueShown(chip, query, shelf) ? continueWork(works) : null;
+  const { recent, series } = decided && !searching && continueShown(chip, query, shelf)
+    ? libraryShortcuts(works) : { recent: [], series: [] };
   const [picking, setPicking] = useState(false);
   const control = useRef<HTMLButtonElement>(null);
   const label = controlLabel(sort, view);
@@ -209,10 +212,6 @@ export function LibraryPage({
           <ArrowRight size={16} aria-hidden="true" />
         </button>
       )}
-      {featured && decided && !seriesShown && <ContinueCard work={featured} books={books} onOpen={() => openWork(featured.workId)} />}
-      {/* The chips come with what stands above them, never before it: drawn first and pushed down by the Continue
-          block a moment later, a tap on one landed on that block (#841). The Series chip's list has no Continue
-          block above it, so there they are drawn at once. */}
       {(decided || seriesShown) && (
         <div className="library-chips" role="group" aria-label="Filter your library">
           {LIBRARY_CHIPS.map((value) => (
@@ -221,6 +220,33 @@ export function LibraryPage({
             </Chip>
           ))}
         </div>
+      )}
+      {recent.length > 0 && (
+        <section className="library-recent" aria-label="Continue">
+          {recent.map((work, index) => (
+            <ContinueCard key={work.workId} work={work} books={index === 0 ? books : []} onOpen={() => openWork(work.workId)} />
+          ))}
+        </section>
+      )}
+      {series.length > 0 && (
+        <section className="library-next" aria-label="Continue a series">
+          <h2 className="type-heading">Continue a series</h2>
+          <div className="library-next-books">
+            {series.map(({ work, name, id, label }) => (
+              <div key={id}>
+                <button type="button" className="library-tile-open" onClick={() => openWork(work.workId)}>
+                  <span className="library-cover">
+                    <Cover src={work.cover} title={work.title} author={work.author} workId={work.workId} lazy />
+                  </span>
+                  <span className="library-tile-title type-label">{work.title}</span>
+                </button>
+                <button type="button" className="library-next-link type-label" onClick={() => openSeries(id)}>
+                  #{label} · {name}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
       {decided && !seriesShown && <LibraryActivity works={works} openWork={openWork} />}
       {!decided && !seriesShown ? (
@@ -286,7 +312,7 @@ export function LibraryPage({
             ) : (
               <ul className="part-group library-list" aria-label={shelfHeading(chip)}>
                 {shown.map((work) => (
-                  <WorkRow key={work.workId} work={work} onOpen={() => openWork(work.workId)} />
+                  <WorkRow kept={onDevice.has(work.workId)} online={online} key={work.workId} work={work} onOpen={() => openWork(work.workId)} />
                 ))}
               </ul>
             )
@@ -366,10 +392,30 @@ function WorkTile({ work, onOpen }: { work: LibraryWork; onOpen: () => void }) {
  * A list row: a Book row without a chevron: cover, title, the author and the place line (or the download's line),
  * the marks as muted icons on the right edge; it opens the book.
  */
-function WorkRow({ work, onOpen }: { work: LibraryWork; onOpen: () => void }) {
+function WorkRow({ work, kept, online, onOpen }: { work: LibraryWork; kept: boolean; online: boolean; onOpen: () => void }) {
   const marks = coverMarks(work);
   const kinds = marks.kind === "downloading" ? [{ kind: "audiobook" as const }] : marks.marks.map((mark) => ({ kind: MARK_KIND[mark], name: COVER_MARK_NAMES[mark] }));
-  return <BookRow title={work.title} status={listRowLine(work)} cover={work.cover || null} edgeMarks={kinds} onClick={onOpen} />;
+  const source = librarySource(work, kept, online);
+  const progress = progressFraction(work);
+  return (
+    <BookRow title={work.title} actionLabel={`About ${work.title}`} workId={work.workId} cover={work.cover || null} edgeMarks={kinds} onClick={onOpen}
+      status={
+        <span className="library-row-details">
+          <span className="library-row-author">{work.author}</span>
+          <span className="library-row-place">
+            {source && (
+              <span className="library-row-icon" role="img" aria-label={source} title={source}>
+                {kept ? <CircleArrowDown size={15} aria-hidden="true" /> : <Cloud size={15} aria-hidden="true" />}
+              </span>
+            )}
+            <span className="library-row-time">{shortPlace(work)}</span>
+            {progress > 0 && <ProgressBar progress={progress} />}
+          </span>
+          {source && <span aria-hidden="true" className="library-row-source">{source}</span>}
+        </span>
+      }
+    />
+  );
 }
 
 /**
@@ -436,16 +482,16 @@ function ContinueCard({ work, books, onOpen }: { work: LibraryWork; books: Book[
   const recording = chosenRecording(work);
   const book = recording ? books.find((b) => b.recordingId === recording.recordingId && b.tracks.length > 0) ?? null : null;
   const active = !!book && player.book?.id === book.id;
+  const place = shortPlace(work);
   return (
-    <section className="library-continue" aria-label="Continue">
-      <button type="button" className="library-continue-open" onClick={onOpen} aria-label={`Continue ${work.title}`}>
+    <div className="library-continue">
+      <button type="button" className="library-continue-open" onClick={onOpen} aria-label={`Continue ${work.title}`} aria-description={place}>
         <span className="library-continue-cover" aria-hidden="true">
-          <Cover src={work.cover} title={work.title} workId={work.workId} />
+          <Cover src={work.cover} title={work.title} workId={work.workId} compact />
         </span>
         <span className="library-continue-text">
-          <span className="type-caption library-continue-label">Continue</span>
           <span className="library-continue-title type-body">{work.title}</span>
-          <span className="library-continue-line type-label">{listLine(work)}</span>
+          <span className="library-continue-line type-label">{place}</span>
           <ProgressBar progress={progressFraction(work)} />
         </span>
       </button>
@@ -459,6 +505,6 @@ function ContinueCard({ work, books, onOpen }: { work: LibraryWork; books: Book[
           {active && player.loading ? <Loader2 size={20} className="spin" /> : active && player.playing ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" />}
         </button>
       )}
-    </section>
+    </div>
   );
 }

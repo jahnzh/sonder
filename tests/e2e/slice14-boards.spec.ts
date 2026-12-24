@@ -100,6 +100,7 @@ const states: Record<string, (page: Page, size: Size) => Promise<void>> = {
   "library-grid": async (page) => {
     await narrated(page);
     await go(page, "#library");
+    await chooseView(page, "Grid");
     await expect(page.locator(".library-head").getByRole("heading", { level: 1, name: "Library", exact: true })).toBeVisible();
   },
   "library-list": async (page) => {

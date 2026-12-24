@@ -6,13 +6,13 @@
 import { coverMarks } from "../cover-marks";
 import { downloadLine, WANT_TO_READ } from "../status-lines";
 import type { LibraryWork } from "../types";
-import { workProgress } from "../work-progress";
+import { readingPercent, workProgress } from "../work-progress";
 import { readable } from "../ebook-choice";
 import { chosenRecording, placeLine } from "./book-model";
 import { SERIES_CHIP } from "./library-series-model";
 
 /** The chips in the boards' order, by the value the device remembers; "All books" is shown as "All". */
-export const LIBRARY_CHIPS = ["All books", SERIES_CHIP, "In progress", "Ready to listen", "Ready to read", "Not started", "Finished", "On device", "Favorites"] as const;
+export const LIBRARY_CHIPS = ["All books", "In progress", "On device", "Finished", SERIES_CHIP, "Ready to listen", "Ready to read", "Not started", "Favorites"] as const;
 export type LibraryChip = (typeof LIBRARY_CHIPS)[number];
 export const ALL_CHIP: LibraryChip = "All books";
 
@@ -37,7 +37,7 @@ export function readSort(stored: string | null | undefined): SortOrder {
   return (SORT_ORDERS as readonly string[]).includes(stored ?? "") ? (stored as SortOrder) : "recent";
 }
 export function readView(stored: string | null | undefined): "grid" | "list" {
-  return stored === "list" ? "list" : "grid";
+  return stored === "grid" ? "grid" : "list";
 }
 export type LibraryView = "grid" | "list";
 
@@ -207,16 +207,6 @@ export function sortLibrary(works: readonly LibraryWork[], order: SortOrder): Li
   return [...works].sort((a, b) => compare(a, b) || byTitle(a, b));
 }
 
-/** The Continue card's book: the work In progress with the newest place; none without one. */
-export function continueWork(works: readonly LibraryWork[]): LibraryWork | null {
-  let best: LibraryWork | null = null;
-  for (const work of works) {
-    if (workProgress(work) !== "in-progress") continue;
-    if (!best || latestPlace(work) > latestPlace(best)) best = work;
-  }
-  return best;
-}
-
 /** Continue is shown only on All, with no shelf and no search. */
 export function continueShown(chip: LibraryChip, query: string, shelf: ShelfFilter): boolean {
   return chip === ALL_CHIP && !query.trim() && shelf === "all";
@@ -227,12 +217,6 @@ export function listLine(work: LibraryWork): string {
   const marks = coverMarks(work);
   if (marks.kind === "downloading") return downloadLine({ status: "downloading", progress: marks.percent / 100 }) ?? "";
   return placeLine(work, null);
-}
-
-/** The list row's second line: the author and the place line, or the download's line alone. */
-export function listRowLine(work: LibraryWork): string {
-  const line = listLine(work);
-  return coverMarks(work).kind === "downloading" || !work.author ? line : `${work.author} · ${line}`;
 }
 
 /** The heading over the shelf: the chip's name ("All books", "In progress", …). */
@@ -254,4 +238,67 @@ export function emptyShelf(
   if (input.shelf !== "all") inUse.push(SHELF_NAMES[input.shelf]);
   if (input.query.trim()) inUse.push(`“${input.query.trim()}”`);
   return { title: "No books", inUse, action: "clear" };
+}
+
+/**
+ * What stands above the shelf: the four books In progress with the newest places (Continue), and at most six series
+ * (Continue a series), each with the volume in progress or else the one after the last one started. A volume needs a
+ * number of its own, a file to open, and is not shown twice; an order is never read out of a title.
+ */
+export function libraryShortcuts(works: readonly LibraryWork[]) {
+  const members = works.filter((work) => work.inLibrary);
+  const recent = members.filter((work) => workProgress(work) === "in-progress")
+    .sort((a, b) => latestPlace(b) - latestPlace(a)).slice(0, 4);
+  type Entry = { work: LibraryWork; id: string; name: string; position: number; label: string };
+  const groups = new Map<string, Entry[]>();
+  for (const work of members) {
+    for (const { id, name, position, positionLabel } of work.series) {
+      if (!id || !name.trim() || position == null || !Number.isFinite(position)) continue;
+      const entries = groups.get(id) ?? [];
+      entries.push({ work, id, name, position, label: positionLabel || String(position) });
+      groups.set(id, entries);
+    }
+  }
+  const seen = new Set(recent.map((work) => work.workId));
+  const series: Entry[] = [];
+  const candidates = [...groups.values()].flatMap((entries) => {
+    entries.sort((a, b) => a.position - b.position);
+    const started = entries.filter(({ work }) => workProgress(work) !== "not-started");
+    if (!started.length) return [];
+    const active = started.filter(({ work }) => workProgress(work) === "in-progress")
+      .sort((a, b) => latestPlace(b.work) - latestPlace(a.work))[0];
+    const last = started[started.length - 1];
+    const entry = active ?? entries.find(({ position }) => position > last.position);
+    if (!entry || (!chosenRecording(entry.work)?.tracks.length && !entry.work.ebooks.some(readable))) return [];
+    return [{ entry, updated: latestPlace((active ?? last).work) }];
+  });
+  for (const { entry } of candidates.sort((a, b) => b.updated - a.updated)) {
+    if (seen.has(entry.work.workId)) continue;
+    seen.add(entry.work.workId);
+    series.push(entry);
+    if (series.length === 6) break;
+  }
+  return { recent, series };
+}
+
+/** The place line without its chapter, for a list row and a Continue card; the ebook's percentage for a book that is read. */
+export function shortPlace(work: LibraryWork): string {
+  const line = listLine(work);
+  if (workProgress(work) !== "in-progress" || coverMarks(work).kind === "downloading") return line;
+  const percent = readingPercent(work);
+  if (percent != null) return `${percent}% of the ebook`;
+  if (line === "Not started") return `${Math.round(progressFraction(work) * 100)}% complete`;
+  return line.replace(/^Chapter [0-9]+ · /, "");
+}
+
+/** Where a row's book plays from: this device (kept and complete), a stream while there is a connection, or neither. */
+export function librarySource(work: LibraryWork, kept: boolean, online: boolean): "On device" | "Stream" | null {
+  if (kept) return "On device";
+  const recording = chosenRecording(work);
+  if (!online || !recording?.tracks.length || recording.faults?.recording) return null;
+  const available = recording.tracks.every((track) =>
+    (!recording.faults?.server && (recording.serverStored || track.serverAvailable || track.sourceType === "local")) ||
+    (!recording.faults?.original && track.sourceType !== "local"),
+  );
+  return available ? "Stream" : null;
 }

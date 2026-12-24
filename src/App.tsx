@@ -92,7 +92,8 @@ import { ALL_CHIP, readChip, readShelf, readSort, readView, type LibraryChip, ty
 const LIBRARY_CHIP_KEY = "sonder-library-chip";
 // The sort-and-view control's choices (#578), remembered on this device for this account like the chip.
 const LIBRARY_SORT_KEY = "sonder-library-sort";
-const LIBRARY_VIEW_KEY = "sonder-library-view";
+// A name of its own since List is the view a device starts with: builds before it wrote "grid" without a choice.
+const LIBRARY_VIEW_KEY = "sonder-library-view-chosen";
 // The Hardcover shelf and list an earlier build kept; read once as the shelf it stood for (#721 part c1).
 const LIBRARY_HARDCOVER_KEY = "sonder-library-hardcover";
 const LIBRARY_SHELF_KEY = "sonder-library-shelf";
@@ -988,6 +989,7 @@ function LibraryApp({
                 beside={seriesBeside && seriesRouteId !== null ? { id: seriesRouteId, page: seriesPage(seriesRouteId, true) } : null}
                 favorites={favorites}
                 onDevice={keptComplete}
+                online={online}
                 openWork={openWork}
                 navigate={navigate}
               />
