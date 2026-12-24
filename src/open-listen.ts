@@ -13,7 +13,7 @@ export function useOpenListen(): (book: Book) => void {
   const { navigate } = useAddress();
   const p = useTransport();
   // `ended`: the player answered without taking the book (its device copy is incomplete, say); Now playing opens all the
-  // same, as it did before, but shows the player's error only for the book the player has.
+  // same and shows the player's error, which is about the recording last asked for.
   const [opening, setOpening] = useState<{ book: Book; ended: boolean } | null>(null);
   const taken = !!opening && (opening.ended || p.book?.recordingId === opening.book.recordingId);
   useEffect(() => {
@@ -23,7 +23,7 @@ export function useOpenListen(): (book: Book) => void {
   }, [opening, taken]);
   return (book) => {
     if (p.book?.recordingId === book.recordingId) {
-      if (!p.playing) p.toggle();
+      p.resume();
       navigate({ name: "listen", workId: book.workId });
       return;
     }

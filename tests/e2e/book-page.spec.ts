@@ -256,6 +256,92 @@ test("Listen opens Now playing while the audio is still on its way, and the book
   await expect.poll(async () => (await audioState(page))?.paused).toBe(true);
 });
 
+test("Listen pressed again while the audio is on its way leaves the book loading, and it plays", async ({ page }) => {
+  const book = await importBook(page, unique("Listen twice book"));
+  await instrument(page);
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  let asked = 0;
+  await page.route((url) => /^\/api\/media\/[^/]+$/.test(url.pathname), async (route) => {
+    asked++;
+    await held;
+    await route.continue().catch(() => {});
+  });
+  await page.goto(address(book.workId));
+  const nowPlaying = page.getByRole("dialog", { name: "Now playing", exact: true });
+  await region(page).getByRole("button", { name: "Listen", exact: true }).click();
+  await expect(nowPlaying.locator(".now-playing-listen")).toBeVisible();
+  await expect.poll(() => asked).toBeGreaterThan(0);
+  expect((await audioState(page))!.paused).toBe(false);
+  await page.goBack();
+  await region(page).getByRole("button", { name: "Listen", exact: true }).click();
+  await expect(nowPlaying.locator(".now-playing-listen")).toBeVisible();
+  // It paused the book here before (#1079).
+  expect((await audioState(page))!.paused).toBe(false);
+  answer();
+  await expect.poll(async () => (await audioState(page))?.startedAt ?? null).not.toBeNull();
+  expect((await audioState(page))!.paused).toBe(false);
+  await nowPlaying.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect.poll(async () => (await audioState(page))?.paused).toBe(true);
+  // Listen on the paused book plays it on.
+  await page.goBack();
+  await region(page).getByRole("button", { name: "Listen", exact: true }).click();
+  await expect.poll(async () => (await audioState(page))?.paused).toBe(false);
+});
+
+test("Listen after the audio failed asks for it again", async ({ page }) => {
+  const book = await importBook(page, unique("Failed Listen book"));
+  await instrument(page);
+  let refuse = true;
+  await page.route((url) => /^\/api\/media\/[^/]+$/.test(url.pathname), (route) => (refuse ? route.fulfill({ status: 502, body: "" }) : route.continue()));
+  await page.goto(address(book.workId));
+  await region(page).getByRole("button", { name: "Listen", exact: true }).click();
+  const nowPlaying = page.getByRole("dialog", { name: "Now playing", exact: true });
+  await expect(nowPlaying.getByRole("alert")).toBeVisible();
+  refuse = false;
+  await page.goBack();
+  await region(page).getByRole("button", { name: "Listen", exact: true }).click();
+  await expect.poll(async () => (await audioState(page))?.startedAt ?? null).not.toBeNull();
+  await expect(nowPlaying.getByRole("alert")).toHaveCount(0);
+});
+
+for (const other of [false, true])
+  test(`Listen on a book whose device copy is incomplete says so in Now playing, with ${other ? "another" : "no"} book in the player`, async ({ page }) => {
+    const book = await importBook(page, unique("Incomplete copy"));
+    await instrument(page);
+    const nowPlaying = page.getByRole("dialog", { name: "Now playing", exact: true });
+    if (other) {
+      const first = await importBook(page, unique("Playing before"));
+      await page.goto(address(first.workId));
+      await region(page).getByRole("button", { name: "Listen", exact: true }).click();
+      await expect.poll(async () => (await audioState(page))?.startedAt ?? null).not.toBeNull();
+      await page.goBack();
+    }
+    await page.goto(address(book.workId));
+    await expect(region(page).getByRole("button", { name: "Listen", exact: true })).toBeEnabled();
+    // Plays from is Device copy, and the copy has lost its stored sections.
+    await page.evaluate(
+      ({ recordingId, trackId }) =>
+        new Promise<void>((resolve, reject) => {
+          const open = indexedDB.open("sonder");
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const tx = open.result.transaction(["preferences", "downloads"], "readwrite");
+            tx.objectStore("preferences").put({ key: `playback-source:${recordingId}`, value: "device" });
+            tx.objectStore("downloads").put({ trackId, recordingId, storage: "chunks", size: 5_124_992, mime: "audio/mpeg", completedAt: 1 });
+            tx.oncomplete = () => { open.result.close(); resolve(); };
+            tx.onerror = () => reject(tx.error);
+          };
+        }),
+      { recordingId: book.recordingId, trackId: book.tracks[0].id },
+    );
+    await region(page).getByRole("button", { name: "Listen", exact: true }).click();
+    await expect(nowPlaying.getByRole("heading", { name: book.title, exact: true })).toBeVisible();
+    // With nothing in the player, Now playing then makes the book ready itself, and the first look has already dropped
+    // the record of the incomplete copy: the reason then reads that the copy is missing.
+    await expect(nowPlaying.getByRole("alert")).toHaveText(other ? /^This device copy is incomplete\./ : /^This device copy is (incomplete\.|missing or marked faulty\.)/);
+  });
+
 test("a book whose audiobook is downloading: the download's line and bar, Get for the ebook, Needs an ebook", async ({ page }) => {
   const book = await importBook(page, unique("Getting book"), false);
   await routeWork(page, book.workId, (work) => ({
