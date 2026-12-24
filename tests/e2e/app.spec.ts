@@ -244,72 +244,81 @@ test("Now playing: a speed of 2.4× shows in the time left and is kept after a r
 });
 // The books this device keeps are shown before the server has answered (#1080): the book started since they were
 // stored is the one in the mini player from its first moment, or a tap at once opens another book.
-test("after a reload the mini player holds the book last played from its first moment", async ({ page }) => {
-  // The device keeps its books in the order of their ids: of two books of its own the test plays the last, so that the
-  // first book of the library, the one shown when none is known as started, is never the right one by chance.
-  const own = [await importOwnBook(page, "Mini player"), await importOwnBook(page, "Mini player")].sort((a, b) => (a.id < b.id ? -1 : 1))[1]!;
-  await page.goto(`/#book/${encodeURIComponent(own.workId)}`);
-  // The device stores the library as it is before the book is played, and reads it from the server again only after
-  // the look: a read in between would bring the book as started already.
-  await expect(page.getByRole("region", { name: "Book", exact: true }).getByRole("button", { name: "Listen", exact: true })).toBeEnabled();
-  await expect.poll(() => page.evaluate(async (workId) => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const open = indexedDB.open("sonder");
-      open.onsuccess = () => resolve(open.result);
-      open.onerror = () => reject(open.error);
+// The server's answers are held with page.route: once a service worker controls the page, WebKit's requests no longer pass
+// it (#523), so it is blocked here. What the device keeps is read by the page itself.
+test.describe("with no service worker", () => {
+  test.use({ serviceWorkers: "block" });
+  test("after a reload the mini player holds the book last played from its first moment", async ({ page }) => {
+    // The device keeps its books in the order of their ids: of two books of its own the test plays the last, so that the
+    // first book of the library, the one shown when none is known as started, is never the right one by chance.
+    const own = [await importOwnBook(page, "Mini player"), await importOwnBook(page, "Mini player")].sort((a, b) => (a.id < b.id ? -1 : 1))[1]!;
+    await page.goto(`/#book/${encodeURIComponent(own.workId)}`);
+    // The device stores the library as it is before the book is played, and reads it from the server again only after
+    // the look: a read in between would bring the book as started already.
+    await expect(page.getByRole("region", { name: "Book", exact: true }).getByRole("button", { name: "Listen", exact: true })).toBeEnabled();
+    await expect.poll(() => page.evaluate(async (workId) => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const open = indexedDB.open("sonder");
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      const all = (store: string) => new Promise<{ workId: string }[]>((resolve, reject) => {
+        const read = db.transaction(store).objectStore(store).getAll();
+        read.onsuccess = () => resolve(read.result);
+        read.onerror = () => reject(read.error);
+      });
+      const [books, works] = [await all("books"), await all("works")];
+      db.close();
+      return [books, works].every((rows) => rows.some((row) => row.workId === workId));
+    }, own.workId)).toBe(true);
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    let heldRequests = 0;
+    await page.route(/\/api\/(books|library)(\?|$)/, async (route) => { heldRequests++; await held; await route.continue(); });
+    await listenOnBookPage(page);
+    const dock = page.locator(".player-dock");
+    await expect
+      .poll(async () => (await (await page.request.get("/api/books")).json()).find((b: { id: string }) => b.id === own.id).progress?.position || 0, { timeout: 12000 })
+      .toBeGreaterThan(1);
+    await dock.getByRole("button", { name: "Pause", exact: true }).click();
+    await expect(dock.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    await page.addInitScript(() => {
+      const titles: string[] = ((window as any).__dockTitles = []);
+      new MutationObserver(() => {
+        const title = document.querySelector(".player-dock .dock-book strong")?.textContent;
+        if (title && titles.at(-1) !== title) titles.push(title);
+      }).observe(document, { childList: true, subtree: true, characterData: true });
+      // The places saved on this device come late: the read of its reading places, the last part of that read, is
+      // answered only once the test has looked. Its transaction is kept open with reads of its own until then.
+      const getAll = IDBObjectStore.prototype.getAll;
+      IDBObjectStore.prototype.getAll = function (this: IDBObjectStore, ...args: any[]) {
+        const request = (getAll as any).apply(this, args) as IDBRequest;
+        const query = args[0];
+        if ((query?.lower ?? query?.query?.lower) !== "reader-position:" || (window as any).__placesFree) return request;
+        (window as any).__placesHeld = true;
+        let done: ((event: Event) => void) | null = null;
+        Object.defineProperty(request, "onsuccess", { get: () => done, set: (handler) => { done = handler; } });
+        const wait = () => {
+          if ((window as any).__placesFree) done?.call(request, { target: request, type: "success", preventDefault() {}, stopPropagation() {} } as unknown as Event);
+          else this.get("").onsuccess = wait;
+        };
+        request.addEventListener("success", wait);
+        return request;
+      } as typeof getAll;
     });
-    const all = (store: string) => new Promise<{ workId: string }[]>((resolve, reject) => {
-      const read = db.transaction(store).objectStore(store).getAll();
-      read.onsuccess = () => resolve(read.result);
-      read.onerror = () => reject(read.error);
-    });
-    const [books, works] = [await all("books"), await all("works")];
-    db.close();
-    return [books, works].every((rows) => rows.some((row) => row.workId === workId));
-  }, own.workId)).toBe(true);
-  let answer = () => {};
-  const held = new Promise<void>((resolve) => { answer = resolve; });
-  await page.route(/\/api\/(books|library)(\?|$)/, async (route) => { await held; await route.continue(); });
-  await listenOnBookPage(page);
-  const dock = page.locator(".player-dock");
-  await expect
-    .poll(async () => (await (await page.request.get("/api/books")).json()).find((b: { id: string }) => b.id === own.id).progress?.position || 0, { timeout: 12000 })
-    .toBeGreaterThan(1);
-  await dock.getByRole("button", { name: "Pause", exact: true }).click();
-  await expect(dock.getByRole("button", { name: "Play", exact: true })).toBeVisible();
-  await page.addInitScript(() => {
-    const titles: string[] = ((window as any).__dockTitles = []);
-    new MutationObserver(() => {
-      const title = document.querySelector(".player-dock .dock-book strong")?.textContent;
-      if (title && titles.at(-1) !== title) titles.push(title);
-    }).observe(document, { childList: true, subtree: true, characterData: true });
-    // The places saved on this device come late: the read of its reading places, the last part of that read, is
-    // answered only once the test has looked. Its transaction is kept open with reads of its own until then.
-    const getAll = IDBObjectStore.prototype.getAll;
-    IDBObjectStore.prototype.getAll = function (this: IDBObjectStore, ...args: any[]) {
-      const request = (getAll as any).apply(this, args) as IDBRequest;
-      const query = args[0];
-      if ((query?.lower ?? query?.query?.lower) !== "reader-position:" || (window as any).__placesFree) return request;
-      (window as any).__placesHeld = true;
-      let done: ((event: Event) => void) | null = null;
-      Object.defineProperty(request, "onsuccess", { get: () => done, set: (handler) => { done = handler; } });
-      const wait = () => {
-        if ((window as any).__placesFree) done?.call(request, { target: request, type: "success", preventDefault() {}, stopPropagation() {} } as unknown as Event);
-        else this.get("").onsuccess = wait;
-      };
-      request.addEventListener("success", wait);
-      return request;
-    } as typeof getAll;
+    heldRequests = 0;
+    await page.reload();
+    await expect(dock.locator(".dock-book strong")).toHaveText(own.title);
+    expect(await page.evaluate(() => (window as any).__placesHeld)).toBe(true);
+    // The server's answers are held too: the look is at what the device alone gives.
+    await expect.poll(() => heldRequests).toBeGreaterThan(0);
+    await page.evaluate(() => { (window as any).__placesFree = true; });
+    const answered = page.waitForResponse("**/api/books");
+    answer();
+    await (await answered).finished();
+    await expect(dock.locator(".dock-book strong")).toHaveText(own.title);
+    expect(await page.evaluate(() => (window as any).__dockTitles)).toEqual([own.title]);
   });
-  await page.reload();
-  await expect(dock.locator(".dock-book strong")).toHaveText(own.title);
-  expect(await page.evaluate(() => (window as any).__placesHeld)).toBe(true);
-  await page.evaluate(() => { (window as any).__placesFree = true; });
-  const answered = page.waitForResponse("**/api/books");
-  answer();
-  await (await answered).finished();
-  await expect(dock.locator(".dock-book strong")).toHaveText(own.title);
-  expect(await page.evaluate(() => (window as any).__dockTitles)).toEqual([own.title]);
 });
 // The Android app's player, on a bridge the test holds: each beside a page of its own that only asks the server.
 test("the Android app: an external seek while the first one is on its way wins and is saved", { tag: "@smoke" }, async ({ page, browser }) => {
