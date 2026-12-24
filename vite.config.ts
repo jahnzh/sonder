@@ -19,5 +19,6 @@ export default defineConfig({
     },
   ],
   server: { port: 5173, proxy: { "/api": "http://127.0.0.1:3001" } },
-  build: { target: "es2022" },
+  // One stylesheet: a page that is a file of its own needs only its script, which can be asked for again (src/own-file.ts).
+  build: { target: "es2022", cssCodeSplit: false },
 });

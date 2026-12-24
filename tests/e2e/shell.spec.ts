@@ -172,6 +172,10 @@ test("the offline line: on the Library, a Book page and Settings, not on Activit
   await place(page, "Settings").click();
   await expect(page).toHaveURL(/#settings$/);
   await expect(line(page)).toHaveText(OFFLINE);
+  // Settings is a file of its own: with no service worker to answer it, the page says it could not be loaded, and the
+  // tab bar and the mini player stay (#908, page-files.spec.ts).
+  await expect(page.getByRole("alert").filter({ hasText: "This page could not be loaded" }).getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
+  await expect(page.locator(".player-dock")).toBeVisible();
 
   // Activity says No connection itself (#458, #522): no line there.
   await place(page, "Activity").click();
