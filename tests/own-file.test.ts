@@ -54,7 +54,7 @@ test("an import that fails again uses a new address each time", async () => {
   const load = ownFile(broken([]), {
     base: BASE, wait: 1_000,
     fetch: async () => script(),
-    importAt: async (url) => { addresses.push(new URL(url).search); if (addresses.length < 3) throw new TypeError("cut off"); return { page: "settings" }; },
+    importAt: async (url) => { addresses.push(new URL(url).search); if (addresses.length < 3) throw new TypeError(`Failed to fetch dynamically imported module: ${url}`); return { page: "settings" }; },
   });
   await assert.rejects(load(), failure("unreached"));
   await assert.rejects(load(), failure("unreached"));
@@ -127,7 +127,11 @@ test("the check of the address stops after the head of the answer", async () => 
 });
 
 test("an error of the file's own code is passed on", async () => {
-  const own = new ReferenceError("x is not defined");
-  const load = ownFile(broken([]), { base: BASE, wait: 1_000, fetch: async () => script(), importAt: async () => { throw own; } });
-  await assert.rejects(load(), (error) => error === own);
+  const startsWith = (error: Error) =>
+    ownFile(broken([]), { base: BASE, wait: 1_000, fetch: async () => script(), importAt: async () => { throw error; } })();
+  for (const own of [new ReferenceError("x is not defined"), new TypeError("Cannot read properties of null (reading 'name')")])
+    await assert.rejects(startsWith(own), (error) => error === own);
+  // What Chromium, Firefox and WebKit say of a file that did not come.
+  for (const message of [`Failed to fetch dynamically imported module: ${BASE}`, `error loading dynamically imported module: ${BASE}`, "Importing a module script failed."])
+    await assert.rejects(startsWith(new TypeError(message)), failure("unreached"));
 });

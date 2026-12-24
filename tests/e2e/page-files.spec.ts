@@ -150,15 +150,33 @@ test("Settings on a slow line: the file that comes after its time shows the page
   expect(asked).toBe(1);
 });
 
+test("Settings that is cut off again on the way: the page says so and Try again brings it", async ({ page }) => {
+  await page.goto("/");
+  // The check of the address is answered; each import is cut off, also under its new address.
+  let imports = 0;
+  await page.route(SETTINGS, (route) => {
+    if (route.request().resourceType() !== "script") return route.continue();
+    imports++;
+    return route.abort("connectionreset");
+  });
+  await place(page, "Settings").click();
+  await expect(tryAgain(page)).toBeEnabled();
+  await expect(notLoaded(page)).not.toContainText("The app has an error on this page.");
+  expect(imports).toBeGreaterThanOrEqual(2);
+  await page.unroute(SETTINGS);
+  await tryAgain(page).click();
+  await expect(page.getByRole("navigation", { name: "Settings", exact: true }).getByRole("button", { name: /^Playback\b/ })).toBeVisible();
+});
+
 test("Settings whose own code fails: the page says so without Try again, the error is reported, and the app stays", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/");
-  await page.route(SETTINGS, (route) => route.fulfill({ contentType: "text/javascript", body: 'throw new RangeError("broken page")' }));
+  await page.route(SETTINGS, (route) => route.fulfill({ contentType: "text/javascript", body: "const book = null; book.brokenPage;" }));
   await place(page, "Settings").click();
   await expect(notLoaded(page)).toContainText("The app has an error on this page.");
   await expect(notLoaded(page).getByRole("button")).toHaveCount(0);
-  expect(errors.join()).toContain("broken page");
+  expect(errors).toHaveLength(1);
   await place(page, "Library").click();
   await expect(page.getByRole("heading", { level: 1, name: "Library", exact: true })).toBeVisible();
 });

@@ -245,7 +245,6 @@ export function PlayerProvider({
     if (cut) short.current = { generation: generation.current, wanted, target };
   }, [aim]);
   const persistAfterLoad = useRef(false);
-  const sourceSwitch = useRef<{ recordingId: string; entry: PositionEntry } | null>(null);
   const undoing = useRef(false);
   const pendingSkips = useRef<Promise<void> | null>(null);
   const [history, setHistory] = useState<{ recordingId: string; entries: PositionEntry[] } | null>(null);
@@ -706,11 +705,6 @@ export function PlayerProvider({
         return;
       }
       recordMove(targetPosition);
-      const sourcePosition = jump === "source" ? currentPosition() : null;
-      sourceSwitch.current = sourcePosition ? {
-        recordingId: sourcePosition.book.recordingId,
-        entry: { trackId: sourcePosition.track.id, position: sourcePosition.position, timestamp: Date.now(), kind: "source" },
-      } : null;
       releaseDeviceCopyUrl(objectUrl.current);
       objectUrl.current = local;
       streamLoad.current =
@@ -1342,13 +1336,6 @@ export function PlayerProvider({
         landing.current = { generation: generation.current, target, tries: 0, since: Date.now() };
         if (cut) short.current = { generation: generation.current, wanted, target };
       }
-      const switched = sourceSwitch.current;
-      sourceSwitch.current = null;
-      if (switched && state.current.book?.recordingId === switched.recordingId &&
-          state.current.track?.id === switched.entry.trackId && elementPlace() !== switched.entry.position) {
-        rememberPosition(switched.recordingId, switched.entry);
-        persistAfterLoad.current = true;
-      }
       setLoading(false);
       if (streamLoad.current) failures.clear();
       if (!objectUrl.current) noticedFor.current = null;
@@ -1440,7 +1427,6 @@ export function PlayerProvider({
     // stuck where the seek or buffer underrun left it.
     const failLoad = () => {
       // The load is abandoned: its source switch must not apply to a later one.
-      sourceSwitch.current = null;
       landing.current = null;
       setLoading(false);
       setPlaying(false);
