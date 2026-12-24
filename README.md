@@ -372,6 +372,10 @@ The Capacitor app in `android/` is sideloaded from Settings › App, which serve
 
 Next and previous track, forward and rewind from headphones, the lock screen and Bluetooth jump 30 seconds, as the app's buttons do, also in the background, with the phone locked and after the app's page is gone (`JumpPlayer.java`). The playback service holds one file of the book. It makes a jump within that file itself; the app's page saves the place and records the jump in Position history. A jump past the file's start or end goes to the page, which knows the other files, and so do the presses of the five seconds after it, so quick presses add up. While the page is gone, or has not opened a book yet, a jump stops at the file's start or end. The service also keeps the place of each jump it makes, and the app takes it over when its own save is older.
 
+A tap on the media notification, or on the player in the shade or on the lock screen, opens the app at Now playing on the book that plays (`src/open-playing.ts`). Playback goes on. If the app was swiped away meanwhile, its new page loads that book again from the place the service had at the tap, so the sound stops for a moment.
+
+Below Android 15 the app makes its page smaller while the keyboard is open (`MainActivity.java`), so the field you type in stays above it.
+
 ## Storage and security
 
 Authenticated feedback, private voice-note storage, transcription configuration and the inactive host intake contract are described in [docs/FEEDBACK.md](docs/FEEDBACK.md).

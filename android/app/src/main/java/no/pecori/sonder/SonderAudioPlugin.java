@@ -206,6 +206,25 @@ public class SonderAudioPlugin extends Plugin {
         SonderAudioService.setExternalTransportListener(externalTransportListener);
     }
 
+    /** A tap on the media notification: the page is told which recording is in the player, once it listens. */
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        super.handleOnNewIntent(intent);
+        if (intent == null || !intent.getBooleanExtra(SonderAudioService.OPEN_PLAYING_EXTRA, false)) return;
+        intent.removeExtra(SonderAudioService.OPEN_PLAYING_EXTRA);
+        // Recent apps starts the app again with the intent it was first opened with: that is not a tap.
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        Player player = SonderAudioService.getActivePlayer();
+        String recordingId = SonderSleepTimer.INSTANCE.recordingId();
+        if (player == null || recordingId == null) return;
+        // A page that holds no book (the app was swiped away) opens the book anew: at this place, not its last save.
+        if (currentLoadId == null) SonderSleepTimer.INSTANCE.savePlace();
+        JSObject event = new JSObject();
+        event.put("recordingId", recordingId);
+        event.put("playing", player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED);
+        notifyListeners("openPlaying", event, true);
+    }
+
     private interface ControllerTask {
         void run(@NonNull MediaController ctrl);
     }

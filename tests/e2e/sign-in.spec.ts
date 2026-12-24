@@ -134,6 +134,59 @@ async function signIn(page: Page) {
   await expect(page.getByRole("heading", { name: "Sign in" })).toHaveCount(0);
 }
 
+for (const [name, native, viewport] of [
+  ["native", true, PHONE],
+  ["web", false, { width: 390, height: 667 }],
+] as const) {
+  for (const resize of ["visual", "window"] as const) {
+    test(`Sign in keeps the focused password visible above the keyboard on ${name} with ${resize} resize`, async ({ browser }) => {
+      const page = await fresh(browser, viewport);
+      if (native) {
+        // Use the real native sign-in layout with the test server and web plugin implementations.
+        await page.addInitScript(() => {
+          const nativeWindow = window as Window & {
+            Capacitor?: { isNativePlatform: () => boolean };
+            CapacitorCustomPlatform?: { name: string };
+          };
+          nativeWindow.Capacitor = { isNativePlatform: () => true };
+          nativeWindow.CapacitorCustomPlatform = { name: "android" };
+          localStorage.setItem("sonder-server-origin", location.origin);
+        });
+      }
+      await page.goto(base);
+      await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      if (native) await expect(page.getByLabel("Server URL")).toBeVisible();
+      const password = page.getByLabel("Password", { exact: true });
+      await password.focus();
+      if (resize === "visual") await raiseKeyboard(page, KEYBOARD);
+      else await page.setViewportSize({ width: viewport.width, height: viewport.height - KEYBOARD });
+      const visible = () => password.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const view = window.visualViewport!;
+        return rect.top >= view.offsetTop && rect.bottom <= view.offsetTop + view.height;
+      });
+      await expect.poll(visible).toBe(true);
+      await page.getByLabel("Username").focus();
+      await password.focus();
+      await expect.poll(visible).toBe(true);
+      // The keyboard can change height after opening, for example when its number row appears.
+      if (resize === "visual") await raiseKeyboard(page, 430);
+      else await page.setViewportSize({ width: viewport.width, height: viewport.height - 430 });
+      await expect.poll(visible).toBe(true);
+      if (resize === "visual") {
+        await page.evaluate(() => {
+          Reflect.deleteProperty(window.visualViewport!, "height");
+          window.visualViewport!.dispatchEvent(new Event("resize"));
+        });
+      } else await page.setViewportSize(viewport);
+      await expect(password).toBeFocused();
+      await expect.poll(visible).toBe(true);
+      await page.context().close();
+    });
+  }
+}
+
 for (const [name, viewport] of [["phone", PHONE], ["desktop", DESKTOP]] as const) {
   test(`Sign in as its board on a ${name}`, async ({ browser }) => {
     const page = await fresh(browser, viewport);

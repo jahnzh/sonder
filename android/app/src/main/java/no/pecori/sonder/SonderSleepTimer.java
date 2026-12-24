@@ -118,6 +118,13 @@ final class SonderSleepTimer implements Player.Listener {
         if (context != null) context.updatedAt = Math.max(context.updatedAt, updatedAt);
     }
 
+    /** The recording in the player, or null when the player holds none the app has named. */
+    @Nullable String recordingId() {
+        if (player == null || player.getCurrentMediaItem() == null) return null;
+        ProgressContext context = progressContexts.get(trackId(player.getCurrentMediaItem()));
+        return context != null ? context.recordingId : null;
+    }
+
     /** Keeps the current place for the app to take over, as after a sleep stop. */
     void savePlace() {
         if (player != null) saveCheckpoint(player, -1);

@@ -8,6 +8,7 @@ import {
   useMemo,
 } from "react";
 import { PlayerProvider } from "./player";
+import { OpenPlaying } from "./open-playing";
 import { OfflineLine, PlaceNav, Toast, useConnection } from "./shell";
 import { connection, offlineLineShown } from "./connection";
 import { SeriesPage } from "./pages/series-page";
@@ -831,6 +832,7 @@ function LibraryApp({
       notify={notify}
       books={books}
     >
+      <OpenPlaying books={books} />
       <div className="app-shell" data-offline={offlineLine ? "" : undefined}>
         <PlaceNav current={page} attention={attentionDot} onPlace={choosePlace} />
         <div className="main-shell">
