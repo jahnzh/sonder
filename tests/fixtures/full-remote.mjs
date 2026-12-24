@@ -10,7 +10,8 @@ const { MODE: mode, SONDER_WEB_RUN: runId, SONDER_WEB_LEASES: leaseId, SONDER_CI
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const write = (file, data) => fs.writeFileSync(file, JSON.stringify(data));
 const count = Number(process.env.SONDER_WEB_COUNT);
-const counters = `memory.swap.max=0 memory.peak=100 memory.swap.peak=0 pids.max=${action === "native" ? 768 : 1536} pids.peak=120 memory.events.oom=0 memory.events.oom_kill=0 pids.events.max=0`
+const counters = `memory.swap.max=0 memory.peak=100 memory.swap.peak=0 pids.max=${action === "native" ? 768 : 1536} pids.peak=120 memory.events.oom=0 memory.events.oom_kill=0 memory.events.oom_group_kill=0 pids.events.max=0`
+  .replace("group_kill=0", mode === "group-kill" ? "group_kill=1" : "group_kill=0")
   .replace("oom=0", mode === "unsafe-counters" ? "oom=1" : "oom=0");
 if (action === "start") {
   const { sha } = JSON.parse(SONDER_CI_PLAN);
@@ -94,7 +95,7 @@ if (action === "start") {
   const end = i => {
     if (retry && mode === "not-run-skipped" && i === 1) return "skipped";
     if (retry) return mode === "not-run-again" && i === 1 ? "failed" : failed ? mode === "retry-timeout" ? "timedOut" : "failed" : "passed";
-    if (i === 0 && mode !== "outside-error") return mode === "retry-timeout" ? "timedOut" : "failed";
+    if (i === 0 && mode !== "outside-error" && mode !== "not-run-exit-0") return mode === "retry-timeout" ? "timedOut" : "failed";
     return i !== 1 ? "passed" : mode === "retry-stopped" ? "failed" : mode.startsWith("not-run") ? "skipped" : "passed";
   };
   const specs = ["first", "second", "third", "fourth", "fifth", "sixth"].slice(0, listed).map((id, i) => {

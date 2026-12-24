@@ -235,7 +235,7 @@ function outcomeOf(test) {
  * `failed`: the stage exited non-zero and its report is unusable, has run-level errors, shows no failing test,
  * disagrees with its own counts, or contains any failure that is not listed.
  * `passed_with_known_failures`: the stage exited non-zero and every failure is listed.
- * `passed`: the stage exited zero.
+ * `passed`: the stage exited zero and the report shows no failure.
  *
  * `report` may be null when the JSON file is absent; `reportError` then says why.
  */
@@ -262,8 +262,9 @@ export function classifyBrowserRun({ entries, report, reportError = null, stageE
   const knownFailures = [];
   const newFailures = [];
   for (const failure of failures) {
-    // An interrupted test did not finish: it is never a known failure, even if it is listed.
-    const entry = failure.interrupted ? null : listed.get(entryKey(failure.project, failure.file, failure.title));
+    // An interrupted test did not finish, and one that never ran did not even start: neither is a known failure, even
+    // if it is listed.
+    const entry = failure.interrupted || failure.notRun ? null : listed.get(entryKey(failure.project, failure.file, failure.title));
     if (entry) knownFailures.push({ ...entry, message: failure.message });
     else newFailures.push({ project: failure.project, file: failure.file, title: failure.title, line: failure.line, message: failure.message, ...(failure.notRun ? { neverRan: true } : {}) });
   }
@@ -277,7 +278,8 @@ export function classifyBrowserRun({ entries, report, reportError = null, stageE
   }
   const parts = { knownFailures, newFailures, flaky: [], listedPassed, listedNotRun };
 
-  if (stagePassed) {
+  // The report outranks the exit code: with a failure in it the stage has not passed.
+  if (stagePassed && failures.length === 0) {
     return { ...parts, result: "passed", error: null, summary: summarize("passed", parts, null) };
   }
 
@@ -298,6 +300,12 @@ export function classifyBrowserRun({ entries, report, reportError = null, stageE
 
   const result = error || newFailures.length > 0 ? "failed" : "passed_with_known_failures";
   return { ...parts, result, error, summary: summarize(result, parts, error) };
+}
+
+/** Whether a Playwright JSON report shows a failure, a test that never ran included, whatever the exit code was. */
+export function showsFailure(report) {
+  const collected = collectPlaywrightTests(report);
+  return collected.ok && collected.tests.some((t) => t.failed);
 }
 
 function summarize(result, { knownFailures, newFailures, flaky = [], listedPassed, listedNotRun }, error) {

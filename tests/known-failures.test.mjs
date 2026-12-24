@@ -359,6 +359,26 @@ test("rerun: a test that never ran because a hook failed is a failure until it p
   assert.equal(applyReruns(gate, [alone(tests[0]), alone(tests[1], "unexpected")]).result, "failed");
 });
 
+test("a test that never ran is no known failure even when it is listed, and never passes on an exit code of 0", () => {
+  const at = (title, status) => ({ project: "chromium", file: "tests/e2e/x.spec.ts", title, status });
+  const report = playwrightReport([at("first", "unexpected"), at("second", "skipped")]);
+  report.suites[0].specs[1].tests[0].expectedStatus = "passed";
+  const entries = ["first", "second"].map((title) => ({ ...at(title), kind: "environment", reason: "listed" }));
+  const listed = classifyBrowserRun({ entries, report, stageExitCode: 1 });
+  assert.equal(listed.result, "failed");
+  assert.deepEqual(listed.knownFailures.map((f) => f.title), ["first"]);
+  assert.deepEqual(listed.newFailures.map((f) => [f.title, f.neverRan]), [["second", true]]);
+  assert.deepEqual(planReruns(listed).tests.map((t) => t.title), ["second"]);
+
+  report.suites[0].specs.shift();
+  report.stats.unexpected = 0;
+  const quiet = classifyBrowserRun({ entries: [], report, stageExitCode: 0 });
+  assert.equal(quiet.result, "failed");
+  assert.deepEqual(planReruns(quiet).tests.map((t) => t.title), ["second"]);
+  const rerun = playwrightReport([at("second", "expected")]);
+  assert.equal(applyReruns(quiet, [{ test: quiet.newFailures[0], report: rerun }]).result, "passed_with_flaky");
+});
+
 test("rerun: a rerun without a report, or whose report lacks the test, is not a pass", () => {
     const gate = classifyBrowserRun({entries: [], report: playwrightReport([failing("chromium", READER, "long-press reaches a sentence", 125)]), stageExitCode: 1});
     const [planned] = planReruns(gate).tests;

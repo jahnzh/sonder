@@ -655,7 +655,7 @@ test("full refuses an impossible plan or exhausted deadline before contacting fl
 for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id", "wrong-outcome",
   "wrong-gate", "lost-probe", "unsafe-counters", "second-timeout", "term-checkpoint",
   "retry-timeout", "retry-killed", "retry-silent", "no-lease-time", "unnamed-describe", "traces-stuck",
-  "retry-stopped", "not-run", "not-run-skipped", "not-run-again", "outside-error", "outside-error-short", "unit-no-probe",
+  "retry-stopped", "not-run", "not-run-skipped", "not-run-again", "not-run-exit-0", "group-kill", "outside-error", "outside-error-short", "unit-no-probe",
   "near-report", "near-log", "near-native", "build-failure", "unit-no-browser", "release-unsafe"]) {
   test("full dispatch and issue decision: " + mode, () => {
     const f = fixture(true, true);
@@ -697,9 +697,9 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
       "no-lease-time": "no time was left in the lease for this rerun",
       "retry-stopped": /^the rerun was stopped after \d s without a result$/,
     }[mode];
-    const clean = ["clean-retry", "unnamed-describe", "traces-stuck", "not-run", "not-run-skipped"].includes(mode);
+    const clean = ["clean-retry", "unnamed-describe", "traces-stuck", "not-run", "not-run-skipped", "not-run-exit-0"].includes(mode);
     // Failures that no rerun is about.
-    const other = ["outside-error", "unit-no-probe", "lost-probe", "unsafe-counters"].includes(mode);
+    const other = ["outside-error", "unit-no-probe", "lost-probe", "unsafe-counters", "group-kill"].includes(mode);
     const valid = clean || other || !!reason || ["failed-again", "retry-timeout", "not-run-again"].includes(mode);
     const unsafe = mode === "outside-error-short";
     assert.equal(run.status, clean ? 0 : unsafe ? 4 : 1, log);
@@ -724,6 +724,7 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
         "outside-error": ["browser", "the full check failed in stage browser", /Worker teardown timeout/],
         "unit-no-probe": ["unit", "the full check failed in stage unit", /did not succeed: cpu$/],
         "lost-probe": ["unit", "the full check failed in stage unit", /did not succeed: cpu$/],
+        "group-kill": ["limits", "the full check reached its memory or task limit", /web-lease-1.log memory.events.oom_group_kill=1/],
         "unsafe-counters": ["limits", "the full check reached its memory or task limit", /web-lease-1.log memory.events.oom=1/],
       }[mode];
       assert.equal(report.failedStage, stage);
@@ -742,9 +743,9 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
       if (mode.startsWith("not-run")) {
         // The test after the failed hook is a failure of its own until it has run.
         assert.deepEqual(report.browserReruns.tests.map(t => [t.title, t.outcome]),
-          [["first", "passed_alone"], ["second", { "not-run": "passed_alone", "not-run-skipped": "skipped_alone" }[mode] ?? "failed_again"]]);
+          [...(mode === "not-run-exit-0" ? [] : [["first", "passed_alone"]]), ["second", { "not-run-exit-0": "passed_alone", "not-run": "passed_alone", "not-run-skipped": "skipped_alone" }[mode] ?? "failed_again"]]);
         assert.deepEqual(report.browserFailures.flaky.map(t => [t.title, !!t.neverRan]),
-          clean ? [["first", false], ["second", true]] : [["first", false]]);
+          [...(mode === "not-run-exit-0" ? [] : [["first", false]]), ...(clean ? [["second", true]] : [])]);
         if (!clean) assert.equal(report.browserFailures.new[0].neverRan, true);
       }
       if (reason) {

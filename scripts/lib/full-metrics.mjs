@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 // Memory refused or a process killed, and tasks refused. The limits held, so
 // the results stand, but the run cannot pass on them.
-const EVENTS = ["memory.events.oom", "memory.events.oom_kill", "pids.events.max"];
+const EVENTS = ["memory.events.oom", "memory.events.oom_kill", "memory.events.oom_group_kill", "pids.events.max"];
 
 function counters(log) {
   const line = log.trim().split("\n").findLast(s => s.startsWith("host="));

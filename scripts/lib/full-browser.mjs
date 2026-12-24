@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { dealSpecFiles, mergePlaywrightReports } from "../test-browser.mjs";
 
-import { applyReruns, classifyBrowserRun, planReruns, validateKnownFailures } from "../known-failures.mjs";
+import { applyReruns, classifyBrowserRun, planReruns, showsFailure, validateKnownFailures } from "../known-failures.mjs";
 import { writeReportFiles } from "../check-local-support.mjs";
 import { checkMetrics, limitEvents } from "./full-metrics.mjs";
 import { complete } from "../ci-native.mjs";
@@ -52,7 +52,7 @@ export function casesOf(report, listing = false) {
 // Playwright exits 1 for a failed test and for an error outside any test, such
 // as a worker that did not end. With every result there, such an error makes
 // the run failed, not incomplete.
-const expectedExit = report => Number(report.stats.unexpected > 0 || report.errors.length > 0);
+const expectedExit = report => Number(report.stats.unexpected > 0 || report.errors.length > 0 || showsFailure(report));
 
 export function reconcile(manifest, batches, merged, leases) {
   const { sha, runId, distSha256, count, cases } = manifest;

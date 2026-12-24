@@ -1830,6 +1830,32 @@ test("rerun: a check whose only failures pass alone ends passed_with_flaky, exit
     }
 });
 
+test("rerun: a test that never ran is rerun alone even when Playwright exited 0 and the test is on the known list", async () => {
+    for (const again of ["expected", "unexpected"]) {
+        const fixture = setupGitFixture();
+        try {
+            const title = "reset refreshes the app shell";
+            const suite = [{...status("chromium", SPEC, title, "skipped"), line: 20}];
+            const {env, reportFile} = writeRerunFixture(fixture, suite, [{...status("chromium", SPEC, title, again), line: 20}]);
+            // Playwright marks a test behind a failed hook "skipped" too, but expects it to pass.
+            const report = playwrightReport(suite);
+            report.suites[0].specs[0].tests[0].expectedStatus = "passed";
+            fs.writeFileSync(reportFile, JSON.stringify(report));
+            const list = path.join(fixture.tempBase, "known.json");
+            fs.writeFileSync(list, JSON.stringify(knownFailuresDocument([{project: "chromium", file: SPEC, title}])));
+            const args = again === "expected" ? ["--silent"] : ["--silent", "--known-failures", list];
+            const result = await runCheckLocal(args, {cwd: fixture.repoDir, env: {...env, STUB_NPM_FAIL_STAGE: ""}});
+            assert.equal(result.report.result, again === "expected" ? "passed_with_flaky" : "failed");
+            assert.equal(result.exitCode, again === "expected" ? 0 : 1);
+            const {flaky, new: failed, known} = result.report.browserFailures;
+            assert.deepEqual([...flaky, ...failed].map((f) => [f.title, f.neverRan]), [[title, true]]);
+            assert.deepEqual(known, []);
+        } finally {
+            fixture.cleanup();
+        }
+    }
+});
+
 test("rerun: a test failing twice keeps the check red with the stage's exit code", async () => {
     const fixture = setupGitFixture();
     try {

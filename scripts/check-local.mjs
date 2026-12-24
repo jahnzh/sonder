@@ -37,6 +37,7 @@ import {
 } from "./check-local-support.mjs";
 import {
   loadKnownFailures,
+  showsFailure,
   evaluateBrowserRun,
   readSlowestPlaywrightTests,
   readSpecSeconds,
@@ -878,6 +879,10 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
           console.error(batchError);
           stageRes.exitCode ||= 1;
         }
+      }
+      if (jsonReport && stageRes.exitCode === 0 && !stageRes.signal && showsFailure(readPlaywrightReport(playwrightReportPath).report)) {
+        stageRes.exitCode = 1;
+        console.error("[check-local] The browser stage exited 0, but its report shows a failure or a test that never ran");
       }
       const stagePassed = stageRes.exitCode === 0 && !stageRes.signal && !stageRes.tooSlow;
       const stageRecord = {
