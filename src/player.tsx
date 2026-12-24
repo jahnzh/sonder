@@ -561,6 +561,12 @@ export function PlayerProvider({
       setAskedRecordingId(b.recordingId);
       await checkpointReady.current;
       if (superseded()) return;
+      // A page that holds no book did not hear the jumps of headphones since it opened: the service kept their place.
+      if (!state.current.book) {
+        await restoreNativeCheckpoint(() => !superseded())
+          .catch((error) => console.warn("Could not restore native playback progress", error));
+        if (superseded()) return;
+      }
       if (!b.tracks.length) {
         setError("No audio is available for this book yet.");
         return;
@@ -788,7 +794,7 @@ export function PlayerProvider({
         }
       }
     },
-    [persist, speedFor, applyRate, recoverAfterError, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, aim, pendingItem],
+    [persist, restoreNativeCheckpoint, speedFor, applyRate, recoverAfterError, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, aim, pendingItem],
   );
   const play = useCallback(
     async (

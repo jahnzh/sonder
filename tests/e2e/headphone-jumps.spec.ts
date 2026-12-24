@@ -12,7 +12,8 @@ test.afterEach(async ({ page }) => {
     expect((await page.request.delete(`/api/works/${encodeURIComponent(workId)}/library`)).ok()).toBe(true);
 });
 
-async function openPaused(page: Page, position: number) {
+/** Listens to a book of two files at `position`; with `kept` the service keeps that place once the page has opened. */
+async function openPaused(page: Page, position: number, kept?: number) {
   const buffer = readFileSync("server/demo/alice-01.mp3");
   const imported = await page.request.post("/api/import", { multipart: {
     title: `Headphones ${randomUUID().slice(0, 8)}`, author: "Sonder test",
@@ -30,10 +31,16 @@ async function openPaused(page: Page, position: number) {
   expect(saved.ok()).toBe(true);
   await page.addInitScript(nativeSeekBridge, false);
   await page.goto(`/#book/${encodeURIComponent(book.workId)}`);
+  if (kept !== undefined) {
+    await expect.poll(() => page.evaluate(() => (window as any).__nativeSeekFixture.checkpointReads)).toBeGreaterThan(0);
+    await page.evaluate((checkpoint) => {
+      Object.assign((window as any).__nativeSeekFixture, { checkpoint: { ...checkpoint, serverOrigin: location.origin, updatedAt: Date.now() } });
+    }, { recordingId: book.recordingId, trackId: book.tracks[0].id, userId: 1, position: kept, duration: 640 });
+  }
   await page.getByRole("region", { name: "Book", exact: true }).getByRole("button", { name: "Listen", exact: true }).click();
   const now = page.getByRole("dialog", { name: "Now playing", exact: true });
   await now.getByRole("button", { name: "Pause", exact: true }).click();
-  await expect.poll(() => native(page)).toMatchObject({ currentTime: position, paused: true });
+  await expect.poll(() => native(page)).toMatchObject({ currentTime: kept ?? position, paused: true });
   return {
     now, book,
     place: async () => { const { progress } = await read(); return [progress.trackId, Math.round(progress.position)]; },
@@ -64,4 +71,11 @@ test("quick jumps from headphones past the end of a file go on in the next one, 
   await expect.poll(async () => (await native(page)).currentTime).toBeCloseTo(50, 0);
   await press(page, -30, -30);
   await expect.poll(place).toEqual([book.tracks[0].id, 630]);
+});
+
+// The app swiped away while the book plays and opened again: its page holds no book, so the service made the jump.
+test("a book opened after a jump the page did not hear starts at the place jumped to", async ({ page }) => {
+  const { book, place } = await openPaused(page, 160, 300);
+  await expect.poll(place).toEqual([book.tracks[0].id, 300]);
+  await expect.poll(() => page.evaluate(() => (window as any).__nativeSeekFixture.checkpoint)).toBeUndefined();
 });
