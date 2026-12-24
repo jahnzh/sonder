@@ -1,6 +1,6 @@
 // @projects firefox
 // The slice pass (#794, scripts/verify-slice-pass.mjs) against the suite's server: the same walk the deploy runs on
-// production, at 390 by 844 and 1280 by 800, on a book with audio, an EPUB and a narration map, and an ebook-only book
+// production, in its parts (SLICE_PASS_PARTS), at 390 by 844 and 1280 by 800, on a book with audio, an EPUB and a narration map, and an ebook-only book
 // made here first. Every item passes, a screenshot of each is written, and no write reaches the server: what the server
 // holds for both books and the appearance is the same before and after.
 import { test, expect, type Page } from "@playwright/test";
@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { readerFixture } from "../reader-fixture";
 import { PACED_MARKER } from "../page-turn-fixture";
 // @ts-expect-error a script without types
-import { runSlicePass, SLICE_PASS_SIZES } from "../../scripts/verify-slice-pass.mjs";
+import { runSlicePass, SLICE_PASS_PARTS, SLICE_PASS_SIZES } from "../../scripts/verify-slice-pass.mjs";
 
 const works: string[] = [];
 
@@ -58,13 +58,26 @@ async function serverState(page: Page, ebooks: string[]) {
   return { books, readers, library, appearance: await json("/api/appearance") };
 }
 
-// One test for each of the walk's windows: 390 by 844 (phone) and 1280 by 800 (desktop).
-test("the walk has the two windows checked here", () => {
+// The walk's steps, part by part, with the screenshots each part writes. A part's steps are the script's own list
+// (tests/verify-slice-pass.test.mjs holds that the parts cover the walk); here they are named once more, so a step that
+// leaves the script is missed.
+const READ = "Read in Now playing on the narrated sentence";
+const PARTS: { part: string; steps: string[]; screenshots: number; writes: boolean }[] = [
+  { part: "discover", steps: ["Discover search", "The Get sheet opened and closed", "A Book page"], screenshots: 3, writes: false },
+  { part: "library", steps: ["Library chips", "The Shelf picker", "The offline line"], screenshots: 5, writes: false },
+  { part: "settings", steps: ["Settings › Account", "Settings › Appearance", "Settings › Playback", "Settings › Connections", "Settings › Users", "Settings › Library and storage", "Settings › App"], screenshots: 7, writes: false },
+  { part: "reader-controls", steps: [READ, "A tap on the head shows the controls and moves nothing", "Appearance opened and closed with the narrated sentence kept", "The sleep timer from the foot"], screenshots: 4, writes: true },
+  { part: "reader-search", steps: [READ, "Search, a bookmark and Back to narration"], screenshots: 3, writes: true },
+  { part: "reader-listen", steps: [READ, "A double tap listens from the sentence and Undo returns", "The face remembered across a reopen"], screenshots: 3, writes: true },
+  { part: "ebook-only", steps: ["An ebook-only book on Read with its slider and no narration"], screenshots: 2, writes: true },
+];
+
+test("the walk has the two windows and the parts checked here", () => {
   expect(SLICE_PASS_SIZES).toEqual([{ name: "phone", width: 390, height: 844 }, { name: "desktop", width: 1280, height: 800 }]);
+  expect(SLICE_PASS_PARTS).toEqual(Object.fromEntries(PARTS.map(({ part, steps }) => [part, steps])));
 });
-for (const size of [{ name: "phone", width: 390, height: 844 }, { name: "desktop", width: 1280, height: 800 }]) test(`the slice pass walks every item at ${size.width} by ${size.height} against the suite's server, and writes nothing`, async ({ page, browser, baseURL }) => {
-  test.setTimeout(120_000);
-  const OUT = `artifacts/slice-pass-local/${size.name}`;
+for (const size of [{ name: "phone", width: 390, height: 844 }, { name: "desktop", width: 1280, height: 800 }]) for (const { part, steps, screenshots, writes } of PARTS) test(`the slice pass walks its part ${part} at ${size.width} by ${size.height} against the suite's server, and writes nothing`, async ({ page, browser, baseURL }) => {
+  const OUT = `artifacts/slice-pass-local/${size.name}-${part}`;
   const run = randomUUID().slice(0, 8);
   const { book, ebook } = await narrated(page, `Slice pass ${run}`);
   const alone = await ebookOnly(page, `Slice alone ${run}`);
@@ -75,6 +88,7 @@ for (const size of [{ name: "phone", width: 390, height: 844 }, { name: "desktop
     baseURL,
     out: OUT,
     sizes: [size],
+    part,
     preferred: book.recordingId,
     preferredEbookWork: alone.workId,
     // The suite's server would ask AudioBookBay and Prowlarr for the Get sheet's search: answered here, empty.
@@ -89,19 +103,12 @@ for (const size of [{ name: "phone", width: 390, height: 844 }, { name: "desktop
   expect(report.ok).toBe(true);
   expect(report.skipped).toEqual([]);
   expect(report.selection).toMatchObject({ recordingId: book.recordingId, ebookId: ebook, ebookOnly: { workId: alone.workId } });
-  const names = report.checks.map((c: any) => `${c.size}: ${c.name}`);
-  for (const item of [
-      "Discover search", "The Get sheet opened and closed", "A Book page", "Library chips", "The Shelf picker",
-      "Settings › Account", "Settings › Appearance", "Settings › Playback", "Settings › Connections", "Settings › Users", "Settings › Library and storage", "Settings › App",
-      "The offline line", "Read in Now playing on the narrated sentence", "A tap on the head shows the controls and moves nothing",
-      "Appearance opened and closed with the narrated sentence kept", "The sleep timer from the foot", "Search, a bookmark and Back to narration",
-      "A double tap listens from the sentence and Undo returns", "The face remembered across a reopen", "An ebook-only book on Read with its slider and no narration",
-    ]) expect(names).toContain(`${size.name}: ${item}`);
+  expect(report.checks.map((c: any) => `${c.size}: ${c.name}`)).toEqual(steps.map((name) => `${size.name}: ${name}`));
   // A screenshot of each step.
-  expect(report.screenshots.length).toBeGreaterThanOrEqual(22);
+  expect(report.screenshots.length).toBeGreaterThanOrEqual(screenshots);
   for (const file of report.screenshots) expect(existsSync(file), file).toBe(true);
   // The app's writes (progress, the reading place, the bookmark and its removal) were answered in the browser...
-  expect(report.writes.length).toBeGreaterThan(0);
+  if (writes) expect(report.writes.length).toBeGreaterThan(0);
   expect(report.protectedWrites).toBeGreaterThanOrEqual(report.writes.length);
   // ...and none reached the server.
   expect(await serverState(page, [ebook, alone.id])).toEqual(before);

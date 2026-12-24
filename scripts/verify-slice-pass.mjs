@@ -27,13 +27,32 @@ export const OFFLINE_TEXT='No connection · Books on this device still play';
 // The Settings pages by address (src/settings-list.ts); someone who is not the administrator has only some of them.
 export const SETTINGS_PAGES=Object.freeze([['account','Account'],['appearance','Appearance'],['playback','Playback'],['connections','Connections'],['users','Users'],['library','Library and storage'],['app','App']]);
 
+const READ_STEP='Read in Now playing on the narrated sentence',EBOOK_ONLY_STEP='An ebook-only book on Read with its slider and no narration';
+/**
+ * The walk in parts, each with the steps it runs in the walk's order: a browser test runs one part (`part`), a live
+ * check the whole walk. The parts of the reader each begin with the step that opens Read, which the others need. Every
+ * step belongs to a part (tests/verify-slice-pass.test.mjs), so a new one is added here too.
+ */
+export const SLICE_PASS_PARTS=Object.freeze({
+ discover:Object.freeze(['Discover search','The Get sheet opened and closed','A Book page']),
+ library:Object.freeze(['Library chips','The Shelf picker','The offline line']),
+ settings:Object.freeze(SETTINGS_PAGES.map(([,name])=>`Settings › ${name}`)),
+ 'reader-controls':Object.freeze([READ_STEP,'A tap on the head shows the controls and moves nothing','Appearance opened and closed with the narrated sentence kept','The sleep timer from the foot']),
+ 'reader-search':Object.freeze([READ_STEP,'Search, a bookmark and Back to narration']),
+ 'reader-listen':Object.freeze([READ_STEP,'A double tap listens from the sentence and Undo returns','The face remembered across a reopen']),
+ 'ebook-only':Object.freeze([EBOOK_ONLY_STEP]),
+});
+
 const escape=text=>text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 
 /**
  * Walk the slice pass. `browser` is a Playwright Browser; `prepareContext(context)` (optional) runs after the guard is
- * installed and before the first page (the suite's spec answers AudioBookBay's search there). Fills and returns `report`.
+ * installed and before the first page (the suite's spec answers AudioBookBay's search there). `part` (optional) names one
+ * of SLICE_PASS_PARTS and runs only its steps; without it the whole walk runs. Fills and returns `report`.
  */
-export async function runSlicePass({browser,baseURL,out='artifacts',preferred=null,allowRecent=false,preferredEbookWork=null,sizes=SLICE_PASS_SIZES,password=null,prepareContext=null,report={}}){
+export async function runSlicePass({browser,baseURL,out='artifacts',preferred=null,allowRecent=false,preferredEbookWork=null,sizes=SLICE_PASS_SIZES,password=null,prepareContext=null,part=null,report={}}){
+ if(part!==null&&!Object.hasOwn(SLICE_PASS_PARTS,part))throw Error(`No part of the slice pass is named ${part}: ${Object.keys(SLICE_PASS_PARTS).join(', ')}`);
+ const wanted=name=>part===null||SLICE_PASS_PARTS[part].includes(name);
  Object.assign(report,{baseURL:new URL(baseURL).origin,protectedWrites:0,checks:[],skipped:[],screenshots:[],writes:[],errors:[]});
  fs.mkdirSync(out,{recursive:true});
  const newContext=async(size)=>{
@@ -70,6 +89,7 @@ export async function runSlicePass({browser,baseURL,out='artifacts',preferred=nu
   // Every write the page sends; the guard answers each one in the browser (or blocks it and reports an error).
   page.on('request',r=>{if(!['GET','HEAD','OPTIONS'].includes(r.method()))report.writes.push(`${size.name}: ${r.method()} ${new URL(r.url()).pathname}`);});
   const step=async(name,run,details={})=>{
+   if(!wanted(name))return;
    try{await run();report.checks.push({size:size.name,name,...details});}
    catch(error){report.errors.push(`${size.name} · ${name}: ${error.message}`);await snap(`failure-${name}`).catch(()=>{});}
   };
@@ -80,8 +100,8 @@ export async function runSlicePass({browser,baseURL,out='artifacts',preferred=nu
   try{
    await walkPlaces({page,context,size,book,snap,step});
    await walkRead({page,size,book,ebook,sequence,middle,snap,step,report});
-   if(ebookOnly.work)await step('An ebook-only book on Read with its slider and no narration',()=>walkEbookOnly({page,work:ebookOnly.work,snap}),{workId:ebookOnly.work.workId});
-   else report.skipped.push({size:size.name,name:'An ebook-only book on Read',reason:ebookOnly.reason});
+   if(ebookOnly.work)await step(EBOOK_ONLY_STEP,()=>walkEbookOnly({page,work:ebookOnly.work,snap}),{workId:ebookOnly.work.workId});
+   else if(wanted(EBOOK_ONLY_STEP))report.skipped.push({size:size.name,name:'An ebook-only book on Read',reason:ebookOnly.reason});
   }finally{
    // Close the pages while their writes are still guarded (closeProtectedBrowser closes the browser: not here).
    try{if(context.__verificationDrain)await context.__verificationDrain();}catch(error){report.errors.push(`Beacon audit: ${error.message}`);}
@@ -200,7 +220,7 @@ async function walkRead({page,size,book,ebook,sequence,middle,snap,step,report})
   return (await hash()).split('/')[0];
  };
  let ready=false;
- await step('Read in Now playing on the narrated sentence',async()=>{
+ await step(READ_STEP,async()=>{
   // The Book page's Listen plays the book's chosen recording; it is paused at once and every progress save is guarded.
   await page.goto(`/#book/${encodeURIComponent(book.workId)}`);
   await shown(page.getByRole('region',{name:'Book',exact:true}).getByRole('button',{name:'Listen',exact:true})).click();
