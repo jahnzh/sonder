@@ -2,6 +2,7 @@ import { localDB } from "./lib";
 import { apiUrl, getAuthToken, getOrCreateDeviceId } from "./api-config";
 import { getOfflineBackend } from "./offline-backend";
 import type { DownloadPart, Track } from "./types";
+import { completeChunks } from "./device-chunks";
 import { READ_LIMITS, timeLimit } from "./within";
 import { STALL_MS, isQuota, stallGuard, type Failing, type SaveFailure, type StallClock } from "./keep";
 const CHUNK_SIZE = 4 * 1024 * 1024;
@@ -16,6 +17,13 @@ class DownloadRefused extends Error {
   ) {
     super(message);
   }
+}
+/**
+ * The copy this save was to replace (#1082) reads again, or the sections saved so far are gone: the save stops as
+ * interrupted, and the copy on the device stands.
+ */
+class ReplacementEnded extends Error {
+  override name = "ReplacementEnded";
 }
 /** A range delivered nothing for 30 seconds (#550): aborted, and counted as a network failure. */
 class RangeStalled extends Error {
@@ -189,40 +197,59 @@ export async function downloadInChunks(
     ...(replaces ? { into: `${track.id}~${crypto.randomUUID()}` } : {}),
   };
   const chunksKey = part.into ?? track.id;
-  const reset = async () => {
-    await localDB.transaction(
+  /**
+   * Inside the transaction that goes on with a save beside another copy: whether that save still stands. A check that
+   * read the old copy after all removed its record (`noteCheck` in lib.ts); then its sections go too, and nothing
+   * else. When another tab finished this same save, they are the copy on the device, and stay.
+   */
+  const stands = async () => {
+    if (!part.into || (await localDB.downloadParts.get(track.id))?.into === part.into) return true;
+    if ((await localDB.downloads.get(track.id))?.chunks !== part.into)
+      await localDB.downloadChunks.where("trackId").equals(part.into).delete();
+    return false;
+  };
+  const ended = () => new ReplacementEnded("The copy on this device stays.");
+  const reset = async (first = false) => {
+    const goesOn = await localDB.transaction(
       "rw",
       localDB.downloadParts,
       localDB.downloadChunks,
       localDB.downloads,
       async () => {
+        if (!first && !(await stands())) return false;
         if (!part.into) await localDB.downloads.delete(track.id);
         await localDB.downloadChunks.where("trackId").equals(chunksKey).delete();
         part = { ...part, loaded: 0, total: 0, version: null };
         await localDB.downloadParts.put(part);
+        return true;
       },
     );
+    if (!goesOn) throw ended();
   };
   const commit = async (blob: Blob) => {
     signal.throwIfAborted();
     const updated = { ...part, loaded: part.loaded + blob.size };
-    await localDB.transaction(
+    const goesOn = await localDB.transaction(
       "rw",
+      localDB.downloads,
       localDB.downloadParts,
       localDB.downloadChunks,
       async () => {
+        if (!(await stands())) return false;
         await localDB.downloadChunks.put({
           trackId: chunksKey,
           offset: part.loaded,
           blob,
         });
         await localDB.downloadParts.put(updated);
+        return true;
       },
     );
+    if (!goesOn) throw ended();
     part = updated;
     onProgress(part.loaded, part.total);
   };
-  if (!saved) await reset();
+  if (!saved) await reset(true);
   onProgress(part.loaded, part.total);
   let failures = 0,
     resets = 0;
@@ -383,6 +410,7 @@ export async function downloadInChunks(
         // A stalled range is a network failure: counted, and fetched again after the delay.
         if (
           error instanceof DownloadRefused ||
+          error instanceof ReplacementEnded ||
           isQuota(error as Failing)
         )
           throw error;
@@ -402,13 +430,21 @@ export async function downloadInChunks(
       }
     }
     signal.throwIfAborted();
-    await localDB.transaction(
+    const replaced = await localDB.transaction(
       "rw",
       localDB.downloads,
       localDB.downloadParts,
       localDB.downloadChunks,
       async () => {
         if (part.into) {
+          if (!(await stands())) return false;
+          // The old copy goes only for a whole new one: every section is there, in this same transaction.
+          const sections = localDB.downloadChunks.where("trackId").equals(part.into);
+          if (!completeChunks(await sections.toArray(), part.loaded)) {
+            await localDB.downloadChunks.where("trackId").equals(part.into).delete();
+            await localDB.downloadParts.delete(track.id);
+            return false;
+          }
           const old = await localDB.downloads.get(track.id);
           await localDB.downloadChunks.where("trackId").anyOf(track.id, old?.chunks ?? track.id).delete();
         }
@@ -424,8 +460,10 @@ export async function downloadInChunks(
           ...(part.into ? { chunks: part.into } : {}),
         });
         await localDB.downloadParts.delete(track.id);
+        return true;
       },
     );
+    if (!replaced) throw ended();
     onProgress(part.loaded, part.total);
   } catch (error) {
     if (isQuota(error as Failing))

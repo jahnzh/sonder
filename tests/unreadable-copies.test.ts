@@ -6,6 +6,7 @@ globalThis.window = Object.assign(new EventTarget(), { fetch: globalThis.fetch }
 Object.defineProperty(navigator, "onLine", { value: true, configurable: true });
 const { LASTING_MS, bytesReadable, failedAgain, failuresOf, isLasting } = await import("../src/unreadable-copies.ts");
 const { checkDeviceCopies, copyUnreadable, downloadTrack, localDB, validatedDownloads } = await import("../src/lib.ts");
+const { classifyStop } = await import("../src/keep.ts");
 const { deliveryPlan } = await import("../src/delivery-plan.ts");
 
 const copy = { completedAt: 1, generation: "g" };
@@ -128,6 +129,99 @@ test("a lost copy that reads after all is kept, and what was saved to replace it
   t.mock.method(globalThis, "fetch", async () => { throw new Error("nothing is downloaded"); });
   await save();
   assert.deepEqual([d.downloads.get("t"), d.chunks().map((c) => c.trackId), d.downloadParts.size, d.preferences.size], [row, ["t"], 0, 0]);
+});
+
+/** A copy lost for good that reads again; `answer` gives each section of the new one, "ab" and then "cd". */
+function lostCopy(t: TestContext, answer: (start: number) => Promise<void>) {
+  const d = device(t);
+  d.downloads.set("t", row);
+  d.set([{ trackId: "t", offset: 0, blob: broken("gone") }]);
+  d.preferences.set("unreadable-copy:t", { key: "unreadable-copy:t", value: { copy: "g", starts: 3, firstAt: 0, lastAt: LASTING_MS } });
+  t.mock.method(globalThis, "fetch", async (_url: any, init: any) => {
+    const start = Number(/bytes=(\d+)/.exec(init.headers.Range)![1]);
+    await answer(start);
+    return new Response(start ? "cd" : "ab", { status: 206, headers: { "Content-Range": `bytes ${start}-${start + 1}/4`, "Content-Type": "audio/mpeg" } });
+  });
+  const readsAgain = () => d.set(d.chunks().map((c) => (c.trackId === "t" ? { ...c, blob: new Blob(["test"]) } : c)));
+  const stands = async () => {
+    assert.equal(d.downloads.get("t"), row, "the old record stands");
+    assert.deepEqual(d.chunks().map((c) => c.trackId), ["t"], "with its section, and nothing of the new copy");
+    assert.equal(d.downloadParts.size, 0);
+    assert.deepEqual(await validatedDownloads([row]), [row]);
+  };
+  return { d, readsAgain, stands };
+}
+const interrupted = (error: unknown) => classifyStop({ cause: null, error }).state === "interrupted";
+
+test("a good check while the second new section is on its way ends the save, and the old copy stays", async (t) => {
+  let asked = 0;
+  const { readsAgain, stands } = lostCopy(t, async (start) => {
+    asked++;
+    if (!start) return;
+    readsAgain();
+    assert.equal(await checkDeviceCopies(), true);
+  });
+  await assert.rejects(save(), interrupted);
+  assert.equal(asked, 2, "not tried again");
+  await stands();
+});
+
+test("a good check after the last new section, before the old copy goes, ends the save too", async (t) => {
+  const { readsAgain, stands } = lostCopy(t, async () => {});
+  // The check runs whole between the transaction of the last section and the one that replaces the old copy.
+  let last = false, changed = false;
+  t.mock.method(localDB, "transaction", async (...args: any[]) => {
+    if (last) {
+      last = false;
+      readsAgain();
+      changed = await checkDeviceCopies();
+    }
+    return args.at(-1)();
+  });
+  await assert.rejects(downloadTrack(track, new AbortController().signal, (loaded) => { last = loaded === 4; }), interrupted);
+  assert.equal(changed, true);
+  await stands();
+});
+
+test("a new copy with a section missing never replaces the old one", async (t) => {
+  const { d } = lostCopy(t, async (start) => { if (start) d.set(d.chunks().filter((c) => c.trackId === "t")); });
+  await assert.rejects(save(), interrupted);
+  assert.equal(d.downloads.get("t"), row);
+  assert.deepEqual([d.chunks().map((c) => c.trackId), d.downloadParts.size], [["t"], 0], "the next save starts afresh");
+});
+
+test("a save that another tab finished first leaves that tab's copy whole", async (t) => {
+  let finished: any;
+  const { d } = lostCopy(t, async (start) => {
+    if (!start) return;
+    const { into } = d.downloadParts.get("t");
+    finished = { ...row, generation: "other", completedAt: 2, chunks: into };
+    d.set([{ trackId: into, offset: 0, blob: new Blob(["ab"]) }, { trackId: into, offset: 2, blob: new Blob(["cd"]) }]);
+    d.downloads.set("t", finished);
+    d.downloadParts.delete("t");
+  });
+  await assert.rejects(save(), interrupted);
+  assert.deepEqual([d.downloads.get("t"), d.chunks().length], [finished, 2]);
+  assert.deepEqual(await validatedDownloads([finished]), [finished]);
+});
+
+test("Listen reads a copy whose last check failed once more; a failure there is not counted", async (t) => {
+  const { d, readsAgain } = lostCopy(t, async () => {});
+  const note = d.preferences.get("unreadable-copy:t");
+  assert.equal(await copyUnreadable(row), true);
+  assert.equal(d.preferences.get("unreadable-copy:t"), note);
+  readsAgain();
+  assert.equal(await copyUnreadable(row), false);
+  assert.equal(d.preferences.size, 0, "its failures are forgotten");
+});
+
+test("an incomplete copy saved beside an old one goes with its sections", async (t) => {
+  const d = device(t);
+  const beside = { ...row, generation: "n", chunks: "t~n" };
+  d.downloads.set("t", beside);
+  d.set([{ trackId: "t~n", offset: 2, blob: new Blob(["st"]) }]);
+  assert.deepEqual(await validatedDownloads([beside]), []);
+  assert.deepEqual([d.downloads.size, d.chunks()], [0, []]);
 });
 
 test("Automatic streams a book whose copy failed its last check while the server answers, and tries the copy otherwise", () => {

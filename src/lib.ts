@@ -10,7 +10,7 @@ import { isKeptReaderFile, type ReaderFileRecord } from "./ebook-keep";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { connection, isNoAnswer, notReached } from "./connection";
-import { BEGIN_MS, readJson, SILENCE_MS, timeLimit, within, type TimeLimits } from "./within";
+import { BEGIN_MS, KEPT_COPY_WAIT_MS, readJson, SILENCE_MS, timeLimit, within, type TimeLimits } from "./within";
 import { chunkValidator, completeChunks } from "./device-chunks";
 import { deviceCopyUrl } from "./device-copy-url";
 import { UNREADABLE_KEY_PREFIX, bytesReadable, copyName, failedAgain, failuresOf, isLasting, type UnreadableCopy } from "./unreadable-copies";
@@ -711,10 +711,12 @@ export async function deleteDownloads(recordingId: string) {
 }
 async function removeIncomplete(entry: Download) {
   // A newer completed copy may have replaced this one while the read was in flight.
-  const removed = await localDB.transaction("rw", localDB.downloads, async () => {
+  const removed = await localDB.transaction("rw", localDB.downloads, localDB.downloadChunks, async () => {
     const current = await localDB.downloads.get(entry.trackId);
     if (!current || current.generation !== entry.generation || current.completedAt !== entry.completedAt) return false;
     await localDB.downloads.delete(entry.trackId);
+    // A copy saved beside an old one (#1082) has its sections under a key of its own, which nothing else would find.
+    if (entry.chunks) await localDB.downloadChunks.where("trackId").equals(entry.chunks).delete();
     return true;
   });
   if (removed) window.dispatchEvent(new Event("sonder:downloads-changed"));
@@ -763,8 +765,6 @@ async function copyFailures(item: Download): Promise<UnreadableCopy | null> {
   const row = await sharedDB.preferences.get(UNREADABLE_KEY_PREFIX + item.trackId).catch(() => undefined);
   return failuresOf(item, row?.value);
 }
-/** Whether the last check of this copy could not read it: play the server's while it answers. */
-export const copyUnreadable = async (item: Download | undefined) => !!item && !!(await copyFailures(item));
 /** Reads a copy's bytes now. A copy that is certainly incomplete is `validatedDownloads`' to remove, not a failure here. */
 async function checkCopy(item: Download): Promise<"readable" | "unreadable" | "incomplete"> {
   try {
@@ -807,6 +807,17 @@ async function noteCheck(item: Download, answer: "readable" | "unreadable" | "in
     }
     return lasting;
   });
+}
+/**
+ * At Listen: whether this copy cannot be read, so the server's plays while it answers. A copy whose last check failed is
+ * read once more, and one that reads again loses its failures. A failure here counts for nothing: only starts count.
+ */
+export async function copyUnreadable(item: Download | undefined): Promise<boolean> {
+  if (!item || !(await copyFailures(item))) return false;
+  const answer = await within(KEPT_COPY_WAIT_MS, checkCopy(item)).catch(() => "unreadable" as const);
+  if (answer !== "readable") return true;
+  if (await noteCheck(item, answer).catch(() => false)) window.dispatchEvent(new Event("sonder:downloads-changed"));
+  return false;
 }
 /**
  * The check at a start of Sonder (#1082): reads each copy in the browser's storage, one after another, and notes the
