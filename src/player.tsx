@@ -350,6 +350,13 @@ export function PlayerProvider({
       speeds.speedOf(recordingId, preferredSpeedRef.current),
     [speeds],
   );
+  /** The player still stands at the place it opened without the server's answer, and no seek is to come. */
+  const standsUnconfirmed = useCallback(() => {
+    const { book, track } = state.current;
+    const opened = unconfirmed.current;
+    return !!opened && !!book && !!track && pendingSeek.current === null &&
+      opened.recordingId === book.recordingId && opened.trackId === track.id && Math.abs(elementPlace() - opened.position) < 0.5;
+  }, [elementPlace]);
   const persist = useCallback(() => {
     const { book, track } = state.current;
     const el = audio.current;
@@ -361,8 +368,7 @@ export function PlayerProvider({
       return;
     }
     saveWhenSeekLands.current = false;
-    const opened = unconfirmed.current;
-    if (opened?.recordingId === book.recordingId && opened.trackId === track.id && Math.abs(elementPlace() - opened.position) < 0.5) return;
+    if (standsUnconfirmed()) return;
     unconfirmed.current = null;
     const p = {
       recordingId: book.recordingId,
@@ -375,7 +381,7 @@ export function PlayerProvider({
     onProgressRef.current(p);
     el.noteNativeProgress?.(p.updatedAt);
     return saveProgress(p);
-  }, [progressClock, elementPlace]);
+  }, [progressClock, elementPlace, standsUnconfirmed]);
   const rememberPosition = useCallback((recordingId: string, entry: PositionEntry, onRecord?: RecordedPosition) => {
     void updatePositionHistory(recordingId, entry).catch(() => {
       notifyRef.current?.("Could not save the previous playback position.");
@@ -1035,17 +1041,20 @@ export function PlayerProvider({
       () => userId() === owner && getAuthToken() === token && getServerOrigin() === origin, () => {
         const { book, track } = state.current;
         if (!book || !track) return;
-        return checkpointFailedPlayback(failedLoad.current,
-          installedPlayback(el, book.recordingId, track.id), pendingSeek.current, () => {
+        const preserve = () => {
           const { db } = accountDatabase();
           const known = book.progress?.recordingId === book.recordingId ? book.progress : undefined;
           return db.transaction("rw", db.progress, () => preserveSavedPlaybackPosition(known,
             () => db.progress.get(book.recordingId), (value) => db.progress.put({ ...value, pending: false })));
-        });
+        };
+        // Nothing to save, and waiting would not change that: the place stored here stays, and so does the server's.
+        if (standsUnconfirmed()) return preserve();
+        return checkpointFailedPlayback(failedLoad.current,
+          installedPlayback(el, book.recordingId, track.id), pendingSeek.current, preserve);
       });
     setPlaying(false);
     setLoading(false);
-  }, [persist, invalidateFeedbackLease]);
+  }, [persist, invalidateFeedbackLease, standsUnconfirmed]);
   const suspendForFeedback = useCallback(async (): Promise<(() => void) | null> => {
     const el = audio.current;
     if (feedbackLease.current?.pending) throw new Error("The audiobook is still pausing. Try voice feedback again in a moment.");
