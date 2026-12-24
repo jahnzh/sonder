@@ -685,6 +685,8 @@ export function PlayerProvider({
       // stamped newer and set the server's place back.
       if (saveLeaving) persist();
       const currentGeneration = ++generation.current;
+      // The file being left stays in the element until the new one is set below: its held place is still the place.
+      if (short.current && !short.current.left) short.current = { ...short.current, generation: currentGeneration };
       stall.current?.cancel();
       el.pause();
       setLoading(true);
@@ -745,6 +747,9 @@ export function PlayerProvider({
           })
           .catch(() => {});
       pendingSeek.current = targetPosition;
+      // What was held is of the file left. A length of the new file may be read before `loadedmetadata`.
+      short.current = null;
+      landing.current = null;
       unconfirmed.current = opens && (server === undefined || (later && !newer))
         ? { recordingId: b.recordingId, trackId: selected.id, position: targetPosition, savedAt: known?.updatedAt || 0 }
         // Another file or source of the book, before its first save: that save still has the server's place to read.
@@ -897,6 +902,11 @@ export function PlayerProvider({
       const { book, track } = state.current;
       if (!book || !track || book.recordingId !== recordingId) return;
       const wanted = wantedPlace(short.current, generation.current);
+      // The server's length does not reach the held place either: where the file ends is unknown, so stay in it.
+      if (wanted !== null && n > 0 && !(track.duration > wanted)) {
+        seekTo(wanted + n, "skip");
+        return;
+      }
       const target = relativeSeekTarget(
         book.tracks.map((track) => ({
           ...track,
@@ -906,7 +916,7 @@ export function PlayerProvider({
         pendingSeek.current ?? elementPlace(),
         n,
         // Past the browser's length, the file is at least as long as the place in it.
-        wanted === null ? audio.current.duration : track.duration > 0 ? Math.max(track.duration, wanted) : undefined,
+        wanted === null ? audio.current.duration : Math.max(track.duration, wanted),
       );
       if (!target) return;
       if (target.track.id === track.id) seekTo(target.position, "skip");
@@ -1475,8 +1485,10 @@ export function PlayerProvider({
     // A jump from headphones or the lock screen leaves an entry in Position history, as `skip` does.
     const externalSeek = (jumpedFrom?: number) => {
       const { book, track } = state.current;
-      if (jumpedFrom !== undefined && book && track && jumpedFrom !== el.currentTime)
-        rememberPosition(book.recordingId, { trackId: track.id, position: jumpedFrom, timestamp: Date.now(), kind: "skip" });
+      // The service knows only where its player stood, not a place held past its length.
+      const left = jumpedFrom === undefined ? undefined : wantedPlace(short.current, generation.current) ?? jumpedFrom;
+      if (left !== undefined && book && track && left !== el.currentTime)
+        rememberPosition(book.recordingId, { trackId: track.id, position: left, timestamp: Date.now(), kind: "skip" });
       failedLoad.current = null;
       invalidateFeedbackLease();
       pendingSeek.current = null;
