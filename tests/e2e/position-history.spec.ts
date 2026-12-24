@@ -500,7 +500,7 @@ test("Close reader after a tap in the text returns to the Library Now playing wa
   await expect(page.getByRole("region", { name: "Book", exact: true })).toHaveCount(0);
 });
 
-test("source reloads only record a jump when the new source moves the position", async ({ page }) => {
+test("a source reload records no jump; playing on in a source too short for the position does", async ({ page }) => {
   const book = await importWithEbook(page, "Undo source switch");
   await instrument(page);
   await page.goto("/");
@@ -519,8 +519,15 @@ test("source reloads only record a jump when the new source moves the position",
     Object.defineProperty(audio, "duration", { configurable: true, get: () => 100 });
   });
   await playFrom(page, "Automatic");
-  await expect.poll(async () => (await history(page, book.recordingId))[0]?.kind).toBe("source");
-  expect((await history(page, book.recordingId))[0].position).toBe(150.25);
+  await expect.poll(async () => (await audioState(page)).src).not.toContain("?source=server");
+  await expect.poll(async () => (await audioState(page)).position).toBeCloseTo(99.9, 5);
+  // The position is kept while the player stands at the end of the shorter source (src/short-length.ts).
+  await page.waitForTimeout(500);
+  expect(await history(page, book.recordingId)).toEqual([]);
+  await listenFace(page).getByRole("button", { name: "Play", exact: true }).click();
+  await expect.poll(async () => (await history(page, book.recordingId)).map((entry: any) => [entry.kind, entry.position])).toEqual([["play", 150.25]]);
+  await listenFace(page).getByRole("button", { name: "Pause", exact: true }).click();
+  await expect.poll(async () => (await audioState(page)).paused).toBe(true);
   await page.evaluate(() => {
     const audio = ((window as any).__jumpAudio as HTMLAudioElement[]).find((item) => !!item.src)!;
     delete (audio as any).duration;
