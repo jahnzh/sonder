@@ -102,7 +102,7 @@ test("the author's tap area in a row reaches under the line and leaves the title
   await expect(page).toHaveURL(/#discover\/author\/Iain%20M\.%20Banks$/);
 });
 
-test("the page of a book's two authors shows their book, whose row links each of them", async ({ page }) => {
+test("from the Book page, the page of a book's two authors shows their book, whose row links each of them", async ({ page }) => {
   const both = "Terry Pratchett, Neil Gaiman";
   const hit = { provider: "audiobookdb", title: "Good Omens", year: 1990, cover: null };
   const omens = { ...hit, id: "bk-omens", authors: ["Terry Pratchett", "Neil Gaiman"], workId: "w-omens", onServer: true };
@@ -110,7 +110,14 @@ test("the page of a book's two authors shows their book, whose row links each of
   await page.route("**/api/discover/audiobookdb?**", (route) => route.fulfill({ json: { books: [omens, mort] } }));
   await page.route("**/api/works?q=**", (route) =>
     route.fulfill({ json: { works: [{ workId: "w-omens", title: "Good Omens", author: both, cover: "", hasAudiobook: true, hasEbook: false, inLibrary: false }] } }));
-  await page.goto(`/#discover/author/${encodeURIComponent(both)}`);
+  // The way there: the author's line of a Book page, which has the two names as one text.
+  await page.route("**/api/works/work-abdb-bk-excession", async (route) => {
+    const answer = await route.fetch();
+    await route.fulfill({ response: answer, json: { ...(await answer.json()), author: both } });
+  });
+  await page.goto("/#book/work-abdb-bk-excession");
+  await page.getByRole("region", { name: "Book", exact: true }).getByRole("link", { name: both, exact: true }).click();
+  await expect(page).toHaveURL(/#discover\/author\/Terry%20Pratchett%2C%20Neil%20Gaiman$/);
   const shown = author(page, both).getByRole("list", { name: "Books · 1", exact: true });
   await expect(shown.getByRole("button", { name: /^Good Omens Terry Pratchett, Neil Gaiman/ })).toBeVisible();
   await expect(shown.getByRole("link")).toHaveText(["Terry Pratchett", "Neil Gaiman"]);
