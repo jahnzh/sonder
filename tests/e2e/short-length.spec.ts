@@ -71,9 +71,9 @@ async function savedBook(page: Page, name: string, place: number, files = 1): Pr
   await savePlace(page, made, place);
   return made;
 }
-/** A book saved at PLACE, opened paused on its Read face while the browser says every file is SHORT seconds long. */
-async function openedShort(page: Page, name: string, { serverLength, files, android }: { serverLength?: number; files?: number; android?: boolean } = {}): Promise<Made> {
-  const made = await savedBook(page, name, PLACE, files);
+/** A book saved at `place`, opened paused on its Read face while the browser says every file is SHORT seconds long. */
+async function openedShort(page: Page, name: string, { serverLength, files, android, place = PLACE }: { serverLength?: number; files?: number; android?: boolean; place?: number } = {}): Promise<Made> {
+  const made = await savedBook(page, name, place, files);
   const epub = { name: "Companion.epub", mimeType: "application/epub+zip", buffer: await readerFixture({ title: made.title }) };
   expect((await page.request.post(`/api/ebooks/import?workId=${encodeURIComponent(made.workId)}`, { multipart: { file: epub } })).ok()).toBe(true);
   if (serverLength !== undefined)
@@ -227,6 +227,16 @@ for (const serverLength of [SHORT, 100])
     await expect.poll(async () => (await stored(page, made)).position).toBe(PLACE + 30);
     expect((await stored(page, made)).trackId).toBe(made.trackId);
   });
+
+// Browsers read the end of a file some hundredths of a second apart: a place just past the end is the end.
+test("Forward 30 seconds from a place just past the end of a file goes to the next file", async ({ page }) => {
+  const made = await openedShort(page, "Short end", { serverLength: SHORT, files: 2, place: SHORT + 0.05 });
+  await showReadControls(page);
+  await page.locator(".reader-player").getByRole("button", { name: "Forward 30 seconds", exact: true }).click();
+  await expect.poll(async () => (await stored(page, made)).position, { timeout: 15_000 }).not.toBe(SHORT + 0.05);
+  expect(await stored(page, made)).toMatchObject({ trackId: made.tracks[1] });
+  expect((await stored(page, made)).position).toBeCloseTo(30, 0);
+});
 
 test("a headphone jump in the Android app leaves the held place in Position history", async ({ page }) => {
   const made = await openedShort(page, "Short headphones", { android: true });

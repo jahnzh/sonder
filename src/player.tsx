@@ -902,8 +902,9 @@ export function PlayerProvider({
       const { book, track } = state.current;
       if (!book || !track || book.recordingId !== recordingId) return;
       const wanted = wantedPlace(short.current, generation.current);
-      // The server's length does not reach the held place either: where the file ends is unknown, so stay in it.
-      if (wanted !== null && n > 0 && !(track.duration > wanted)) {
+      // The server's length does not reach the held place either: where the file ends is unknown, so stay in it. A place
+      // only just past the browser's length (saved by another browser) is the file's end: the skip goes to the next file.
+      if (wanted !== null && n > 0 && !(track.duration > wanted) && wanted - short.current!.target > SAME_PLACE) {
         seekTo(wanted + n, "skip");
         return;
       }
