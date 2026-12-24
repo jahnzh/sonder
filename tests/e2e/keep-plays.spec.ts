@@ -66,7 +66,7 @@ async function advances(page: Page) {
  * each request that got one, and null for one that ended without (the player dropped it for another place or source).
  * Not `request.response()`: for a request that finished with no response it never answers (#875).
  */
-function playbackRequests(context: BrowserContext, trackId: string) {
+async function playbackRequests(context: BrowserContext, trackId: string) {
   const page: Request[] = [];
   const network: Request[] = [];
   const ended = new Map<Request, Response | null>();
@@ -80,7 +80,43 @@ function playbackRequests(context: BrowserContext, trackId: string) {
     if (new URL(request.url()).pathname !== path || request.headers()["x-sonder-download"]) return;
     (request.serviceWorker() ? network : page).push(request);
   });
-  return { page, network, ended };
+  const worker = await workerAnswers(context, path);
+  /** Leaves out the requests made until now. */
+  const forget = async () => {
+    page.length = network.length = 0;
+    await worker.forget();
+  };
+  return { page, network, ended, answers: worker.answers, forget };
+}
+
+type Answer = { range: string | null; status: number | null; source: string | null };
+/**
+ * What the service worker answered to each playback request of the track, `status` null until it has. Read in the
+ * worker, since a request the page still shows as open says nothing about it: Chromium's player can put a request on
+ * hold before its answer is reported, while it plays on from what it has, and lets go of it only with the next source
+ * (#875). Firefox shows a test no service worker, nor the requests one answered.
+ */
+async function workerAnswers(context: BrowserContext, path: string): Promise<{ answers: () => Promise<Answer[]>; forget: () => Promise<void> }> {
+  const worker = context.serviceWorkers()[0];
+  if (!worker) return { answers: async () => [], forget: async () => {} };
+  await worker.evaluate((path) => {
+    const scope = self as any;
+    scope.__answers = [];
+    const media = scope.media;
+    scope.media = async (request: globalThis.Request, event: unknown) => {
+      if (new URL(request.url).pathname !== path || request.headers.has("X-Sonder-Download")) return media(request, event);
+      const answer: Answer = { range: request.headers.get("range"), status: null, source: null };
+      scope.__answers.push(answer);
+      const response: globalThis.Response = await media(request, event);
+      answer.status = response.status;
+      answer.source = response.headers.get("X-Sonder-Media-Source");
+      return response;
+    };
+  }, path);
+  return {
+    answers: () => worker.evaluate(() => (self as any).__answers as Answer[]),
+    forget: () => worker.evaluate(() => { (self as any).__answers = []; }),
+  };
 }
 
 /** The recording's place as the server stores it. */
@@ -100,13 +136,25 @@ async function playsAtPlace(page: Page, place: number) {
 }
 
 /** The element plays the service worker's device copy address, never a stream or a Blob URL (#783). */
-async function playsWorkerCopy(page: Page, requests: ReturnType<typeof playbackRequests>, trackId: string) {
+async function playsWorkerCopy(page: Page, requests: Awaited<ReturnType<typeof playbackRequests>>, trackId: string) {
   expect((await audioState(page))!.src).toMatch(new RegExp(`/api/media/${encodeURIComponent(trackId)}\\?source=device$`));
   // Nothing of the track's playback went to the network (the save's ranges did).
   expect(requests.network.map((r) => r.url())).toEqual([]);
   const asked = [...requests.page];
-  // The worker leaves no request open: one it never answers is named here by its range.
-  await expect.poll(() => asked.filter((request) => !requests.ended.has(request)).map((request) => request.headers()["range"] ?? "whole file")).toEqual([]);
+  // The worker leaves no request without an answer: one it never answers is named here by its range. A request the
+  // player dropped before its answer needs none.
+  const range = (request: Request) => request.headers()["range"] ?? null;
+  await expect.poll(async () => {
+    const answers = (await requests.answers()).filter((answer) => answer.status !== null);
+    const wanting = asked.filter((request) => requests.ended.get(request) !== null);
+    return wanting
+      .filter((request) => !requests.ended.has(request))
+      .map(range)
+      .filter((open) => answers.filter((answer) => answer.range === open).length < wanting.filter((request) => range(request) === open).length)
+      .map((open) => open ?? "whole file");
+  }).toEqual([]);
+  for (const answer of await requests.answers())
+    if (answer.status !== null) expect(answer).toEqual({ range: answer.range, status: answer.range ? 206 : 200, source: "device" });
   for (const request of asked) {
     expect(new URL(request.url()).searchParams.get("source")).toBe("device");
     expect(requests.ended.get(request)?.fromServiceWorker() ?? true).toBe(true);
@@ -146,7 +194,7 @@ async function keptAndListened(page: Page, context: BrowserContext) {
   const saved = await page.request.post("/api/progress", { data: { recordingId: kept.recordingId, trackId: kept.trackId, position: FAR, duration: 640, updatedAt: Date.now() } });
   expect(saved.ok()).toBe(true);
   await controlled(page);
-  const requests = playbackRequests(context, kept.trackId);
+  const requests = await playbackRequests(context, kept.trackId);
   await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
   await keepAndWait(page, kept);
   // Listen plays it (Automatic): from the device copy the service worker serves, at the saved place.
@@ -201,7 +249,7 @@ test("Keep on, the save finishes, Listen, then offline: a reload with no connect
   const saved = await page.request.post("/api/progress", { data: { recordingId: kept.recordingId, trackId: kept.trackId, position: FAR, duration: 640, updatedAt: Date.now() } });
   expect(saved.ok()).toBe(true);
   await controlled(page);
-  const requests = playbackRequests(context, kept.trackId);
+  const requests = await playbackRequests(context, kept.trackId);
   await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
   await keepAndWait(page, kept);
   await book(page).getByRole("button", { name: "Listen", exact: true }).click();
@@ -246,7 +294,7 @@ test("Keep on while the book streams: after a reload, Play plays the device copy
   await watchAudio(page);
   const kept = await importBook(page);
   await controlled(page);
-  const requests = playbackRequests(context, kept.trackId);
+  const requests = await playbackRequests(context, kept.trackId);
   await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
   await book(page).getByRole("button", { name: "Listen", exact: true }).click();
   await expect(listenFace(page)).toBeVisible();
@@ -256,8 +304,7 @@ test("Keep on while the book streams: after a reload, Play plays the device copy
   await dock(page).getByRole("button", { name: "Pause", exact: true }).click();
   const place = (await audioState(page))!.time;
   await expect.poll(async () => (await serverPlace(page, kept.recordingId))?.position ?? -1).toBeGreaterThanOrEqual(place - 1);
-  requests.page.length = 0;
-  requests.network.length = 0;
+  await requests.forget();
   await page.reload();
   await dock(page).getByRole("button", { name: "Play", exact: true }).click();
   await playsAtPlace(page, place);
