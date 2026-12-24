@@ -25,10 +25,10 @@ test("a copy is lost only after failures at three starts, a day from first to la
 });
 
 /** A stored file as the browsers give one they lost: its size stands. */
-const broken = (how: "gone" | "cut") => ({ size: 4, slice: () => ({ arrayBuffer: async () => {
-  if (how === "gone") throw Object.assign(new Error("gone"), { name: "NotFoundError" });
-  return new ArrayBuffer(0);
-} }) }) as unknown as Blob;
+const broken = (how: "gone" | "cut") => ({ size: 4, slice: () => ({ stream: () => new ReadableStream({ start(controller) {
+  if (how === "gone") controller.error(Object.assign(new Error("gone"), { name: "NotFoundError" }));
+  else controller.close();
+} }) }) }) as unknown as Blob;
 
 test("only the bytes tell: a file that is gone or cut short keeps its size", async () => {
   assert.equal(await bytesReadable([new Blob(["test"]), new Blob(["x"])]), true);

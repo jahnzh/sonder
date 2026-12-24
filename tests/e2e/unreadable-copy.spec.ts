@@ -32,7 +32,7 @@ const stored = (page: Page, trackId: string) =>
       const last: number[] = [];
       for (const key of keys) {
         const blob = (await read("downloadChunks", (s) => s.get(key)).catch(() => null))?.blob as Blob | undefined;
-        last.push(blob ? await blob.slice(blob.size - 1).arrayBuffer().then((bytes) => bytes.byteLength, () => 0) : 0);
+        last.push(blob ? await blob.slice(blob.size - 1).stream().getReader().read().then((read) => read.value?.byteLength ?? 0, () => 0) : 0);
       }
       return { generation: row?.generation as string | undefined, starts: (note?.value?.starts ?? 0) as number, chunkKeys: [...new Set(keys.map(([key]) => key))], last };
     } finally {

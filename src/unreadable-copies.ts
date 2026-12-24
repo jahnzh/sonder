@@ -35,12 +35,15 @@ export const isLasting = (failures: UnreadableCopy | null) =>
 
 /**
  * Whether every one of a copy's files gives its last byte. A file that is gone rejects or gives nothing, and a file cut
- * short gives nothing there, while their sizes still read as saved.
+ * short gives nothing there, while their sizes still read as saved. Read as a stream: of a file cut short, Chromium
+ * never answers `arrayBuffer()` for a slice past its end.
  */
 export async function bytesReadable(files: readonly Blob[]) {
   for (const file of files) {
-    const last = await file.slice(file.size - 1).arrayBuffer().catch(() => null);
-    if (last?.byteLength !== 1) return false;
+    const reader = file.slice(file.size - 1).stream().getReader();
+    const last = await reader.read().catch(() => null);
+    void reader.cancel().catch(() => {});
+    if (!last?.value?.byteLength) return false;
   }
   return true;
 }
