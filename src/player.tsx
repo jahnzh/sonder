@@ -209,7 +209,7 @@ export function PlayerProvider({
   const saveWhenSeekLands = useRef(false);
   // The seek a load made from `loadedmetadata`, held as the place until it is seen to land (src/seek-landing.ts).
   const landing = useRef<Landing | null>(null);
-  // A place the player opened without the server's answer. Until the player leaves it, it is not saved: a save is stamped
+  // A place the player opened without the server's answer, or with one it cannot open. Until the player leaves it, it is not saved: a save is stamped
   // now, and would replace a place another device saved later.
   const unconfirmed = useRef<{ recordingId: string; trackId: string; position: number } | null>(null);
   const generation = useRef(0);
@@ -557,7 +557,9 @@ export function PlayerProvider({
         saved && saved.updatedAt > (b.progress?.updatedAt || 0)
           ? saved
           : b.progress;
-      const newer = !!server && server.updatedAt > (known?.updatedAt || 0) && b.tracks.some((track) => track.id === server.trackId);
+      const later = !!server && server.updatedAt > (known?.updatedAt || 0);
+      // The book stored on this device can lack the file the later place is in: then it opens as without an answer.
+      const newer = later && b.tracks.some((track) => track.id === server.trackId);
       const progress = newer ? server : known;
       // Its saves are stamped after the place it was opened at.
       if (newer) b = { ...b, progress: server };
@@ -703,7 +705,7 @@ export function PlayerProvider({
           })
           .catch(() => {});
       pendingSeek.current = targetPosition;
-      unconfirmed.current = opens && server === undefined
+      unconfirmed.current = opens && (server === undefined || (later && !newer))
         ? { recordingId: b.recordingId, trackId: selected.id, position: targetPosition } : null;
       failedLoad.current = null;
       persistAfterLoad.current = saveAfterLoad;
