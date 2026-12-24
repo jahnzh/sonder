@@ -5,8 +5,10 @@
 // held, older passage, or sought back to it. Every paused seek, backwards and forwards, to a mapped sentence in
 // another passage must move the highlight there: on a stream whose load seek is still being read, on a stream
 // whose load seek has landed, and on a device copy (#593's Firefox case).
-import {test,expect,type Page} from "@playwright/test";
+import {test,expect,type Page} from "./device-store";
 import {readFileSync} from "node:fs";
+import {createServer} from "node:http";
+import type {AddressInfo} from "node:net";
 import {randomUUID} from "node:crypto";
 import {readerFixture} from "../reader-fixture";
 import {READER_WAIT_MS} from "./timing";
@@ -16,8 +18,10 @@ import {textFrame} from "./reader-view";
 
 test.use({viewport:{width:390,height:844}});
 const imported:string[]=[];
+const upstreams:(()=>void)[]=[];
 test.afterEach(async({page})=>{
  await page.unrouteAll({behavior:"ignoreErrors"});
+ for(const close of upstreams.splice(0))close();
  for(const id of imported.splice(0))await page.request.delete(`/api/library/${id}`);
 });
 
@@ -73,10 +77,11 @@ async function savePlace(page:Page,book:any,position:number){
  const response=await page.request.post("/api/progress",{data:{recordingId:book.recordingId,trackId:book.tracks[0].id,position,duration:book.tracks[0].duration,updatedAt:Math.max(Date.now(),previous+1)}});
  expect(response.ok()).toBe(true);
 }
-/** Seeks the paused element to a sentence and waits for the reader to highlight its passage, keeping the pause. */
-async function seekTo(page:Page,interval:Interval){
+/** Seeks the paused element to a sentence and waits for the reader to highlight its passage, keeping the pause. `sought` runs once the seek is made. */
+async function seekTo(page:Page,interval:Interval,sought?:()=>void){
  const position=middle(interval);
  await seekElement(page,position);
+ sought?.();
  await expect(room(page)).toHaveAttribute("data-current-passage",interval.paragraphId,{timeout:READER_WAIT_MS.followHighlight});
  await expect(page.locator(".inline-reader .reader-viewport .sonder-follow").first()).toBeVisible();
  await expect.poll(async()=>(await audio(page)).position).toBeCloseTo(position,0);
@@ -88,26 +93,34 @@ async function seekTo(page:Page,interval:Interval){
 }
 
 /**
- * A slow upstream, as the live check's TorBox stream: the opening request returns only the file's first 256 KiB (some
- * 30 s), and a read further in comes 6 s later, so the load's seek to the saved place is still being read when the
- * seeks begin. Resolves to a count of the delayed reads.
+ * A slow upstream, as the live check's TorBox stream: the opening request gets the file's first 256 KiB (some 30 s), and
+ * the rest and every read further in come only once the test lets them, so the load's seek to the saved place is still
+ * being read when the seeks begin, however slow the host. It answers as the app's server does: the whole length in
+ * either answer, 200 to a request without a Range and 206 to one with it. (A 206 of only the first part to a request
+ * without a Range made WebKit take the file for 32 s long.) Resolves to what lets the reads through.
  */
 async function slowUpstream(page:Page){
- let delayed=0;
- await page.route(/\/api\/media\//,async route=>{
-  const range=/bytes=(\d+)-/.exec(route.request().headers().range??"");
-  if(!range||Number(range[1])===0){
-   const response=await route.fetch();
-   const body=await response.body(),part=256*1024;
-   await route.fulfill({status:206,headers:{...response.headers(),"content-range":`bytes 0-${part-1}/${body.length}`,"content-length":String(part)},body:body.subarray(0,part)});
-   return;
-  }
-  delayed++;
-  await new Promise(resolve=>setTimeout(resolve,6000));
-  await route.continue().catch(()=>{});
+ let release!:()=>void;const released=new Promise<void>(resolve=>{release=resolve;});
+ const file=readFileSync("server/demo/alice-01.mp3"),part=256*1024;
+ const server=createServer(async(request,response)=>{
+  const range=/bytes=(\d+)-(\d*)/.exec(request.headers.range??"");
+  const from=range?Number(range[1]):0,to=range?.[2]?Math.min(Number(range[2]),file.length-1):file.length-1;
+  const at=from===0?Math.min(part,to+1):from;
+  const answer=()=>response.writeHead(range?206:200,{"content-type":"audio/mpeg","accept-ranges":"bytes","content-length":to-from+1,...(range?{"content-range":`bytes ${from}-${to}/${file.length}`}:{})});
+  if(from===0){answer();response.write(file.subarray(0,at));}
+  await released;
+  if(response.destroyed)return;
+  if(from!==0)answer();
+  response.end(file.subarray(at,to+1));
  });
- return ()=>delayed;
+ await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+ upstreams.push(()=>{server.closeAllConnections();server.close();});
+ const {port}=server.address() as AddressInfo;
+ await page.route(/\/api\/media\/[^/?]+(\?.*)?$/,route=>route.continue({url:`http://127.0.0.1:${port}/`}).catch(()=>{}));
+ return release;
 }
+/** The load's own seek is still being read. */
+const stillRead=(page:Page)=>expect.poll(async()=>{await audioThere(page);return page.evaluate(()=>((window as any).__audio as HTMLAudioElement[]).find(a=>!!a.src)!.seeking);}).toBe(true);
 
 test.describe("on a stream",()=>{
  // The routes below must see the media requests; the service worker would answer them first.
@@ -116,15 +129,16 @@ test.describe("on a stream",()=>{
  test("paused seeks move the highlight while the load's own seek is still being read",async({page})=>{
   await instrument(page);
   const {book,saved,backwards,forwards}=await fixture(page,"Paused seek slow");
-  const delayed=await slowUpstream(page);
+  const release=await slowUpstream(page);
   await savePlace(page,book,middle(saved));
   await page.goto("/");
   await openRead(page);
   // The held place is the saved one; the read at it is still on its way.
   await expect(room(page)).toHaveAttribute("data-current-passage",saved.paragraphId,{timeout:READER_WAIT_MS.followHighlight});
-  expect(delayed()).toBeGreaterThan(0);
+  await stillRead(page);
   expect((await audio(page)).paused).toBe(true);
-  await seekTo(page,backwards);
+  // The first seek is made over the load's own; the highlight moves when its bytes come.
+  await seekTo(page,backwards,release);
   await seekTo(page,forwards);
   await seekTo(page,backwards);
   await seekTo(page,saved);
@@ -134,7 +148,7 @@ test.describe("on a stream",()=>{
  test("a paused skip from the Read face's foot moves the highlight while the load's own seek is still being read",async({page})=>{
   await instrument(page);
   const {book,intervals,saved}=await fixture(page,"Paused skip slow");
-  await slowUpstream(page);
+  const release=await slowUpstream(page);
   await savePlace(page,book,middle(saved));
   await page.goto("/");
   await openRead(page);
@@ -144,8 +158,10 @@ test.describe("on a stream",()=>{
   expect(landed.paragraphId).not.toBe(saved.paragraphId);
   await expect(page.locator(".inline-reader .reader-viewport .sonder-follow").first()).toBeVisible({timeout:READER_WAIT_MS.followHighlight});
   await showReadControls(page);
+  await stillRead(page);
   await page.locator(".reader-player").getByRole("button",{name:"Back 30 seconds",exact:true}).click();
   await expect(room(page)).toHaveAttribute("data-current-passage",landed.paragraphId,{timeout:READER_WAIT_MS.followHighlight});
+  release();
   await expect.poll(async()=>(await audio(page)).position).toBeCloseTo(target,0);
   await page.waitForTimeout(1000);
   await expect(room(page)).toHaveAttribute("data-current-passage",landed.paragraphId);

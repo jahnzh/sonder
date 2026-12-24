@@ -17,7 +17,8 @@ import {textFrame} from "./reader-view";
 import {doubleTap} from "./reader-controls";
 import { installReaderFrames } from "./reader-frames";
 
-test.use({viewport:{width:390,height:844}});
+// The map's answer is routed: WebKit's requests pass page.route only without a service worker (#523).
+test.use({viewport:{width:390,height:844},serviceWorkers:"block"});
 installReaderFrames(test);
 const imported:string[]=[];
 test.afterEach(async({page})=>{
