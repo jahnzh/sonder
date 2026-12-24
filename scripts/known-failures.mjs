@@ -137,6 +137,7 @@ export function collectPlaywrightTests(report) {
           status: test.status,
           failed,
           interrupted,
+          notRun,
           durationMs,
           message: notRun ? "the test never ran: a hook or the worker process before it failed" : failed ? firstLine(last?.error?.message ?? last?.errors?.[0]?.message) : "",
         };
@@ -264,7 +265,7 @@ export function classifyBrowserRun({ entries, report, reportError = null, stageE
     // An interrupted test did not finish: it is never a known failure, even if it is listed.
     const entry = failure.interrupted ? null : listed.get(entryKey(failure.project, failure.file, failure.title));
     if (entry) knownFailures.push({ ...entry, message: failure.message });
-    else newFailures.push({ project: failure.project, file: failure.file, title: failure.title, line: failure.line, message: failure.message });
+    else newFailures.push({ project: failure.project, file: failure.file, title: failure.title, line: failure.line, message: failure.message, ...(failure.notRun ? { neverRan: true } : {}) });
   }
 
   const listedPassed = [];
@@ -371,7 +372,7 @@ export function applyReruns(gate, reruns) {
     const key = entryKey(test.project, test.file, test.title);
     const alone = collected.ok ? collected.tests.find((t) => entryKey(t.project, t.file, t.title) === key) : null;
     if (alone && !alone.failed && alone.status === "expected") {
-      flaky.push({ project: test.project, file: test.file, title: test.title, firstError: test.message });
+      flaky.push({ project: test.project, file: test.file, title: test.title, firstError: test.message, ...(test.neverRan ? { neverRan: true } : {}) });
     } else {
       const rerunError = !collected.ok ? collected.error
         : !alone ? "the rerun did not run this test"

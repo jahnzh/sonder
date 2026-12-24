@@ -255,20 +255,12 @@ export function replayGate(dir, report, merged, last, unitFailed, initial) {
   return gate;
 }
 
-// The unit suite itself exited nonzero. Probes that are missing then belong to
-// that failure. After a suite that passed they are missing evidence.
-function unitExited(dir, report) {
-  const stage = report.stages.find(s => s.name === "unit");
-  const file = join(dir, "stage-failure.json");
-  if (stage?.status !== "failed" || !fs.existsSync(file)) return false;
-  const { name, exitCode, startedAt, completedAt } = stage;
-  return exitCode > 0 && exitCode < 126 && isDeepStrictEqual(read(file),
-    { runId: report.runId, sha: report.sha, name, exitCode, startedAt, completedAt });
-}
-
-function probed(dir, report) {
+// A probe that did not succeed belongs to a failed unit stage: check-local
+// fails the stage for it even when the suite passed.
+function probed(report) {
+  const unitFailed = report.stages.some(s => s.name === "unit" && s.status === "failed");
   return report.workerChecks?.required === true && ["cpu", "wsl", "modal", "contract"].every(t =>
-    report.workerChecks.results?.[t] === "passed" || (report.workerChecks.results?.[t] === "missing" && unitExited(dir, report)));
+    report.workerChecks.results?.[t] === "passed" || (report.workerChecks.results?.[t] === "missing" && unitFailed));
 }
 
 function verifyEarlyFailure(dir, report, plan, leases, count) {
@@ -290,7 +282,7 @@ function verifyEarlyFailure(dir, report, plan, leases, count) {
   if (index === 1) {
     requireEvidence(stages.slice(2).every(s => s.status === "skipped" && s.exitCode === null), "build stage order");
   } else {
-    requireEvidence(probed(dir, report), "missing probes");
+    requireEvidence(probed(report), "missing probes");
   }
   checkMetrics(fs.readFileSync(join(dir, "web-lease-1.log"), "utf8"), "ao",
     `batch=1/${count} run=${runId} sha=${sha} lease=${leases[0]}`);
@@ -299,7 +291,7 @@ function verifyEarlyFailure(dir, report, plan, leases, count) {
 function validateOriginal(dir, report, plan, leases, count, previous) {
   const { sha, runId, distSha256 } = report;
   requireEvidence(sha === plan.sha && report.browserBatchCount === count && report.browserBatches.length === leases.length &&
-    probed(dir, report),
+    probed(report),
     "missing worker probes or batch identity");
   if (previous) {
     requireEvidence(previous.distSha256 === distSha256 && previous.browserManifestSha256 === report.browserManifestSha256 &&

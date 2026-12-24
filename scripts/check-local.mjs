@@ -967,7 +967,7 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
               batch.validateRetry(target, read.report, rerunRes, performance.now() - retryStart);
             } catch (error) {
               read.report = null;
-              read.reportError = error.message.replace(/^Incomplete full check: /, "");
+              read.reportError = error.message.replace(/^Incomplete full check: /, "") || "unknown error";
               console.error(`[check-local] No answer from the rerun of ${test.project} ${test.file} › ${test.title}: ${read.reportError}`);
             }
           }

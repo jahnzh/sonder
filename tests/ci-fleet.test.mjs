@@ -408,7 +408,7 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
   [null, "missing-counters", "invalid_input", 4],
   ["unit", "second-timeout", "invalid_input", 1],
   ["unit", "term-checkpoint", "invalid_input", 1],
-  ["unit", "missing-probe", "invalid_input", 4],
+  ["unit", "missing-probe", null, 1],
   ["unit", "unsafe-counters", null, 1],
   [null, "second-timeout", "invalid_input", 75],
 ]) {
@@ -430,10 +430,9 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
     const report = JSON.parse(read("report.json"));
     assert.equal(report.androidComplete, !nativeError);
     assert.equal(report.nativeError, nativeError);
-    const nativeFailed = ["failed", "late-failed", "unsafe-counters"].includes(mode);
-    const unsafe = mode === "missing-probe";
-    if (mode === "unsafe-counters") assert.deepEqual(report.limitEvents, ["web-lease-1.log memory.events.oom=1"]);
-    assert.equal(report.failedStage, unsafe ? null : failedStage ?? (nativeFailed ? "android" : null));
+    const nativeFailed = ["failed", "late-failed", "unsafe-counters", "missing-probe"].includes(mode);
+        if (mode === "unsafe-counters") assert.deepEqual(report.limitEvents, ["web-lease-1.log memory.events.oom=1"]);
+    assert.equal(report.failedStage, failedStage ?? (nativeFailed ? "android" : null));
     if (["second-timeout", "term-checkpoint"].includes(mode)) {
       assert.doesNotMatch(f.calls().split("fleet release " + "a".repeat(32)).at(-1), /ssh |scp /);
       if (mode === "term-checkpoint") assert.equal(report.webError, "interrupted");
@@ -454,7 +453,7 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
       assert.match(f.calls(), /fleet release a{32}\nfleet reserve .*web-2-of-2 .*--host ao .*--cpu 5 --mib 6144 --seconds 5100 --wait 1800/);
       assert.match(f.calls(), /fleet release c{32}\nfleet reserve .*sonder-native-/);
       assert.equal(f.calls().match(/ -- setup /g).length, 1);
-    } else if (mode.startsWith("partial") || ["missing-counters", "missing-probe", "second-timeout", "term-checkpoint", "truncated"].includes(mode)) assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
+    } else if (mode.startsWith("partial") || ["missing-counters", "second-timeout", "term-checkpoint", "truncated"].includes(mode)) assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
     else assert.match(f.calls(), /fleet release a{32}\nfleet reserve .*sonder-native-/);
     const next = f.ci(args, { BUSY: "1" });
     assert.equal(next.status, expectedExit === 1 ? 1 : 75, next.stdout + next.stderr);
@@ -700,9 +699,9 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
     }[mode];
     const clean = ["clean-retry", "unnamed-describe", "traces-stuck", "not-run"].includes(mode);
     // Failures that no rerun is about.
-    const other = ["outside-error", "unit-no-probe", "unsafe-counters"].includes(mode);
+    const other = ["outside-error", "unit-no-probe", "lost-probe", "unsafe-counters"].includes(mode);
     const valid = clean || other || !!reason || ["failed-again", "retry-timeout", "not-run-again"].includes(mode);
-    const unsafe = ["lost-probe", "outside-error-short"].includes(mode);
+    const unsafe = mode === "outside-error-short";
     assert.equal(run.status, clean ? 0 : unsafe ? 4 : 1, log);
     if (checkpoint) {
       assert.equal(report.webError, mode === "term-checkpoint" ? "interrupted" : "host_admission_timeout");
@@ -723,14 +722,14 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
       assert.equal(result, "failed");
       const [stage, title, message] = {
         "outside-error": ["browser", "the full check failed in stage browser", /Worker teardown timeout/],
-        "unit-no-probe": ["unit", "in stage unit", /^/],
+        "unit-no-probe": ["unit", "the full check failed in stage unit", /did not succeed: cpu$/],
+        "lost-probe": ["unit", "the full check failed in stage unit", /did not succeed: cpu$/],
         "unsafe-counters": ["limits", "the full check reached its memory or task limit", /web-lease-1.log memory.events.oom=1/],
       }[mode];
       assert.equal(report.failedStage, stage);
-      if (mode !== "unit-no-probe") {
-        assert.deepEqual(failures.map(f => f.title), [title]);
-        assert.match(failures[0].message, message);
-      }
+      // After a failed unit stage nothing is rerun, so the browser's failure is filed too.
+      assert.deepEqual(failures.map(f => f.title), stage === "unit" ? ["first", title] : [title]);
+      assert.match(failures.at(-1).message, message);
       return;
     }
     if (mode === "traces-stuck") assert.ok(report.artifactError);
@@ -744,7 +743,9 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
         // The test after the failed hook is a failure of its own until it has run.
         assert.deepEqual(report.browserReruns.tests.map(t => [t.title, t.outcome]),
           [["first", "passed_alone"], ["second", clean ? "passed_alone" : "failed_again"]]);
-        assert.deepEqual(report.browserFailures.flaky.map(t => t.title), clean ? ["first", "second"] : ["first"]);
+        assert.deepEqual(report.browserFailures.flaky.map(t => [t.title, !!t.neverRan]),
+          clean ? [["first", false], ["second", true]] : [["first", false]]);
+        if (!clean) assert.equal(report.browserFailures.new[0].neverRan, true);
       }
       if (reason) {
         if (reason instanceof RegExp) assert.match(record.reason, reason);

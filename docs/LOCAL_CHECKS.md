@@ -30,13 +30,13 @@ With more than 12 new browser failures there are no retries. Otherwise each full
 
 A rerun that gives no answer (stopped at its limit, ended by a signal, no usable result, a case that cannot be selected, no time left) clears nothing: the failure of the full run stands and the check is `failed`. Its record in `browserReruns` has `outcome: "incomplete"` and the `reason`, which is also `rerunError` in `browserFailures.new`, in the log and in a nightly issue. Coverage is still complete, because every case has a result from its batch. What a stopped rerun leaves in the checkout, such as its web server, is stopped before the next one.
 
-A case is covered only when it ran or was skipped on purpose. Playwright also marks the tests after a failed `beforeAll` or a dead worker `skipped`, but with `expectedStatus: "passed"`. Such a test is a new failure ("the test never ran") and is rerun alone like the others, also in a land check.
+A case is covered only when it ran or was skipped on purpose. Playwright also marks the tests after a failed `beforeAll` or a dead worker `skipped`, but with `expectedStatus: "passed"`. Such a test is a new failure with `neverRan: true` and is rerun alone like the others, also in a land check. If it passes alone it is flaky and keeps the mark.
 
 These make a full run `failed`, not incomplete, and Android still runs when the build archive is verified and every case has a result:
 
 - failed browser tests, and reruns without an answer
 - a Playwright error outside any test, such as a worker that did not end. `browserFailures.error` holds it, and nothing is rerun
-- a unit suite that exited nonzero (`stage-failure.json`), also when worker probes are missing because of it. Probes that are missing after a suite that passed leave the run incomplete
+- a failed unit stage, also when a worker probe did not succeed. A missing probe fails the stage even when the suite passed
 - a job that reached its memory or task limit (`memory.events.oom`, `memory.events.oom_kill`, `pids.events.max`). `limitEvents` in the report lists each one, and without another failure `failedStage` is `limits`. Missing counters, other limits than asked for, or any use of swap leave the run incomplete
 
 Every lease of a full run prints `released host=<host> id=<lease>` in the log after its transfer line, also when only the exit trap gives it back.

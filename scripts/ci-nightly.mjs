@@ -24,14 +24,15 @@ export function failingTests(report) {
   const failures = report?.browserFailures?.new ?? report?.knownFailures?.new ?? [];
   const tests = failures.map((failure) => ({ project: failure.project, file: failure.file, title: failure.title, line: failure.line ?? null, message: failure.message ?? "",
     ...(failure.rerunError ? { rerunError: failure.rerunError } : {}) }));
-  // Errors that belong to no test: they fail the check whatever its tests did.
-  const other = (title, message) => tests.push({ project: null, file: null, title, line: null, message });
+  // What failed the check besides its tests: an error outside any test, a limit, or a stage before the browser. A
+  // check that failed with nothing to name (a stage stopped as too slow) is its stage.
+  const other = (title, message = "") => tests.push({ project: null, file: null, title, line: null, message });
   if (tests.length && report.browserFailures?.error) other("Playwright reported an error outside any test", report.browserFailures.error);
   if (report?.limitEvents?.length) other("the full check reached its memory or task limit", report.limitEvents.join("\n"));
-  // A check that failed with no failing test to name (a stage before the browser, a stage stopped as too slow).
-  if (!tests.length && report && !String(report.result ?? "").startsWith("passed")) {
-    const stage = report.failedStage ?? "unknown";
-    return [{ project: null, file: null, title: `the full check failed in stage ${stage}`, line: null, message: report.browserFailures?.error ?? "" }];
+  if (report && !String(report.result ?? "").startsWith("passed") && ((!failures.length && report.failedStage !== "limits") || report.failedStage === "unit")) {
+    const probes = Object.entries(report.workerChecks?.results ?? {}).filter(([, result]) => result !== "passed").map(([name]) => name);
+    other(`the full check failed in stage ${report.failedStage ?? "unknown"}`,
+      report.failedStage !== "unit" ? report.browserFailures?.error : probes.length ? `Worker probes that did not succeed: ${probes.join(", ")}` : "");
   }
   return tests;
 }
