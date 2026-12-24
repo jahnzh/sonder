@@ -28,7 +28,16 @@ The 1cbb48c3 timing slice on ao took 460 seconds for 150 of 1901 cases. That pro
 
 With more than 12 new browser failures there are no retries. Otherwise each full retry uses a project and a unique title path in `--test-list`, and verifies the original Playwright ID. It has the time limit its test ran with (`timeout` in the merged JSON, 180 seconds at most) plus 60 seconds for the server, the browser and the clean-up, and never more than is left of the lease less two minutes. A rerun that times out inside its test has failed again.
 
-A rerun that gives no answer (stopped at its limit, ended by a signal, no usable result, a case that cannot be selected, no time left) clears nothing: the failure of the full run stands and the check is `failed`. Its record in `browserReruns` has `outcome: "incomplete"` and the `reason`, which is also `rerunError` in `browserFailures.new`, in the log and in a nightly issue. Coverage is still complete, because every case ran in a batch. Neither failed browser tests nor such reruns hold back Android: it only needs the verified build archive and complete batches.
+A rerun that gives no answer (stopped at its limit, ended by a signal, no usable result, a case that cannot be selected, no time left) clears nothing: the failure of the full run stands and the check is `failed`. Its record in `browserReruns` has `outcome: "incomplete"` and the `reason`, which is also `rerunError` in `browserFailures.new`, in the log and in a nightly issue. Coverage is still complete, because every case has a result from its batch. What a stopped rerun leaves in the checkout, such as its web server, is stopped before the next one.
+
+A case is covered only when it ran or was skipped on purpose. Playwright also marks the tests after a failed `beforeAll` or a dead worker `skipped`, but with `expectedStatus: "passed"`. Such a test is a new failure ("the test never ran") and is rerun alone like the others, also in a land check.
+
+These make a full run `failed`, not incomplete, and Android still runs when the build archive is verified and every case has a result:
+
+- failed browser tests, and reruns without an answer
+- a Playwright error outside any test, such as a worker that did not end. `browserFailures.error` holds it, and nothing is rerun
+- a unit suite that exited nonzero (`stage-failure.json`), also when worker probes are missing because of it. Probes that are missing after a suite that passed leave the run incomplete
+- a job that reached its memory or task limit (`memory.events.oom`, `memory.events.oom_kill`, `pids.events.max`). `limitEvents` in the report lists each one, and without another failure `failedStage` is `limits`. Missing counters, other limits than asked for, or any use of swap leave the run incomplete
 
 Every lease of a full run prints `released host=<host> id=<lease>` in the log after its transfer line, also when only the exit trap gives it back.
 
@@ -147,6 +156,7 @@ The list is `{"version":1,"entries":[...]}`. Each entry has `project`, `file` (r
 
 Under load many browser tests fail that pass on their own. So when the full browser suite fails, the check reruns each failure that is not on the known-failures list once, alone, before it calls it a failure: one `npm run test:browser -- --workers=1 --retries=0 --project=<its project> --reporter=list,json --output=test-results-rerun-<n> <file>:<line>` per test, one after the other, with the same port. Each rerun keeps its log (`stage-4-browser-rerun-<n>.log`), its JSON report (`playwright-rerun-<n>.json`) and its traces (`test-results-rerun-<n>/`) in the report directory.
 
+- A test that never ran because a hook or the worker before it failed counts as such a failure. A skip on purpose does not.
 - A test that passes alone is `flaky (passed alone)` and keeps the first error of the full run. One that fails again, or that the rerun does not run or report, is a failure.
 - If no failure is left the result is `passed_with_flaky` (exit 0), also when some failures were known; the browser stage record stays `failed` with `toleratedBy: "rerun-alone"`.
 - The rerun is bounded: with more than `--max-reruns <n>` unlisted failures (default 12) nothing is rerun and the check fails as before. `--max-reruns 0` turns reruns off.

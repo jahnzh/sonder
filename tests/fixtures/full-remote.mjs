@@ -2,7 +2,7 @@
 // dispatcher, check-local, classification, retry and nightly code run unchanged.
 import fs from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fleetDecision } from "./scripts/ci-nightly.mjs";
 
 const [action, arg] = process.argv.slice(2);
@@ -60,38 +60,57 @@ if (action === "start") {
   fs.mkdirSync("dist");
   fs.writeFileSync("dist/index.html", "web");
 } else if (action === "test") {
-  if (mode === "unit-no-browser") process.exitCode = 1;
+  if (["unit-no-browser", "unit-no-probe"].includes(mode)) process.exitCode = 1;
   for (const target of ["cpu", "wsl", "modal", "contract"]) {
-    if (mode !== "lost-probe" || target !== "cpu") fs.writeFileSync(join(process.env.SONDER_WORKER_RESULTS, target), "passed");
+    if (!["lost-probe", "unit-no-probe"].includes(mode) || target !== "cpu") fs.writeFileSync(join(process.env.SONDER_WORKER_RESULTS, target), "passed");
   }
 } else if (action === "playwright" || arg === "test:browser") {
   if (mode === "unit-no-browser") process.exit(1);
   const list = process.argv.find(s => s.startsWith("--test-list="))?.slice(12);
   const retry = !!list;
+  // The selector of a rerun. Playwright leaves an unnamed describe out of the title path it compares.
+  const wanted = retry ? fs.readFileSync(list, "utf8").match(/^\[firefox\] › (\d)\.spec\.ts › (\w+)\n$/).slice(1) : [];
+  if (retry && mode === "retry-stopped") {
+    // As Playwright does, start the server in a group of its own. The next rerun finds its port taken while it lives.
+    const pid = join(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, "../../server.pid");
+    if (wanted[0] === "1") {
+      fs.writeFileSync(pid, String(spawn("sleep", ["60"], { detached: true, stdio: "ignore" }).pid));
+      await new Promise(() => setInterval(() => {}, 1000));
+    }
+    if (fs.existsSync("/proc/" + fs.readFileSync(pid, "utf8"))) process.exit(1);
+  }
   if (retry && mode === "retry-killed") {
     process.kill(process.pid, "SIGTERM");
     await new Promise(() => setInterval(() => {}, 1000));
   }
   if (retry && mode === "retry-silent") process.exit(1);
-  // Playwright leaves an unnamed describe out of the title path it compares.
-  if (retry && fs.readFileSync(list, "utf8") !== "[firefox] › 1.spec.ts › first\n") process.exit(2);
   if (retry && mode === "traces-stuck") {
     fs.mkdirSync("test-results", { recursive: true });
     fs.writeFileSync(join(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, "../test-results"), "in the way");
   }
   const failed = !retry || ["failed-again", "retry-timeout"].includes(mode);
   const listed = action === "playwright" && count === 2 ? 6 : 3;
-  const specs = ["first", "second", "third", "fourth", "fifth", "sixth"].slice(0, retry ? 1 : listed).map((id, i) => ({
-    id, title: id, file: (i + 1) + ".spec.ts", line: 123, tests: [{ projectName: "firefox",
-      expectedStatus: "passed", status: !i && failed ? "unexpected" : "expected",
-      results: [{ retry: 0, status: i || !failed ? "passed" : mode === "retry-timeout" ? "timedOut" : "failed" }] }],
-  }));
+  // What each test ends with. In the modes with two failures the second fails, or never runs, as well.
+  const end = i => {
+    if (retry) return mode === "not-run-again" && i === 1 ? "failed" : failed ? mode === "retry-timeout" ? "timedOut" : "failed" : "passed";
+    if (i === 0 && mode !== "outside-error") return mode === "retry-timeout" ? "timedOut" : "failed";
+    return i !== 1 ? "passed" : mode === "retry-stopped" ? "failed" : mode.startsWith("not-run") ? "skipped" : "passed";
+  };
+  const specs = ["first", "second", "third", "fourth", "fifth", "sixth"].slice(0, listed).map((id, i) => {
+    const status = end(i);
+    return { id, title: id, file: (i + 1) + ".spec.ts", line: 123, tests: [{ projectName: "firefox", expectedStatus: "passed",
+      status: { passed: "expected", skipped: "skipped" }[status] ?? "unexpected", results: [{ retry: 0, status }] }] };
+  }).filter(spec => !retry || spec.id === wanted[1]);
+  const total = status => specs.filter(spec => spec.tests[0].status === status).length;
+  const errors = mode === "outside-error" || mode === "outside-error-short" ? [{ message: "Worker teardown timeout of 30000ms exceeded." }] : [];
+  // Without one of its cases the batch is not complete, whatever the error.
+  if (mode === "outside-error-short" && action !== "playwright") specs.pop();
   const data = { config: { configFile: "/app/playwright.config.ts", rootDir: "/app/tests/e2e" },
-    suites: [mode === "unnamed-describe" ? { suites: [{ title: "", specs }] } : { specs }], errors: [], stats: { expected: specs.length - Number(failed),
-      unexpected: Number(failed), skipped: 0, flaky: 0, duration: 1 } };
-  if (action === "playwright") console.log(JSON.stringify(data));
+    suites: [mode === "unnamed-describe" ? { suites: [{ title: "", specs }] } : { specs }], errors, stats: { expected: total("expected"),
+      unexpected: total("unexpected"), skipped: total("skipped"), flaky: 0, duration: 1 } };
+  if (action === "playwright") console.log(JSON.stringify({ ...data, errors: [] }));
   else {
     write(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, data);
-    process.exitCode = Number(failed);
+    process.exitCode = Number(total("unexpected") > 0 || errors.length > 0);
   }
 }

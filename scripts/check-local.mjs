@@ -939,13 +939,10 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
           const retryStart = performance.now();
           try {
             target = batch?.retry(test, rerunIndex, rerunArgs);
-            // Time left in the lease, less two minutes to write the report and set the traces aside.
-            const left = leaseEndMs - Date.now() - 120000;
-            if (left < 30000) throw new Error("no time was left in the lease for this rerun");
             rerunRes = await runStageProcess({
               command: "npm",
               args: rerunArgs,
-              limitMs: batch ? Math.min(target.limitMs, left) : 0,
+              limitMs: batch ? batch.retryTime(target, leaseEndMs) : 0,
               cwd: disposableDir,
               env: {...stageEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: path.join(outputDir, rerunReportName)},
               logFilePath: path.join(outputDir, rerunLogName),
@@ -960,6 +957,8 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
           } finally {
             activeChild = null;
           }
+          // Playwright starts its web server in a group of its own. A stopped rerun leaves it on the port of the next one.
+          if (rerunRes.tooSlow || rerunRes.signal) stopProcessesUnder(disposableDir);
           const read = readPlaywrightReport(path.join(outputDir, rerunReportName));
           if (batch) {
             // A rerun without an answer leaves the failure of the full run standing. The run is still complete.

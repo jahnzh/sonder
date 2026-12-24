@@ -341,6 +341,21 @@ test("rerun: a test that fails again alone stays a new failure and keeps the run
     assert.deepEqual(outcome.flaky.map((f) => f.title), ["long-press reaches a sentence"]);
 });
 
+test("rerun: a test that never ran because a hook failed is a failure until it passes alone; a skip on purpose is not", () => {
+  const at = (title, status) => ({ project: "chromium", file: "tests/e2e/x.spec.ts", title, status });
+  const report = playwrightReport([at("first", "unexpected"), at("second", "skipped"), at("off", "skipped")]);
+  // Playwright marks the tests after a failed beforeAll "skipped" too, but expects them to pass.
+  report.suites[0].specs[1].tests[0].expectedStatus = "passed";
+  const gate = classifyBrowserRun({ entries: [], report, stageExitCode: 1 });
+  assert.deepEqual(gate.newFailures.map((f) => f.title), ["first", "second"]);
+  assert.match(gate.newFailures[1].message, /never ran/);
+  const { tests } = planReruns(gate);
+  const alone = (test, status = "expected") => ({ test, report: playwrightReport([at(test.title, status)]) });
+  assert.equal(applyReruns(gate, tests.map((test) => alone(test))).result, "passed_with_flaky");
+  assert.equal(applyReruns(gate, [alone(tests[0])]).result, "failed");
+  assert.equal(applyReruns(gate, [alone(tests[0]), alone(tests[1], "unexpected")]).result, "failed");
+});
+
 test("rerun: a rerun without a report, or whose report lacks the test, is not a pass", () => {
     const gate = classifyBrowserRun({entries: [], report: playwrightReport([failing("chromium", READER, "long-press reaches a sentence", 125)]), stageExitCode: 1});
     const [planned] = planReruns(gate).tests;

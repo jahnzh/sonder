@@ -9,7 +9,7 @@ import { tempDir } from "./temp-dir.ts";
 function fixture(split = false, actual = false) {
   const cwd = tempDir("sonder-fleet-");
   mkdirSync(join(cwd, "scripts/lib"), { recursive: true });
-  for (const name of ["ci-run.sh", "ci-ssh.sh", "ci-hosts.json", "ci-dispatch.mjs", "lib/ci-disk.sh", "lib/ci-history.sh", "lib/fleet.sh", "lib/ci-native.sh", "lib/full-budget.mjs", "lib/full-run.sh", "lib/full-browser.mjs", "test-browser.mjs"]) {
+  for (const name of ["ci-run.sh", "ci-ssh.sh", "ci-hosts.json", "ci-dispatch.mjs", "lib/ci-disk.sh", "lib/ci-history.sh", "lib/fleet.sh", "lib/ci-native.sh", "lib/full-budget.mjs", "lib/full-run.sh", "lib/full-browser.mjs", "lib/full-metrics.mjs", "test-browser.mjs"]) {
     copyFileSync(new URL("../scripts/" + name, import.meta.url), join(cwd, "scripts", name));
   }
   writeFileSync(join(cwd, "scripts/check-estimate.mjs"),
@@ -81,7 +81,12 @@ function fixture(split = false, actual = false) {
     for (const name of ["npm", "npx"]) stub(name, 'exec node "$HOME/runtime.mjs" "$@"');
     // Advance only the wall clock used to compute operation caps. Real
     // timeout processes must kill the deliberately stalled SCP or SSH.
+    // A rerun of this fixture has 240 s, which the stopped one need not wait for.
     writeFileSync(join(cwd, "clock.cjs"), `
+      if (process.env.MODE === "retry-stopped") {
+        const { setTimeout: real } = globalThis;
+        globalThis.setTimeout = (fn, ms, ...rest) => real(fn, ms === 240000 ? 1500 : ms, ...rest);
+      }
       if (process.argv[2] === "limit" && require("node:fs").existsSync(process.env.HOME + "/near-expiry")) {
         const remaining = process.env.MODE === "near-report" ? 119 : 89;
         Date.now = () => Number(process.argv[4]) * 1000 - remaining * 1000;
@@ -404,7 +409,7 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
   ["unit", "second-timeout", "invalid_input", 1],
   ["unit", "term-checkpoint", "invalid_input", 1],
   ["unit", "missing-probe", "invalid_input", 4],
-  ["unit", "unsafe-counters", "invalid_input", 4],
+  ["unit", "unsafe-counters", null, 1],
   [null, "second-timeout", "invalid_input", 75],
 ]) {
   test(`split dispatch with ${failedStage ?? "clean web"} and native ${mode} records the correct retry policy`, () => {
@@ -425,8 +430,9 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
     const report = JSON.parse(read("report.json"));
     assert.equal(report.androidComplete, !nativeError);
     assert.equal(report.nativeError, nativeError);
-    const nativeFailed = mode === "failed" || mode === "late-failed";
-    const unsafe = ["missing-probe", "unsafe-counters"].includes(mode);
+    const nativeFailed = ["failed", "late-failed", "unsafe-counters"].includes(mode);
+    const unsafe = mode === "missing-probe";
+    if (mode === "unsafe-counters") assert.deepEqual(report.limitEvents, ["web-lease-1.log memory.events.oom=1"]);
     assert.equal(report.failedStage, unsafe ? null : failedStage ?? (nativeFailed ? "android" : null));
     if (["second-timeout", "term-checkpoint"].includes(mode)) {
       assert.doesNotMatch(f.calls().split("fleet release " + "a".repeat(32)).at(-1), /ssh |scp /);
@@ -448,7 +454,7 @@ for (const [failedStage, mode, nativeError, expectedExit] of [
       assert.match(f.calls(), /fleet release a{32}\nfleet reserve .*web-2-of-2 .*--host ao .*--cpu 5 --mib 6144 --seconds 5100 --wait 1800/);
       assert.match(f.calls(), /fleet release c{32}\nfleet reserve .*sonder-native-/);
       assert.equal(f.calls().match(/ -- setup /g).length, 1);
-    } else if (mode.startsWith("partial") || ["missing-counters", "unsafe-counters", "missing-probe", "second-timeout", "term-checkpoint", "truncated"].includes(mode)) assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
+    } else if (mode.startsWith("partial") || ["missing-counters", "missing-probe", "second-timeout", "term-checkpoint", "truncated"].includes(mode)) assert.doesNotMatch(f.calls(), /fleet reserve .*sonder-native-/);
     else assert.match(f.calls(), /fleet release a{32}\nfleet reserve .*sonder-native-/);
     const next = f.ci(args, { BUSY: "1" });
     assert.equal(next.status, expectedExit === 1 ? 1 : 75, next.stdout + next.stderr);
@@ -650,6 +656,7 @@ test("full refuses an impossible plan or exhausted deadline before contacting fl
 for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id", "wrong-outcome",
   "wrong-gate", "lost-probe", "unsafe-counters", "second-timeout", "term-checkpoint",
   "retry-timeout", "retry-killed", "retry-silent", "no-lease-time", "unnamed-describe", "traces-stuck",
+  "retry-stopped", "not-run", "not-run-again", "outside-error", "outside-error-short", "unit-no-probe",
   "near-report", "near-log", "near-native", "build-failure", "unit-no-browser", "release-unsafe"]) {
   test("full dispatch and issue decision: " + mode, () => {
     const f = fixture(true, true);
@@ -689,10 +696,13 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
       "retry-killed": "the rerun was ended by SIGTERM",
       "retry-silent": "the rerun wrote no result",
       "no-lease-time": "no time was left in the lease for this rerun",
+      "retry-stopped": /^the rerun was stopped after \d s without a result$/,
     }[mode];
-    const clean = ["clean-retry", "unnamed-describe", "traces-stuck"].includes(mode);
-    const valid = clean || !!reason || ["failed-again", "retry-timeout"].includes(mode);
-    const unsafe = ["unsafe-counters", "lost-probe"].includes(mode);
+    const clean = ["clean-retry", "unnamed-describe", "traces-stuck", "not-run"].includes(mode);
+    // Failures that no rerun is about.
+    const other = ["outside-error", "unit-no-probe", "unsafe-counters"].includes(mode);
+    const valid = clean || other || !!reason || ["failed-again", "retry-timeout", "not-run-again"].includes(mode);
+    const unsafe = ["lost-probe", "outside-error-short"].includes(mode);
     assert.equal(run.status, clean ? 0 : unsafe ? 4 : 1, log);
     if (checkpoint) {
       assert.equal(report.webError, mode === "term-checkpoint" ? "interrupted" : "host_admission_timeout");
@@ -708,17 +718,41 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
       assert.deepEqual(steps, [`[ci-ssh] transfer batch=1 lease=${"a".repeat(32)} report_and_log_exit=0`,
         `released host=ao id=${"a".repeat(32)}`, ...(valid ? [`released host=lisa id=${"b".repeat(32)}`] : [])], log);
     }
+    if (other) {
+      const { failures, result } = decision();
+      assert.equal(result, "failed");
+      const [stage, title, message] = {
+        "outside-error": ["browser", "the full check failed in stage browser", /Worker teardown timeout/],
+        "unit-no-probe": ["unit", "in stage unit", /^/],
+        "unsafe-counters": ["limits", "the full check reached its memory or task limit", /web-lease-1.log memory.events.oom=1/],
+      }[mode];
+      assert.equal(report.failedStage, stage);
+      if (mode !== "unit-no-probe") {
+        assert.deepEqual(failures.map(f => f.title), [title]);
+        assert.match(failures[0].message, message);
+      }
+      return;
+    }
     if (mode === "traces-stuck") assert.ok(report.artifactError);
     const issues = decision();
     if (valid) {
       assert.equal(issues.result, clean ? "passed_with_flaky" : "failed", JSON.stringify(issues));
       assert.equal(issues.failures.length, clean ? 0 : 1);
       const [record] = report.browserReruns.tests;
-      assert.equal(record.outcome, reason ? "incomplete" : clean ? "passed_alone" : "failed_again");
+      assert.equal(record.outcome, reason ? "incomplete" : clean || mode === "not-run-again" ? "passed_alone" : "failed_again");
+      if (mode.startsWith("not-run")) {
+        // The test after the failed hook is a failure of its own until it has run.
+        assert.deepEqual(report.browserReruns.tests.map(t => [t.title, t.outcome]),
+          [["first", "passed_alone"], ["second", clean ? "passed_alone" : "failed_again"]]);
+        assert.deepEqual(report.browserFailures.flaky.map(t => t.title), clean ? ["first", "second"] : ["first"]);
+      }
       if (reason) {
-        assert.equal(record.reason, reason);
-        assert.equal(report.browserFailures.new[0].rerunError, reason);
-        assert.ok(log.includes("No answer from the rerun of firefox tests/e2e/1.spec.ts › first: " + reason), log);
+        if (reason instanceof RegExp) assert.match(record.reason, reason);
+        else assert.equal(record.reason, reason);
+        // The stopped one leaves nothing behind that holds the next one up.
+        if (mode === "retry-stopped") assert.equal(report.browserReruns.tests[1].outcome, "passed_alone");
+        assert.equal(report.browserFailures.new[0].rerunError, record.reason);
+        assert.ok(log.includes("No answer from the rerun of firefox tests/e2e/1.spec.ts › first: " + record.reason), log);
         // Without its reason the record is no longer evidence.
         for (const name of ["verified-web.json", "report.json", "check-report.json"]) {
           const file = join(f.cwd, dir, name);
@@ -735,7 +769,7 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
           const original = readFileSync(file, "utf8");
           unlinkSync(file);
           assert.equal(decision().result, "incomplete", name);
-          const changed = name.endsWith(".log") ? original.replace("oom=0", "oom=1") :
+          const changed = name.endsWith(".log") ? original.replace("swap.peak=0", "swap.peak=1") :
             name === "android.json" ? original.replace('"failures":0', '"failures":1').replace('"exitCode":0', '"exitCode":1') :
             original.replace('"title":"first"', '"title":"other"');
           assert.notEqual(original, changed);
@@ -758,6 +792,19 @@ for (const mode of ["clean-retry", "failed-again", "missing", "extra", "wrong-id
     assert.deepEqual(decision().failures, []);
   });
 }
+
+test("a signal during a release acts after it, and the lease is released once", () => {
+  const f = fixture();
+  const run = f.shell(`source scripts/lib/fleet.sh; source scripts/lib/full-run.sh
+    WEB_COUNT=1 FLEET_HOST=ao FLEET_ID=one FULL_ACTIVE=one FLEET_IN_USE=0
+    on_signal() { echo "signal $1"; exit "$1"; }
+    fleet_cli() { echo "$*" >&2; kill -TERM $$; }
+    trap fleet_finish EXIT
+    full_release; echo "not reached"`);
+  assert.equal(run.status, 143, run.stderr);
+  assert.equal(run.stdout, "released host=ao id=one\nsignal 143\n");
+  assert.equal(run.stderr, "release one\n");
+});
 
 test("the start script passes the cores and the time of the wait, and the check uses them", () => {
   const f = fixture(true, true);

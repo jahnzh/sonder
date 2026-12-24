@@ -112,7 +112,7 @@ test("case inventory distinguishes projects, skips and retries and rejects missi
 });
 
 test("full retries isolate a single project and parameter, including same-line variants", async () => {
-  const { retryCase, validateRetry } = await import("../scripts/lib/full-browser.mjs");
+  const { retryCase, retryTime, validateRetry } = await import("../scripts/lib/full-browser.mjs");
   const { planReruns } = await import("../scripts/known-failures.mjs");
   const variant = (id, projectName = "firefox") => ({ id, file: "gallery.spec.ts", line: 147, title: id,
     tests: [{ projectName, timeout: 60000, expectedStatus: "passed", status: "expected", results: [{ retry: 0, status: "passed" }] }] });
@@ -135,6 +135,14 @@ test("full retries isolate a single project and parameter, including same-line v
   assert.throws(() => retry([specs[0]], undefined, 125001), /longer than its limit/);
   assert.throws(() => retry([specs[0]], { exitCode: 1, tooSlow: true, signal: "SIGTERM" }, 120000), /stopped after 120 s/);
   assert.throws(() => retry([specs[0]], { exitCode: 1, signal: "SIGKILL" }), /ended by SIGKILL/);
+  assert.throws(() => validateRetry(target, { specs: [specs[0]], errors: [{ message: "Worker teardown timeout\nat x" }],
+    stats: { expected: 1, unexpected: 0, skipped: 0, flaky: 0 } }, { exitCode: 1 }, 1000), /error outside the test: Worker teardown timeout$/);
+  // Near the end of the lease it gets what is left less two minutes, or does not start.
+  assert.equal(retryTime(target, Infinity, 0), 120000);
+  assert.equal(retryTime(target, 240000, 0), 120000);
+  assert.equal(retryTime(target, 200000, 0), 80000);
+  assert.equal(retryTime(target, 150000, 0), 30000);
+  assert.throws(() => retryTime(target, 149999, 0), /no time was left in the lease/);
   // A test that times out again has failed again.
   const timedOut = variant("forest");
   Object.assign(timedOut.tests[0], { status: "unexpected", results: [{ retry: 0, status: "timedOut" }] });

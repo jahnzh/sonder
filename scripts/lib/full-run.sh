@@ -55,6 +55,19 @@ full_web_reserve() {
 }
 
 full_release() {
+  local caught="" rc=0
+  # Bash runs a signal's trap after the command it waits for. Without this it would come between the release and
+  # `trap - EXIT`, and release the lease a second time.
+  trap 'caught=130' INT
+  trap 'caught=143' TERM
+  full_release_once || rc=$?
+  trap 'on_signal 130' INT
+  trap 'on_signal 143' TERM
+  [[ -z $caught ]] || on_signal "$caught"
+  return "$rc"
+}
+
+full_release_once() {
   if [[ ${FLEET_IN_USE:-0} == 1 ]]; then
     fleet_cleanup || return 1
     FLEET_IN_USE=0

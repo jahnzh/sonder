@@ -121,7 +121,10 @@ export function collectPlaywrightTests(report) {
         const last = results[results.length - 1];
         // Playwright reports an interrupted test as status "skipped" with an "interrupted" result.
         const interrupted = last?.status === "interrupted";
-        const failed = test.status === "unexpected" || interrupted;
+        // A test that never ran because a beforeAll or its worker failed is "skipped" too, but was expected to pass.
+        // It is a failure, to be rerun alone like the others. A skip on purpose is expected to be skipped.
+        const notRun = last?.status === "skipped" && typeof test.expectedStatus === "string" && test.expectedStatus !== "skipped";
+        const failed = test.status === "unexpected" || interrupted || notRun;
         const title = [...trail, spec.title].join(" › ");
         // results[].duration is milliseconds; shape taken from a real Playwright 1.64 JSON report.
         const durationMs = Number.isFinite(last?.duration) ? last.duration : null;
@@ -135,7 +138,7 @@ export function collectPlaywrightTests(report) {
           failed,
           interrupted,
           durationMs,
-          message: failed ? firstLine(last?.error?.message ?? last?.errors?.[0]?.message) : "",
+          message: notRun ? "the test never ran: a hook or the worker process before it failed" : failed ? firstLine(last?.error?.message ?? last?.errors?.[0]?.message) : "",
         };
         const key = entryKey(record.project, record.file, record.title);
         const previous = byKey.get(key);

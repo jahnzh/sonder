@@ -7,6 +7,7 @@ import { dealSpecFiles, mergePlaywrightReports } from "../test-browser.mjs";
 
 import { applyReruns, classifyBrowserRun, planReruns, validateKnownFailures } from "../known-failures.mjs";
 import { writeReportFiles } from "../check-local-support.mjs";
+import { checkMetrics, limitEvents } from "./full-metrics.mjs";
 import { complete } from "../ci-native.mjs";
 import { verifyWeb } from "../ci-targets.mjs";
 
@@ -41,12 +42,17 @@ export function casesOf(report, listing = false) {
     for (const child of suite.suites ?? []) visit(child);
   }
   visit(report);
-  requireEvidence(!report.errors?.length && cases.length && new Set(cases.map(c => c.project + ":" + c.id)).size === cases.length,
-    "empty, duplicated or errored suite");
+  requireEvidence(cases.length && new Set(cases.map(c => c.project + ":" + c.id)).size === cases.length,
+    "empty or duplicated suite");
   if (!listing) for (const status of ["expected", "unexpected", "skipped", "flaky"])
     requireEvidence(report.stats[status] === cases.filter(c => c.status === status).length, "stats mismatch");
   return cases.sort((a, b) => a.id.localeCompare(b.id) || a.project.localeCompare(b.project));
 }
+
+// Playwright exits 1 for a failed test and for an error outside any test, such
+// as a worker that did not end. With every result there, such an error makes
+// the run failed, not incomplete.
+const expectedExit = report => Number(report.stats.unexpected > 0 || report.errors.length > 0);
 
 export function reconcile(manifest, batches, merged, leases) {
   const { sha, runId, distSha256, count, cases } = manifest;
@@ -56,7 +62,7 @@ export function reconcile(manifest, batches, merged, leases) {
       batch.runId === runId && batch.distSha256 === distSha256, "batch identity");
     const expected = cases.filter(c => c.index === i + 1).map(({ index, ...c }) => c);
     requireEvidence(expected.length && isDeepStrictEqual(expected, batch.cases.map(({ status, attempts, ...c }) => c)) &&
-      batch.exitCode === Number(batch.cases.some(c => c.status === "unexpected")), "batch coverage or exit");
+      (batch.exitCode === 1 || batch.exitCode === 0 && !batch.cases.some(c => c.status === "unexpected")), "batch coverage or exit");
   }
   const actual = casesOf(merged);
   const all = batches.flatMap(b => b.cases).sort((a, b) => a.id.localeCompare(b.id) || a.project.localeCompare(b.project));
@@ -96,12 +102,21 @@ export function retryCase(report, test) {
   return { id: target.id, project: target.project, file: target.file, limitMs, selector: tokens.join(" › ") };
 }
 
+// The time for a rerun in ms: its own limit, or what is left of the lease less
+// two minutes to write the report and set the traces aside.
+export function retryTime(target, leaseEndMs, now = Date.now()) {
+  const left = leaseEndMs - now - 120000;
+  requireEvidence(left >= 30000, "no time was left in the lease for this rerun");
+  return Math.min(target.limitMs, left);
+}
+
 export function validateRetry(target, report, result, elapsedMs) {
   requireEvidence(!result.tooSlow, "the rerun was stopped after " + Math.round(elapsedMs / 1000) + " s without a result");
   requireEvidence(!result.signal, "the rerun was ended by " + result.signal);
   // Stopping a process tree takes up to 3 s.
   requireEvidence(elapsedMs <= target.limitMs + 5000, "the rerun took longer than its limit");
   requireEvidence(report, "the rerun wrote no result");
+  requireEvidence(!report.errors?.length, "the rerun had an error outside the test: " + String(report.errors?.[0]?.message).split("\n")[0]);
   const actual = casesOf(report);
   const [entry] = actual;
   requireEvidence(actual.length === 1 && entry.project === target.project && entry.id === target.id &&
@@ -144,6 +159,7 @@ export function openBatch(env, dir, sha) {
         delete listEnv.PLAYWRIGHT_JSON_OUTPUT_NAME;
         const listing = JSON.parse(execFileSync("npx", ["playwright", "test", "--list", "--reporter=json"],
           { cwd, env: listEnv, maxBuffer: 64000000, timeout: 120000 }));
+        requireEvidence(!listing.errors?.length, "errored listing");
         const cases = casesOf(listing, true).map(c => {
           const part = parts.findIndex(filters => filters.some(filter => new RegExp(filter).test("tests/e2e/" + c.file)));
           requireEvidence(part >= 0, "unassigned case");
@@ -165,9 +181,11 @@ export function openBatch(env, dir, sha) {
       return target;
     },
     validateRetry,
+    retryTime,
     finish(result) {
       const report = read(batchFile);
       const cases = casesOf(report);
+      if (!result.signal) result.exitCode ||= expectedExit(report);
       const prior = previous?.stages.find(s => s.name === "browser");
       const earlier = prior ? read(mergedFile) : null;
       const merged = earlier ? mergePlaywrightReports([earlier, report]) : report;
@@ -186,28 +204,16 @@ export function openBatch(env, dir, sha) {
   };
 }
 
-export function checkMetrics(log, host, binding) {
-  const web = host === "ao";
-  const line = log.trim().split("\n").findLast(s => s.startsWith("host="));
-  const fields = Object.fromEntries((line ?? "").split(" ").map(pair => pair.split("=")));
-  requireEvidence(log.split("\n").includes(binding) && (fields.host?.toLowerCase() === host || (web && fields.host === "Jahn-Ubuntu")) &&
-    log.includes(web ? "cpu.max=500000 100000" : "cpu.max=100000 100000") &&
-    fields.arch === (web ? "aarch64" : "x86_64") &&
-    Number(fields["memory.max"]) === (web ? 6144 : 2048) * 1048576 &&
-    fields["pids.max"] === (web ? "1536" : "768") && Number(fields["memory.peak"]) > 0 && Number(fields["pids.peak"]) > 0 &&
-    ["memory.swap.max", "memory.swap.peak", "memory.events.oom", "memory.events.oom_kill", "pids.events.max"]
-      .every(key => fields[key] === "0"), "missing or unsafe " + host + " counters");
-}
-
 // Reconstruct the gate from the committed policy, original results and the
 // actual retry files. Neither a report flag nor a retry summary is a verdict.
 function originalGate(sha, merged) {
   const file = process.env.SONDER_CI_KNOWN_FAILURES || "tests/known-failures.wsl-host.json";
   const policy = validateKnownFailures(JSON.parse(execFileSync("git", ["show", sha + ":" + file], { encoding: "utf8" })));
   requireEvidence(policy.ok, "invalid known failures");
-  const gate = classifyBrowserRun({ entries: policy.entries, report: merged, stageExitCode: Number(merged.stats.unexpected > 0) });
-  requireEvidence(!gate.error && gate.newFailures.length + gate.knownFailures.length === merged.stats.unexpected,
-    "unclassified unexpected cases");
+  const gate = classifyBrowserRun({ entries: policy.entries, report: merged, stageExitCode: expectedExit(merged) });
+  // Tests that never ran are failures too (known-failures.mjs), so there can be more than the unexpected ones.
+  requireEvidence((!gate.error || merged.errors.length) &&
+    gate.newFailures.length + gate.knownFailures.length >= merged.stats.unexpected, "unclassified unexpected cases");
   return gate;
 }
 
@@ -240,13 +246,29 @@ export function replayGate(dir, report, merged, last, unitFailed, initial) {
   });
   const gate = reruns.length ? applyReruns(initial, reruns) : initial;
   const claimed = report.browserFailures;
-  requireEvidence(claimed?.result === gate.result && !claimed.error &&
+  requireEvidence(claimed?.result === gate.result && (claimed.error ?? null) === gate.error &&
     isDeepStrictEqual(claimed.new, gate.newFailures) && isDeepStrictEqual(claimed.known, gate.knownFailures) &&
     isDeepStrictEqual(claimed.flaky, gate.flaky), "browser failure classification");
   const failedStage = unitFailed ? "unit" : gate.result === "failed" ? "browser" : null;
   requireEvidence(report.failedStage === failedStage && (!last || report.webResult === (unitFailed ? "failed" : gate.result)),
     "browser verdict");
   return gate;
+}
+
+// The unit suite itself exited nonzero. Probes that are missing then belong to
+// that failure. After a suite that passed they are missing evidence.
+function unitExited(dir, report) {
+  const stage = report.stages.find(s => s.name === "unit");
+  const file = join(dir, "stage-failure.json");
+  if (stage?.status !== "failed" || !fs.existsSync(file)) return false;
+  const { name, exitCode, startedAt, completedAt } = stage;
+  return exitCode > 0 && exitCode < 126 && isDeepStrictEqual(read(file),
+    { runId: report.runId, sha: report.sha, name, exitCode, startedAt, completedAt });
+}
+
+function probed(dir, report) {
+  return report.workerChecks?.required === true && ["cpu", "wsl", "modal", "contract"].every(t =>
+    report.workerChecks.results?.[t] === "passed" || (report.workerChecks.results?.[t] === "missing" && unitExited(dir, report)));
 }
 
 function verifyEarlyFailure(dir, report, plan, leases, count) {
@@ -268,8 +290,7 @@ function verifyEarlyFailure(dir, report, plan, leases, count) {
   if (index === 1) {
     requireEvidence(stages.slice(2).every(s => s.status === "skipped" && s.exitCode === null), "build stage order");
   } else {
-    requireEvidence(report.workerChecks?.required === true &&
-      ["cpu", "wsl", "modal", "contract"].every(t => report.workerChecks.results?.[t] === "passed"), "missing probes");
+    requireEvidence(probed(dir, report), "missing probes");
   }
   checkMetrics(fs.readFileSync(join(dir, "web-lease-1.log"), "utf8"), "ao",
     `batch=1/${count} run=${runId} sha=${sha} lease=${leases[0]}`);
@@ -278,7 +299,7 @@ function verifyEarlyFailure(dir, report, plan, leases, count) {
 function validateOriginal(dir, report, plan, leases, count, previous) {
   const { sha, runId, distSha256 } = report;
   requireEvidence(sha === plan.sha && report.browserBatchCount === count && report.browserBatches.length === leases.length &&
-    report.workerChecks?.required && ["cpu", "wsl", "modal", "contract"].every(t => report.workerChecks.results?.[t] === "passed"),
+    probed(dir, report),
     "missing worker probes or batch identity");
   if (previous) {
     requireEvidence(previous.distSha256 === distSha256 && previous.browserManifestSha256 === report.browserManifestSha256 &&
@@ -294,23 +315,26 @@ function validateOriginal(dir, report, plan, leases, count, previous) {
   const merged = read(join(dir, "playwright-results.json"));
   reconcile(manifest, report.browserBatches, merged, leases);
   let suiteOffset = 0;
+  const errors = [];
   for (const [i, lease] of leases.entries()) {
     const original = read(join(dir, "playwright-batch-" + (i + 1) + ".json"));
     // mergePlaywrightReports concatenates suites in lease order. Compare the
     // source titles and diagnostics too, since those become issue content.
     requireEvidence(isDeepStrictEqual(casesOf(original), report.browserBatches[i].cases) &&
+      report.browserBatches[i].exitCode === expectedExit(original) &&
       isDeepStrictEqual(original.suites, merged.suites.slice(suiteOffset, suiteOffset + original.suites.length)),
       "batch JSON mismatch");
     suiteOffset += original.suites.length;
+    errors.push(...original.errors);
     const log = fs.readFileSync(join(dir, "web-lease-" + (i + 1) + ".log"), "utf8");
     checkMetrics(log, "ao", `batch=${i + 1}/${count} run=${runId} sha=${sha} lease=${lease}`);
   }
-  requireEvidence(suiteOffset === merged.suites.length, "unattributed suites");
+  requireEvidence(suiteOffset === merged.suites.length && isDeepStrictEqual(errors, merged.errors), "unattributed suites or errors");
   const stages = report.stages;
   requireEvidence(isDeepStrictEqual(stages.map(s => s.name), ["install", "build", "android-input", "unit", "browser"]) &&
     stages.every(s => !s.signal && Number.isInteger(s.exitCode) && s.exitCode >= 0 && s.exitCode < 128 &&
       s.status === (s.exitCode === 0 ? "passed" : "failed")) &&
-    stages[4].exitCode === Number(merged.stats.unexpected > 0), "inconsistent stage evidence");
+    stages[4].exitCode === expectedExit(merged), "inconsistent stage evidence");
   const unitFailed = stages[3].status === "failed";
   const initial = originalGate(sha, merged);
   const failedStage = unitFailed ? "unit" : initial.result === "failed" ? "browser" : null;
@@ -330,7 +354,7 @@ export function verifyPublishedGate(dir, report) {
   const { initial, merged, unitFailed } = validateOriginal(dir, pending, plan, leases, count);
   replayGate(dir, pending, merged, true, unitFailed, initial);
   verifyNativeMetrics(dir, pending, nativeLease);
-  const replay = complete(plan, pending, pending.distSha256, read(join(dir, "android.json")));
+  const replay = complete(plan, pending, pending.distSha256, read(join(dir, "android.json")), null, limitEvents(dir, count));
   // Aggregation timestamps depend on when this replay runs.
   requireEvidence(isDeepStrictEqual(report, { ...replay, completedAt: report.completedAt, durationMs: report.durationMs }),
     "changed native or web evidence");
