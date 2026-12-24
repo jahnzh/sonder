@@ -189,10 +189,12 @@ test("back in view, paused device A shows B's later place before play, and play 
   expect((await serverPlace(page, release))!.position).toBeGreaterThanOrEqual(later.position);
 });
 
+/** The place device A paused at: 100 s, and at most 2 s that it played on before the pause took effect. */
+const atStored = (position: number) => position >= 100 && position <= 102;
 /** Device A listened to 100 s and was closed; device B then saved 400 s. Resolves to B's save. */
 async function closedThenLaterElsewhere(page: Page, browser: Browser, release: Release, track = 0) {
   await listenAndPause(page, release, 100);
-  await expect.poll(async () => (await serverPlace(page, release))?.position ?? -1).toBeCloseTo(100, 0);
+  await expect.poll(async () => atStored((await serverPlace(page, release))?.position ?? -1)).toBe(true);
   // Closed only once its own save is in and marked so: A has nothing left to send.
   await expect.poll(async () => (await localRow(page, release.recordingId))?.pending).toBe(false);
   await page.goto("about:blank");
@@ -242,7 +244,7 @@ test("a book opened while the server's place does not arrive keeps that place on
   await page.goto("/");
   await openListen(page);
   // The place stored here, since nothing newer is known.
-  await expect.poll(() => openedAt(page)).toBeCloseTo(100, 0);
+  await expect.poll(async () => atStored(await openedAt(page))).toBe(true);
   // The player's own ticks save nothing while it stands at that place.
   await page.evaluate(() => ((window as any).__audioElements as HTMLAudioElement[]).find((a) => !!a.src)!.dispatchEvent(new Event("timeupdate")));
   await expect(listenFace(page).getByRole("button", { name: "Play", exact: true })).toBeEnabled();
