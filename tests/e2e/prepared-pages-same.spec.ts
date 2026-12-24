@@ -83,14 +83,16 @@ for (const [layout, viewport, pages] of LAYOUTS)
 // The rule of pages mode: a part's pages depend on that part, the band and the style alone. So the pages of a part
 // are the same, line for line, whether the book was opened in that part, the reader came into it reading on from the
 // part before, or came back into it from the part after; and with two pages side by side a part begins on a left page.
+// Each of the two ways into the part is a test of its own, against the part opened at (#908).
 // In a tall band, where a part is some four pages; SONDER_LONG_READS=1 reads them at a phone's and a desktop's
 // height, coming from two parts away.
 const SAME = LONG_READS ? LAYOUTS : ([["one page", { width: 700, height: 10000 }, "1"], ["two pages", { width: 1920, height: 5000 }, "2"]] as const);
+/** The way into the part: from which side of it the book is opened, and the direction it is read in. */
+const WAYS = [["read into from the part before", -1], ["read back into from the part after", 1]] as const;
 for (const [layout, viewport, pages] of SAME)
   for (const [kind, chapters, each] of [["begin inside a chapter", 4, 4000], ["begin at chapters", 30, 600]] as const)
-    test(`a part's pages are the same whatever parts are around it, ${layout}, parts that ${kind}`, async ({ page: first, browser }) => {
-      // Three readings of a part: 32 to 47 s alone in Firefox on the ARM test host.
-      test.setTimeout(60_000);
+  for (const [way, side] of WAYS)
+    test(`a part's pages are the same ${way} as opened in it, ${layout}, parts that ${kind}`, async ({ page: first, browser }) => {
       if (LONG_READS) test.setTimeout(600000);
       await first.setViewportSize(viewport);
       let page = first;
@@ -123,18 +125,11 @@ for (const [layout, viewport, pages] of SAME)
       expect(corner(alone[0]!)[0]).toBe(corner(alone[2]!)[0]);
       expect(corner(alone[0]!)[1]).toBeLessThanOrEqual(corner(alone[2]!)[1]!);
       expect(alone.at(-1)!.ids.at(-1)).toBe(manifest.parts[part].last);
-      // Read into from the part before, with parts before it in the page.
+      // Then into the part from beside it, with the parts on that side of it in the page.
       page = await anotherReading(browser, viewport, page);
-      await placeAt(page, ebook, sentences, manifest.parts[part - away].last);
+      await placeAt(page, ebook, sentences, side < 0 ? manifest.parts[part - away].last : manifest.parts[part + away].first);
       await opened(page, ebook);
-      const onward = await read(1);
-      // Read back into from the part after it, with parts after it in the page.
-      page = await anotherReading(browser, viewport, page);
-      await placeAt(page, ebook, sentences, manifest.parts[part + away].first);
-      await opened(page, ebook);
-      const backward = await read(-1);
-      expect(onward.length, "pages of the part read into from before").toBe(alone.length);
-      expect(backward.length, "pages of the part read back into").toBe(alone.length);
-      expect(onward.map((shown) => shown.lines), "read into from before").toEqual(alone.map((shown) => shown.lines));
-      expect(backward.map((shown) => shown.lines), "read back into from after").toEqual(alone.map((shown) => shown.lines));
+      const again = await read(side < 0 ? 1 : -1);
+      expect(again.length, `pages of the part ${way}`).toBe(alone.length);
+      expect(again.map((shown) => shown.lines), way).toEqual(alone.map((shown) => shown.lines));
     });

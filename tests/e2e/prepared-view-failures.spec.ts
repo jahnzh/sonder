@@ -41,7 +41,6 @@ const forgetStoredState = (page: Page, ebook: string) =>
   );
 
 test("a part that always fails is asked for three times, then the foot says so and Retry loads it", async ({ page }) => {
-  test.setTimeout(60_000);
   // Following is off here (Settings › Playback), as in "reading far": the fixture's book has a reading sync map, and a
   // reader that follows lands on the narrated sentence once the map has answered. On a loaded host that was after the
   // scroll to the end below: the view went back to the top, the failed part's answer was one nobody waited for any

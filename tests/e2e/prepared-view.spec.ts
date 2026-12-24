@@ -428,8 +428,6 @@ test("one failed answer still finds the place another device saved", async ({ pa
 });
 
 test("reading far: a part is asked for once however often it comes back, and never more than five parts are in the page", async ({ page }) => {
-  // Up to 24 s in Firefox on the ARM test host (#908).
-  test.setTimeout(60_000);
   const { ebook, sentences } = await bookWith(page, `Far ${randomUUID()}`, await longBookFixture({ chapters: 24, sentences: 600, title: `Far ${randomUUID()}` }));
   const manifest = await (await page.request.get(`/api/reader/${ebook}/prepared`)).json();
   expect(manifest.parts.length).toBeGreaterThan(10);
