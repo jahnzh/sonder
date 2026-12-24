@@ -235,7 +235,7 @@
   overflow-wrap: anywhere;
 }
 /* On a phone the cover stands above the names, and shrinks with the window so that the row of Play is whole without
-   scrolling: 402 is all from the head to that row but the cover, with a title of two lines. */
+   scrolling: 406 is all from the head to that row but the cover, with a title of two lines. */
 .now-playing-listen[data-layout="phone"] .now-playing-cover {
   width: min(
     72vw,
@@ -243,7 +243,7 @@
     35dvh,
     max(
       88px,
-      100dvh - 402px - var(--sonder-safe-top, env(safe-area-inset-top, 0px)) - var(--sonder-safe-bottom, env(safe-area-inset-bottom, 0px))
+      100dvh - 406px - var(--sonder-safe-top, env(safe-area-inset-top, 0px)) - var(--sonder-safe-bottom, env(safe-area-inset-bottom, 0px))
     )
   );
 }

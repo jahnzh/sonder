@@ -371,93 +371,104 @@ async function mark(page: Page, recordingId: string, starts: number[]) {
   expect((await page.request.put(`/api/recordings/${recordingId}/chapters`, { data: { chapters } })).ok()).toBe(true);
 }
 
-test("quick presses on Next and Previous chapter add up while the player loads, across a file", async ({ page }) => {
-  await instrument(page);
-  const { title, recordingId, tracks } = await book(page, "Quick story", { epub: false });
-  const second = tracks[0].duration;
-  await mark(page, recordingId, [0, 10, 20, second, second + 10]);
-  await page.goto("/");
-  await playAndPause(page, title);
-  await page.locator(".dock-book").click();
-  const face = listen(page);
-  const line = face.locator(".now-playing-chapter");
-  await expect(line).toHaveText("Part 1");
-  // Every answer of the server takes 0.7 s from here.
-  await page.route("**/api/**", async (route) => {
-    await new Promise((done) => setTimeout(done, 700));
-    await route.continue().catch(() => {});
+test.describe("answers of the server that are slow, fail or are changed", () => {
+  // Else the service worker makes the requests, past the page's routes.
+  test.use({ serviceWorkers: "block" });
+
+  test("quick presses on Next and Previous chapter add up while the player loads, across a file", async ({ page }) => {
+    await instrument(page);
+    const { title, recordingId, tracks } = await book(page, "Quick story", { epub: false });
+    const second = tracks[0].duration;
+    await mark(page, recordingId, [0, 10, 20, second, second + 10]);
+    await page.goto("/");
+    await playAndPause(page, title);
+    await page.locator(".dock-book").click();
+    const face = listen(page);
+    const line = face.locator(".now-playing-chapter");
+    await expect(line).toHaveText("Part 1");
+    // Every answer of the server takes 0.7 s from here.
+    await page.route("**/api/**", async (route) => {
+      await new Promise((done) => setTimeout(done, 700));
+      await route.continue().catch(() => {});
+    });
+    const press = (name: string, times: number) =>
+      face.getByRole("button", { name, exact: true }).evaluate(async (button: HTMLButtonElement, times) => {
+        for (let n = 0; n < times; n++) {
+          button.click();
+          await new Promise((done) => setTimeout(done, 150));
+        }
+      }, times);
+    const plays = async () => {
+      const now = await audio(page);
+      return { file: tracks.findIndex((t) => now.src.includes(t.id)) + 1, paused: now.paused, near: Math.floor(now.position / 10) * 10 };
+    };
+    await press("Next chapter", 4);
+    await expect(line).toHaveText("Part 5");
+    await expect.poll(plays).toEqual({ file: 2, paused: false, near: 10 });
+    await expect(face.getByRole("button", { name: "Next chapter", exact: true })).toBeDisabled();
+    await press("Previous chapter", 3);
+    await expect(line).toHaveText("Part 2");
+    await expect.poll(plays).toEqual({ file: 1, paused: false, near: 10 });
+    // Another way to a chapter ends the count: from the one chosen in Chapters, Next is the one after it.
+    await press("Next chapter", 2);
+    await face.getByRole("button", { name: /^Chapters / }).click();
+    await page.getByRole("list", { name: "Chapters", exact: true }).getByRole("button", { name: /^Part 1/ }).click();
+    await expect(line).toHaveText("Part 1");
+    await press("Next chapter", 1);
+    await expect(line).toHaveText("Part 2");
+    await expect.poll(plays).toEqual({ file: 1, paused: false, near: 10 });
   });
-  const press = (name: string, times: number) =>
-    face.getByRole("button", { name, exact: true }).evaluate(async (button: HTMLButtonElement, times) => {
-      for (let n = 0; n < times; n++) {
-        button.click();
-        await new Promise((done) => setTimeout(done, 150));
-      }
-    }, times);
-  const plays = async () => {
-    const now = await audio(page);
-    return { file: tracks.findIndex((t) => now.src.includes(t.id)) + 1, paused: now.paused, near: Math.floor(now.position / 10) * 10 };
-  };
-  await press("Next chapter", 4);
-  await expect(line).toHaveText("Part 5");
-  await expect.poll(plays).toEqual({ file: 2, paused: false, near: 10 });
-  await expect(face.getByRole("button", { name: "Next chapter", exact: true })).toBeDisabled();
-  await press("Previous chapter", 3);
-  await expect(line).toHaveText("Part 2");
-  await expect.poll(plays).toEqual({ file: 1, paused: false, near: 10 });
-  // Another way to a chapter ends the count: from the one chosen in Chapters, Next is the one after it.
-  await press("Next chapter", 2);
-  await face.getByRole("button", { name: /^Chapters / }).click();
-  await page.getByRole("list", { name: "Chapters", exact: true }).getByRole("button", { name: /^Part 1/ }).click();
-  await expect(line).toHaveText("Part 1");
-  await press("Next chapter", 1);
-  await expect(line).toHaveText("Part 2");
-  await expect.poll(plays).toEqual({ file: 1, paused: false, near: 10 });
-});
 
-test("a press on Next chapter that fails to load is not counted again", async ({ page }) => {
-  await instrument(page);
-  const { title, recordingId, tracks } = await book(page, "Failed story", { epub: false });
-  const second = tracks[0].duration;
-  await mark(page, recordingId, [0, second, second + 10, second + 20]);
-  await page.goto("/");
-  await playAndPause(page, title);
-  await page.locator(".dock-book").click();
-  const face = listen(page);
-  const line = face.locator(".now-playing-chapter");
-  const next = face.getByRole("button", { name: "Next chapter", exact: true });
-  await page.route(`**/api/media/${encodeURIComponent(tracks[1].id)}*`, (route) => route.abort());
-  await next.click();
-  await expect(face.getByRole("alert")).toBeVisible();
-  await expect(line).toHaveText("Part 2");
-  await page.unrouteAll({ behavior: "ignoreErrors" });
-  await next.click();
-  await expect(line).toHaveText("Part 3");
-  await expect.poll(async () => (await audio(page)).paused).toBe(false);
-});
+  test("a press on Next chapter that fails to load is not counted again", async ({ page }) => {
+    await instrument(page);
+    const { title, recordingId, tracks } = await book(page, "Failed story", { epub: false });
+    const second = tracks[0].duration;
+    await mark(page, recordingId, [0, second, second + 10, second + 20]);
+    await page.goto("/");
+    await playAndPause(page, title);
+    await page.locator(".dock-book").click();
+    const face = listen(page);
+    const line = face.locator(".now-playing-chapter");
+    const next = face.getByRole("button", { name: "Next chapter", exact: true });
+    await page.route((url) => decodeURIComponent(url.pathname) === `/api/media/${tracks[1].id}`, (route) => route.abort());
+    await next.click();
+    await expect(face.getByRole("alert")).toBeVisible();
+    await expect(line).toHaveText("Part 2");
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await next.click();
+    await expect(line).toHaveText("Part 3");
+    await expect.poll(async () => (await audio(page)).paused).toBe(false);
+  });
 
-test("with chapters at one second, Previous and Next chapter go from the chapter the line names", async ({ page }) => {
-  await instrument(page);
-  const { title, recordingId, tracks } = await book(page, "Same second", { epub: false });
-  await mark(page, recordingId, [0, 10, 10, 10, tracks[0].duration]);
-  await page.goto("/");
-  await playAndPause(page, title);
-  await page.locator(".dock-book").click();
-  const face = listen(page);
-  const line = face.locator(".now-playing-chapter");
-  const previous = face.getByRole("button", { name: "Previous chapter", exact: true });
-  const next = face.getByRole("button", { name: "Next chapter", exact: true });
-  await next.click();
-  await expect(line).toHaveText("Part 4");
-  await expect(previous).toBeEnabled();
-  await next.click();
-  await expect(line).toHaveText("Part 5");
-  await expect(next).toBeDisabled();
-  await previous.click();
-  await expect(line).toHaveText("Part 4");
-  await previous.click();
-  await expect(line).toHaveText("Part 1");
-  await expect(previous).toBeDisabled();
+  test("with chapters at one second, Previous and Next chapter go from the chapter the line names", async ({ page }) => {
+    await instrument(page);
+    const { title, recordingId, tracks } = await book(page, "Same second", { epub: false });
+    await mark(page, recordingId, [0, 10, 10.25, 10.5, tracks[0].duration]);
+    // Only a file's own markers can share a second, not chapters given by hand: the answers put these three at 10.
+    await page.route(/\/api\/(library|books|works)/, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const answer = await route.fetch();
+      await route.fulfill({ response: answer, body: (await answer.text()).replace(/"(start|end)":10\.(25|5)(?=[,}])/g, '"$1":10') });
+    });
+    await page.goto("/");
+    await playAndPause(page, title);
+    await page.locator(".dock-book").click();
+    const face = listen(page);
+    const line = face.locator(".now-playing-chapter");
+    const previous = face.getByRole("button", { name: "Previous chapter", exact: true });
+    const next = face.getByRole("button", { name: "Next chapter", exact: true });
+    await next.click();
+    await expect(line).toHaveText("Part 4");
+    await expect(previous).toBeEnabled();
+    await next.click();
+    await expect(line).toHaveText("Part 5");
+    await expect(next).toBeDisabled();
+    await previous.click();
+    await expect(line).toHaveText("Part 4");
+    await previous.click();
+    await expect(line).toHaveText("Part 1");
+    await expect(previous).toBeDisabled();
+  });
 });
 
 for (const [width, height] of [[320, 568], [360, 640]]) {
@@ -481,7 +492,6 @@ for (const [width, height] of [[320, 568], [360, 640]]) {
       expect(Math.round(heading.height / 34)).toBe(lines);
       const box = (await play.boundingBox())!;
       const cover = (await face.locator(".now-playing-cover").boundingBox())!;
-      test.info().annotations.push({ type: "measured", description: `${width}x${height} ${lines}: play ends ${box.y + box.height}, cover ${cover.width}x${cover.height}` });
       expect(await face.evaluate((el) => el.scrollTop)).toBe(0);
       expect(box.height).toBe(72);
       expect(box.y + box.height).toBeLessThanOrEqual(height - 48);
