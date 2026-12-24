@@ -650,9 +650,9 @@ export function PlayerProvider({
         !plan.faulty(sourceRef.current)
       ) {
         applyRate(rate);
-        // Played from a place past the browser's length: the element stands at the end of what there is, and `started`
-        // records the place it leaves.
-        if (t && start !== wantedPlace(short.current, generation.current)) {
+        // Played from a place still past the browser's length: the element stands at the end of what there is, and
+        // `started` records the place it leaves.
+        if (t && !(start === wantedPlace(short.current, generation.current) && reach(start, el.duration).cut)) {
           const target = Math.max(0, start);
           recordMove(target);
           moveTo(target);
@@ -1274,6 +1274,8 @@ export function PlayerProvider({
     let warmedTrack: string | undefined;
     const time = () => {
       checkLanding();
+      // The Android player reports a longer length without an event of its own.
+      lengthened();
       // A seek past the browser's length while playing: not every browser says `playing` again after it.
       if (short.current && !el.paused && el.currentTime > short.current.target + 0.5) leaveWanted();
       // A timeupdate may arrive a fraction of a second into the next chapter.
