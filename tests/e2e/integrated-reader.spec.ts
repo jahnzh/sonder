@@ -382,12 +382,13 @@ async function sampleFrames(page:Page){
   requestAnimationFrame(tick);
  });
 }
+// Two tests a window, joined at the start of chapter two, so each jump of the row is made in one of them.
 for(const [label,viewport] of [["phone",{width:390,height:844}],["desktop",{width:1440,height:900}]] as const)
-test(`following narration on ${label} never paints another page on the way`,async({page})=>{
- test.setTimeout(60_000);
+for(const [row,way] of [["near","sentence by sentence and across a chapter end"],["far","by long jumps in both directions"]] as const)
+test(`following narration on ${label} ${way} never paints another page on the way`,async({page})=>{
  skipOnMobile(label==="desktop","desktop layout (min-width: 900px) is not reachable on a phone profile");
  await page.setViewportSize(viewport);
- const {map,title}=await fixture(page,`Follow pages ${label}`);
+ const {map,title}=await fixture(page,`Follow pages ${label} ${row}`);
  await start(page,title);
  const room=page.locator(".inline-reader");
  await sampleFrames(page);
@@ -399,11 +400,13 @@ test(`following narration on ${label} never paints another page on the way`,asyn
  const usable=map.intervals.filter((i:any)=>at(i)<i.end);
  const one=usable.filter((i:any)=>i.section===0),two=usable.filter((i:any)=>i.section===1);
  const late=one.length-6;
- // Sentence by sentence on a later page of a chapter, across the chapter end, and long jumps in both directions.
- const jumps:[string,any][]=[
+ // Sentence by sentence on a later page of a chapter and across the chapter end; or long jumps in both directions.
+ const jumps:[string,any][]=row==="near"?[
   ["chapter one late",one[late]],
   ["next sentence",one[late+1]],
   ["next sentence again",one[late+2]],
+  ["chapter two start",two[0]],
+ ]:[
   ["chapter two start",two[0]],
   ["chapter two end",two[two.length-1]],
   ["chapter one end",one[one.length-1]],
