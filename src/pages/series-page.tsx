@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, userId } from "../lib";
 import { refreshLibraryWorks, useLibraryDecided, useStoredWorksWithPlaces } from "../library-works-store";
 import { useAddress } from "../navigation";
+import { LEAVING_MS, pageLeaving } from "../page-leaving";
 import { BookRow } from "../parts/BookRow";
 import { Button } from "../parts/Button";
 import { Group } from "../parts/Group";
@@ -190,6 +191,7 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
           const kept = held?.saved ? held.series : await storedSeriesAnswer<SavedSeries>(seriesAnswerKey(seriesId));
           if (gone.current) return;
           if (kept) show(kept, true, true);
+          else if (pageLeaving()) setTimeout(() => void (gone.current || load()), LEAVING_MS);
           else address.navigate({ name: "library" }, { replace: true });
           return;
         }

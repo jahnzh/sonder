@@ -9,6 +9,7 @@ import { accountDatabase, localDB, replaceForAccount, userId, whileServerAnswers
 import { apiUrl } from "./api-config";
 import { connection, notReached } from "./connection";
 import { readJson } from "./within";
+import { LEAVING_MS, pageLeaving } from "./page-leaving";
 import { MOVING_REFRESH_MS, overlayDevicePlaces, workIsMoving, type DevicePlaces, type DeviceReadingPlace } from "./library-works-overlay";
 import type { PendingReading } from "./reading";
 import type { LibraryWork } from "./types";
@@ -306,6 +307,7 @@ export function useWork(workId: string): WorkRead {
   useEffect(() => {
     if (!needsRead) return;
     let live = true;
+    let askAgain: ReturnType<typeof setTimeout> | undefined;
     void (async () => {
       let next: { work: LibraryWork | null; status: WorkRead["status"] };
       try {
@@ -315,12 +317,19 @@ export function useWork(workId: string): WorkRead {
           ? { work: (await response.json()) as LibraryWork, status: "ready" }
           : { work: null, status: response.status === 404 ? "missing" : "offline" };
       } catch {
+        // "offline" shows the Library in the page's place: a page that is going must not change its address, or the
+        // reload opens the Library.
+        if (pageLeaving()) {
+          if (live) askAgain = setTimeout(() => setNonce((value) => value + 1), LEAVING_MS);
+          return;
+        }
         next = { work: null, status: "offline" };
       }
       if (live && owner === userId()) setOutside({ workId, owner, ...next });
     })();
     return () => {
       live = false;
+      clearTimeout(askAgain);
     };
   }, [needsRead, workId, owner, nonce]);
   const reload = useCallback(async () => {
