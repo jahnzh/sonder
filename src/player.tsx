@@ -105,6 +105,8 @@ type PlayerState = {
   play: (book: Book, track?: Track, start?: number, options?: { kind?: JumpKind | null; previous?: Progress | null; onRecord?: RecordedPosition; saveAfterLoad?: boolean }) => Promise<void>;
   prepare: (book:Book)=>Promise<void>;
   toggle: () => void;
+  /** Plays the book in the player; one that plays or is on its way is left alone, never paused. */
+  resume: () => void;
   pause: () => void;
   /** Pause and durably save playback before the Android installer may restart the app. */
   checkpointForUpdate: () => Promise<void>;
@@ -141,7 +143,7 @@ type PlayerState = {
 export type SeekTarget = { recordingId: string; trackId: string; position: number; done: Promise<void> };
 // Library rows, Book and Series need the transport controls, but never the
 // position ticks. Forward commands to the latest committed player.
-type Transport = Pick<PlayerState, "book" | "playing" | "loading" | "play" | "toggle">;
+type Transport = Pick<PlayerState, "book" | "playing" | "loading" | "play" | "toggle" | "resume">;
 const TransportContext = createContext<Transport>(null!);
 export function useTransport() {
   return useContext(TransportContext);
@@ -1045,6 +1047,15 @@ export function PlayerProvider({
       el.pause();
     }
   }, [resumeFromPause, invalidateFeedbackLease]);
+  const resume = useCallback(() => {
+    const el = audio.current;
+    const { book, track } = state.current;
+    // A load that failed can leave the element unpaused with nothing on its way.
+    if (error && el.src && !el.paused && !playing && !loading && book && track) {
+      invalidateFeedbackLease();
+      void playRef.current(book, track, pendingSeek.current ?? elementPlace());
+    } else resumeFromPause();
+  }, [error, playing, loading, resumeFromPause, elementPlace, invalidateFeedbackLease]);
   const pause = useCallback(() => {
     invalidateFeedbackLease();
     ++pauses.current;
@@ -1600,14 +1611,15 @@ export function PlayerProvider({
     syncNativeSleep();
   };
   const playFromPage: PlayerState["play"] = (book, track, start, options) => play(book, track, start, true, false, options?.kind === undefined ? "play" : options.kind, options?.previous, options?.saveAfterLoad ?? false, options?.onRecord);
-  const commands = useRef({ play: playFromPage, toggle });
+  const commands = useRef({ play: playFromPage, toggle, resume });
   useLayoutEffect(() => {
-    commands.current = { play: playFromPage, toggle };
+    commands.current = { play: playFromPage, toggle, resume };
   });
   const transport = useMemo<Transport>(() => ({
     book, playing, loading,
     play: (...args) => commands.current.play(...args),
     toggle: () => commands.current.toggle(),
+    resume: () => commands.current.resume(),
   }), [book, playing, loading]);
   return (
     <TransportContext.Provider value={transport}>
@@ -1634,6 +1646,7 @@ export function PlayerProvider({
         play: playFromPage,
         prepare: (book)=>play(book,undefined,0,false),
         toggle,
+        resume,
         pause,
         checkpointForUpdate,
         suspendForFeedback,
