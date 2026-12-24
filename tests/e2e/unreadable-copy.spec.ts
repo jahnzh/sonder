@@ -2,7 +2,7 @@
 // A kept book whose stored files the browser lost or cut short (#1082). The files are damaged on disk while the browser
 // is closed, so the app meets what each browser really answers: the record and the sizes look complete.
 import { test, expect, type BrowserContext, type LaunchOptions, type Locator, type Page, type PlaywrightWorkerArgs } from "@playwright/test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -70,21 +70,21 @@ const watchAudio = (context: BrowserContext) =>
 const played = (page: Page) => page.evaluate(() => ((window as any).__audio as HTMLMediaElement | undefined)?.currentTime ?? 0);
 
 type Kept = { page: Page; context: BrowserContext; trackId: string; generation: string | undefined; line: () => Locator; listen: () => Promise<void> };
+type Browser = { playwright: PlaywrightWorkerArgs["playwright"]; browserName: "chromium" | "firefox" | "webkit"; launchOptions: LaunchOptions; baseURL: string | undefined };
 
-/** A book kept on this device, whose files are then damaged while the browser is closed; `look` gets the next start. */
-async function afterDamage(
-  { playwright, browserName, launchOptions, baseURL }: { playwright: PlaywrightWorkerArgs["playwright"]; browserName: "chromium" | "firefox" | "webkit"; launchOptions: LaunchOptions; baseURL: string | undefined },
-  damage: "lost" | "cut short",
-  look: (kept: Kept) => Promise<void>,
-) {
-  const profile = mkdtempSync(path.join(tmpdir(), "sonder-unreadable-"));
-  const start = async () => {
-    const context = await playwright[browserName].launchPersistentContext(profile, { ...launchOptions, baseURL, viewport: { width: 390, height: 844 } });
-    await watchAudio(context);
-    return { context, page: context.pages()[0] ?? (await context.newPage()) };
-  };
-  let { context, page } = await start();
-  let workId = "";
+const start = async ({ playwright, browserName, launchOptions, baseURL }: Browser, profile: string) => {
+  const context = await playwright[browserName].launchPersistentContext(profile, { ...launchOptions, baseURL, viewport: { width: 390, height: 844 } });
+  await watchAudio(context);
+  return { context, page: context.pages()[0] ?? (await context.newPage()) };
+};
+const bookRegion = (page: Page) => page.getByRole("region", { name: "Book", exact: true });
+const keepLine = (page: Page) => bookRegion(page).locator("#book-keep-line");
+
+/** One book kept on this device in a browser profile that is then closed; each test damages a copy of that profile. */
+let kept: { profile: string; workId: string; recordingId: string; trackId: string; generation: string | undefined };
+test.beforeAll(async ({ playwright, browserName, launchOptions, baseURL }) => {
+  const profile = mkdtempSync(path.join(tmpdir(), "sonder-kept-"));
+  const { context, page } = await start({ playwright, browserName, launchOptions, baseURL }, profile);
   try {
     const made = await page.request.post("/api/import", {
       multipart: { title: `Unreadable ${randomUUID().slice(0, 8)}`, author: "Keep QA", file: { name: "Chapter.mp3", mimeType: "audio/mpeg", buffer: readFileSync("server/demo/alice-01.mp3") } },
@@ -92,32 +92,44 @@ async function afterDamage(
     expect(made.ok()).toBe(true);
     const { id } = await made.json();
     const book = (await (await page.request.get("/api/books")).json()).find((b: { id: string }) => b.id === id);
-    workId = book.workId;
-    const trackId = book.tracks[0].id as string;
-    const address = `/#book/${encodeURIComponent(workId)}`;
-    const region = () => page.getByRole("region", { name: "Book", exact: true });
-    const line = () => region().locator("#book-keep-line");
-
+    kept = { profile, workId: book.workId, recordingId: book.recordingId, trackId: book.tracks[0].id, generation: undefined };
     await page.goto("/");
     await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
-    await page.goto(address);
-    await region().getByRole("switch", { name: "Keep on this device", exact: true }).click();
-    await expect(line()).toHaveText(/5\.1 MB$/, { timeout: 15_000 });
-    const first = await stored(page, trackId);
+    await page.goto(`/#book/${encodeURIComponent(book.workId)}`);
+    await bookRegion(page).getByRole("switch", { name: "Keep on this device", exact: true }).click();
+    await expect(keepLine(page)).toHaveText(/5\.1 MB$/, { timeout: 15_000 });
+    const first = await stored(page, kept.trackId);
     expect([first.starts, first.last]).toEqual([0, [1, 1]]);
+    kept.generation = first.generation;
+  } finally {
     await context.close();
+  }
+});
+test.afterAll(async ({ playwright, baseURL }) => {
+  if (!kept) return;
+  rmSync(kept.profile, { recursive: true, force: true });
+  const request = await playwright.request.newContext({ baseURL });
+  expect((await request.delete(`/api/works/${encodeURIComponent(kept.workId)}/library`)).ok()).toBe(true);
+  await request.dispose();
+});
 
-    const files = filesIn(profile).filter((file) => /\.files\/|\.blob|indexeddb\.blob/.test(file) && statSync(file).size > 500_000);
-    expect(files.length, "the browser's files of the two sections").toBe(2);
-    for (const file of files) damage === "lost" ? rmSync(file) : truncateSync(file, 1000);
-
-    ({ context, page } = await start());
-    await page.goto(address);
-    await expect.poll(async () => (await stored(page, trackId)).starts, { timeout: 15_000 }).toBe(1);
-    await look({ page, context, trackId, generation: first.generation, line, listen: () => region().getByRole("button", { name: "Listen", exact: true }).click() });
+/** The kept book with its files damaged while the browser is closed; `look` gets the next start. */
+async function afterDamage(browser: Browser, damage: "lost" | "cut short", look: (kept: Kept) => Promise<void>) {
+  const profile = mkdtempSync(path.join(tmpdir(), "sonder-unreadable-"));
+  cpSync(kept.profile, profile, { recursive: true, verbatimSymlinks: true });
+  const files = filesIn(profile).filter((file) => /\.files\/|\.blob|indexeddb\.blob/.test(file) && statSync(file).size > 500_000);
+  expect(files.length, "the browser's files of the two sections").toBe(2);
+  for (const file of files) damage === "lost" ? rmSync(file) : truncateSync(file, 1000);
+  const { context, page } = await start(browser, profile);
+  try {
+    // Every test listens from the start of the book, whatever the one before it played.
+    const reset = await page.request.post("/api/progress", { data: { recordingId: kept.recordingId, trackId: kept.trackId, position: 0, duration: 640, updatedAt: Date.now() } });
+    expect(reset.ok()).toBe(true);
+    await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
+    await expect.poll(async () => (await stored(page, kept.trackId)).starts, { timeout: 15_000 }).toBe(1);
+    await look({ page, context, trackId: kept.trackId, generation: kept.generation, line: () => keepLine(page), listen: () => bookRegion(page).getByRole("button", { name: "Listen", exact: true }).click() });
   } finally {
     await context.setOffline(false).catch(() => {});
-    if (workId) await page.request.delete(`/api/works/${encodeURIComponent(workId)}/library`).catch(() => {});
     await context.close().catch(() => {});
     rmSync(profile, { recursive: true, force: true });
   }
