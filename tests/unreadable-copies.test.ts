@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 globalThis.window = Object.assign(new EventTarget(), { fetch: globalThis.fetch }) as any;
 Object.defineProperty(navigator, "onLine", { value: true, configurable: true });
 const { LASTING_MS, bytesReadable, failedAgain, failuresOf, isLasting } = await import("../src/unreadable-copies.ts");
-const { checkDeviceCopies, copyUnreadable, downloadTrack, localDB, validatedDownloads } = await import("../src/lib.ts");
+const { COPY_READS_EVENT, checkDeviceCopies, copyUnreadable, downloadTrack, localDB, validatedDownloads } = await import("../src/lib.ts");
 const { classifyStop } = await import("../src/keep.ts");
 const { deliveryPlan } = await import("../src/delivery-plan.ts");
 
@@ -208,11 +208,19 @@ test("a save that another tab finished first leaves that tab's copy whole", asyn
 test("Listen reads a copy whose last check failed once more; a failure there is not counted", async (t) => {
   const { d, readsAgain } = lostCopy(t, async () => {});
   const note = d.preferences.get("unreadable-copy:t");
+  let runs = 0;
+  const asked = () => void runs++;
+  window.addEventListener(COPY_READS_EVENT, asked);
+  t.after(() => window.removeEventListener(COPY_READS_EVENT, asked));
   assert.equal(await copyUnreadable(row), true);
+  assert.equal(runs, 0);
   assert.equal(d.preferences.get("unreadable-copy:t"), note);
   readsAgain();
   assert.equal(await copyUnreadable(row), false);
   assert.equal(d.preferences.size, 0, "its failures are forgotten");
+  assert.equal(runs, 1, "Keep is asked for a run, so the books behind this one are saved");
+  assert.equal(await copyUnreadable(row), false);
+  assert.equal(runs, 1);
 });
 
 test("an incomplete copy saved beside an old one goes with its sections", async (t) => {
