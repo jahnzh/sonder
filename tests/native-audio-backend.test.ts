@@ -1131,6 +1131,43 @@ test("an external seek tells the player before the generic seeked event, once pe
   }
 });
 
+test("a jump from headphones tells the player the place it left", () => {
+  const { plugin, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  const seen: [number | undefined, number][] = [];
+  backend.onExternalSeek((jumpedFrom) => seen.push([jumpedFrom, backend.currentTime]));
+  try {
+    emit("seeked", { currentTime: 130, seeking: false, seekOrigin: "external", seekGeneration: 1, jumpedFrom: 100 });
+    emit("seeked", { currentTime: 20, seeking: false, seekOrigin: "external", seekGeneration: 2 });
+    assert.deepEqual(seen, [[100, 130], [undefined, 20]], "a drag on the lock screen is no jump");
+  } finally {
+    backend.destroy();
+  }
+});
+
+test("a jump past the file's edge is the player's, from the place native playback has reached", async () => {
+  const { plugin, emit } = makeMockPlugin();
+  const backend = new NativeAudioBackend(plugin);
+  const seen: [number, number][] = [];
+  const stop = backend.onExternalJump((seconds) => seen.push([seconds, backend.currentTime]));
+  try {
+    backend.load({ url: "https://example.test/first" });
+    await Promise.resolve();
+    emit("state", { src: "https://example.test/first", currentTime: 615, seeking: false });
+    emit("jump", { src: "https://example.test/first", currentTime: 620, seeking: false, jumpSeconds: 30 });
+    assert.deepEqual(seen, [[30, 620]]);
+    // A second press reaches the page after it began to load the next file: it counts, the old file's place does not.
+    backend.load({ url: "https://example.test/second" });
+    emit("jump", { src: "https://example.test/first", currentTime: 621, seeking: false, jumpSeconds: 30 });
+    assert.deepEqual(seen, [[30, 620], [30, 0]]);
+    stop();
+    emit("jump", { src: "https://example.test/first", currentTime: 621, seeking: false, jumpSeconds: 30 });
+    assert.equal(seen.length, 2);
+  } finally {
+    backend.destroy();
+  }
+});
+
 test("an external seek from the previous source cannot cancel a new load or save its position", async () => {
   const { plugin, emit } = makeMockPlugin();
   const backend = new NativeAudioBackend(plugin);

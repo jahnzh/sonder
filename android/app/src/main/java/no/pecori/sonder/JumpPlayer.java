@@ -1,10 +1,8 @@
 package no.pecori.sonder;
 
 import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ForwardingPlayer;
-import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import java.lang.reflect.InvocationTargetException;
@@ -21,12 +19,11 @@ import java.util.Map;
 abstract class JumpPlayer extends ForwardingPlayer {
     /** The jump of the app's buttons (`skip` in src/player.tsx). */
     static final long JUMP_MS = 30_000L;
-    /** How long the app has to load the file on the other side of an edge before jumps are made here again. */
+    /** After a jump past an edge the app loads another file and finds its place there; until then it makes every jump. */
     private static final long HANDOVER_MS = 5_000L;
 
     private final Map<Player.Listener, Player.Listener> listeners = new IdentityHashMap<>();
-    @Nullable private MediaItem handedOver;
-    private long handedOverAtMs;
+    private long appJumpsUntilMs = Long.MIN_VALUE;
 
     JumpPlayer(@NonNull Player player) { super(player); }
 
@@ -39,20 +36,16 @@ abstract class JumpPlayer extends ForwardingPlayer {
     abstract long nowMs();
 
     private void jump(long deltaMs) {
-        MediaItem item = getCurrentMediaItem();
-        if (item == null) return;
+        if (getCurrentMediaItem() == null) return;
         long from = Math.max(0, getCurrentPosition());
         long duration = getDuration();
         long target = from + deltaMs;
         boolean leaves = target < 0 || (duration != C.TIME_UNSET && target >= duration);
-        // More presses while the app loads the next file belong to the jump it is making: they add up there.
-        boolean loading = handedOver != null && handedOver.mediaId.equals(item.mediaId) && nowMs() - handedOverAtMs < HANDOVER_MS;
-        if ((leaves || loading) && jumpInApp(deltaMs)) {
-            handedOver = item;
-            handedOverAtMs = nowMs();
+        // Quick presses across an edge add up in the app, which knows the place it is loading.
+        if ((leaves || nowMs() < appJumpsUntilMs) && jumpInApp(deltaMs)) {
+            appJumpsUntilMs = nowMs() + HANDOVER_MS;
             return;
         }
-        handedOver = null;
         target = Math.max(0, target);
         jumpWithinFile(duration != C.TIME_UNSET ? Math.min(target, duration) : target, from);
     }

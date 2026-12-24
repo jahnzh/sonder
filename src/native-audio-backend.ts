@@ -156,8 +156,9 @@ export class NativeAudioBackend implements AudioBackend {
       this.observeFeedbackIntent(status);
     }));
     this.pluginHandles.push(this.plugin.addListener("jump", (status) => {
-      if (!this.isCurrentStatus(status) || typeof status.jumpSeconds !== "number" || !Number.isFinite(status.jumpSeconds)) return;
-      // The jump counts from where the player is now, not from the last tick the page saw.
+      if (typeof status.jumpSeconds !== "number" || !Number.isFinite(status.jumpSeconds)) return;
+      // The jump counts from where the player is now, not from the last tick the page saw. While another file loads
+      // the status is the old file's and is left out, but the press still counts.
       this.applyStatus(status);
       if (!this.destroyed) for (const handler of [...this.externalJumpListeners]) handler(status.jumpSeconds);
     }));
