@@ -2,11 +2,11 @@ package no.pecori.sonder;
 
 import android.content.Intent;
 import android.os.Process;
+import android.os.SystemClock;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
-import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
@@ -35,7 +35,10 @@ public class SonderAudioService extends MediaSessionService {
     @Nullable private static Runnable externalTransportListener;
 
     interface ExternalSeekListener {
-        void onExternalSeek(@NonNull Player player);
+        /** `jumpedFromMs` is the place a jump of 30 seconds left, or -1 for any other seek. */
+        void onExternalSeek(@NonNull Player player, long jumpedFromMs);
+        /** A jump past the start or end of the file, for the app to make; false when nobody there listens. */
+        boolean onJumpPastFile(@NonNull Player player, long deltaMs);
     }
 
     static void setExternalSeekListener(@Nullable ExternalSeekListener listener) {
@@ -97,7 +100,7 @@ public class SonderAudioService extends MediaSessionService {
     }
 
     /** Seeks from other MediaSession controllers supersede any UI commands still in transit. */
-    private final class SessionPlayer extends ForwardingPlayer {
+    private final class SessionPlayer extends JumpPlayer {
         SessionPlayer(@NonNull Player player) { super(player); }
 
         private boolean fromBridge() {
@@ -115,12 +118,14 @@ public class SonderAudioService extends MediaSessionService {
             action.run();
         }
 
-        private void sessionSeek(@NonNull Runnable action) {
+        private void sessionSeek(@NonNull Runnable action) { sessionSeek(action, -1); }
+
+        private void sessionSeek(@NonNull Runnable action, long jumpedFromMs) {
             boolean fromBridge = fromBridge();
             if (!fromBridge) seekGeneration++;
             action.run();
             if (!fromBridge && externalSeekListener != null && player != null) {
-                externalSeekListener.onExternalSeek(player);
+                externalSeekListener.onExternalSeek(player, jumpedFromMs);
             }
         }
 
@@ -132,12 +137,15 @@ public class SonderAudioService extends MediaSessionService {
         @Override public void seekTo(int index, long positionMs) { sessionSeek(() -> super.seekTo(index, positionMs)); }
         @Override public void seekToDefaultPosition() { sessionSeek(() -> super.seekToDefaultPosition()); }
         @Override public void seekToDefaultPosition(int index) { sessionSeek(() -> super.seekToDefaultPosition(index)); }
-        @Override public void seekBack() { sessionSeek(() -> super.seekBack()); }
-        @Override public void seekForward() { sessionSeek(() -> super.seekForward()); }
-        @Override public void seekToPrevious() { sessionSeek(() -> super.seekToPrevious()); }
-        @Override public void seekToPreviousMediaItem() { sessionSeek(() -> super.seekToPreviousMediaItem()); }
-        @Override public void seekToNext() { sessionSeek(() -> super.seekToNext()); }
-        @Override public void seekToNextMediaItem() { sessionSeek(() -> super.seekToNextMediaItem()); }
+        @Override void jumpWithinFile(long targetMs, long fromMs) {
+            sessionSeek(() -> super.seekTo(targetMs), fromMs);
+            // Without the app's page nobody else saves the place; the app takes it over when it opens.
+            if (externalSeekListener == null) SonderSleepTimer.INSTANCE.savePlace();
+        }
+        @Override boolean jumpInApp(long deltaMs) {
+            return externalSeekListener != null && player != null && externalSeekListener.onJumpPastFile(player, deltaMs);
+        }
+        @Override long nowMs() { return SystemClock.elapsedRealtime(); }
     }
 
     @Nullable
@@ -189,8 +197,8 @@ public class SonderAudioService extends MediaSessionService {
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
-            .setSeekBackIncrementMs(15_000L)
-            .setSeekForwardIncrementMs(30_000L)
+            .setSeekBackIncrementMs(JumpPlayer.JUMP_MS)
+            .setSeekForwardIncrementMs(JumpPlayer.JUMP_MS)
             .build();
 
         mediaSession = new MediaSession.Builder(this, new SessionPlayer(player)).build();

@@ -170,16 +170,27 @@ public class SonderAudioPlugin extends Plugin {
     private long maskedSeekGeneration;
     private boolean maskedSeekConfirmed;
 
-    private final SonderAudioService.ExternalSeekListener externalSeekListener = player -> {
-        if (!correlatedSeeks) return;
-        JSObject status = buildStatus(player);
-        if (currentLoadId == null || currentLoadId.equals(status.optString("loadId"))) {
-            clearMaskedSeek();
-            status.put("seeking", false);
+    private final SonderAudioService.ExternalSeekListener externalSeekListener = new SonderAudioService.ExternalSeekListener() {
+        @Override public void onExternalSeek(@NonNull Player player, long jumpedFromMs) {
+            if (!correlatedSeeks && jumpedFromMs < 0) return;
+            JSObject status = buildStatus(player);
+            if (currentLoadId == null || currentLoadId.equals(status.optString("loadId"))) {
+                clearMaskedSeek();
+                status.put("seeking", false);
+            }
+            status.put("seekOrigin", "external");
+            if (jumpedFromMs >= 0) status.put("jumpedFrom", jumpedFromMs / 1000.0);
+            notifyListeners("seeked", status);
+            notifyListeners("state", status);
         }
-        status.put("seekOrigin", "external");
-        notifyListeners("seeked", status);
-        notifyListeners("state", status);
+
+        @Override public boolean onJumpPastFile(@NonNull Player player, long deltaMs) {
+            if (!hasListeners("jump")) return false;
+            JSObject status = buildStatus(player);
+            status.put("jumpSeconds", deltaMs / 1000.0);
+            notifyListeners("jump", status);
+            return true;
+        }
     };
     private final Runnable externalTransportListener = () -> {
         JSObject event = new JSObject();

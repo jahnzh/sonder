@@ -29,6 +29,10 @@ export type SonderAudioStatus = {
   seekGeneration?: number;
   seekId?: string;
   seekOrigin?: "external";
+  /** The place left by a 30-second jump from headphones, the lock screen or Bluetooth. */
+  jumpedFrom?: number;
+  /** With the `jump` event: a jump past the file's start or end, for the app to make. */
+  jumpSeconds?: number;
   seekRejected?: boolean;
   seekDeferred?: boolean;
   seekInvalidated?: boolean;
@@ -105,7 +109,8 @@ export class NativeAudioBackend implements AudioBackend {
   readonly requiresSeekConfirmation = true;
   private readonly plugin: SonderAudioPluginInterface;
   private readonly listeners = new Map<AudioBackendEvent, Set<() => void>>();
-  private readonly externalSeekListeners = new Set<() => void>();
+  private readonly externalSeekListeners = new Set<(jumpedFrom?: number) => void>();
+  private readonly externalJumpListeners = new Set<(seconds: number) => void>();
   private readonly externalPlaybackListeners = new Set<() => void>();
   private readonly pluginHandles: Promise<PluginListenerHandle>[] = [];
   private destroyed = false;
@@ -149,6 +154,12 @@ export class NativeAudioBackend implements AudioBackend {
   private attachPluginListeners(): void {
     this.pluginHandles.push(this.plugin.addListener("feedbackTransport", (status) => {
       this.observeFeedbackIntent(status);
+    }));
+    this.pluginHandles.push(this.plugin.addListener("jump", (status) => {
+      if (!this.isCurrentStatus(status) || typeof status.jumpSeconds !== "number" || !Number.isFinite(status.jumpSeconds)) return;
+      // The jump counts from where the player is now, not from the last tick the page saw.
+      this.applyStatus(status);
+      if (!this.destroyed) for (const handler of [...this.externalJumpListeners]) handler(status.jumpSeconds);
     }));
     this.pluginHandles.push(
       this.plugin.addListener("state", (status) => {
@@ -277,7 +288,7 @@ export class NativeAudioBackend implements AudioBackend {
       this.lastExternalGeneration = status.seekGeneration;
     }
     this.applyStatus(status);
-    if (!this.destroyed) for (const handler of [...this.externalSeekListeners]) handler();
+    if (!this.destroyed) for (const handler of [...this.externalSeekListeners]) handler(status.jumpedFrom);
     this.emit("seeked");
   }
 
@@ -794,9 +805,14 @@ export class NativeAudioBackend implements AudioBackend {
     };
   }
 
-  onExternalSeek(handler: () => void): () => void {
+  onExternalSeek(handler: (jumpedFrom?: number) => void): () => void {
     this.externalSeekListeners.add(handler);
     return () => { this.externalSeekListeners.delete(handler); };
+  }
+
+  onExternalJump(handler: (seconds: number) => void): () => void {
+    this.externalJumpListeners.add(handler);
+    return () => { this.externalJumpListeners.delete(handler); };
   }
 
   onExternalPlaybackIntent(handler: () => void): () => void {

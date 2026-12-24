@@ -99,8 +99,10 @@ export interface AudioBackend {
   setPlaybackState(state: "playing" | "paused" | "none"): void;
   setPositionState(state: AudioBackendPositionState): void;
   setActionHandlers(handlers: AudioBackendActionHandlers): void;
-  /** A seek from a native controller, reported before the ordinary `seeked` event. */
-  onExternalSeek?(handler: () => void): () => void;
+  /** A seek from a native controller, reported before the ordinary `seeked` event; `jumpedFrom` is the place a jump left. */
+  onExternalSeek?(handler: (jumpedFrom?: number) => void): () => void;
+  /** A jump from a native controller that leaves the file, for the player to make. */
+  onExternalJump?(handler: (seconds: number) => void): () => void;
   onExternalPlaybackIntent?(handler: () => void): () => void;
   on(event: AudioBackendEvent, handler: () => void): () => void;
   destroy(): void;

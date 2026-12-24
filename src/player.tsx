@@ -1398,7 +1398,11 @@ export function PlayerProvider({
     };
     // An external controller's seek is newer than a load's held target and any optimistic UI seek.
     // Clear both before `seeked` can retry the old landing, and save the actual place even when paused.
-    const externalSeek = () => {
+    // A jump from headphones or the lock screen leaves an entry in Position history, as `skip` does.
+    const externalSeek = (jumpedFrom?: number) => {
+      const { book, track } = state.current;
+      if (jumpedFrom !== undefined && book && track && jumpedFrom !== el.currentTime)
+        rememberPosition(book.recordingId, { trackId: track.id, position: jumpedFrom, timestamp: Date.now(), kind: "skip" });
       failedLoad.current = null;
       invalidateFeedbackLease();
       pendingSeek.current = null;
@@ -1472,6 +1476,7 @@ export function PlayerProvider({
       el.on("waiting", waiting),
       el.on("stalled", stalling),
       ...(el.onExternalSeek ? [el.onExternalSeek(externalSeek)] : []),
+      ...(el.onExternalJump ? [el.onExternalJump(skip)] : []),
       ...(el.onExternalPlaybackIntent ? [el.onExternalPlaybackIntent(invalidateFeedbackLease)] : []),
       el.on("seeked", seeked),
       // More of a device copy read: a load's seek that landed short of it can now land.
