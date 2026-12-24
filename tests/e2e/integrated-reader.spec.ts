@@ -384,6 +384,9 @@ async function sampleFrames(page:Page){
 }
 // Three tests a window, each beginning with the jump the one before ended with, so every step of the row is made.
 for(const [label,viewport] of [["phone",{width:390,height:844}],["desktop",{width:1440,height:900}]] as const)
+test.describe(()=>{
+// A desktop's window has a desktop's pixels: at an iPhone profile's three to a point WebKit takes 5 s for a jump.
+if(label==="desktop")test.use({deviceScaleFactor:1});
 for(const [row,way] of [["near","sentence by sentence"],["over","across a chapter end and to the next one"],["far","by long jumps in both directions"]] as const)
 test(`following narration on ${label} ${way} never paints another page on the way`,async({page})=>{
  skipOnMobile(label==="desktop","desktop layout (min-width: 900px) is not reachable on a phone profile");
@@ -433,6 +436,7 @@ test(`following narration on ${label} ${way} never paints another page on the wa
   const allowed=new Set([...origin,...target]);
   for(const shown of painted)expect(shown.filter(key=>!allowed.has(key)),name).toEqual([]);
  }
+});
 });
 
 test("a cached sync map is not used once the server refuses it", async ({page}) => {
