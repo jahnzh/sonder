@@ -4,9 +4,9 @@ import { band, expectFull, expectJoined, longBook, opened, pageOf, partsOf, plac
 // Pages mode in the new reading view (#803): parts come and go without moving a line of the page being read, the turn
 // back across a part shows the last page of the part before, a tap for a page whose part is still on its way is not
 // lost, and a part that cannot be loaded is told and asked for again.
-// Where parts must come and go on the way the band is tall, so that a part is some three pages: crossing the joints
-// of a band of a phone's or a desktop's height takes hundreds of turns (#904). A part's pages depend on the part, the
-// band and the style alone, so the joints and the parts taken out are the same in a tall band.
+// Where parts must come and go on the way the band is very tall, so that a part is a page or two: crossing the joints
+// of a band of a phone's or a desktop's height takes hundreds of turns (#904, #908). A part's pages depend on the
+// part, the band and the style alone, so the joints and the parts taken out are the same in a tall band.
 usePreparedPages();
 
 /** At most this many turns: the walks stop at the parts they must reach, long before. */
@@ -15,13 +15,11 @@ const MOST_TURNS = 60;
 // One page too, and a book whose parts begin inside a chapter: there the text runs on from part to part with
 // nothing of the book's own between them, so a part taken out that moved the text after it would show at once.
 for (const [layout, viewport, pages, chapters, each] of [
-  ["two pages", { width: 1920, height: 6000 }, "2", 30, 600],
-  ["one page", { width: 700, height: 12000 }, "1", 30, 600],
-  ["one page of a book whose parts begin inside a chapter", { width: 700, height: 12000 }, "1", 4, 4000],
+  ["two pages", { width: 1920, height: 12000 }, "2", 30, 600],
+  ["one page", { width: 700, height: 24000 }, "1", 30, 600],
+  ["one page of a book whose parts begin inside a chapter", { width: 700, height: 24000 }, "1", 4, 4000],
 ] as const)
   test(`reading on through many parts, ${layout}: parts come and go behind the reader and not a line of the page being read moves`, async ({ page }) => {
-    // 27 to 36 s alone in Firefox on the ARM test host.
-    test.setTimeout(60_000);
     await page.setViewportSize(viewport);
     const { ebook, sentences, manifest, ordinal } = await longBook(page, chapters, each);
     expect(manifest.parts.length).toBeGreaterThan(8);
@@ -55,9 +53,7 @@ for (const [layout, viewport, pages, chapters, each] of [
   });
 
 test("reading backwards over many parts: parts beyond the reader are taken out, and each page ends where the next begins", async ({ page }) => {
-  // 37 to 42 s alone in Firefox on the ARM test host.
-  test.setTimeout(60_000);
-  await page.setViewportSize({ width: 1920, height: 6000 });
+  await page.setViewportSize({ width: 1920, height: 12000 });
   const { ebook, sentences, manifest, ordinal } = await longBook(page);
   await placeAt(page, ebook, sentences, manifest.parts[8].first);
   await opened(page, ebook);
