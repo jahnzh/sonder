@@ -143,6 +143,8 @@ test("the first opening is Listen; Read is remembered; a face switch replaces th
   await expect.poll(() => hashOf(page)).toBe(`#read/${encodeURIComponent(workId)}`);
   expect(await historyLength(page)).toBe(before + 1);
   await expect(bookText(page,".now-playing-screen").getByText("Alice was beginning", { exact: false })).toBeVisible();
+  await expect(screen(page).locator(".now-playing-transport, .now-playing-place, .now-playing-cover")).toHaveCount(0);
+  await expect(screen(page).locator(".reader-room")).toBeVisible();
   // The face control is in the reader's head, with the controls shown (a tap on the head, #932).
   await showReadControls(page);
   await expect(page.locator(".now-playing-screen .reader-topbar").getByRole("radiogroup", { name: "Listen or read", exact: true })).toHaveCount(1);
@@ -255,16 +257,26 @@ test("Listen at 390 by 844: the rows in the board's order with their names and t
   expect(Math.round(control.height)).toBe(44);
   expect(Math.round(bookButton.x + bookButton.width)).toBe(374);
   expect(Math.round(bookButton.height)).toBe(44);
-  // The cover is 120.
+  // The artwork scales above the title, with book time distinct from the seek range.
   const cover = await box(face.locator(".now-playing-cover"));
-  expect([Math.round(cover.width), Math.round(cover.height)]).toEqual([120, 120]);
-  // The transport: −30 and +30 at 56, Play at 72, centred and 24 apart.
+  expect(cover.width).toBeGreaterThan(240);
+  expect(cover.height).toBeCloseTo(cover.width, 0);
+  expect(cover.y + cover.height).toBeLessThanOrEqual((await box(face.locator("h1"))).y);
+  await expect(face.locator(".now-playing-left")).toHaveText(/left in book$/);
+  await expect(face.locator(".now-playing-chapter")).toBeVisible();
+  // The transport: −30 and +30 at 56, Play at 72, centred with room for chapter jumps.
   const back = await box(face.getByRole("button", { name: "Rewind 30 seconds", exact: true }));
   const play = await box(face.getByRole("button", { name: "Play", exact: true }));
   const forward = await box(face.getByRole("button", { name: "Forward 30 seconds", exact: true }));
   expect([back.width, back.height, play.width, play.height, forward.width, forward.height].map(Math.round)).toEqual([56, 56, 72, 72, 56, 56]);
-  expect(Math.round(play.x - (back.x + back.width))).toBe(24);
-  expect(Math.round(forward.x - (play.x + play.width))).toBe(24);
+  const previous = await box(face.getByRole("button", { name: "Previous chapter", exact: true }));
+  const next = await box(face.getByRole("button", { name: "Next chapter", exact: true }));
+  expect(previous.width).toBeGreaterThanOrEqual(44);
+  expect(next.width).toBeGreaterThanOrEqual(44);
+  expect(previous.x + previous.width).toBeLessThan(back.x);
+  expect(back.x + back.width).toBeLessThan(play.x);
+  expect(play.x + play.width).toBeLessThan(forward.x);
+  expect(forward.x + forward.width).toBeLessThan(next.x);
   expect(Math.abs(play.x + play.width / 2 - 195)).toBeLessThan(1);
   // The order from the top: head, intro, timeline, transport, then the two groups.
   const top = async (selector: string) => (await box(face.locator(selector).first())).y;
@@ -318,6 +330,39 @@ test("Listen at 390 by 844: the rows in the board's order with their names and t
   await expect(text).toBeVisible();
   await showReadControls(page);
   await page.screenshot({ path: `artifacts/now-playing-read-390-${test.info().project.name}.png` });
+});
+
+test("Previous chapter and Next chapter play the chapter beside the current one, end with the book and fit a 320 wide phone", async ({ page }) => {
+  await instrument(page);
+  const { title, tracks } = await book(page, "Jump story", { epub: false });
+  await page.goto("/");
+  await playAndPause(page, title);
+  await page.locator(".dock-book").click();
+  const face = listen(page);
+  const previous = face.getByRole("button", { name: "Previous chapter", exact: true });
+  const next = face.getByRole("button", { name: "Next chapter", exact: true });
+  const plays = () =>
+    page.evaluate(() => (window as unknown as { __audio: HTMLAudioElement[] }).__audio.filter((a) => !a.paused).map((a) => a.src).join(" "));
+  await expect(next).toBeEnabled();
+  await expect(previous).toBeDisabled();
+  await next.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(plays).toContain(tracks[1].id);
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect.poll(plays).toContain(tracks[0].id);
+  await expect(previous).toBeDisabled();
+  // Even on a short, narrow screen all five controls fit beside each other.
+  await page.setViewportSize({ width: 320, height: 568 });
+  const transport = face.locator(".now-playing-transport");
+  const narrow = (await transport.boundingBox())!;
+  expect(narrow.x).toBeGreaterThanOrEqual(0);
+  expect(narrow.x + narrow.width).toBeLessThanOrEqual(320);
+  expect(await transport.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  // Beside a desktop's chapter list there are no such buttons.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(face.getByRole("navigation", { name: "Chapters", exact: true })).toBeVisible();
+  await expect(next).toHaveCount(0);
 });
 
 test("the sleep timer picker offers today's choices and the row shows the minutes left", async ({ page }) => {
