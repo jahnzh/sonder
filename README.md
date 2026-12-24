@@ -370,6 +370,8 @@ Steps 3 to 7 of the reader plan (#799, #802 to #806): the reader shows the prepa
 
 The Capacitor app in `android/` is sideloaded from Settings › App, which serves `data/sonder-android.apk`. Release APKs are signed with Sonder's own key and built with `scripts/build-android-release.sh`; the key, channel publication, in-app update bootstrap and first switch from the debug build are in `docs/ANDROID_RELEASE.md`.
 
+Next and previous track, forward and rewind from headphones, the lock screen and Bluetooth jump 30 seconds, as the app's buttons do, also in the background, with the phone locked and after the app's page is gone (`JumpPlayer.java`). The playback service holds one file of the book. It makes a jump within that file itself; the app's page saves the place and records the jump in Position history. A jump past the file's start or end goes to the page, which knows the other files, and so do the presses of the five seconds after it, so quick presses add up. Without the page a jump stops at the file's start or end, and the place is kept for the app to take over when it opens.
+
 ## Storage and security
 
 Authenticated feedback, private voice-note storage, transcription configuration and the inactive host intake contract are described in [docs/FEEDBACK.md](docs/FEEDBACK.md).
