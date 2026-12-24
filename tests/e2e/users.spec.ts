@@ -351,7 +351,18 @@ test("a second account signed in without a reload finds its own last book in the
     };
   }), { database, recordingId: own.recordingId, trackId: own.tracks[0].id });
   // The administrator has the app open, with the places read, when the session ends.
+  // Its page does not open the second account's database first, as this device's last account would.
   await login({ password: "admin-password" });
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open("sonder");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction("preferences", "readwrite");
+      tx.objectStore("preferences").put({ key: "auth", value: { required: true, authenticated: true, user: { id: 1, username: "admin", role: "admin" } } });
+      tx.oncomplete = () => { open.result.close(); resolve(); };
+      tx.onerror = () => reject(tx.error);
+    };
+  }));
   await page.goto("about:blank");
   await page.goto(base);
   const dock = page.locator(".player-dock .dock-book strong");
