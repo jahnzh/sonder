@@ -6,7 +6,7 @@
 // Listen: the cover and the book, the timeline, the transport, then Speed, Sleep timer and Chapters, then Plays from,
 // Earlier positions and Keep on this device, as rows. Read: the reader's page with the face control in its head. It
 // replaces the expanded player, its Playback options panel and the reader inside it.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { Loader2, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import { Dialog } from "../components/ui/dialog";
 import { PositionHistoryDialog } from "../components/PositionHistoryDialog";
@@ -31,7 +31,7 @@ import { clock, userStorageKey } from "../lib";
 import { useBookSpeed, useHasOwnSpeed, usePlayer } from "../player";
 import { SPEED_MAX, SPEED_MIN, SPEED_STEP, formatSpeed, timeAtSpeed } from "../playback-speed";
 import { SLEEP_CHOICES, formatSleep, sleepShown } from "../sleep-timer";
-import { chapterTimeLeft, currentChapter, listeningChapters, playbackTimeline, type ListeningChapter } from "../chapters";
+import { chapterBeside, chapterTimeLeft, currentChapter, currentChapterIndex, listeningChapters, playbackTimeline, type ListeningChapter } from "../chapters";
 import { listenChapterLine, listenPlaces, useDesktop } from "../now-playing-desktop";
 import { isReaderPage, openedFromListen, useOpenerAny } from "../reader-pages";
 import { type Face, faceFacts, faceKeyName, faceToOpen, prepareOnOpen, readFace } from "../now-playing-face";
@@ -332,13 +332,37 @@ function ListenFace({
       <PlaybackTimeline book={book} compact={desktop} scoped={desktop} />
     </div>
   );
-  const openChapter = (target: ListeningChapter) => void p.play(book, target.track, target.start, { kind: "chapter" });
-  const chapters = !desktop && chapter ? listeningChapters(book) : [];
-  const index = chapters.findIndex((item) => item.track.id === chapter?.track.id && item.start === chapter.start);
+  const playChapter = (target: ListeningChapter) => p.play(book, target.track, target.start, { kind: "chapter" });
+  const chapters = !desktop && trackId ? listeningChapters(book) : [];
+  const shown = trackId ? currentChapterIndex(chapters, trackId, position) : -1;
+  // The chapter Previous or Next last asked for, until the player is there or its load ended: the place shown is still
+  // the old one meanwhile, and the next press counts from here.
+  const asked = useRef<ListeningChapter | null>(null);
+  const [, askedChanged] = useReducer((n: number) => n + 1, 0);
+  const ask = (target: ListeningChapter | null) => {
+    asked.current = target;
+    askedChanged();
+  };
+  const askedIndex = chapters.findIndex((item) => item.track.id === asked.current?.track.id && item.start === asked.current.start);
+  const arrived = askedIndex >= 0 && chapter?.track.id === asked.current?.track.id && chapter?.start === asked.current?.start;
+  // Before the next press, which may ask for another.
+  useLayoutEffect(() => {
+    if (arrived) asked.current = null;
+  }, [arrived]);
+  const openChapter = (target: ListeningChapter) => {
+    ask(null);
+    void playChapter(target);
+  };
+  function jumpTo(target: ListeningChapter) {
+    ask(target);
+    void playChapter(target).finally(() => {
+      if (asked.current === target) ask(null);
+    });
+  }
   // Previous and Next chapter beside the phone's transport; a desktop has the chapters in the list beside.
   function chapterJump(direction: -1 | 1) {
     if (chapters.length < 2) return null;
-    const target = index >= 0 ? chapters[index + direction] : undefined;
+    const target = chapterBeside(chapters, askedIndex >= 0 ? askedIndex : shown, direction);
     const Icon = direction < 0 ? SkipBack : SkipForward;
     return (
       <button
@@ -346,7 +370,7 @@ function ListenFace({
         className="now-playing-jump"
         aria-label={direction < 0 ? "Previous chapter" : "Next chapter"}
         disabled={!target}
-        onClick={() => target && openChapter(target)}
+        onClick={() => target && jumpTo(target)}
       >
         <Icon size={20} aria-hidden="true" />
       </button>
