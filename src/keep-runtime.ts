@@ -14,7 +14,7 @@ import { isKeptReaderFile, type ReaderFileRecord } from "./ebook-keep";
 import { loadReader, saveEpubOffline } from "./reading";
 import { apiUrl } from "./api-config";
 import { KeepSaver, type KeepJob, type KeepTrigger, type LockManager, type SaverMessage } from "./keep-saver";
-import { accountDatabase, api, authDB, checkDeviceCopies, deleteDownloads, downloadTrack, validatedDownloads, listDeviceSaveRecords, listOfflineEbookCopies, listOfflineEbookEditionIds, localDB, removeOfflineEbook, writeDeviceSaveRecord } from "./lib";
+import { COPY_READS_EVENT, accountDatabase, api, authDB, checkDeviceCopies, deleteDownloads, downloadTrack, validatedDownloads, listDeviceSaveRecords, listOfflineEbookCopies, listOfflineEbookEditionIds, localDB, removeOfflineEbook, writeDeviceSaveRecord } from "./lib";
 import { deviceBook, type DeviceBook } from "./keep-device";
 import { keepText, keptTextSize, listKeptTexts, removeKeptText } from "./keep-text-store";
 import { removeEbookFromDevice } from "./ebook-device-copy";
@@ -208,6 +208,7 @@ export function startKeepSaver(account: number): KeepSaver {
     if (document.visibilityState === "visible") trigger("foreground");
   };
   const online = () => trigger("online");
+  const copyReads = () => trigger("foreground");
   const library = () => trigger("library");
   // A choice of edition on this device (the Ebook page's tick) changes which EPUB a kept book needs (#551). A copy
   // written or removed fires the same event without a work and asks for nothing.
@@ -221,6 +222,7 @@ export function startKeepSaver(account: number): KeepSaver {
   document.addEventListener("freeze", closed);
   document.addEventListener("resume", visible);
   window.addEventListener("online", online);
+  window.addEventListener(COPY_READS_EVENT, copyReads);
   window.addEventListener(LIBRARY_STORED_EVENT, library);
   window.addEventListener(EBOOK_DEVICE_EVENT, ebookChosen);
   window.addEventListener("pagehide", closed);
@@ -230,6 +232,7 @@ export function startKeepSaver(account: number): KeepSaver {
     document.removeEventListener("freeze", closed);
     document.removeEventListener("resume", visible);
     window.removeEventListener("online", online);
+    window.removeEventListener(COPY_READS_EVENT, copyReads);
     window.removeEventListener(LIBRARY_STORED_EVENT, library);
     window.removeEventListener(EBOOK_DEVICE_EVENT, ebookChosen);
     window.removeEventListener("pagehide", closed);

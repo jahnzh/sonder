@@ -809,6 +809,11 @@ async function noteCheck(item: Download, answer: "readable" | "unreadable" | "in
   });
 }
 /**
+ * A copy that counted as lost reads again: the save that was replacing it ends, and with it Keep's run. Keep starts
+ * another (`keep-runtime.ts`), so the books behind it do not wait for the next occasion.
+ */
+export const COPY_READS_EVENT = "sonder:copy-reads-again";
+/**
  * At Listen: whether this copy cannot be read, so the server's plays while it answers. A copy whose last check failed is
  * read once more, and one that reads again loses its failures. A failure here counts for nothing: only starts count.
  */
@@ -816,7 +821,10 @@ export async function copyUnreadable(item: Download | undefined): Promise<boolea
   if (!item || !(await copyFailures(item))) return false;
   const answer = await within(KEPT_COPY_WAIT_MS, checkCopy(item)).catch(() => "unreadable" as const);
   if (answer !== "readable") return true;
-  if (await noteCheck(item, answer).catch(() => false)) window.dispatchEvent(new Event("sonder:downloads-changed"));
+  if (await noteCheck(item, answer).catch(() => false)) {
+    window.dispatchEvent(new Event("sonder:downloads-changed"));
+    window.dispatchEvent(new Event(COPY_READS_EVENT));
+  }
   return false;
 }
 /**
