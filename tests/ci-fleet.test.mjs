@@ -247,7 +247,14 @@ test("the check service enforces its allocation and stops before expiry", () => 
   for (const [label, host, cpu, mib, tasks] of [["check-web-1", "ao", 5, 6144, 1536], ["sonder-native-check", "lisa", 1, 2048, 768]]) {
     const full = f.shell(`source scripts/lib/fleet.sh && WEB_COUNT=2 && fleet_reserve ${label} ${host} ${cpu} ${mib} 900 && fleet_command`);
     assert.equal(full.status, 0, full.stderr);
-    assert.match(full.stdout, new RegExp(`-p CPUQuota=${cpu}00% -p MemoryMax=${mib}M -p MemorySwapMax=0 -p TasksMax=${tasks} -p OOMPolicy=continue `));
+    assert.match(full.stdout, new RegExp(`-p CPUQuota=${cpu}00% -p MemoryMax=${mib}M -p MemorySwapMax=0 -p TasksMax=${tasks} -p OOMPolicy=continue -p Nice=10 `));
+  }
+  // A land check has no reader for the memory counters, so a process killed for memory must stop it.
+  for (const [host, web] of [["ao", "unset WEB_COUNT"], ["ao", "WEB_COUNT=0"], ["lisa", "unset WEB_COUNT"], ["lisa", "WEB_COUNT=0"]]) {
+    const land = f.shell(`source scripts/lib/fleet.sh && ${web} && FLEET_ID=x FLEET_HOST=${host} FLEET_CPU=3 FLEET_MIB=3584 FLEET_END=$(($(date +%s)+900)) && fleet_command`);
+    assert.equal(land.status, 0, land.stderr);
+    assert.match(land.stdout, /-p MemoryMax=3584M -p MemorySwapMax=0 -p TasksMax=768 -p Nice=10 /);
+    assert.doesNotMatch(land.stdout, /OOMPolicy/);
   }
   assert.equal(f.shell("source scripts/lib/fleet.sh && FLEET_END=$(($(date +%s)+30)) fleet_command detached").stdout, "false\n");
 });

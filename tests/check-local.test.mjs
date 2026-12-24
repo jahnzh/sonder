@@ -132,6 +132,7 @@ if (currentStage.startsWith('browser') && createTraces) {
 
 if (currentStage === 'browser' && process.env.STUB_NPM_JSON_REPORT && process.env.PLAYWRIGHT_JSON_OUTPUT_NAME) {
   fs.copyFileSync(process.env.STUB_NPM_JSON_REPORT, process.env.PLAYWRIGHT_JSON_OUTPUT_NAME);
+  if (process.env.STUB_NPM_OLD_RERUNS) fs.cpSync(process.env.STUB_NPM_OLD_RERUNS, path.dirname(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME), { recursive: true });
 }
 
 // A rerun alone (#792) copies STUB_NPM_RERUN_REPORTS/<project>-<line>.json and fails unless that report has no failure.
@@ -1866,7 +1867,13 @@ test("rerun: the tests behind one failed hook are rerun beyond the bound while t
             const report = playwrightReport(suite);
             for (const spec of report.suites[0].specs) spec.tests[0].expectedStatus = "passed";
             fs.writeFileSync(reportFile, JSON.stringify(report));
-            const result = await runCheckLocal(["--silent", "--max-reruns", "1"], {cwd: fixture.repoDir, env, extraRerunsMs});
+            // An old passing report under the name of a rerun that never starts must not clear its test.
+            const old = path.join(fixture.tempBase, "old-reruns");
+            fs.mkdirSync(old);
+            for (const n of [2, 3]) {
+                fs.writeFileSync(path.join(old, `playwright-rerun-${n}.json`), JSON.stringify(playwrightReport([at(n * 10, "expected")])));
+            }
+            const result = await runCheckLocal(["--silent", "--max-reruns", "1"], {cwd: fixture.repoDir, env: {...env, STUB_NPM_OLD_RERUNS: old}, extraRerunsMs});
             const {flaky, new: failed} = result.report.browserFailures;
             const enough = extraRerunsMs > 0;
             assert.equal(result.report.result, enough ? "passed_with_flaky" : "failed");

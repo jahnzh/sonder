@@ -979,7 +979,8 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
               console.error(`[check-local] No answer from the rerun of ${test.project} ${test.file} › ${test.title}: ${read.reportError}`);
             }
           }
-          if (!batch && refused) read.reportError = refused.message;
+          // It never ran, so a report under its name is not its answer.
+          if (!batch && refused) Object.assign(read, { report: null, reportError: refused.message });
           reruns.push({ test, ...read });
           browserReruns.tests.push({
             ...(batch ? { caseId: target?.id, limitMs: target?.limitMs, incomplete: !!read.reportError } : {}),
