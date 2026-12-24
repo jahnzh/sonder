@@ -36,7 +36,7 @@ test("a file that failed is asked for again under an address of its own, and kep
   const calls: string[] = [];
   let online = false;
   const load = ownFile(broken(calls), {
-    base: BASE,
+    base: BASE, wait: 1_000,
     fetch: async (url) => { calls.push(`ask ${url}`); if (!online) throw new TypeError("Failed to fetch"); return script(); },
     importAt: async (url) => { calls.push(`import ${url}`); return { page: "settings" }; },
   });
@@ -52,7 +52,7 @@ test("a file that failed is asked for again under an address of its own, and kep
 test("an import that fails again uses a new address each time", async () => {
   const addresses: string[] = [];
   const load = ownFile(broken([]), {
-    base: BASE,
+    base: BASE, wait: 1_000,
     fetch: async () => script(),
     importAt: async (url) => { addresses.push(new URL(url).search); if (addresses.length < 3) throw new Error("cut off"); return { page: "settings" }; },
   });
@@ -63,6 +63,21 @@ test("an import that fails again uses a new address each time", async () => {
 });
 
 test("a file of an earlier build is gone", async () => {
-  const load = ownFile(broken([]), { base: BASE, fetch: async () => appPage(), importAt: async () => assert.fail("imported a page") });
+  const load = ownFile(broken([]), { base: BASE, wait: 1_000, fetch: async () => appPage(), importAt: async () => assert.fail("imported a page") });
   await assert.rejects(load(), failure("gone"));
+});
+
+test("a file that never answers is not reached after a while, and is kept when it comes later", async () => {
+  let arrive!: (module: { page: string }) => void;
+  const asked = () => new Promise<{ page: string }>((resolve) => { arrive = resolve; });
+  asked.toString = () => '()=>P(()=>import("./settings-page-Ab_1.js"),[])';
+  const load = ownFile(asked, {
+    base: BASE, wait: 20,
+    fetch: () => new Promise<Response>(() => {}),
+    importAt: async () => assert.fail("imported again"),
+  });
+  await assert.rejects(load(), failure("unreached"));
+  arrive({ page: "settings" });
+  await new Promise((done) => setTimeout(done, 0));
+  assert.deepEqual(await load(), { page: "settings" });
 });
