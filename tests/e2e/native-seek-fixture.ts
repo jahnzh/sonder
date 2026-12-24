@@ -41,6 +41,7 @@ export function nativeSeekBridge(holdSeeks: boolean) {
       if (plugin !== "SonderAudio") return Promise.resolve({});
       if (method === "getCheckpoint") {
         w.__nativeSeekFixture.checkpointReads++;
+        if (w.__nativeSeekFixture.checkpointHangs) return new Promise(() => {});
         return Promise.resolve({ checkpoint: w.__nativeSeekFixture.checkpoint });
       }
       if (method === "clearCheckpoint") {
@@ -92,6 +93,8 @@ export function nativeSeekBridge(holdSeeks: boolean) {
     state,
     /** The place the service keeps after a jump it made itself. */
     checkpoint: undefined, checkpointReads: 0,
+    /** The plugin does not answer when it is asked for that place. */
+    checkpointHangs: false,
     staleSameSource: () => emit("seeked", { ...state, loadId: loads[0].loadId,
       currentTime: 30, seekGeneration: 2, seekOrigin: "external" }),
     external: (position: number) => {

@@ -1,3 +1,4 @@
+// @projects firefox
 // The Android app: a tap on the media notification opens Now playing on the book that plays. The service and the tap
 // itself are NotificationTapTest and MediaNotificationTest in android/; here the page is told of it.
 import { test, expect, type Page } from "@playwright/test";
@@ -65,6 +66,75 @@ test("a page that holds no book goes on with the one that plays, from the place 
   await tap(page, book.recordingId, true);
   await shows(page, book);
   await expect.poll(() => native(page)).toEqual({ paused: false, at: 300, loads: 1 });
+});
+
+/** The service keeps a place, `ahead` ms after now. */
+const keeps = (page: Page, book: { recordingId: string; tracks: { id: string }[] }, position: number, ahead = 1000) =>
+  page.evaluate(({ ahead, ...checkpoint }) => {
+    Object.assign((window as any).__nativeSeekFixture, { checkpoint: { ...checkpoint, serverOrigin: location.origin, updatedAt: Date.now() + ahead } });
+  }, { recordingId: book.recordingId, trackId: book.tracks[0].id, userId: 1, position, duration: 640, ahead });
+const kept = (page: Page) => page.evaluate(() => (window as any).__nativeSeekFixture.checkpoint ?? null);
+
+// The app opened by its icon while the service plays on: the page read the place at its start, and the listener looks
+// around for a while before pressing Play. Each way to start the book takes the place of then.
+for (const [name, start] of [
+  ["the mini player", (page: Page) => page.locator(".player-dock").getByRole("button", { name: "Play", exact: true }).click()],
+  ["the Library's card", (page: Page, title: string) => page.getByRole("region", { name: "Continue", exact: true })
+    .filter({ hasText: title }).getByRole("button", { name: "Play", exact: true }).click()],
+  ["Listen on the Book page", async (page: Page, _: string, workId: string) => {
+    await page.evaluate((id) => { location.hash = `#book/${encodeURIComponent(id)}`; }, workId);
+    await page.getByRole("region", { name: "Book", exact: true }).getByRole("button", { name: "Listen", exact: true }).click();
+  }],
+] as const) {
+  test(`${name} goes on from where the service is, not from where it was when the page opened`, async ({ page }) => {
+    const book = await openApp(page);
+    await expect(page.locator(".library-page").getByText(book.title).first()).toBeVisible();
+    await expect.poll(() => page.evaluate(() => (window as any).__nativeSeekFixture.checkpointReads)).toBeGreaterThan(0);
+    await keeps(page, book, 300);
+    await start(page, book.title, book.workId);
+    await expect.poll(() => native(page)).toEqual({ paused: false, at: 300, loads: 1 });
+  });
+}
+
+test("a service that does not tell its place holds a start up for a second at most", async ({ page }) => {
+  const book = await openApp(page);
+  await expect(page.locator(".library-page").getByText(book.title).first()).toBeVisible();
+  await page.evaluate(() => { (window as any).__nativeSeekFixture.checkpointHangs = true; });
+  await page.locator(".player-dock").getByRole("button", { name: "Play", exact: true }).click();
+  await expect.poll(() => native(page), { timeout: 4000 }).toEqual({ paused: false, at: 160, loads: 1 });
+});
+
+// The service knows where its player stands, not that the page holds another place for the book.
+const progress = async (page: Page, id: string) =>
+  Math.round((await (await page.request.get(`/api/progress/${encodeURIComponent(id)}`)).json()).progress.position);
+const comesBack = (page: Page) => page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+
+test("a tap does not replace a place past the file's reported length by where the player stands", async ({ page }) => {
+  const book = await openApp(page);
+  await page.evaluate(() => { (window as any).__nativeSeekFixture.state.duration = 100; });
+  await page.evaluate((id) => { location.hash = `#listen/${encodeURIComponent(id)}`; }, book.workId);
+  await expect.poll(() => native(page)).toEqual({ paused: true, at: 100, loads: 1 });
+  await keeps(page, book, 99.9);
+  await comesBack(page);
+  await expect.poll(() => kept(page)).toBeNull();
+  await page.waitForTimeout(500);
+  expect(await progress(page, book.recordingId)).toBe(160);
+});
+
+test("a tap does not replace another device's place while the page has not heard of it", async ({ page }) => {
+  const book = await openApp(page);
+  await expect(page.locator(".library-page").getByText(book.title).first()).toBeVisible();
+  await page.route("**/api/progress/*", (route) => route.abort());
+  await page.evaluate((id) => { location.hash = `#listen/${encodeURIComponent(id)}`; }, book.workId);
+  await expect.poll(() => native(page)).toEqual({ paused: true, at: 160, loads: 1 });
+  expect((await page.request.post("/api/progress", { data: {
+    recordingId: book.recordingId, trackId: book.tracks[0].id, position: 400, duration: 640, updatedAt: Date.now() + 500,
+  } })).ok()).toBe(true);
+  await keeps(page, book, 160);
+  await comesBack(page);
+  await expect.poll(() => kept(page)).toBeNull();
+  await page.waitForTimeout(500);
+  expect(await progress(page, book.recordingId)).toBe(400);
 });
 
 test("a page that holds no book shows the paused one, and does not play it", async ({ page }) => {

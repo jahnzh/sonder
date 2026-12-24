@@ -98,8 +98,9 @@ final class SonderSleepTimer implements Player.Listener {
     }
 
     void detach() {
-        // Android ends the service while the book plays. A book that stands still was kept when it stopped.
-        if (player != null && player.isPlaying()) savePlaceWithoutPage();
+        // Also with a page that holds the book: it may have stood still since the pause and saved nothing. The place is
+        // as old as that pause.
+        savePlace();
         handler.removeCallbacks(tick);
         handler.removeCallbacks(keep);
         model.reset();

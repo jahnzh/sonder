@@ -226,7 +226,8 @@ public class SonderAudioPlugin extends Plugin {
         Player player = SonderAudioService.getActivePlayer();
         String recordingId = SonderSleepTimer.INSTANCE.recordingId();
         if (player == null || recordingId == null) return;
-        // A page that holds no book (the app was swiped away) opens the book anew: at this place, not its last save.
+        // For a page that opens the book anew (the app was swiped away), and one that stood still while it played on.
+        // It takes this place over only when it is newer than its own.
         SonderSleepTimer.INSTANCE.savePlace();
         JSObject event = new JSObject();
         event.put("recordingId", recordingId);

@@ -208,6 +208,24 @@ public class PlaceWithoutPageTest extends HeadphoneTest {
         assertEquals(place, kept().optDouble("position"), 1);
     }
 
+    // The page stood still at the pause and saved nothing, and the app was swiped away.
+    @Test public void aPauseThePageDidNotSaveIsKeptWhenTheServiceEnds() throws Exception {
+        SonderAudioService.setExternalSeekListener(PAGE_WITH_A_BOOK);
+        try {
+            Told told = told();
+            told.is(true, 100_000);
+            at(2_000);
+            told.is(false, 200_000);
+            pass(0);
+            assertNull(kept());
+            at(9_000);
+            SonderSleepTimer.INSTANCE.detach();
+        } finally { SonderAudioService.clearExternalSeekListener(PAGE_WITH_A_BOOK); }
+        assertNotNull(kept());
+        assertEquals(200, kept().optDouble("position"), 0.001);
+        assertEquals(2_000, kept().optLong("updatedAt"));
+    }
+
     @Test public void thePlaceIsKeptAsThePageGoes() throws Exception {
         Page page = new Page();
         page.opens("load-1");
