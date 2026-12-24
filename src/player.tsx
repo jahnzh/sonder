@@ -28,6 +28,7 @@ import {
   absoluteSeekTarget,
 } from "./chapters";
 import { heldPosition, landingSought, landingStep, pendingSought, LANDING_RECHECK_MS, type Landing } from "./seek-landing";
+import { coversWanted, reach, shortSought, wantedPlace, SAME_PLACE, type Short } from "./short-length";
 import type { Book, Track, Progress, PlaybackSourceChoice } from "./types";
 import {
   deviceFault,
@@ -213,6 +214,8 @@ export function PlayerProvider({
   const saveWhenSeekLands = useRef(false);
   // The seek a load made from `loadedmetadata`, held as the place until it is seen to land (src/seek-landing.ts).
   const landing = useRef<Landing | null>(null);
+  // A place past the length the browser reports: kept as the place while the element stands short of it (src/short-length.ts).
+  const short = useRef<Short | null>(null);
   // A place the player opened without the server's answer, or with one it cannot open. Until the player leaves it, it is not saved: a save is stamped
   // now, and would replace a place another device saved later.
   const unconfirmed = useRef<{ recordingId: string; trackId: string; position: number; savedAt: number } | null>(null);
@@ -224,15 +227,23 @@ export function PlayerProvider({
   }, []);
   const feedbackLease = useRef<{ id: symbol; invalid: boolean; pending: boolean } | null>(null);
   const invalidateFeedbackLease = useCallback(() => { if (feedbackLease.current) feedbackLease.current.invalid = true; }, []);
-  /** The element's place, or a load's seek target while that seek has not been seen to land. */
+  /** The element's place, or a load's seek target while that seek has not been seen to land or is past the browser's length. */
   const elementPlace = useCallback(
-    () => heldPosition(landing.current, generation.current, audio.current.currentTime),
+    () => wantedPlace(short.current, generation.current) ?? heldPosition(landing.current, generation.current, audio.current.currentTime),
     [],
   );
   /** A seek the user or the player makes now: a load's held seek takes it as its target. */
   const aim = useCallback((target: number) => {
+    short.current = null;
     if (landing.current?.generation === generation.current) landing.current = { ...landing.current, target };
   }, []);
+  /** Seeks to a place the user or the player asks for now; one past the browser's length is held as the place. */
+  const moveTo = useCallback((wanted: number) => {
+    const { target, cut } = reach(wanted, audio.current.duration);
+    audio.current.seek(target);
+    aim(target);
+    if (cut) short.current = { generation: generation.current, wanted, target };
+  }, [aim]);
   const persistAfterLoad = useRef(false);
   const sourceSwitch = useRef<{ recordingId: string; entry: PositionEntry } | null>(null);
   const undoing = useRef(false);
@@ -394,7 +405,8 @@ export function PlayerProvider({
       recordingId: book.recordingId,
       trackId: track.id,
       position: elementPlace(),
-      duration: Number.isFinite(el.duration) ? el.duration : track.duration,
+      // With a place past it, the browser's length is wrong: the server would take it for the file's.
+      duration: wantedPlace(short.current, generation.current) === null && Number.isFinite(el.duration) ? el.duration : track.duration,
       updatedAt: progressClock(book.recordingId, Date.now(), book.progress?.updatedAt),
     };
     lastSave.current = Date.now();
@@ -638,11 +650,12 @@ export function PlayerProvider({
         !plan.faulty(sourceRef.current)
       ) {
         applyRate(rate);
-        if (t) {
-          const target = Math.max(0, Math.min(start, Number.isFinite(el.duration) ? el.duration : start));
+        // Played from a place past the browser's length: the element stands at the end of what there is, and `started`
+        // records the place it leaves.
+        if (t && start !== wantedPlace(short.current, generation.current)) {
+          const target = Math.max(0, start);
           recordMove(target);
-          el.seek(target);
-          aim(target);
+          moveTo(target);
           setPosition(target);
           persist();
         }
@@ -794,7 +807,7 @@ export function PlayerProvider({
         }
       }
     },
-    [persist, restoreNativeCheckpoint, speedFor, applyRate, recoverAfterError, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, aim, pendingItem],
+    [persist, restoreNativeCheckpoint, speedFor, applyRate, recoverAfterError, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, moveTo, pendingItem],
   );
   const play = useCallback(
     async (
@@ -864,24 +877,26 @@ export function PlayerProvider({
       const max = Number.isFinite(el.duration)
         ? el.duration
         : state.current.length;
-      if (!max) return false;
-      const target = Math.min(max, Math.max(0, n));
+      // A load still on its way takes the place as it is asked for: the server's length may be missing or wrong.
+      const waits = pendingSeek.current !== null;
+      if (!max && !waits && !(n > el.duration)) return false;
+      const target = Math.max(0, Number.isFinite(el.duration) || waits ? n : Math.min(max, n));
       if (kind) rememberCurrent(kind, state.current.track?.id, target);
-      el.seek(target);
-      aim(target);
+      moveTo(target);
       // A load still waiting for its saved position takes the newest target.
       if (pendingSeek.current !== null) pendingSeek.current = target;
       setPosition(elementPlace());
       if (save) persist();
       return true;
     },
-    [persist, rememberCurrent, elementPlace, aim, invalidateFeedbackLease],
+    [persist, rememberCurrent, elementPlace, moveTo, invalidateFeedbackLease],
   );
   const seek = useCallback((n: number) => seekTo(n, "seek"), [seekTo]);
   const performSkip = useCallback(
     (n: number, recordingId: string) => {
       const { book, track } = state.current;
       if (!book || !track || book.recordingId !== recordingId) return;
+      const wanted = wantedPlace(short.current, generation.current);
       const target = relativeSeekTarget(
         book.tracks.map((track) => ({
           ...track,
@@ -890,7 +905,8 @@ export function PlayerProvider({
         track.id,
         pendingSeek.current ?? elementPlace(),
         n,
-        audio.current.duration,
+        // Past the browser's length, the file is at least as long as the place in it.
+        wanted === null ? audio.current.duration : track.duration > 0 ? Math.max(track.duration, wanted) : undefined,
       );
       if (!target) return;
       if (target.track.id === track.id) seekTo(target.position, "skip");
@@ -923,7 +939,7 @@ export function PlayerProvider({
       if (!book) return null;
       if (track?.id === trackId) {
         if (!seek(position)) return null;
-        return { recordingId: book.recordingId, trackId, position: audio.current.currentTime, done: Promise.resolve() };
+        return { recordingId: book.recordingId, trackId, position: wantedPlace(short.current, generation.current) ?? audio.current.currentTime, done: Promise.resolve() };
       }
       const target = book.tracks.find((track) => track.id === trackId);
       if (!target) return null;
@@ -1199,6 +1215,7 @@ export function PlayerProvider({
           armChapter(sought);
           pendingSeek.current = pendingSought(pendingSeek.current, sought);
           landing.current = landingSought(landing.current, generation.current, sought, Date.now());
+          short.current = shortSought(short.current, generation.current, sought);
           Reflect.set(HTMLMediaElement.prototype, "currentTime", value, rawEl);
         },
       });
@@ -1257,6 +1274,8 @@ export function PlayerProvider({
     let warmedTrack: string | undefined;
     const time = () => {
       checkLanding();
+      // A seek past the browser's length while playing: not every browser says `playing` again after it.
+      if (short.current && !el.paused && el.currentTime > short.current.target + 0.5) leaveWanted();
       // A timeupdate may arrive a fraction of a second into the next chapter.
       // Return to its first word before the pause is saved, without recording a jump.
       const boundary = timer.current?.kind === "chapter" ? timer.current.stopAt : null;
@@ -1282,8 +1301,7 @@ export function PlayerProvider({
       if (Date.now() - lastSave.current > 5000) persist();
       positionState();
     };
-    const loaded = () => {
-      failedLoad.current = null;
+    const readLength = () => {
       if (
         state.current.track &&
         Number.isFinite(el.duration) &&
@@ -1293,15 +1311,23 @@ export function PlayerProvider({
       setLength(
         Number.isFinite(el.duration) ? el.duration : state.current.length,
       );
-      if (pendingSeek.current !== null) {
+    };
+    const loaded = () => {
+      failedLoad.current = null;
+      short.current = null;
+      const wanted = pendingSeek.current;
+      const cut = wanted !== null && reach(wanted, el.duration).cut;
+      if (!cut) readLength();
+      if (wanted !== null) {
         const target = Math.min(
-          pendingSeek.current,
+          wanted,
           Math.max(0, el.duration - 0.1),
         );
         // Cleared before the write, which is the load's own seek and not one that replaces it.
         pendingSeek.current = null;
         el.seek(target);
         landing.current = { generation: generation.current, target, tries: 0, since: Date.now() };
+        if (cut) short.current = { generation: generation.current, wanted, target };
       }
       const switched = sourceSwitch.current;
       sourceSwitch.current = null;
@@ -1316,7 +1342,34 @@ export function PlayerProvider({
       if (el.paused || persistAfterLoad.current) persist();
       persistAfterLoad.current = false;
     };
+    // The browser read a longer length than it first said: a place it cut is within reach now.
+    const lengthened = () => {
+      const held = short.current;
+      if (!held || !coversWanted(held, { generation: generation.current, length: el.duration, currentTime: el.currentTime })) return;
+      short.current = null;
+      readLength();
+      const target = Math.min(held.wanted, Math.max(0, el.duration - 0.1));
+      el.seek(target);
+      landing.current = { generation: generation.current, target, tries: 0, since: Date.now() };
+      setPosition(target);
+      if (!held.left) return;
+      if (held.left.entry) void forgetPositionHistory(held.left.recordingId, held.left.entry).catch(() => {});
+      persist();
+    };
+    // Playback goes on from where the browser's length cut the place: that place is left, as by any other jump.
+    const leaveWanted = () => {
+      const { book, track } = state.current;
+      const wanted = wantedPlace(short.current, generation.current);
+      if (wanted === null || !book || !track) return;
+      const { target } = short.current!;
+      const entry: PositionEntry | null = wanted - target > SAME_PLACE ? { trackId: track.id, position: wanted, timestamp: Date.now(), kind: "play" } : null;
+      if (entry) rememberPosition(book.recordingId, entry);
+      short.current = { ...short.current!, left: { recordingId: book.recordingId, entry } };
+      readLength();
+      setPosition(elementPlace());
+    };
     const started = () => {
+      leaveWanted();
       invalidateFeedbackLease();
       watchdog.cancel();
       if (streamLoad.current) failures.clear();
@@ -1331,6 +1384,7 @@ export function PlayerProvider({
       persist();
     };
     const ended = () => {
+      leaveWanted();
       watchdog.cancel();
       persist();
       const { book, track } = state.current;
@@ -1425,6 +1479,7 @@ export function PlayerProvider({
       invalidateFeedbackLease();
       pendingSeek.current = null;
       landing.current = null;
+      short.current = null;
       if (landingCheck !== undefined) clearTimeout(landingCheck);
       landingCheck = undefined;
       setPosition(el.currentTime);
@@ -1487,6 +1542,7 @@ export function PlayerProvider({
       el.on("timeupdate", time),
       el.on("ratechange", positionState),
       el.on("loadedmetadata", loaded),
+      el.on("durationchange", lengthened),
       el.on("playing", started),
       el.on("pause", paused),
       el.on("ended", ended),

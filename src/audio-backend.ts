@@ -7,6 +7,8 @@ export type AudioBackendEvent =
   | "timeupdate"
   | "ratechange"
   | "loadedmetadata"
+  /** The length was read anew: a browser can first report one that is too short (src/short-length.ts). */
+  | "durationchange"
   | "playing"
   | "pause"
   | "ended"
