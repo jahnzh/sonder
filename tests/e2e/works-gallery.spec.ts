@@ -116,10 +116,21 @@ test("the works are kept on the device, read without a connection with a newer d
 
 test("the Dexie upgrade to the works table keeps places, downloads, favourites and position history", async ({ page }) => {
   skipWithoutBlobStore();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  // Without the server's books the app reads this device's stored ones. With an answer, which of the two it reads is a
+  // race, and the answer then replaces the stored table.
+  await page.route("**/api/books", (route) => route.abort());
   await page.goto("/build.json");
   // Dexie opens IndexedDB at ten times its version: 40 is a device that last ran db.version(4), before the works table.
   const rows = {
-    books: { id: "old-book", workId: "old-work", recordingId: "old-recording", title: "Old book" },
+    // A stored book is an answer of `GET /api/books` as it was, which has always had the recording's tracks.
+    books: {
+      id: "old-book", workId: "old-work", editionId: "old-book", recordingId: "old-recording", title: "Old book", author: "Old author",
+      narrator: "", description: "", cover: "", genre: "", duration: 300, rating: 0, year: 2020, inLibrary: true, status: "listening", addedAt: 1,
+      serverStored: true, sourceLabel: "",
+      tracks: [{ id: "old-track", recordingId: "old-recording", title: "Track 1", index: 0, duration: 300, source: "", sourceType: "local" }],
+    },
     progress: { recordingId: "old-recording", trackId: "old-track", position: 12.5, duration: 300, updatedAt: 12345 },
     preferences: [
       { key: "favorites", value: ["old-book"] },
@@ -206,6 +217,10 @@ test("the Dexie upgrade to the works table keeps places, downloads, favourites a
     chunk: "test",
     history: rows.positionHistory,
   });
+  // The app reads the old book and its download after the upgrade.
+  await page.goto("/#activity/device");
+  await expect(page.getByTestId("activity-device")).toContainText("Old book");
+  expect(errors).toEqual([]);
 });
 
 async function freePort(): Promise<number> {
