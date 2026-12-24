@@ -378,7 +378,7 @@ test("the rule's test refuses a pop-up that reaches further than 120 px into the
   await expectTextUncovered(room);
 });
 
-test("the timer closes on selection, and Off and every time can be chosen", async ({ page }) => {
+test("the timer closes on selection, and Off turns it off", async ({ page }) => {
   const { book, ebook } = await fixture(page, "Foot sleep");
   await instrument(page);
   const room = await readerWithNarration(page, book, ebook);
@@ -401,6 +401,17 @@ test("the timer closes on selection, and Off and every time can be chosen", asyn
   await expect(popup.getByRole("button", { name: "End of chapter" })).toBeFocused();
   await off.click();
   await expect(sleep).toHaveAccessibleName("Sleep timer: off");
+  expect(await frameState(room)).toEqual(before);
+});
+
+test("every time of the timer can be chosen and shows on its button", async ({ page }) => {
+  const { book, ebook } = await fixture(page, "Foot sleep times");
+  await instrument(page);
+  const room = await readerWithNarration(page, book, ebook);
+  const foot = room.locator(".reader-player");
+  const before = await frameState(room);
+  const sleep = foot.getByRole("button", { name: /^Sleep timer: / });
+  const popup = popupOf(page, "Sleep timer");
   for (const minutes of ["5 min", "30 min", "45 min", "60 min", "15 min"]) {
     await sleep.click();
     await popup.getByRole("button", { name: minutes, exact: true }).click();
