@@ -235,8 +235,9 @@ const noPlaces: DevicePlaces = { listening: [], reading: [] };
 
 /** Every place saved on this device, kept current as the device saves new ones. */
 function useDevicePlaces(): DevicePlaces {
-  // A page opened later starts with the places as last read, not without any until its own read is done.
-  const [places, setPlaces] = useState(() => (placesRead() ? lastPlaces!.places : noPlaces));
+  // Each use reads for itself, but all show the places last read by any: one that is still reading would otherwise be
+  // without places in the moment another's read decides what is shown (`useLibraryDecided`).
+  const [, setPlaces] = useState(noPlaces);
   useEffect(() => {
     const owner = userId();
     const seen = (value: DevicePlaces) => {
@@ -270,7 +271,7 @@ function useDevicePlaces(): DevicePlaces {
     });
     return () => subscription.unsubscribe();
   }, []);
-  return places;
+  return placesRead() ? lastPlaces!.places : noPlaces;
 }
 
 export type WorkRead = {
