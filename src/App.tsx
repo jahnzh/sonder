@@ -353,12 +353,16 @@ function LibraryApp({
     readShelf(localStorage.getItem(userStorageKey(LIBRARY_SHELF_KEY)), localStorage.getItem(userStorageKey(LIBRARY_HARDCOVER_KEY))),
   );
   const [sort, setSort] = useState<SortOrder>(() => readSort(localStorage.getItem(userStorageKey(LIBRARY_SORT_KEY))));
-  const [view, setView] = useState<LibraryView>(() => readView(localStorage.getItem(userStorageKey(LIBRARY_VIEW_KEY))));
+  const [view, showView] = useState<LibraryView>(() => readView(localStorage.getItem(userStorageKey(LIBRARY_VIEW_KEY))));
   useEffect(() => {
     localStorage.setItem(userStorageKey(LIBRARY_SORT_KEY), sort);
-    localStorage.setItem(userStorageKey(LIBRARY_VIEW_KEY), view);
     localStorage.setItem(userStorageKey(LIBRARY_SHELF_KEY), shelf);
-  }, [sort, view, shelf]);
+  }, [sort, shelf]);
+  // Only a view that was chosen is stored, so that a default can still be told from it.
+  const setView = (view: LibraryView) => {
+    localStorage.setItem(userStorageKey(LIBRARY_VIEW_KEY), view);
+    showView(view);
+  };
   // The favourites by work (#577): work ids, read from this account's device database.
   const [favorites, setFavorites] = useState<string[]>([]);
   const [online, setOnline] = useState(navigator.onLine);

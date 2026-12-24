@@ -240,10 +240,19 @@ export function emptyShelf(
   return { title: "No books", inUse, action: "clear" };
 }
 
+/** A volume the Library can offer: something of it opens, and nothing it opens is marked faulty. */
+const opens = (work: LibraryWork) => librarySource(work, false, true) !== null || work.ebooks.some(readable);
+/** The last volume a label names: 3 for the collected "1-3", else the volume's own number. */
+function lastVolume(label: string, position: number): number {
+  const range = /\d+(?:\.\d+)?\s*[-–—]\s*(\d+(?:\.\d+)?)\s*$/.exec(label);
+  return Math.max(position, range ? Number(range[1]) : position);
+}
+
 /**
  * What stands above the shelf: the four books In progress with the newest places (Continue), and at most six series
- * (Continue a series), each with the volume in progress or else the one after the last one started. A volume needs a
- * number of its own, a file to open, and is not shown twice; an order is never read out of a title.
+ * (Continue a series), each with the volume in progress or else the first unread one after the volume finished last. A
+ * volume needs a number of its own, a file that opens and is not marked faulty, and is not shown twice; an order is
+ * never read out of a title.
  */
 export function libraryShortcuts(works: readonly LibraryWork[]) {
   const members = works.filter((work) => work.inLibrary);
@@ -267,9 +276,11 @@ export function libraryShortcuts(works: readonly LibraryWork[]) {
     if (!started.length) return [];
     const active = started.filter(({ work }) => workProgress(work) === "in-progress")
       .sort((a, b) => latestPlace(b.work) - latestPlace(a.work))[0];
-    const last = started[started.length - 1];
-    const entry = active ?? entries.find(({ position }) => position > last.position);
-    if (!entry || (!chosenRecording(entry.work)?.tracks.length && !entry.work.ebooks.some(readable))) return [];
+    // A volume marked Finished without a place has no time: then the furthest one counts.
+    const last = [...started].sort((a, b) => latestPlace(b.work) - latestPlace(a.work) || lastVolume(b.label, b.position) - lastVolume(a.label, a.position))[0];
+    const read = lastVolume(last.label, last.position);
+    const entry = active ?? entries.find(({ work, position }) => position > read && workProgress(work) === "not-started");
+    if (!entry || !opens(entry.work)) return [];
     return [{ entry, updated: latestPlace((active ?? last).work) }];
   });
   for (const { entry } of candidates.sort((a, b) => b.updated - a.updated)) {

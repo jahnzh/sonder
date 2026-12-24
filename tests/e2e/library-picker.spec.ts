@@ -69,7 +69,11 @@ test("the picker on a phone: Sort, View and Shelf; Want to read narrows the grid
   await openLibrary(page);
   await expect(sortAndView(page)).toHaveText("Recent · List");
   await expect(listRow(page, `Kindred ${run}`)).toBeVisible();
+  // The default is not stored as if it were chosen; a choice is.
+  const stored = () => page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.includes("library-view-chosen")).map(([, value]) => value));
+  expect(await stored()).toEqual([]);
   await chooseView(page, "Grid");
+  expect(await stored()).toEqual(["grid"]);
   await expect(runTiles(page, run)).toHaveText([`Lent ${run}`, `Piranesi ${run}`, `Kindred ${run}`]);
 
   // The control beside the heading (LibraryShelf.dc.html): "Recent · Grid", named, 44 high, on the heading's line.

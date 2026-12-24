@@ -414,6 +414,36 @@ test("series shortcuts follow this account's numbered library and never duplicat
   assert.deepEqual(libraryShortcuts([first, volume(nothing, 2)]).series, []);
 });
 
+const inSeries = (book: LibraryWork, workId: string, position: number, positionLabel?: string): LibraryWork =>
+  ({ ...book, workId, series: [{ id: "s", name: "Series", position, positionLabel, saved: true }] });
+const readAt = (updatedAt: number): LibraryWork => ({ ...finished, recordings: [recording("r-matter", place("r-matter", 2, 600, updatedAt))] });
+const offered = (works: LibraryWork[]) => libraryShortcuts(works).series.map(({ work }) => work.workId);
+
+test("a series goes on from the volume finished last, not from the furthest one", () => {
+  const fifth = inSeries(readAt(1000), "5", 5);
+  const first = inSeries(readAt(9000), "1", 1);
+  assert.deepEqual(offered([first, inSeries(favorite, "2", 2), fifth]), ["2"]);
+  // What was read before is passed over.
+  assert.deepEqual(offered([first, inSeries(readAt(500), "2", 2), inSeries(favorite, "3", 3), fifth]), ["3"]);
+  // Finished by hand, without a place: the furthest one.
+  assert.deepEqual(offered([inSeries(finished, "1", 1), inSeries(finished, "2", 2), inSeries(favorite, "3", 3)]), ["3"]);
+});
+
+test("a collected volume is read up to the last number of its label", () => {
+  const next = [inSeries(favorite, "2", 2), inSeries(favorite, "4", 4)];
+  for (const label of ["1-3", "1–3", "Books 1 - 3"]) assert.deepEqual(offered([inSeries(readAt(1000), "all", 1, label), ...next]), ["4"]);
+  assert.deepEqual(offered([inSeries(readAt(1000), "one", 1, "1"), ...next]), ["2"]);
+});
+
+test("a next volume whose recording is marked faulty is not offered, unless its ebook opens", () => {
+  const faulty = (scope: "recording" | "server") =>
+    inSeries({ ...favorite, recordings: [{ ...recording("r-dorian"), faults: { [scope]: { reason: "", createdAt: 1 } } as never }] }, "2", 2);
+  const first = inSeries(readAt(1000), "1", 1);
+  assert.deepEqual(offered([first, faulty("recording")]), []);
+  assert.deepEqual(offered([first, faulty("server")]), []);
+  assert.deepEqual(offered([first, { ...faulty("recording"), ebooks: [ebook("e-two", "epub")] }]), ["2"]);
+});
+
 test("an older active volume outside the four most recent books stays reachable once across series", () => {
   const active = {
     ...readingEbook,
