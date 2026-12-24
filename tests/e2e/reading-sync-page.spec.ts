@@ -230,6 +230,8 @@ test("every state names itself as its board does; the steps show the running one
 });
 
 test("someone who is not the administrator sees no buttons and no worker names", async ({ page }) => {
+  // The listing is read every 4 s: the page's clock is moved on for each state, as in the tests above.
+  await page.clock.install();
   const book = await importBook(page, unique("Member's book"));
   const states = STATES(book);
   let shown: unknown = states.preparing;
@@ -244,6 +246,7 @@ test("someone who is not the administrator sees no buttons and no worker names",
   const region = shownPage(page);
   for (const [name, state] of [["preparing", "preparing"], ["ready", "ready"], ["stopped", "stopped"], ["paused", "paused"], ["cancelled", "cancelled"], ["noMatch", "no-match"]] as const) {
     shown = states[name];
+    await page.clock.fastForward(4_000);
     await expect(region).toHaveAttribute("data-state", state, { timeout: 9000 });
     await expect(region.locator(".reading-sync-buttons")).toHaveCount(0);
     await expect(region.getByRole("button", { name: /^(Prepare|Prepare again|Retry|Resume|Pause|Cancel|Workers)/ })).toHaveCount(0);
@@ -350,6 +353,7 @@ async function measure(page: Page, label: string) {
 }
 
 test("measured against the boards at 390 by 844 and on a desktop: one centred column beside the rail", async ({ page }) => {
+  await page.clock.install();
   const book = await importBook(page, unique("Measured book"));
   const states = STATES(book);
   let shown: unknown = states.preparing;
@@ -366,6 +370,7 @@ test("measured against the boards at 390 by 844 and on a desktop: one centred co
   expect(order).toEqual(["header", "title", "pair", "status", "buttons", "note", "actions"]);
   await measure(page, "preparing, phone");
   shown = states.ready;
+  await page.clock.fastForward(4_000);
   await expect(region).toHaveAttribute("data-state", "ready", { timeout: 9000 });
   const readyOrder = await region.evaluate((root) =>
     [...root.children].map((el) => (el.matches(".reading-sync-block") ? "status" : el.querySelector('[aria-label="Reading sync actions"]') ? "actions" : el.querySelector('[aria-label="Recording and edition"]') ? "pair" : el.querySelector(".part-group-caption") ? "passages" : "")).filter(Boolean),
@@ -373,11 +378,13 @@ test("measured against the boards at 390 by 844 and on a desktop: one centred co
   expect(readyOrder).toEqual(["pair", "status", "actions", "passages"]);
   await measure(page, "ready, phone");
   shown = states.stopped;
+  await page.clock.fastForward(4_000);
   await expect(region).toHaveAttribute("data-state", "stopped", { timeout: 9000 });
   await measure(page, "stopped, phone");
 
   await page.setViewportSize({ width: 1280, height: 800 });
   shown = states.ready;
+  await page.clock.fastForward(4_000);
   await expect(region).toHaveAttribute("data-state", "ready", { timeout: 9000 });
   await measure(page, "ready, desktop");
   const column = (await region.boundingBox())!;
@@ -389,6 +396,7 @@ test("measured against the boards at 390 by 844 and on a desktop: one centred co
   if (rail && rail.height > rail.width) expect(column.x).toBeGreaterThanOrEqual(rail.x + rail.width);
   await page.screenshot({ path: `${OUT}/reading-sync-ready-desktop.png` });
   shown = states.preparing;
+  await page.clock.fastForward(4_000);
   await expect(region).toHaveAttribute("data-state", "preparing", { timeout: 9000 });
   await measure(page, "preparing, desktop");
   await page.screenshot({ path: `${OUT}/reading-sync-preparing-desktop.png` });

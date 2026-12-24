@@ -219,14 +219,22 @@ test("the administrator's Ebook page: editions and checks, shared default and Re
 
   // The reader then reads the edition from the server: its prepared text (#806). The page still holds the manifest the
   // first Read loaded and uses it again for five minutes, so the page is loaded afresh first.
-  await page.reload();
+  // The mini player may load the text of the book it holds before Read is pressed (it holds it from the first moment,
+  // #1080), so what counts is that the server gave it to the page loaded here, not when.
+  await page.goto("about:blank");
+  const prepared = `/api/reader/${encodeURIComponent(matching)}/prepared`;
+  const answered: { path: string; ok: boolean }[] = [];
+  page.on("response", (response) => {
+    const { pathname } = new URL(response.url());
+    if (pathname.startsWith(prepared)) answered.push({ path: pathname.slice(prepared.length), ok: response.ok() || response.status() === 304 });
+  });
+  await page.goto(`/#book/${encodeURIComponent(book.workId)}/ebook`);
   await expect(page.getByRole("heading", { level: 1, name: "Ebook", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Back to the book", exact: true }).click();
-  await expect(details(page).getByRole("button", { name: "Read", exact: true })).toBeVisible();
-  // Waited for from here, so that only Read can answer it.
-  const fetched = page.waitForRequest((request) => new URL(request.url()).pathname === `/api/reader/${encodeURIComponent(matching)}/prepared`);
   await details(page).getByRole("button", { name: "Read", exact: true }).click();
-  expect((await (await fetched).response())?.ok()).toBe(true);
+  await expect(page.locator(".reader-room .reader-viewport .prepared-text")).toBeVisible();
+  // The manifest and the text of the first part, both from the server.
+  await expect.poll(() => answered.some((a) => a.ok && a.path === "") && answered.some((a) => a.ok && a.path.includes("/parts/"))).toBe(true);
   await expect(page.locator(".reader-room")).toHaveAttribute("data-ebook", matching);
   await expect(page).toHaveURL(new RegExp(`#read/${escape(encodeURIComponent(book.workId))}$`));
 });

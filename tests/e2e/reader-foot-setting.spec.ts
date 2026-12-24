@@ -378,11 +378,9 @@ test("the rule's test refuses a pop-up that reaches further than 120 px into the
   await expectTextUncovered(room);
 });
 
-test("the timer closes on selection, counts down and pauses narration", async ({ page, browserName }) => {
+test("the timer closes on selection, and Off and every time can be chosen", async ({ page }) => {
   const { book, ebook } = await fixture(page, "Foot sleep");
   await instrument(page);
-  // A fake clock in the page: it runs as time does until the test moves it on.
-  await page.clock.install();
   const room = await readerWithNarration(page, book, ebook);
   const foot = room.locator(".reader-player");
   const before = await frameState(room);
@@ -418,6 +416,23 @@ test("the timer closes on selection, counts down and pauses narration", async ({
   await expect(popup).toHaveCount(0);
   await expect(sleep).toBeFocused();
   await expect(sleep).toHaveAccessibleName("Sleep timer: 15 min left");
+  await expect(sleep).toHaveText("15 min");
+  expect(await frameState(room)).toEqual(before);
+});
+
+test("the timer counts down and pauses narration", async ({ page, browserName }) => {
+  const { book, ebook } = await fixture(page, "Foot sleep countdown");
+  await instrument(page);
+  // A fake clock in the page: it runs as time does until the test moves it on.
+  await page.clock.install();
+  const room = await readerWithNarration(page, book, ebook);
+  const foot = room.locator(".reader-player");
+  const before = await frameState(room);
+  const sleep = foot.getByRole("button", { name: /^Sleep timer: / });
+  const popup = popupOf(page, "Sleep timer");
+  await sleep.click();
+  await popup.getByRole("button", { name: "15 min", exact: true }).click();
+  await expect(popup).toHaveCount(0);
   await expect(sleep).toHaveText("15 min");
   // Play from the transport row with the pop-up open: it plays and the pop-up closes.
   await sleep.click();

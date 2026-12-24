@@ -209,7 +209,13 @@ test.describe(() => {
     await page.goto("/build.json");
     // Dexie opens IndexedDB at ten times its version: 60 is a device that last ran db.version(6), before the series table.
     const rows: Record<string, unknown> = {
-      books: { id: "old-book", workId: "old-work", recordingId: "old-recording", title: "Old book" },
+      // Whole, as the app stores a book: the library shows the stored books before the server's arrive (#1080).
+      books: {
+        id: "old-book", workId: "old-work", editionId: "old-book", recordingId: "old-recording", title: "Old book", author: "Old author",
+        narrator: "", description: "", cover: "", genre: "", duration: 300, rating: 0, year: 2020, inLibrary: true, status: "listening",
+        addedAt: 1, serverStored: true, sourceLabel: "",
+        tracks: [{ id: "old-track", recordingId: "old-recording", title: "Track 1", index: 0, duration: 300, source: "", sourceType: "local" }],
+      },
       progress: { recordingId: "old-recording", trackId: "old-track", position: 12.5, duration: 300, updatedAt: 12345 },
       preferences: { key: "favorites", value: ["old-book"] },
       downloads: { trackId: "old-track", recordingId: "old-recording", name: "Track 1.mp3", size: 4, storage: "chunks", completedAt: 1, mime: "audio/mpeg" },

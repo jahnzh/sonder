@@ -277,12 +277,14 @@ test("Search for a recording opens the recording search for the words over Disco
 });
 
 test("nothing found: one card and the recording row", async ({ page }) => {
+  // Words of this test alone: another spec's book with the words searched for would be on the suite's server.
+  const words = "Quillfeather Nonesuch";
   await page.goto("/#discover");
-  await search(page, "The Lamplighter’s Atlas");
+  await search(page, words);
   const nothing = discover(page).getByRole("status").filter({ hasText: "No books found" });
-  await expect(nothing).toHaveText("No books foundNothing on the server, on AudiobookDB or on Open Library matches “The Lamplighter’s Atlas”.");
+  await expect(nothing).toHaveText(`No books foundNothing on the server, on AudiobookDB or on Open Library matches “${words}”.`);
   for (const caption of ["On the server", "From AudiobookDB", "From Open Library"]) await expect(group(page, caption)).toHaveCount(0);
-  await expect(recordingRow(page)).toHaveAccessibleName("Search for a recording of “The Lamplighter’s Atlas”");
+  await expect(recordingRow(page)).toHaveAccessibleName(`Search for a recording of “${words}”`);
   await noOverflow(page);
   await page.screenshot({ path: `${OUT}/discover-nothing-phone.png` });
   await page.setViewportSize(DESKTOP);
