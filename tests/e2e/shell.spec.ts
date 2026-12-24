@@ -202,6 +202,35 @@ test("the offline line follows a request that got no answer, and goes with the n
   await expect(line(page)).toHaveCount(0);
 });
 
+// The Android app ends its page at the keyboard and marks the root (PageInsets.java; measured on the phone by
+// PageInsetsTest): the bars must not move up over the field.
+for (const [name, open, typing] of [
+  ["upright", { width: 412, height: 890 }, { width: 412, height: 500 }],
+  ["on its side", { width: 836, height: 359 }, { width: 836, height: 122 }],
+] as const) {
+  test(`the app's keyboard, phone ${name}: the bars are away while it is open and the search field is free`, async ({ page, context }) => {
+    await page.setViewportSize(open);
+    await importAudio(page, `Shell keyboard ${open.width} ${Date.now()}`);
+    await page.goto("/#library");
+    const bars = [page.locator(".player-dock"), page.locator(".offline-line"), ...(open.width < 760 ? [page.locator(".shell-nav")] : [])];
+    const field = page.getByRole("searchbox", { name: "Search your library" });
+    if (open.width < 760) await page.getByRole("button", { name: "Search your library" }).click();
+    await field.click();
+    await context.setOffline(true);
+    for (const bar of bars) await expect(bar).toBeVisible();
+    await page.setViewportSize(typing);
+    await page.evaluate(() => document.documentElement.toggleAttribute("data-keyboard", true));
+    for (const bar of bars) await expect(bar).toBeHidden();
+    await expect.poll(() => field.evaluate((element) => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return document.elementFromPoint(x + width / 2, y + height / 2) === element;
+    })).toBe(true);
+    await page.setViewportSize(open);
+    await page.evaluate(() => document.documentElement.toggleAttribute("data-keyboard", false));
+    for (const bar of bars) await expect(bar).toBeVisible();
+  });
+}
+
 test("desktop: the offline line is the rail's last line", async ({ page, context }) => {
   await page.setViewportSize(DESKTOP);
   await page.goto("/#settings");

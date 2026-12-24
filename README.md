@@ -374,7 +374,7 @@ Next and previous track, forward and rewind from headphones, the lock screen and
 
 A tap on the media notification, or on the player in the shade or on the lock screen, opens the app at Now playing on the book that plays (`src/open-playing.ts`). Playback goes on. If the app was swiped away meanwhile, its new page loads that book again from the place the service had at the tap, so the sound stops for a moment.
 
-Below Android 15 the app makes its page smaller while the keyboard is open (`MainActivity.java`), so the field you type in stays above it.
+The app keeps its page clear of the status and navigation bars and the camera cutout, and above the keyboard while it is open, on every Android version (`PageInsets.java`). While the keyboard is open the tab bar, the mini player and the offline line are away, so they take no room from the field and its results.
 
 ## Storage and security
 
