@@ -212,8 +212,6 @@ export function PlayerProvider({
   // A place the player opened without the server's answer, or with one it cannot open. Until the player leaves it, it is not saved: a save is stamped
   // now, and would replace a place another device saved later.
   const unconfirmed = useRef<{ recordingId: string; trackId: string; position: number; savedAt: number } | null>(null);
-  // While the server's place is read once more, after the player has left such a place: no save is sent before it.
-  const otherPlace = useRef<{ recordingId: string; read: Promise<void> } | null>(null);
   const generation = useRef(0);
   const pendingItem = useCallback(() => {
     const { book, track } = state.current;
@@ -364,7 +362,7 @@ export function PlayerProvider({
   /**
    * A place another device saved later than the one opened without the server's answer goes to Position history before
    * this device's own save replaces it on the server. Nothing waits for it but that save, so it may take longer than a
-   * resume does; without an answer the save goes on.
+   * resume does. It is asked for once: without an answer the save goes on, and a later place it replaces has no entry.
    */
   const keepOtherPlace = useCallback(async (book: Book, savedAt: number, place: { trackId: string; position: number }) => {
     const owner = userId();
@@ -398,12 +396,7 @@ export function PlayerProvider({
     lastSave.current = Date.now();
     onProgressRef.current(p);
     el.noteNativeProgress?.(p.updatedAt);
-    if (opened?.recordingId === book.recordingId) {
-      const reading = { recordingId: book.recordingId, read: keepOtherPlace(book, opened.savedAt, p) };
-      otherPlace.current = reading;
-      void reading.read.finally(() => { if (otherPlace.current === reading) otherPlace.current = null; });
-    }
-    return saveProgress(p, otherPlace.current?.recordingId === book.recordingId ? otherPlace.current.read : null);
+    return saveProgress(p, opened?.recordingId === book.recordingId ? keepOtherPlace(book, opened.savedAt, p) : undefined);
   }, [progressClock, elementPlace, standsUnconfirmed, keepOtherPlace]);
   const rememberPosition = useCallback((recordingId: string, entry: PositionEntry, onRecord?: RecordedPosition) => {
     void updatePositionHistory(recordingId, entry).catch(() => {

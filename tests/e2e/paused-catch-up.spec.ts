@@ -284,6 +284,75 @@ for (const answer of ["after 2 s", "never"] as const)
     await expect(history.getByRole("button", { name: /^Other device · 6:40/ })).toHaveCount(answer === "never" ? 0 : 1);
   });
 
+/** What sends the saves that wait on this device, besides the save itself. */
+const senders = {
+  "the connection is back": () => window.dispatchEvent(new Event("online")),
+  "the app is back in view": () => document.dispatchEvent(new Event("visibilitychange")),
+  "the library changed": () => window.dispatchEvent(new Event("sonder:library-changed")),
+};
+/**
+ * Device A plays on from its stored place while the server's place, 400 s by now, is still read: resolves then, with
+ * what A has sent and `answer`, which lets the read through to the server.
+ */
+async function playingWhileRead(page: Page, browser: Browser) {
+  await instrument(page);
+  const release = await importRelease(page);
+  const later = await closedThenLaterElsewhere(page, browser, release);
+  await page.route("**/api/books", () => {});
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => { answer = resolve; });
+  let reads = 0;
+  // Opening the book and pressing play get no answer; the read before the first save gets one when the test says.
+  await page.route(`**/api/progress/${encodeURIComponent(release.recordingId)}`, async (route) => {
+    if (++reads < 3) return;
+    if (reads === 3) await answered;
+    await route.continue().catch(() => {});
+  });
+  const sent: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/progress") sent.push(request.postDataJSON());
+  });
+  await page.goto("/");
+  await openListen(page);
+  await expect.poll(async () => atStored(await openedAt(page))).toBe(true);
+  await listenFace(page).getByRole("button", { name: "Play", exact: true }).click();
+  await expect.poll(() => reads).toBe(3);
+  await expect.poll(async () => (await localRow(page, release.recordingId))?.pending).toBe(true);
+  return { release, later, sent, answer };
+}
+/** The save has gone to the server, and Position history has the other device's 400 s as its one entry from there. */
+async function sentWithTheOtherPlaceKept(page: Page, release: Release, later: { updatedAt: number }) {
+  await expect.poll(async () => (await serverPlace(page, release))!.updatedAt).toBeGreaterThan(later.updatedAt);
+  expect((await serverPlace(page, release))!.position).toBeLessThan(150);
+  await listenFace(page).getByRole("button", { name: "Earlier positions", exact: true }).click();
+  const entries = page.getByRole("dialog", { name: "Position history", exact: true }).getByRole("button", { name: /^Other device · / });
+  await expect(entries).toHaveCount(1);
+  await expect(entries).toHaveText(/^Other device · 6:40/);
+}
+for (const [name, send] of Object.entries(senders))
+  test(`${name} while the server's place is still read: the save waits, and the other device's place is kept`, async ({ page, browser }) => {
+    const { release, later, sent, answer } = await playingWhileRead(page, browser);
+    await page.evaluate(send);
+    // Time enough for a save to go.
+    await page.waitForTimeout(1000);
+    expect(sent).toEqual([]);
+    expect(await serverPlace(page, release)).toEqual(later);
+    answer();
+    await sentWithTheOtherPlaceKept(page, release, later);
+  });
+
+test("a second save and all that sends it, late in the read of the server's place: nothing goes early, and no place of this device is taken for another's", async ({ page, browser }) => {
+  const { release, later, sent, answer } = await playingWhileRead(page, browser);
+  const first = (await localRow(page, release.recordingId))!;
+  await listenFace(page).getByRole("button", { name: "Pause", exact: true }).click();
+  await expect.poll(async () => (await localRow(page, release.recordingId))!.updatedAt).toBeGreaterThan(first.updatedAt);
+  for (const send of Object.values(senders)) await page.evaluate(send);
+  await page.waitForTimeout(1000);
+  expect(sent).toEqual([]);
+  answer();
+  await sentWithTheOtherPlaceKept(page, release, later);
+});
+
 test("a later place in a file the stored book does not have stays on the server while the book stands where it opened", async ({ page, browser }) => {
   await instrument(page);
   const release = await importRelease(page);
@@ -549,8 +618,9 @@ test("with a slow server, or offline, play resumes from the local place within a
   await expect.poll(async () => (await audioState(page)).paused).toBe(false);
   const play = await page.evaluate(() => ((window as any).__plays as { at: number; position: number }[]).at(-1)!);
   expect(reads.length).toBe(1);
-  expect(play.at - (await page.evaluate(() => (window as any).__pressed as number))).toBeLessThan(2000);
-  expect(play.position).toBeCloseTo(100, 0);
+  // About 1.5 s, and on a busy host longer; what it must not do is wait for the answer, which takes 5 s.
+  expect(play.at - (await page.evaluate(() => (window as any).__pressed as number))).toBeLessThan(4000);
+  expect(atStored(play.position), `played from ${play.position}`).toBe(true);
   // The queued save is the device's own, not replaced by the server's place.
   const outbox = (await localRow(page, release.recordingId))!;
   expect(outbox.pending).toBe(true);

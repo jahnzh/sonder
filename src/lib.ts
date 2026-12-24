@@ -476,6 +476,22 @@ export function prunePositionHistory(recordingId: string) {
     });
   });
 }
+/**
+ * The recordings whose saves wait on this device until something has been read from the server, by account: what sends
+ * the saves (`syncProgress`, whoever calls it) leaves these out until then, and sends every other recording's.
+ */
+const heldSaves = new Map<string, Promise<unknown>>();
+const heldKey = (owner: number, recordingId: string) => `${owner}:${recordingId}`;
+/** Holds a recording's saves until `read` ends, however it ends, and sends them then. */
+function holdSaves(key: string, read: Promise<unknown>) {
+  heldSaves.set(key, read);
+  const release = () => {
+    if (heldSaves.get(key) !== read) return;
+    heldSaves.delete(key);
+    void syncProgress().catch(() => {});
+  };
+  void read.then(release, release);
+}
 let syncing = false;
 export async function syncProgress() {
   if (syncing || !navigator.onLine) return;
@@ -484,7 +500,7 @@ export async function syncProgress() {
   const progress = localDB.progress;
   try {
     while (navigator.onLine && owner === currentUserId) {
-      const pending = await progress.filter((p) => !!p.pending).toArray();
+      const pending = (await progress.filter((p) => !!p.pending).toArray()).filter((p) => !heldSaves.has(heldKey(owner, p.recordingId)));
       if (!pending.length) break;
       for (const p of pending) {
         const result = await patientApi<{ progress: Progress }>("/progress", {
@@ -505,10 +521,11 @@ export async function syncProgress() {
     syncing = false;
   }
 }
-/** Keeps the place on this device at once, and sends it: after `first`, when something is to be read before that. */
-export async function saveProgress(p: Progress, first?: Promise<void> | null) {
+/** Keeps the place on this device at once, and sends it; after `first`, when something is to be read before that. */
+export async function saveProgress(p: Progress, first?: Promise<unknown>) {
+  if (first) holdSaves(heldKey(currentUserId, p.recordingId), first);
   await localDB.progress.put({ ...p, pending: true });
-  void Promise.resolve(first).then(syncProgress).catch(() => {});
+  void syncProgress().catch(() => {});
 }
 /**
  * The server's place for one recording (#773), or undefined when there is no answer: offline, a failed request, or none
