@@ -505,9 +505,10 @@ export async function syncProgress() {
     syncing = false;
   }
 }
-export async function saveProgress(p: Progress) {
+/** Keeps the place on this device at once, and sends it: after `first`, when something is to be read before that. */
+export async function saveProgress(p: Progress, first?: Promise<void> | null) {
   await localDB.progress.put({ ...p, pending: true });
-  void syncProgress().catch(() => {});
+  void Promise.resolve(first).then(syncProgress).catch(() => {});
 }
 /**
  * The server's place for one recording (#773), or undefined when there is no answer: offline, a failed request, or none

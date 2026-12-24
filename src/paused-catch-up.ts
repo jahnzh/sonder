@@ -7,6 +7,8 @@ import type { Progress } from "./types";
 export const SAME_PLACE_SECONDS = 1;
 /** How long a resume waits for the server's answer before it plays from the local place. */
 export const CATCH_UP_TIMEOUT_MS = 1500;
+/** How long the first save after a book opened without the server's answer waits, on its way to the server, for it. */
+export const OTHER_PLACE_TIMEOUT_MS = 10_000;
 
 export type CatchUpInput = {
   /** The element plays: a playing player is never moved. */

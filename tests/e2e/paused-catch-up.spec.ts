@@ -258,6 +258,32 @@ test("a book opened while the server's place does not arrive keeps that place on
   expect((await serverPlace(page, release))!.position).toBeGreaterThanOrEqual(399);
 });
 
+for (const answer of ["after 2 s", "never"] as const)
+  test(`a book played on from its stored place, the server's place arriving ${answer}: the player is not moved and its place is saved`, async ({ page, browser }) => {
+    await instrument(page);
+    const release = await importRelease(page);
+    const later = await closedThenLaterElsewhere(page, browser, release);
+    await page.route("**/api/books", () => {});
+    // Slower than the 1.5 s that opening the book and pressing play wait.
+    await page.route(`**/api/progress/${encodeURIComponent(release.recordingId)}`, async (route) => {
+      if (answer === "never") return route.abort();
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await route.continue().catch(() => {});
+    });
+    await page.goto("/");
+    await openListen(page);
+    await expect.poll(async () => atStored(await openedAt(page))).toBe(true);
+    await listenFace(page).getByRole("button", { name: "Play", exact: true }).click();
+    await expect.poll(async () => (await serverPlace(page, release))!.updatedAt, { timeout: 15_000 }).toBeGreaterThan(later.updatedAt);
+    expect((await serverPlace(page, release))!.position).toBeLessThan(150);
+    expect((await audioState(page)).paused).toBe(false);
+    expect((await audioState(page)).position).toBeLessThan(150);
+    await listenFace(page).getByRole("button", { name: "Earlier positions", exact: true }).click();
+    const history = page.getByRole("dialog", { name: "Position history", exact: true });
+    await expect(history).toBeVisible();
+    await expect(history.getByRole("button", { name: /^Other device · 6:40/ })).toHaveCount(answer === "never" ? 0 : 1);
+  });
+
 test("a later place in a file the stored book does not have stays on the server while the book stands where it opened", async ({ page, browser }) => {
   await instrument(page);
   const release = await importRelease(page);
