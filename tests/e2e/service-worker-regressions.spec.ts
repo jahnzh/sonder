@@ -22,6 +22,20 @@ test("changing a precached public asset changes the shell version", async () => 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("a file of the app comes from the cache also under the address of a second try", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+  // The server does not have this file, so only the cache can answer (src/own-file.ts, #908).
+  const answers = await page.evaluate(async () => {
+    const cache = await caches.open("only-in-the-cache");
+    await cache.put("/assets/only-in-the-cache.js", new Response("export{}", { headers: { "content-type": "text/javascript" } }));
+    const read = async (address: string) => (await fetch(address)).text();
+    return [await read("/assets/only-in-the-cache.js"), await read("/assets/only-in-the-cache.js?again=1")];
+  });
+  expect(answers).toEqual(["export{}", "export{}"]);
+});
+
 test("media location responses do not enter the stream cache", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(() => navigator.serviceWorker.ready);
