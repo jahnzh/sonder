@@ -89,7 +89,7 @@ async function closeReader(page: Page) {
   await room.locator(".reader-topbar").getByRole("button", { name: "Close reader", exact: true }).click();
 }
 
-test("the administrator's Ebook page: editions and checks, shared default and Read, PDF, import, export, device copy", async ({ page }) => {
+test("the administrator's Ebook page: editions and checks, shared default and Read, PDF, import, export", async ({ page }) => {
   mkdirSync("artifacts", { recursive: true });
   const title = unique("Ebook page");
   const book = await importAudio(page, title);
@@ -168,13 +168,20 @@ test("the administrator's Ebook page: editions and checks, shared default and Re
   await expect(page.locator(".now-playing-screen .reader-room")).toHaveAttribute("data-ebook", matching);
   await expect(page.getByText("Choose a reading edition")).toHaveCount(0);
   await closeReader(page);
+});
 
+test("the administrator's Ebook page: the device copy is removed after one question, and Read then reads from the server", async ({ page }) => {
   // The device copy is a Blob in IndexedDB, which Playwright's ephemeral WebKit context refuses (NO_BLOB_STORE, #618):
-  // there the test ends here; Chromium and Firefox guard the copy, its removal and the read from the server after it.
-  if (isWebKit(test.info())) {
-    test.info().annotations.push({ type: "part skipped", description: NO_BLOB_STORE });
-    return;
-  }
+  // Chromium and Firefox guard the copy, its removal and the read from the server after it.
+  test.skip(isWebKit(test.info()), NO_BLOB_STORE);
+  const title = unique("Ebook device copy");
+  const book = await importAudio(page, title);
+  await importEbook(page, book.workId, "First.epub", await readerFixture({ title: `${title} first` }));
+  const matching = await importEbook(page, book.workId, "Matching.epub", await readerFixture({ title: `${title} matching`, cover: true }));
+  await routeWork(page, book.workId, { [matching]: { status: "accepted", holdReason: null } }, { shared: matching, patches: [] });
+  const matchingSize = await sizeOf(page, book.workId, matching);
+  // The library shown, the app has made its database on this device.
+  await openFromLibrary(page, title);
   // A copy of the edition's EPUB on this device, as Keep and the reader wrote it before #806 where there is no private
   // file system: neither writes one now, but a copy from before stays until it is removed.
   const { fingerprint } = (await (await page.request.get(`/api/reader/${encodeURIComponent(matching)}`)).json()) as { fingerprint: string };
