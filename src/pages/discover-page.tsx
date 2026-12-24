@@ -137,6 +137,9 @@ export function DiscoverPage({
   const recordingHint = useId();
   // Track requests per source. A new query invalidates all of them, a retry only its own.
   const requests = useRef<Partial<Record<SearchGroup, symbol>>>({});
+  // The search the requests are for, counted by resetSearch, and that of this render.
+  const latest = useRef(0);
+  const [search, setSearch] = useState(0);
   const beginRequest = (group: SearchGroup) => {
     const id = Symbol(group);
     requests.current[group] = id;
@@ -220,7 +223,9 @@ export function DiscoverPage({
   // the book sources when switching from a Series-only search to Books for the first time.
   const pendingBooks = BOOK_GROUPS.filter((group) => state[group].state === "waiting");
   useEffect(() => {
-    if (!online || !searched) return;
+    // An effect of a render before the new search can still run after resetSearch: it would ask the old words again and
+    // mark every source as asked, and the new words would never be asked.
+    if (!online || !searched || search !== latest.current) return;
     const missing = pendingBooks.filter((group) => !requests.current[group]);
     if (segment === "books" && missing.length) searchBooks(searched, missing);
     if (state.series.state === "waiting" && !requests.current.series) searchSeries(searched);
@@ -235,6 +240,7 @@ export function DiscoverPage({
   const canSubmit = online && !!typedWords && (!busy || typedWords !== searched);
   const resetSearch = (next: DiscoverSegment, value: string, words: string | null) => {
     requests.current = {};
+    setSearch(++latest.current);
     setState({ segment: next, text: value, searched: words, works: waiting, audiobookdb: waiting, openlibrary: waiting, series: waiting });
   };
   const submit = (event: FormEvent) => {

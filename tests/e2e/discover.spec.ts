@@ -230,6 +230,37 @@ test("a newer search keeps its ranked results when the previous four answers arr
   await onlyRow(rowsOf(page, "From Open Library"), "河岸 A. Banks");
 });
 
+test("a search sent in the moment an answer of the previous one shows is asked", async ({ page }) => {
+  const paths = ["/api/works", "/api/discover/audiobookdb", "/api/discover/openlibrary", "/api/discover/series"];
+  const held = new Set<string>();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route((url) => paths.includes(url.pathname) && url.searchParams.get("q") === "Crossing", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    held.add(path);
+    // Open Library answers first; the others not at all while the test runs.
+    if (path !== "/api/discover/openlibrary") return;
+    await gate;
+    await route.fulfill({ json: { books: [{ provider: "openlibrary", id: "OL8802W", workId: "work-ol-OL8802W", title: "The first answer", authors: ["Ada North"] }] } });
+  });
+  await page.goto("/#discover");
+  await search(page, "Crossing");
+  await expect.poll(() => held.size).toBe(paths.length);
+  await field(page).fill("banks");
+  // The new search goes as soon as the answer's row is in the page, before React has run that render's effects.
+  await page.evaluate(() => {
+    new MutationObserver((_, observer) => {
+      if (!document.body.textContent!.includes("The first answer")) return;
+      observer.disconnect();
+      document.querySelector<HTMLFormElement>("form[role=search]")!.requestSubmit();
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  release();
+  await expect(discover(page).getByText("Die Wespenfabrik", { exact: true })).toBeVisible();
+  await expect(discover(page).getByText(/^Searching for /)).toHaveCount(0);
+  await expect(discover(page).getByText("The first answer", { exact: true })).toHaveCount(0);
+});
+
 test("an Open Library book without an audiobook: its Book page, Add to library through its placeholder, listed under the server after", async ({ page }) => {
   await page.goto("/#discover");
   await search(page, "the bridge");
