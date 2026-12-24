@@ -23,13 +23,13 @@ test("the address is read from the import as the build writes it", () => {
 });
 
 test("404, 410 and the app's own page in the file's place mean gone; no answer and a server error do not", async () => {
-  const ask = (answer: () => Response) => askFor(BASE, async () => answer());
+  const ask = (answer: () => Response) => askFor(BASE, async () => answer(), 1_000);
   assert.equal(await ask(script), "there");
   assert.equal(await ask(appPage), "gone");
   assert.equal(await ask(() => new Response("", { status: 404 })), "gone");
   assert.equal(await ask(() => new Response("", { status: 410 })), "gone");
   assert.equal(await ask(() => new Response("", { status: 502 })), "unreached");
-  assert.equal(await askFor(BASE, () => Promise.reject(new TypeError("Failed to fetch"))), "unreached");
+  assert.equal(await askFor(BASE, () => Promise.reject(new TypeError("Failed to fetch")), 1_000), "unreached");
 });
 
 test("a file that failed is asked for again under an address of its own, and kept once it came", async () => {
@@ -54,7 +54,7 @@ test("an import that fails again uses a new address each time", async () => {
   const load = ownFile(broken([]), {
     base: BASE, wait: 1_000,
     fetch: async () => script(),
-    importAt: async (url) => { addresses.push(new URL(url).search); if (addresses.length < 3) throw new Error("cut off"); return { page: "settings" }; },
+    importAt: async (url) => { addresses.push(new URL(url).search); if (addresses.length < 3) throw new TypeError("cut off"); return { page: "settings" }; },
   });
   await assert.rejects(load(), failure("unreached"));
   await assert.rejects(load(), failure("unreached"));
@@ -67,17 +67,67 @@ test("a file of an earlier build is gone", async () => {
   await assert.rejects(load(), failure("gone"));
 });
 
-test("a file that never answers is not reached after a while, and is kept when it comes later", async () => {
+/** A loader whose own import is on its way until `arrive`. */
+function slow() {
   let arrive!: (module: { page: string }) => void;
-  const asked = () => new Promise<{ page: string }>((resolve) => { arrive = resolve; });
-  asked.toString = () => '()=>P(()=>import("./settings-page-Ab_1.js"),[])';
+  const load = () => new Promise<{ page: string }>((resolve) => { arrive = resolve; });
+  load.toString = () => '()=>P(()=>import("./settings-page-Ab_1.js"),[])';
+  return { load, arrive: (module: { page: string }) => arrive(module) };
+}
+
+test("a file past its time is not reached, is not asked for beside its import, and tells when it comes", async () => {
+  const { load: asked, arrive } = slow();
   const load = ownFile(asked, {
     base: BASE, wait: 20,
-    fetch: () => new Promise<Response>(() => {}),
+    fetch: async () => assert.fail("asked beside the import"),
     importAt: async () => assert.fail("imported again"),
   });
+  let told: unknown = null;
+  void load.arrival.then((module) => { told = module; });
   await assert.rejects(load(), failure("unreached"));
+  assert.equal(told, null);
   arrive({ page: "settings" });
   await new Promise((done) => setTimeout(done, 0));
+  assert.deepEqual(told, { page: "settings" });
   assert.deepEqual(await load(), { page: "settings" });
+});
+
+test("asked again before the first file came, it takes the one that comes first", async () => {
+  for (const first of ["earlier", "again"]) {
+    const { load: asked, arrive } = slow();
+    let arriveAgain!: (module: { page: string }) => void;
+    let importing = () => {};
+    const load = ownFile(asked, {
+      base: BASE, wait: 50,
+      fetch: async () => script(),
+      importAt: () => new Promise((resolve) => { arriveAgain = resolve; importing(); }),
+    });
+    await assert.rejects(load(), failure("unreached"));
+    const imported = new Promise<void>((resolve) => { importing = resolve; });
+    const second = load();
+    await imported;
+    if (first === "earlier") arrive({ page: first });
+    else arriveAgain({ page: first });
+    assert.deepEqual(await second, { page: first });
+    // The other one changes nothing any more.
+    arrive({ page: "earlier" });
+    arriveAgain({ page: "again" });
+    assert.deepEqual(await load(), { page: first });
+  }
+});
+
+test("the check of the address stops after the head of the answer", async () => {
+  let signal: AbortSignal | null | undefined;
+  const answer = await askFor(BASE, async (_url, init) => { signal = init?.signal; assert.equal(signal?.aborted, false); return script(); }, 1_000);
+  assert.equal(answer, "there");
+  assert.equal(signal?.aborted, true);
+  // One that never answers is stopped at its time.
+  assert.equal(await askFor(BASE, (_url, init) => { signal = init?.signal; return new Promise<Response>(() => {}); }, 20), "unreached");
+  assert.equal(signal?.aborted, true);
+});
+
+test("an error of the file's own code is passed on", async () => {
+  const own = new ReferenceError("x is not defined");
+  const load = ownFile(broken([]), { base: BASE, wait: 1_000, fetch: async () => script(), importAt: async () => { throw own; } });
+  await assert.rejects(load(), (error) => error === own);
 });

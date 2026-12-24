@@ -131,3 +131,34 @@ test("Activity's Server part: Try again without a connection, Reload when the fi
   await part("Server").click();
   await expect(page.getByRole("list", { name: "Other", exact: true })).toBeVisible();
 });
+
+test("Settings on a slow line: the file that comes after its time shows the page without Try again", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/");
+  await expect(nav(page).getByRole("button")).toHaveCount(4);
+  let asked = 0;
+  let deliver!: () => void;
+  const line = new Promise<void>((resolve) => { deliver = resolve; });
+  await page.route(SETTINGS, async (route) => { asked++; await line; await route.continue(); });
+  await place(page, "Settings").click();
+  await expect.poll(() => asked).toBe(1);
+  await page.clock.fastForward(16_000);
+  await expect(tryAgain(page)).toBeEnabled();
+  deliver();
+  await expect(page.getByRole("navigation", { name: "Settings", exact: true }).getByRole("button", { name: /^Playback\b/ })).toBeVisible();
+  await expect(notLoaded(page)).toHaveCount(0);
+  expect(asked).toBe(1);
+});
+
+test("Settings whose own code fails: the page says so without Try again, the error is reported, and the app stays", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/");
+  await page.route(SETTINGS, (route) => route.fulfill({ contentType: "text/javascript", body: 'throw new RangeError("broken page")' }));
+  await place(page, "Settings").click();
+  await expect(notLoaded(page)).toContainText("The app has an error on this page.");
+  await expect(notLoaded(page).getByRole("button")).toHaveCount(0);
+  expect(errors.join()).toContain("broken page");
+  await place(page, "Library").click();
+  await expect(page.getByRole("heading", { level: 1, name: "Library", exact: true })).toBeVisible();
+});

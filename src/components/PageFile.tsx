@@ -5,7 +5,7 @@
 // itself, since that would stop the audio.
 import { useEffect, useState, type ComponentType } from "react";
 import { claimUpdateNotice, reloadForUpdate } from "../app-update";
-import { FileNotLoaded, type FileFailure } from "../own-file";
+import { FileNotLoaded, type FileFailure, type OwnFile } from "../own-file";
 import { usePlayer } from "../player";
 import { Button } from "../parts/Button";
 import { Group } from "../parts/Group";
@@ -14,6 +14,7 @@ import { Row } from "../parts/Row";
 
 export const NOT_LOADED = "This page could not be loaded";
 export const UPDATED = "The app has been updated since you opened it.";
+export const PAGE_ERROR = "The app has an error on this page.";
 
 function Reload() {
   // The parts gallery has no player.
@@ -41,13 +42,13 @@ function Reload() {
  * could not be loaded; null where the Title is on screen already.
  */
 export function pageFile<Module, Props extends object>(
-  load: () => Promise<Module>,
+  load: OwnFile<Module>,
   pick: (module: Module) => ComponentType<Props>,
   title: (props: Props) => string | null,
 ): ComponentType<Props> {
   let Loaded: ComponentType<Props> | null = null;
   return function PageFile(props: Props) {
-    const [failure, setFailure] = useState<FileFailure | null>(null);
+    const [failure, setFailure] = useState<FileFailure | "error" | null>(null);
     const [asking, setAsking] = useState(true);
     useEffect(() => {
       if (!asking) return;
@@ -58,9 +59,11 @@ export function pageFile<Module, Props extends object>(
           if (shown) setAsking(false);
         },
         (error: unknown) => {
-          console.error(error);
           if (!shown) return;
-          setFailure(error instanceof FileNotLoaded ? error.failure : "unreached");
+          // An error of the page's own code is reported like any other; asking again would not help.
+          if (error instanceof FileNotLoaded) console.error(error);
+          else reportError(error);
+          setFailure(error instanceof FileNotLoaded ? error.failure : "error");
           setAsking(false);
         },
       );
@@ -68,6 +71,17 @@ export function pageFile<Module, Props extends object>(
         shown = false;
       };
     }, [asking]);
+    // On a slow line the file may come while the message is on screen: the page then shows by itself.
+    useEffect(() => {
+      if (!failure || asking) return;
+      let shown = true;
+      void load.arrival.then(() => {
+        if (shown) setAsking(true);
+      });
+      return () => {
+        shown = false;
+      };
+    }, [failure, asking]);
     if (Loaded) return <Loaded {...props} />;
     if (!failure) return null;
     const heading = title(props);
@@ -78,8 +92,8 @@ export function pageFile<Module, Props extends object>(
           <Group label={NOT_LOADED}>
             <Row
               label={NOT_LOADED}
-              detail={failure === "gone" ? UPDATED : undefined}
-              control={failure === "gone" ? <Reload /> : (
+              detail={failure === "gone" ? UPDATED : failure === "error" ? PAGE_ERROR : undefined}
+              control={failure === "error" ? undefined : failure === "gone" ? <Reload /> : (
                 <Button disabled={asking} aria-busy={asking || undefined} onClick={() => setAsking(true)}>
                   Try again
                 </Button>

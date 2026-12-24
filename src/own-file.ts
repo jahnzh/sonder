@@ -26,16 +26,20 @@ export function importedFile(load: () => unknown, base: string): string | null {
   return named ? new URL(named, base).href : null;
 }
 
-/** What the server says of a file: there, gone, or no answer that tells. */
-export async function askFor(url: string, ask: typeof fetch): Promise<"there" | FileFailure> {
+/** What the server says of a file: there, gone, or no answer that tells. Only the head of the answer is taken. */
+export async function askFor(url: string, ask: typeof fetch, wait: number): Promise<"there" | FileFailure> {
+  // Not a HEAD: the service worker answers only a GET from its cache.
+  const request = new AbortController();
   try {
-    const answer = await ask(url, { cache: "no-store" });
-    void answer.body?.cancel().catch(() => {});
+    const answer = await within(wait, ask(url, { cache: "no-store", signal: request.signal }));
     if (answer.status === 404 || answer.status === 410) return "gone";
     if (!answer.ok) return "unreached";
     return /javascript/i.test(answer.headers.get("content-type") ?? "") ? "there" : "gone";
   } catch {
     return "unreached";
+  } finally {
+    // The file itself is for the import, which may still be on its way.
+    request.abort();
   }
 }
 
@@ -50,40 +54,62 @@ const browser: Browser = {
   wait: FILE_WAIT_MS,
 };
 
+/** A file of the app: a call loads it, and `arrival` resolves once any import of it came, also one past its time. */
+export type OwnFile<Module> = (() => Promise<Module>) & { readonly arrival: Promise<Module> };
+
 /**
  * Loads a file of the app: `ownFile(() => import("./pages/settings-page"))`. Each call that finds it not loaded yet
- * asks for it again; one that fails rejects with `FileNotLoaded`.
+ * asks for it again; one that fails rejects with `FileNotLoaded`. An error of the file's own code, thrown while it
+ * starts, is passed on as it is: asking again does not help.
  */
-export function ownFile<Module>(load: () => Promise<Module>, { base, fetch, importAt, wait }: Browser = browser): () => Promise<Module> {
+export function ownFile<Module>(load: () => Promise<Module>, { base, fetch, importAt, wait }: Browser = browser): OwnFile<Module> {
   let loaded: Module | null = null;
   let asking: Promise<Module> | null = null;
   let failures = 0;
-  // An import cannot be stopped: one that comes after its time is kept for the next call.
-  const keep = (file: Promise<Module>) => within(wait, file.then((module) => (loaded ??= module)));
+  let arrived!: (module: Module) => void;
+  const arrival = new Promise<Module>((resolve) => { arrived = resolve; });
+  // An import cannot be stopped: one that comes after its time still brings the file.
+  const take = async (file: Promise<Module>) => {
+    let failed = false;
+    const came = file.then((module) => {
+      loaded ??= module;
+      arrived(loaded);
+      return loaded;
+    });
+    came.catch(() => { failed = true; });
+    try {
+      return await within(wait, came);
+    } catch (error) {
+      failures++;
+      throw failed ? error : new FileNotLoaded("unreached", { cause: error });
+    }
+  };
   const attempt = async (): Promise<Module> => {
     const until = Date.now() + wait;
     let cause: unknown;
     if (!failures) {
       try {
-        return await keep(load());
+        return await take(load());
       } catch (error) {
-        failures++;
+        // Out of time: the import goes on, and nothing more is asked for beside it.
+        if (error instanceof FileNotLoaded) throw error;
         cause = error;
       }
     }
     const url = importedFile(load, base);
-    const answer = url ? await within(Math.max(0, until - Date.now()), askFor(url, fetch)).catch(() => "unreached" as const) : "unreached";
+    const answer = url ? await askFor(url, fetch, Math.max(0, until - Date.now())) : "unreached";
     if (loaded) return loaded;
     if (!url || answer !== "there") throw new FileNotLoaded(answer === "gone" ? "gone" : "unreached", { cause });
     const again = new URL(url);
     again.searchParams.set("again", String(failures));
     try {
-      return await keep(importAt(again.href) as Promise<Module>);
+      return await take(importAt(again.href) as Promise<Module>);
     } catch (error) {
-      failures++;
-      throw new FileNotLoaded("unreached", { cause: error });
+      // The browser's own error for a file that did not come is a TypeError; another one is of the file's code.
+      throw error instanceof TypeError ? new FileNotLoaded("unreached", { cause: error }) : error;
     }
   };
-  // One request at a time, also for two callers.
-  return async () => loaded ?? (asking ??= attempt().finally(() => { asking = null; }));
+  // One request at a time, also for two callers; an earlier import that comes first ends it.
+  const file = async () => loaded ?? (asking ??= Promise.race([arrival, attempt()]).finally(() => { asking = null; }));
+  return Object.assign(file, { arrival });
 }
