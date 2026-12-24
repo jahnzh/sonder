@@ -14,7 +14,7 @@
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
         <!-- Shows behind the status and navigation bars, which the WebView no longer covers
-             (capacitor.config.ts android.adjustMarginsForEdgeToEdge). -->
+             (PageInsets.java). -->
         <item name="android:windowBackground">@color/sonder_background</item>
         <item name="android:statusBarColor">@color/sonder_background</item>
         <item name="android:navigationBarColor">@color/sonder_background</item>

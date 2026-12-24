@@ -83,6 +83,12 @@ export function nativeSeekBridge(holdSeeks: boolean) {
       Object.assign(state, { currentTime: target, seeking: false, seekGeneration: state.seekGeneration + 1 });
       emit("seeked", { ...state, seekOrigin: "external", jumpedFrom: from });
     },
+    /** What the plugin tells the page after a tap on the media notification; false while the page does not listen. */
+    tap: (recordingId: string, playing: boolean) => {
+      if (!listeners.get("openPlaying")?.length) return false;
+      emit("openPlaying", { recordingId, playing });
+      return true;
+    },
     state,
     /** The place the service keeps after a jump it made itself. */
     checkpoint: undefined, checkpointReads: 0,

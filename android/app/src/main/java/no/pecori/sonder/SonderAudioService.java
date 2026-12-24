@@ -1,5 +1,6 @@
 package no.pecori.sonder;
 
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.os.Process;
 import android.os.SystemClock;
@@ -27,6 +28,8 @@ public class SonderAudioService extends MediaSessionService {
     private static final ConcurrentHashMap<String, String> REQUEST_HEADERS = new ConcurrentHashMap<>();
     private static volatile DefaultHttpDataSource.Factory activeHttpFactory;
     static final String BRIDGE_CONTROLLER = "no.pecori.sonder.audio.bridge";
+    /** On the intent of a tap on the media notification: the app opens at the book that plays. */
+    static final String OPEN_PLAYING_EXTRA = "no.pecori.sonder.openPlaying";
     private static long seekGeneration = 0;
     private static long feedbackTransportGeneration = 0;
     private static long sleepStopGeneration = -1;
@@ -124,6 +127,7 @@ public class SonderAudioService extends MediaSessionService {
             boolean fromBridge = fromBridge();
             if (!fromBridge) seekGeneration++;
             action.run();
+            if (!fromBridge) SonderSleepTimer.INSTANCE.placeReached();
             if (!fromBridge && externalSeekListener != null && player != null) {
                 externalSeekListener.onExternalSeek(player, jumpedFromMs);
             }
@@ -201,7 +205,12 @@ public class SonderAudioService extends MediaSessionService {
             .setSeekForwardIncrementMs(JumpPlayer.JUMP_MS)
             .build();
 
-        mediaSession = new MediaSession.Builder(this, new SessionPlayer(player)).build();
+        Intent openPlaying = new Intent(this, MainActivity.class).putExtra(OPEN_PLAYING_EXTRA, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        mediaSession = new MediaSession.Builder(this, new SessionPlayer(player))
+            .setSessionActivity(PendingIntent.getActivity(this, 0, openPlaying,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
+            .build();
         SonderSleepTimer.INSTANCE.attach(player, this);
     }
 

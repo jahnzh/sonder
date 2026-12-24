@@ -21,6 +21,21 @@
 .app-shell[data-offline] {
   --shell-offline: var(--height-control);
 }
+/* The Android app while its keyboard is open (PageInsets.java): the page ends at the keyboard, and the room above it is
+   for the field and its results. The rail stays, beside them. */
+:root[data-keyboard] .app-shell {
+  --shell-tab-bar: 0px;
+  --shell-player: 0px;
+  --shell-offline: 0px;
+}
+:root[data-keyboard] :is(.player-dock, .offline-line) {
+  display: none;
+}
+@media (max-width: 759px) {
+  :root[data-keyboard] .shell-nav {
+    display: none;
+  }
+}
 .main-shell {
   display: flex;
   flex-direction: column;

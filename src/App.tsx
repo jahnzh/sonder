@@ -8,6 +8,7 @@ import {
   useMemo,
 } from "react";
 import { PlayerProvider } from "./player";
+import { DropPlayingTap, OpenPlaying } from "./open-playing";
 import { OfflineLine, PlaceNav, Toast, useConnection } from "./shell";
 import { connection, offlineLineShown } from "./connection";
 import { SeriesPage } from "./pages/series-page";
@@ -183,7 +184,13 @@ function App() {
         <span>Loading…</span>
       </div>
     );
-  if (!auth) return <SignIn needsPassword={needsPassword} onLogin={(account) => { turn.current++; setUser(account); setAuth(true); }} />;
+  if (!auth)
+    return (
+      <>
+        <DropPlayingTap />
+        <SignIn needsPassword={needsPassword} onLogin={(account) => { turn.current++; setUser(account); setAuth(true); }} />
+      </>
+    );
   return (
     <SignedIn key={user?.id ?? 1} user={user || { id: 1, username: "admin", role: "admin" }} needsPassword={needsPassword} onLogout={() => { turn.current++; setAuth(false); }} />
   );
@@ -831,6 +838,7 @@ function LibraryApp({
       notify={notify}
       books={books}
     >
+      <OpenPlaying books={books} read={!loading} />
       <div className="app-shell" data-offline={offlineLine ? "" : undefined}>
         <PlaceNav current={page} attention={attentionDot} onPlace={choosePlace} />
         <div className="main-shell">

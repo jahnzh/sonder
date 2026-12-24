@@ -42,9 +42,9 @@ abstract class HeadphoneTest {
         return file;
     }
 
-    private interface Condition { boolean check(); }
+    interface Condition { boolean check(); }
 
-    private static void eventually(String what, Condition condition) throws Exception {
+    static void eventually(String what, Condition condition) throws Exception {
         for (long end = System.nanoTime() + 10_000_000_000L; System.nanoTime() < end; Thread.sleep(10)) {
             shadowOf(Looper.getMainLooper()).idle();
             if (condition.check()) return;
@@ -71,6 +71,7 @@ abstract class HeadphoneTest {
 
     @After public void tearDown() {
         controller.destroy();
+        SonderSleepTimer.INSTANCE.wallClock = System::currentTimeMillis;
         audio.delete();
         RuntimeEnvironment.getApplication().getSharedPreferences("sonder-native-sleep", Context.MODE_PRIVATE).edit().clear().commit();
     }
