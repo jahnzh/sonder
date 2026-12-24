@@ -371,8 +371,11 @@ export function applyReruns(gate, reruns) {
     const collected = report ? collectPlaywrightTests(report) : { ok: false, error: reportError ?? "Playwright JSON report was not written" };
     const key = entryKey(test.project, test.file, test.title);
     const alone = collected.ok ? collected.tests.find((t) => entryKey(t.project, t.file, t.title) === key) : null;
-    if (alone && !alone.failed && alone.status === "expected") {
-      flaky.push({ project: test.project, file: test.file, title: test.title, firstError: test.message, ...(test.neverRan ? { neverRan: true } : {}) });
+    // One that never ran may turn out to skip itself on purpose, as it does in a run whose hooks work.
+    const skippedAlone = test.neverRan && alone && !alone.failed && alone.status === "skipped";
+    if (alone && !alone.failed && (alone.status === "expected" || skippedAlone)) {
+      flaky.push({ project: test.project, file: test.file, title: test.title, firstError: test.message, ...(test.neverRan ? { neverRan: true } : {}),
+        ...(skippedAlone ? { skippedAlone: true } : {}) });
     } else {
       const rerunError = !collected.ok ? collected.error
         : !alone ? "the rerun did not run this test"

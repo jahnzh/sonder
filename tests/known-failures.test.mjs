@@ -352,6 +352,9 @@ test("rerun: a test that never ran because a hook failed is a failure until it p
   const { tests } = planReruns(gate);
   const alone = (test, status = "expected") => ({ test, report: playwrightReport([at(test.title, status)]) });
   assert.equal(applyReruns(gate, tests.map((test) => alone(test))).result, "passed_with_flaky");
+  // One that skips itself in its body is only known to do so once it runs. For a test that failed a skip is no answer.
+  assert.equal(applyReruns(gate, [alone(tests[0]), alone(tests[1], "skipped")]).flaky[1].skippedAlone, true);
+  assert.deepEqual(applyReruns(gate, [alone(tests[0], "skipped"), alone(tests[1])]).newFailures.map((f) => f.title), ["first"]);
   assert.equal(applyReruns(gate, [alone(tests[0])]).result, "failed");
   assert.equal(applyReruns(gate, [alone(tests[0]), alone(tests[1], "unexpected")]).result, "failed");
 });

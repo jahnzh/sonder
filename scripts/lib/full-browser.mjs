@@ -82,7 +82,7 @@ export function retryCase(report, test) {
     for (const spec of suite.specs ?? []) for (const item of spec.tests) {
       if (item.projectName === test.project && "tests/e2e/" + spec.file === test.file)
         paths.push({ id: spec.id, file: spec.file, project: item.projectName, titles: [...trail, spec.title],
-          timeout: item.timeout });
+          timeout: item.timeout, neverRan: item.status === "skipped" && item.expectedStatus !== "skipped" });
     }
     for (const child of suite.suites ?? []) visit(child, [...trail, child.title]);
   }
@@ -99,7 +99,7 @@ export function retryCase(report, test) {
     }).length === 1, "ambiguous retry selector");
   // The report holds the limit the test ran with. 0 is no limit.
   const limitMs = (target.timeout > 0 ? Math.min(target.timeout, 180000) : 180000) + RETRY_OVERHEAD_MS;
-  return { id: target.id, project: target.project, file: target.file, limitMs, selector: tokens.join(" › ") };
+  return { id: target.id, project: target.project, file: target.file, limitMs, neverRan: target.neverRan, selector: tokens.join(" › ") };
 }
 
 // The time for a rerun in ms: its own limit, or what is left of the lease less
@@ -108,6 +108,12 @@ export function retryTime(target, leaseEndMs, now = Date.now()) {
   const left = leaseEndMs - now - 120000;
   requireEvidence(left >= 30000, "no time was left in the lease for this rerun");
   return Math.min(target.limitMs, left);
+}
+
+// A test that skips itself in its body is only known to do so once it runs.
+function skippedOnPurpose(suite) {
+  return (suite.specs ?? []).some(spec => spec.tests.some(t => t.status === "skipped" && t.expectedStatus === "skipped")) ||
+    (suite.suites ?? []).some(skippedOnPurpose);
 }
 
 export function validateRetry(target, report, result, elapsedMs) {
@@ -120,9 +126,11 @@ export function validateRetry(target, report, result, elapsedMs) {
   const actual = casesOf(report);
   const [entry] = actual;
   requireEvidence(actual.length === 1 && entry.project === target.project && entry.id === target.id &&
-    entry.file === target.file && entry.attempts.length === 1 && ["expected", "unexpected"].includes(entry.status) &&
+    entry.file === target.file && entry.attempts.length === 1 &&
+    (["expected", "unexpected"].includes(entry.status) || (target.neverRan && skippedOnPurpose(report))) &&
     result.exitCode === Number(entry.status === "unexpected"),
-    "wrong retry identity or outcome");
+    "the rerun ran another test, or its result and its exit code disagree");
+  return entry.status === "skipped" ? "skipped_alone" : entry.status === "expected" ? "passed_alone" : "failed_again";
 }
 
 export function openBatch(env, dir, sha) {
@@ -239,9 +247,8 @@ export function replayGate(dir, report, merged, last, unitFailed, initial) {
     const target = retryCase(merged, test);
     requireEvidence(record.caseId === target.id, "misattributed retry");
     const retry = read(join(dir, file));
-    validateRetry(target, retry, record, record.durationMs);
-    requireEvidence(retryCase(retry, test).id === target.id &&
-      record.outcome === (record.exitCode === 0 ? "passed_alone" : "failed_again"), "retry outcome");
+    const outcome = validateRetry(target, retry, record, record.durationMs);
+    requireEvidence(retryCase(retry, test).id === target.id && record.outcome === outcome, "retry outcome");
     return { test, report: retry };
   });
   const gate = reruns.length ? applyReruns(initial, reruns) : initial;

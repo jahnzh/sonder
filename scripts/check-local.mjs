@@ -988,9 +988,9 @@ export async function runCheckLocal(rawArgs = process.argv.slice(2), overrides =
         }
         if (reruns.length > 0 && !interruptedSignal) {
           gate = applyReruns(gate, reruns);
-          const flakyKeys = new Set(gate.flaky.map((f) => JSON.stringify([f.project, f.file, f.title])));
+          const cleared = new Map(gate.flaky.map((f) => [JSON.stringify([f.project, f.file, f.title]), f.skippedAlone ? "skipped_alone" : "passed_alone"]));
           for (const record of browserReruns.tests) {
-            record.outcome = record.incomplete ? "incomplete" : flakyKeys.has(JSON.stringify([record.project, record.file, record.title])) ? "passed_alone" : "failed_again";
+            record.outcome = record.incomplete ? "incomplete" : cleared.get(JSON.stringify([record.project, record.file, record.title])) ?? "failed_again";
           }
         }
       }

@@ -92,13 +92,14 @@ if (action === "start") {
   const listed = action === "playwright" && count === 2 ? 6 : 3;
   // What each test ends with. In the modes with two failures the second fails, or never runs, as well.
   const end = i => {
+    if (retry && mode === "not-run-skipped" && i === 1) return "skipped";
     if (retry) return mode === "not-run-again" && i === 1 ? "failed" : failed ? mode === "retry-timeout" ? "timedOut" : "failed" : "passed";
     if (i === 0 && mode !== "outside-error") return mode === "retry-timeout" ? "timedOut" : "failed";
     return i !== 1 ? "passed" : mode === "retry-stopped" ? "failed" : mode.startsWith("not-run") ? "skipped" : "passed";
   };
   const specs = ["first", "second", "third", "fourth", "fifth", "sixth"].slice(0, listed).map((id, i) => {
     const status = end(i);
-    return { id, title: id, file: (i + 1) + ".spec.ts", line: 123, tests: [{ projectName: "firefox", expectedStatus: "passed",
+    return { id, title: id, file: (i + 1) + ".spec.ts", line: 123, tests: [{ projectName: "firefox", expectedStatus: retry && status === "skipped" ? "skipped" : "passed",
       status: { passed: "expected", skipped: "skipped" }[status] ?? "unexpected", results: [{ retry: 0, status }] }] };
   }).filter(spec => !retry || spec.id === wanted[1]);
   const total = status => specs.filter(spec => spec.tests[0].status === status).length;
