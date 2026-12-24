@@ -8,6 +8,8 @@ export function pageName(route: Route): string {
     case "library":
     case "unknown":
       return "Library";
+    case "author":
+      return route.author;
     case "discover":
     case "discover-get":
       return "Discover";

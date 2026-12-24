@@ -9,7 +9,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { inSortPicker, listRow, sortAndView, sortPicker } from "./library-view";
+import { chooseView, inSortPicker, listRow, sortAndView, sortPicker } from "./library-view";
 
 // The library's answers must reach the page as the server wrote them: no service worker in between.
 test.use({ serviceWorkers: "block" });
@@ -64,7 +64,16 @@ test("the picker on a phone: Sort, View and Shelf; Want to read narrows the grid
   await wantToRead(page, kindred.workId);
   await wantToRead(page, piranesi.workId);
   await markFinished(page, lent.workId);
+  // An earlier build wrote its default, the grid, without a choice: a device with it starts with the list too.
+  await page.addInitScript(() => localStorage.setItem("sonder-library-view", "grid"));
   await openLibrary(page);
+  await expect(sortAndView(page)).toHaveText("Recent · List");
+  await expect(listRow(page, `Kindred ${run}`)).toBeVisible();
+  // The default is not stored as if it were chosen; a choice is.
+  const stored = () => page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.includes("library-view-chosen")).map(([, value]) => value));
+  expect(await stored()).toEqual([]);
+  await chooseView(page, "Grid");
+  expect(await stored()).toEqual(["grid"]);
   await expect(runTiles(page, run)).toHaveText([`Lent ${run}`, `Piranesi ${run}`, `Kindred ${run}`]);
 
   // The control beside the heading (LibraryShelf.dc.html): "Recent · Grid", named, 44 high, on the heading's line.
@@ -152,14 +161,17 @@ test("the picker on a phone: Sort, View and Shelf; Want to read narrows the grid
   const runRows = page.locator(".library-list .part-book-row-title").filter({ hasText: run });
   await expect(runRows).toHaveText([`Kindred ${run}`, `Piranesi ${run}`]);
   // Book rows without a chevron: the author and the place line, the marks muted on the right edge.
-  await expect(listRow(page, `Kindred ${run}`).locator(".part-book-row-status")).toHaveText("Octavia E. Butler · Not started");
-  await expect(listRow(page, `Kindred ${run}`).getByRole("button")).toHaveAccessibleName(`Kindred ${run} Octavia E. Butler · Not started Audiobook`);
+  const kindredRow = listRow(page, `Kindred ${run}`);
+  await expect(kindredRow.locator(".library-row-author")).toHaveText("Octavia E. Butler");
+  await expect(kindredRow.locator(".library-row-time")).toHaveText("Not started");
+  await expect(kindredRow.getByRole("button")).toHaveAccessibleName(`About Kindred ${run}`);
+  await expect(kindredRow.getByRole("button")).toHaveAccessibleDescription(/Octavia E. Butler.*Not started.*Audiobook/);
   expect(await listRow(page, `Kindred ${run}`).locator(".part-book-row-edge-marks svg").evaluateAll((svgs) => svgs.map((svg) => svg.getAttribute("aria-label")))).toEqual(["Audiobook"]);
   await expect(page.locator(".library-list .part-chevron")).toHaveCount(0);
   const rowBox = (await listRow(page, `Kindred ${run}`).boundingBox())!;
-  expect(rowBox.height).toBe(64);
+  expect(rowBox.height).toBeGreaterThanOrEqual(84);
   const marks = (await listRow(page, `Kindred ${run}`).locator(".part-book-row-edge-marks").boundingBox())!;
-  expect(rowBox.x + rowBox.width - (marks.x + marks.width)).toBe(16);
+  expect(rowBox.x + rowBox.width - (marks.x + marks.width)).toBe(12);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   if (test.info().project.name === "chromium") await page.screenshot({ path: `${OUT}/library-list-picker-phone.png` });
 
@@ -190,6 +202,7 @@ test("the Shelf group without Hardcover, and an earlier build's Hardcover Want t
   await wantToRead(page, kindred.workId);
   // A shelf chosen on this device by an earlier build, while Hardcover was connected: its Want to read.
   await page.goto("/#library");
+  await chooseView(page, "Grid");
   // The device's storage is changed only once the Library is drawn. The app writes the shelf's key when it starts;
   // a change made while it starts can land before that write, which then leaves "all shelves" on the device and
   // the earlier build's choice unread (seen once in the check of #865, and in 29 of 150 tries of these steps).
@@ -250,6 +263,6 @@ test("on a desktop the picker opens under its button, and Escape closes it", asy
   await sortAndView(page).click();
   await sortPicker(page).getByRole("radio", { name: "Author", exact: true }).click();
   await page.keyboard.press("Escape");
-  await expect(sortAndView(page)).toHaveText("Author · Grid");
+  await expect(sortAndView(page)).toHaveText("Author · List");
   if (test.info().project.name === "chromium") await page.screenshot({ path: `${OUT}/library-desktop-control.png` });
 });

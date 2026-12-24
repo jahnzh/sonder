@@ -90,7 +90,8 @@ import { ALL_CHIP, readChip, readShelf, readSort, readView, type LibraryChip, ty
 const LIBRARY_CHIP_KEY = "sonder-library-chip";
 // The sort-and-view control's choices (#578), remembered on this device for this account like the chip.
 const LIBRARY_SORT_KEY = "sonder-library-sort";
-const LIBRARY_VIEW_KEY = "sonder-library-view";
+// A name of its own since List is the view a device starts with: builds before it wrote "grid" without a choice.
+const LIBRARY_VIEW_KEY = "sonder-library-view-chosen";
 // The Hardcover shelf and list an earlier build kept; read once as the shelf it stood for (#721 part c1).
 const LIBRARY_HARDCOVER_KEY = "sonder-library-hardcover";
 const LIBRARY_SHELF_KEY = "sonder-library-shelf";
@@ -284,7 +285,7 @@ function shownPage(route: Route, under: { current: Page }): Page {
     under.current = route.name;
   else if (route.name === "settings-page") under.current = "settings";
   // The recording search without a book (#575) is a sheet over Discover.
-  else if (route.name === "discover-get") under.current = "discover";
+  else if (route.name === "author" || route.name === "discover-get") under.current = "discover";
   // A worker's page (#520) is a page of Activity's Server.
   else if (route.name === "worker") under.current = "activity";
   return under.current;
@@ -322,7 +323,7 @@ function LibraryApp({
   const recordingQuery = address.route.name === "discover-get" ? address.route.query : null;
   // Choosing books directly keeps the Discover results or Book page mounted under the picker.
   const covered = coveredPage();
-  const directSeries = address.route.name === "series-add" && (covered?.name === "discover" || covered?.name === "book") ? address.route.id : null;
+  const directSeries = address.route.name === "series-add" && (covered?.name === "discover" || covered?.name === "author" || covered?.name === "book") ? address.route.id : null;
   // Now playing (#593) covers the page it was opened over too; opened by a link, its Book page.
   const nowPlaying = address.route.name === "listen" || address.route.name === "read";
   const pageRoute: Route =
@@ -358,12 +359,16 @@ function LibraryApp({
     readShelf(localStorage.getItem(userStorageKey(LIBRARY_SHELF_KEY)), localStorage.getItem(userStorageKey(LIBRARY_HARDCOVER_KEY))),
   );
   const [sort, setSort] = useState<SortOrder>(() => readSort(localStorage.getItem(userStorageKey(LIBRARY_SORT_KEY))));
-  const [view, setView] = useState<LibraryView>(() => readView(localStorage.getItem(userStorageKey(LIBRARY_VIEW_KEY))));
+  const [view, showView] = useState<LibraryView>(() => readView(localStorage.getItem(userStorageKey(LIBRARY_VIEW_KEY))));
   useEffect(() => {
     localStorage.setItem(userStorageKey(LIBRARY_SORT_KEY), sort);
-    localStorage.setItem(userStorageKey(LIBRARY_VIEW_KEY), view);
     localStorage.setItem(userStorageKey(LIBRARY_SHELF_KEY), shelf);
-  }, [sort, view, shelf]);
+  }, [sort, shelf]);
+  // Only a view that was chosen is stored, so that a default can still be told from it.
+  const setView = (view: LibraryView) => {
+    localStorage.setItem(userStorageKey(LIBRARY_VIEW_KEY), view);
+    showView(view);
+  };
   // The favourites by work (#577): work ids, read from this account's device database.
   const [favorites, setFavorites] = useState<string[]>([]);
   const [online, setOnline] = useState(navigator.onLine);
@@ -994,6 +999,7 @@ function LibraryApp({
                 beside={seriesBeside && seriesRouteId !== null ? { id: seriesRouteId, page: seriesPage(seriesRouteId, true) } : null}
                 favorites={favorites}
                 onDevice={keptComplete}
+                online={online}
                 openWork={openWork}
                 navigate={navigate}
               />
@@ -1002,7 +1008,8 @@ function LibraryApp({
               <DiscoverPage
                 // Opened on the Get sheet without a book (a reload, a link: #576), Discover stands under it without its
                 // entry's search; Close mounts it again from its own entry, with its kept query and results.
-                key={recordingQuery !== null && !coveredPage() ? "under-sheet" : "discover"}
+                key={pageRoute.name === "author" ? `author-${pageRoute.author}` : recordingQuery !== null && !coveredPage() ? "under-sheet" : "discover"}
+                author={pageRoute.name === "author" ? pageRoute.author : undefined}
                 admin={user.role === "admin"}
                 mayGet={mayGet}
                 online={online}

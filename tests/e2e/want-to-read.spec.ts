@@ -104,7 +104,7 @@ test("an ebook-only book joins the library through its placeholder, and the Libr
   expect(await work(page.request, ebookId)).toMatchObject({ inLibrary: true, wantToRead: true, recordings: [] });
 
   await page.goto("/#library");
-  const tiles = page.locator(".library-tile .library-tile-title").filter({ hasText: run });
+  const tiles = page.locator(".library-list .part-book-row-title").filter({ hasText: run });
   // Recently added first: the ebook joined the library after Piranesi.
   await expect(tiles).toHaveText([title, `Piranesi ${run}`]);
   await inSortPicker(page, async (picker) => {

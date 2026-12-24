@@ -91,6 +91,10 @@ const danger = (page: Page) =>
     return value;
   });
 
+/** The On device icon of a book's row in the Library's list. */
+const onDeviceIcon = (page: Page, title: string) =>
+  page.getByRole("button", { name: `About ${title}`, exact: true }).getByRole("img", { name: "On device", exact: true });
+
 test("a save refused by the source: Not complete in the failed colour, the reason and Retry; a foreground return does not try again", async ({ page }) => {
   skipWithoutBlobStore();
   const book = await importBook(page, unique("Refused"));
@@ -247,6 +251,8 @@ test("a paused save waits with Resume after a reload and resumes on Resume; only
   // The paused book is not under On device; the complete one is.
   await page.goto("/#library");
   const onDevice = page.getByRole("group", { name: "Filter your library", exact: true }).getByRole("button", { name: "On device", exact: true });
+  await expect(onDeviceIcon(page, done.title)).toBeVisible();
+  await expect(onDeviceIcon(page, book.title)).toHaveCount(0);
   await onDevice.click();
   await expect(onDevice).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel(`About ${done.title}`)).toBeVisible();
@@ -291,6 +297,8 @@ test("a kept book missing a file is under Needs attention and not under On devic
   await expect(group(page, "Needs attention")).toContainText(partial.title);
   await page.goto("/#library");
   const onDevice = page.getByRole("group", { name: "Filter your library", exact: true }).getByRole("button", { name: "On device", exact: true });
+  await expect(onDeviceIcon(page, done.title)).toBeVisible();
+  await expect(onDeviceIcon(page, partial.title)).toHaveCount(0);
   await onDevice.click();
   await expect(onDevice).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel(`About ${done.title}`)).toBeVisible();

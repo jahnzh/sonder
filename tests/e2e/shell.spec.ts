@@ -1,5 +1,6 @@
 // @projects firefox, mobile-iphone-slice13
 import { test, expect, type Page } from "@playwright/test";
+import { chooseView } from "./library-view";
 import { readFileSync } from "node:fs";
 
 // The shell (#581, spec #572 "The shell"; boards Library.dc.html, DesktopLibrary.dc.html, DesktopSettings.dc.html,
@@ -84,6 +85,7 @@ test("phone: the tab bar under the mini player holds the four places, each addin
   await importAudio(page, title, author);
   await page.goto("/#library");
   await expect(page.getByRole("heading", { name: "Library", level: 1 })).toBeVisible();
+  await chooseView(page, "Grid");
   // Android WebView can apply the button's native flex-start alignment to these tiles.
   await page.addStyleTag({ content: ".library-tile-open { align-items: flex-start; }" });
   const tile = page.getByRole("button", { name: `About ${title}`, exact: true });

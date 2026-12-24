@@ -48,6 +48,8 @@ const table: { address: string; route: Route; place: string; parent: Route | nul
   { address: "#listen/w1", route: { name: "listen", workId: "w1" }, place: "library", parent: { name: "book", workId: "w1" } },
   { address: "#read/w1", route: { name: "read", workId: "w1" }, place: "library", parent: { name: "book", workId: "w1" } },
   // Discover's "Search for a recording" (#575): the Get sheet without a book, whose parent is Discover.
+  { address: "#discover/author/Iain%20M.%20Banks", route: { name: "author", author: "Iain M. Banks" }, place: "discover", parent: { name: "discover" } },
+  { address: "#discover/author/Ursula%20K.%20Le%20Guin%2FAC", route: { name: "author", author: "Ursula K. Le Guin/AC" }, place: "discover", parent: { name: "discover" } },
   { address: "#discover/get/banks", route: { name: "discover-get", query: "banks" }, place: "discover", parent: { name: "discover" } },
   { address: "#discover/get/The%20Lamplighter%E2%80%99s%20Atlas", route: { name: "discover-get", query: "The Lamplighter’s Atlas" }, place: "discover", parent: { name: "discover" } },
 ];
