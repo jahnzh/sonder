@@ -278,7 +278,7 @@ function shownPage(route: Route, under: { current: Page }): Page {
     under.current = route.name;
   else if (route.name === "settings-page") under.current = "settings";
   // The recording search without a book (#575) is a sheet over Discover.
-  else if (route.name === "discover-get") under.current = "discover";
+  else if (route.name === "author" || route.name === "discover-get") under.current = "discover";
   // A worker's page (#520) is a page of Activity's Server.
   else if (route.name === "worker") under.current = "activity";
   return under.current;
@@ -316,7 +316,7 @@ function LibraryApp({
   const recordingQuery = address.route.name === "discover-get" ? address.route.query : null;
   // Choosing books directly keeps the Discover results or Book page mounted under the picker.
   const covered = coveredPage();
-  const directSeries = address.route.name === "series-add" && (covered?.name === "discover" || covered?.name === "book") ? address.route.id : null;
+  const directSeries = address.route.name === "series-add" && (covered?.name === "discover" || covered?.name === "author" || covered?.name === "book") ? address.route.id : null;
   // Now playing (#593) covers the page it was opened over too; opened by a link, its Book page.
   const nowPlaying = address.route.name === "listen" || address.route.name === "read";
   const pageRoute: Route =
@@ -996,7 +996,8 @@ function LibraryApp({
               <DiscoverPage
                 // Opened on the Get sheet without a book (a reload, a link: #576), Discover stands under it without its
                 // entry's search; Close mounts it again from its own entry, with its kept query and results.
-                key={recordingQuery !== null && !coveredPage() ? "under-sheet" : "discover"}
+                key={pageRoute.name === "author" ? `author-${pageRoute.author}` : recordingQuery !== null && !coveredPage() ? "under-sheet" : "discover"}
+                author={pageRoute.name === "author" ? pageRoute.author : undefined}
                 admin={user.role === "admin"}
                 mayGet={mayGet}
                 online={online}

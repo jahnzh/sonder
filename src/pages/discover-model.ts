@@ -101,6 +101,16 @@ const fold = (text: string) =>
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
+/** Keep author pages scoped to actual credits, excluding title-only search matches. */
+export function creditedTo<T extends { author: string | null } | { authors: string[] }>(items: T[], author?: string): T[] {
+  if (!author) return items;
+  const key = fold(author);
+  return items.filter((item) => {
+    const names = "authors" in item ? item.authors : [item.author ?? ""];
+    return names.some((name) => fold(name) === key || name.split(/\s*[,;&]\s*/).some((part) => fold(part) === key));
+  });
+}
+
 /** The same book: the same title (folded) and one author in common. */
 export function sameBook(a: Pick<CatalogueHit, "title" | "authors">, b: Pick<CatalogueHit, "title" | "authors">): boolean {
   if (fold(a.title) !== fold(b.title)) return false;

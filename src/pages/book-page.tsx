@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, localDB } from "../lib";
 import { refreshLibraryWorks, useWork } from "../library-works-store";
 import { useAddress } from "../navigation";
+import { AuthorLinks } from "../parts/AuthorLinks";
 import { Button } from "../parts/Button";
 import { FileRow } from "../parts/FileRow";
 import { Group } from "../parts/Group";
@@ -321,7 +322,7 @@ export function BookPage(props: Props) {
         <Cover className="book-page-cover" src={work.cover} title={work.title} author={work.author} workId={work.workId} />
         <div className="book-page-names">
           <h1 className="book-page-title type-heading">{work.title}</h1>
-          <p className="book-page-muted type-label">{work.author}</p>
+          <p className="book-page-muted type-label"><AuthorLinks names={[work.author]} /></p>
           {model.series &&
             (model.series.id != null ? (
               <button

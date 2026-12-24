@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   bookResults,
   catalogueRow,
+  creditedTo,
   discoverHandoff,
   hasLine,
   keptOf,
@@ -245,4 +246,15 @@ test("a Library search opens Discover with the carried words ready to search", (
   const longQuery = discoverHandoff("books", "x".repeat(170));
   assert.equal(longQuery.text.length, 150);
   assert.equal(longQuery.searched, longQuery.text);
+});
+
+test("an author's page keeps what is credited to the author, not what only matches the words", () => {
+  const hits = [abdb("a", "Excession"), abdb("b", "Iain M. Banks: a life", { authors: ["Paul Kincaid"] }), abdb("c", "Two of them", { authors: ["Ken MacLeod", "iain m banks"] })];
+  assert.deepEqual(creditedTo(hits, "Iain M. Banks").map((hit) => hit.id), ["a", "c"]);
+  const works = [work("1", "Matter"), work("2", "Together", { author: "Ken MacLeod, Iain M. Banks" }), work("3", "The Wasp Factory", { author: "Iain Banks" })];
+  assert.deepEqual(creditedTo(works, "Iain M. Banks").map((entry) => entry.workId), ["1", "2"]);
+  // A comma in one name does not hide the author; without an author nothing is left out.
+  assert.equal(creditedTo([{ author: "Sammy Davis, Jr." }], "Sammy Davis, Jr.").length, 1);
+  assert.equal(creditedTo([{ author: null }], "Iain M. Banks").length, 0);
+  assert.equal(creditedTo(works).length, 3);
 });

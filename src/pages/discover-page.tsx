@@ -7,6 +7,7 @@
 // A reload runs the query again. Discover-model.ts merges the providers' answers.
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ChevronRight, Headphones, Loader2, Search } from "lucide-react";
+import { AuthorLinks } from "../parts/AuthorLinks";
 import { BookRow } from "../parts/BookRow";
 import { Button } from "../parts/Button";
 import { Group } from "../parts/Group";
@@ -21,6 +22,7 @@ import { writeAddress } from "../routes";
 import type { WorkResult } from "../types";
 import {
   bookResults,
+  creditedTo,
   discoverHandoff,
   keptOf,
   searchWords,
@@ -87,10 +89,10 @@ type SearchGroup = BookGroup | "series";
 type Failure = Extract<Answer<never>, { state: "failed" }>;
 
 /** The entry's kept state, its answers only when they came in this load. */
-function initialState(): State {
+function initialState(author?: string): State {
   const data = pageData();
   const kept = keptOf(data);
-  const asked = searchAsked;
+  const asked = author ? (kept?.searched === author ? null : discoverHandoff("books", author)) : searchAsked;
   if (!kept || asked)
     return { ...(asked ?? discoverHandoff("books")), works: waiting, audiobookdb: waiting, openlibrary: waiting, series: waiting };
   const saved = data as { discoverLoad?: string; discoverFailures?: Partial<Record<SearchGroup, Failure>> };
@@ -109,6 +111,7 @@ function initialState(): State {
 }
 
 export function DiscoverPage({
+  author,
   admin,
   mayGet,
   online,
@@ -119,6 +122,8 @@ export function DiscoverPage({
   onConnect,
   notify,
 }: {
+  /** An author's page (`#discover/author/<name>`): the same search for the name, only what is credited to the author. */
+  author?: string;
   admin: boolean;
   /** The account may Get (src/access.ts): "Search for a recording". */
   mayGet: boolean;
@@ -131,7 +136,7 @@ export function DiscoverPage({
   /** Says what a row's Want to read action did. */
   notify?: Notify;
 }) {
-  const [state, setState] = useState(initialState);
+  const [state, setState] = useState(() => initialState(author));
   const [start, setStart] = useState<Answer<WorkResult[]>>(waiting);
   const field = useRef<HTMLInputElement>(null);
   const recordingHint = useId();
@@ -157,7 +162,7 @@ export function DiscoverPage({
   // Only while Discover's own entry is the current one: under the Get sheet without a book after a reload (#576) the
   // current entry is the sheet's, whose kept search this would replace.
   useEffect(() => {
-    if (location.hash !== writeAddress({ name: "discover" })) return;
+    if (location.hash !== writeAddress(author ? { name: "author", author } : { name: "discover" })) return;
     const done = <T,>(answer: Answer<T>) => (answer.state === "done" ? answer.value : undefined);
     const failures: Partial<Record<SearchGroup, Failure>> = {};
     for (const group of [...BOOK_GROUPS, "series"] as const) {
@@ -177,7 +182,7 @@ export function DiscoverPage({
       discoverLoad: LOAD,
       discoverFailures: failures,
     });
-  }, [segment, text, searched, state.works, state.audiobookdb, state.openlibrary, state.series]);
+  }, [author, segment, text, searched, state.works, state.audiobookdb, state.openlibrary, state.series]);
 
   // Before a search: the works on the server that are not in the user's library.
   useEffect(() => {
@@ -197,7 +202,7 @@ export function DiscoverPage({
     if (groups.includes("works")) {
       const current = beginRequest("works");
       api<{ works: WorkResult[] }>(`/works?q=${q}`)
-        .then((answer) => current() && setState((s) => ({ ...s, works: answered(answer.works) })))
+        .then((answer) => current() && setState((s) => ({ ...s, works: answered(creditedTo(answer.works, author)) })))
         .catch(() => current() && setState((s) => ({ ...s, works: { state: "failed" } })));
     }
     // A provider's failure keeps its reason (#716/#717); without a key (409) AudiobookDB is not set up.
@@ -209,14 +214,14 @@ export function DiscoverPage({
       if (!groups.includes(provider)) continue;
       const current = beginRequest(provider);
       api<{ books?: CatalogueHit[] }>(`/discover/${provider}?q=${q}`)
-        .then((answer) => current() && setState((s) => ({ ...s, [provider]: answered(answer.books ?? []) })))
+        .then((answer) => current() && setState((s) => ({ ...s, [provider]: answered(creditedTo(answer.books ?? [], author)) })))
         .catch((error: unknown) => current() && setState((s) => ({ ...s, [provider]: failure(error) })));
     }
   };
   const searchSeries = (words: string) => {
     const current = beginRequest("series");
     api<SeriesResult[]>(`/discover/series?q=${encodeURIComponent(words)}`)
-      .then((answer) => current() && setState((s) => ({ ...s, series: answered(answer) })))
+      .then((answer) => current() && setState((s) => ({ ...s, series: answered(creditedTo(answer, author)) })))
       .catch((error: Error) => current() && setState((s) => ({ ...s, series: { state: "failed", reason: error.message } })));
   };
   // Both segments use the same series search. Resume only missing answers after Back, including
@@ -281,14 +286,27 @@ export function DiscoverPage({
       setWanting(null);
     }
   };
+  // Keep structured catalogue credits so a comma in a single name is not a separator.
+  const credits = new Map<string, string[]>();
+  for (const source of [state.openlibrary, state.audiobookdb]) {
+    if (source.state === "done") for (const hit of source.value) credits.set(hit.workId, hit.authors);
+  }
+  for (const source of [state.works, start]) {
+    if (source.state === "done") for (const work of source.value) credits.set(work.workId, [work.author]);
+  }
   const rows = (list: DiscoverRow[]) =>
     list.map((listed) => {
       const row = withWantToRead(listed, tapped[listed.workId]);
+      const names = credits.get(row.workId) ?? [];
+      const byline = names.join(", ");
       return (
         <BookRow
           key={row.workId}
           title={row.title}
           status={row.status}
+          linkedStatus={byline && row.status.startsWith(byline) ? (
+            <><AuthorLinks names={names} current={author} />{row.status.slice(byline.length)}</>
+          ) : undefined}
           cover={row.cover}
           workId={row.workId}
           onClick={() => onBook(row.workId)}
@@ -316,7 +334,7 @@ export function DiscoverPage({
       </Button>
     </div>
   );
-  const recordingRow = segment === "books" && typedWords && mayGet && online && (
+  const recordingRow = !author && segment === "books" && typedWords && mayGet && online && (
     <Group label="Search for a recording">
       <li>
         <button
@@ -344,7 +362,7 @@ export function DiscoverPage({
       </a>
     </p>
   );
-  const matches = seriesMatches(state.series, segment, savedSeries);
+  const matches = seriesMatches(state.series, author ? "series" : segment, savedSeries);
   const seriesGroup = searched && matches.count > 0 && (
     <Group
       caption={`Series · ${matches.count}`}
@@ -357,6 +375,9 @@ export function DiscoverPage({
       {matches.rows.map((series) => (
         <SeriesListItem
           key={series.id}
+          linkedLine={series.author ? (
+            <><AuthorLinks names={[series.author]} current={author} />{series.line.slice(series.author.length)}</>
+          ) : undefined}
           row={{ id: series.id, name: series.name, line: series.line, covers: [series.cover, null, null], current: false }}
           beside={false}
           onOpen={onSeries}
@@ -380,9 +401,12 @@ export function DiscoverPage({
     body = list.length ? <Group caption="On the server, not in your library">{rows(list)}</Group> : null;
   } else if (searched && segment === "books") {
     const results = bookResults({ server: state.works, audiobookdb: state.audiobookdb, openlibrary: state.openlibrary, mayGet });
+    const titles = author ? [...(results.server ?? []), ...(results.audiobookdb ?? []), ...(results.openlibrary ?? [])] : [];
     body = (
       <>
         {seriesGroup}
+        {author && state.series.state === "failed" && failed(SERIES_FAILED_LINE, "series", state.series.reason)}
+        {titles.length > 0 && <Group caption={`Books · ${titles.length}`}>{rows(titles)}</Group>}
         {results.nothing && !matches.count && state.series.state !== "waiting" ? (
           <div className="discover-nothing" role="status">
             <p className="discover-nothing-title type-body">No books found</p>
@@ -395,16 +419,16 @@ export function DiscoverPage({
         ) : (
           <>
             {results.serverFailed && failed(SERVER_FAILED_LINE, "works")}
-            {!!results.server?.length && <Group caption="On the server">{rows(results.server)}</Group>}
+            {!author && !!results.server?.length && <Group caption="On the server">{rows(results.server)}</Group>}
             {results.audiobookdbFailed && failed(AUDIOBOOKDB_FAILED_LINE, "audiobookdb", results.audiobookdbFailed.reason)}
             {!!results.audiobookdb?.length && (
               <>
-                <Group caption="From AudiobookDB">{rows(results.audiobookdb)}</Group>
+                {!author && <Group caption="From AudiobookDB">{rows(results.audiobookdb)}</Group>}
                 {credit}
               </>
             )}
             {results.openlibraryFailed && failed(OPENLIBRARY_FAILED_LINE, "openlibrary", results.openlibraryFailed.reason)}
-            {!!results.openlibrary?.length && <Group caption="From Open Library">{rows(results.openlibrary)}</Group>}
+            {!author && !!results.openlibrary?.length && <Group caption="From Open Library">{rows(results.openlibrary)}</Group>}
           </>
         )}
         {seriesGroup && !results.audiobookdb?.length && credit}
@@ -436,8 +460,11 @@ export function DiscoverPage({
       ) : null;
   }
   return (
-    <section className="discover-page" aria-label="Discover">
-      <PageHeader title="Discover" />
+    <section className="discover-page" aria-label={author ?? "Discover"}>
+      <PageHeader title={author ?? "Discover"} back={!!author} />
+      {author ? (
+        <p className="discover-line type-label">{online ? "Author" : OFFLINE_SEARCH_LINE}</p>
+      ) : (
       <div className="discover-head">
         <form role="search" onSubmit={submit}>
           <label className="discover-field">
@@ -482,6 +509,7 @@ export function DiscoverPage({
           </p>
         )}
       </div>
+      )}
       {recordingRow}
       {busy && (
         <p className="discover-searching type-label" role="status">

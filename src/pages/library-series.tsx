@@ -80,25 +80,32 @@ export function SeriesCover({ covers, name }: { covers: (string | null)[]; name:
 }
 
 /** One series row; Discover's series search lists its results with it too (#575). */
-export function SeriesListItem({ row, beside, onOpen, action }: { row: SeriesListRow; beside: boolean; onOpen: (id: string) => void; action?: ReactNode }) {
+export function SeriesListItem({ row, beside, onOpen, action, linkedLine }: {
+  row: SeriesListRow;
+  beside: boolean;
+  onOpen: (id: string) => void;
+  action?: ReactNode;
+  /** The line with the author linked; the row's own button then lies under the link. */
+  linkedLine?: ReactNode;
+}) {
   const id = useId();
+  const Root = linkedLine ? "div" : "button";
   return (
     <li className="library-series-item" data-action={action ? "" : undefined}>
-      <button
-        type="button"
-        className="library-series-row"
-        aria-labelledby={`${id}-name ${id}-line`}
+      <Root
+        {...(linkedLine ? {} : { type: "button" as const, "aria-labelledby": `${id}-name ${id}-line`, onClick: () => onOpen(row.id) })}
+        className={linkedLine ? "library-series-row discover-linked-row" : "library-series-row"}
         aria-current={row.current ? "true" : undefined}
         data-current={row.current ? "" : undefined}
-        onClick={() => onOpen(row.id)}
       >
+        {linkedLine && <button type="button" className="discover-row-open" aria-labelledby={`${id}-name ${id}-line`} onClick={() => onOpen(row.id)} />}
         <SeriesCover covers={row.covers} name={row.name} />
         <span className="library-series-text">
           <span id={`${id}-name`} className="library-series-name type-body">
             {row.name}
           </span>
           <span id={`${id}-line`} className="library-series-line type-label">
-            {row.line}
+            {linkedLine ?? row.line}
           </span>
         </span>
         {/* Beside the series (a desktop) the list has no chevron: the row opens nothing new, it shows its series. */}
@@ -107,7 +114,7 @@ export function SeriesListItem({ row, beside, onOpen, action }: { row: SeriesLis
             <Chevron />
           </span>
         )}
-      </button>
+      </Root>
       {action}
     </li>
   );
