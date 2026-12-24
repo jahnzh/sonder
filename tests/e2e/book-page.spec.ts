@@ -620,6 +620,43 @@ test("Back: from the Library to the page and back; a link straight to the page; 
   await expect(page.getByRole("button", { name: `About ${book.title}`, exact: true })).toBeVisible();
 });
 
+for (const kind of ["book", "series"] as const)
+  test(`a reload while the ${kind} is still being asked for opens it again, not the Library`, async ({ page }) => {
+    const book = await importBook(page, unique("Reloaded book"), false);
+    const at = kind === "book" ? address(book.workId) : "/#series/reloaded-series";
+    const asks = kind === "book" ? `/api/works/${encodeURIComponent(book.workId)}` : "/api/series";
+    // The library read does not bring the book, and the page's request is open at each reload. Firefox tells the page
+    // that is going of the cancelled request, and the page took that for a lost connection (#1102).
+    await page.route((url) => url.pathname === "/api/library", (route) => route.fulfill({ json: [] }));
+    let asked = 0;
+    await page.route((url) => url.pathname === asks, () => void asked++);
+    // The addresses the pages write, also the one that is going.
+    const written: string[] = [];
+    await page.exposeBinding("__written", (_source, url: string) => void written.push(url));
+    await page.addInitScript(() => {
+      const replace = history.replaceState;
+      history.replaceState = function (this: History, ...args: Parameters<History["replaceState"]>) {
+        if (args[2]) (window as any).__written(String(args[2]));
+        return replace.apply(this, args);
+      };
+    });
+    await page.goto(at);
+    for (let reload = 0; reload < 4; reload++) {
+      await expect.poll(() => asked).toBeGreaterThan(0);
+      asked = 0;
+      await page.reload();
+      await expect.poll(() => asked).toBeGreaterThan(0);
+      expect(new URL(page.url()).hash).toBe(at.slice(1));
+    }
+    expect(written.filter((url) => url.endsWith("#library"))).toEqual([]);
+    // Without a connection, and with nothing reloading, the page shows the Library as before.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.route("**/api/**", (route) => route.abort("internetdisconnected"));
+    await page.goto("about:blank");
+    await page.goto(at);
+    await expect(page).toHaveURL(/#library$/);
+  });
+
 test("every row, switch and button has a role and a name; Get for the missing ebook opens its sheet", async ({ page }) => {
   const book = await importBook(page, unique("Named book"), false);
   await page.goto(address(book.workId));
