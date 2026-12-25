@@ -501,3 +501,33 @@ test.describe("failed source retry",()=>{
   await expect.poll(async()=>(await(await page.request.get("/api/books")).json()).find((b:any)=>b.id===id).progress?.position).toBeGreaterThanOrEqual(159);
 });
 });
+
+test.describe("chapters that start at the same second",()=>{
+ // Else the service worker reads the library, past the page's routes.
+ test.use({serviceWorkers:"block"});
+ test("the end of a file whose last two chapters start at the same second plays the next file",async({page})=>{
+  await instrument(page);
+  const title=unique("Same second at the end");
+  const file=(name:string)=>({name,mimeType:"audio/mpeg",buffer:readFileSync("server/demo/alice-01.mp3")});
+  const id=await importBook(page,{title,author:"Playback QA",one:file("One.mp3"),two:file("Two.mp3")});
+  const book=(await(await page.request.get("/api/books")).json()).find((b:any)=>b.id===id);
+  const chapters=[0,20,20.25,book.tracks[0].duration].map((start,index)=>({title:`Part ${index+1}`,start}));
+  expect((await page.request.put(`/api/recordings/${book.recordingId}/chapters`,{data:{chapters}})).ok()).toBe(true);
+  // Only a file's own markers can share a second, not chapters given by hand: the answers put both at 20.
+  await page.route(/\/api\/(library|books|works)/,async route=>{
+   if(route.request().method()!=="GET")return route.fallback();
+   // Without the tag of an answer it holds the browser gets a whole one, never a 304.
+   const headers=await route.request().allHeaders();
+   delete headers["if-none-match"];
+   const answer=await route.fetch({headers});
+   await route.fulfill({response:answer,body:(await answer.text()).replace(/"(start|end)":20\.25(?=[,}])/g,'"$1":20')});
+  });
+  await page.goto("/");await playAndPause(page,title);
+  const {duration,src}=await audioState(page);
+  expect(src).toContain(book.tracks[0].id);
+  await position(page,duration-1);
+  await page.locator(".player-dock").getByRole("button",{name:"Play",exact:true}).click();
+  await expect.poll(async()=>(await audioState(page)).src).toContain(book.tracks[1].id);
+  await expect.poll(async()=>{const now=await audioState(page);return !now.paused&&now.position>0;}).toBe(true);
+ });
+});

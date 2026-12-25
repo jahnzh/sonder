@@ -848,8 +848,11 @@ export function PlayerProvider({
     if (!book || !track) return;
     const all = listeningChapters(book),
       current = currentChapter(book, track.id, elementPlace());
-    const idx = all.findIndex(
-      (c) => c.track.id === current?.track.id && c.start === current?.start,
+    // Of chapters that start at the same second the last: one before it would lead back to the same place, and at the
+    // end of the file play that chapter again instead of the next file.
+    const idx = all.reduce(
+      (last, c, index) => (c.track.id === current?.track.id && c.start === current?.start ? index : last),
+      -1,
     );
     const target = all[idx + 1];
     if (target) void playRef.current(book, target.track, target.start, autoplay, false, automatic ? null : "chapter");
