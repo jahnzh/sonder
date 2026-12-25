@@ -27,6 +27,7 @@ import {
   relativeSeekTarget,
   absoluteSeekTarget,
 } from "./chapters";
+import { runStep, watchRun } from "./playback-running";
 import { heldPosition, landingSought, landingStep, pendingSought, LANDING_RECHECK_MS, type Landing } from "./seek-landing";
 import { coversWanted, reach, shortSought, wantedPlace, SAME_PLACE, type Short } from "./short-length";
 import type { Book, Track, Progress, PlaybackSourceChoice } from "./types";
@@ -1404,8 +1405,21 @@ export function PlayerProvider({
         }, LANDING_RECHECK_MS);
     };
     let warmedTrack: string | undefined;
+    // WebKit can play on after a seek without saying `playing` (src/playback-running.ts). Only the browser's own
+    // element is watched: the Android player reports its state itself.
+    let running = watchRun();
     const time = () => {
       checkLanding();
+      if (rawEl) {
+        const step = runStep(running, {
+          paused: el.paused,
+          ended: el.ended,
+          moving: el.seeking || pendingSeek.current !== null || landing.current !== null,
+          currentTime: el.currentTime,
+        });
+        running = step.watch;
+        if (step.running) started();
+      }
       // The Android player reports a longer length without an event of its own.
       lengthened();
       // A seek past the browser's length while playing: not every browser says `playing` again after it.
@@ -1447,6 +1461,7 @@ export function PlayerProvider({
       );
     };
     const loaded = () => {
+      running = watchRun();
       failedLoad.current = null;
       short.current = null;
       const wanted = pendingSeek.current;
@@ -1496,6 +1511,7 @@ export function PlayerProvider({
       setPosition(elementPlace());
     };
     const started = () => {
+      running = null;
       leaveWanted();
       invalidateFeedbackLease();
       watchdog.cancel();
@@ -1505,6 +1521,7 @@ export function PlayerProvider({
       el.setPlaybackState("playing");
     };
     const paused = () => {
+      running = watchRun();
       watchdog.cancel();
       setPlaying(false);
       el.setPlaybackState("paused");
@@ -1532,6 +1549,7 @@ export function PlayerProvider({
       }
     };
     const failed = () => {
+      running = null;
       watchdog.cancel();
       const load = streamLoad.current;
       if (!el.src || load?.generation !== generation.current) {
@@ -1553,7 +1571,8 @@ export function PlayerProvider({
     // What a surfaced failure does: the load is abandoned and the element is
     // stuck where the seek or buffer underrun left it.
     const failLoad = () => {
-      // The load is abandoned.
+      // The load is abandoned: it counts as playing again only when the browser says so, or with a new load.
+      running = null;
       landing.current = null;
       setLoading(false);
       setPlaying(false);
@@ -1585,10 +1604,12 @@ export function PlayerProvider({
         return true;
       });
     const waiting = () => {
+      running = watchRun();
       setLoading(true);
       stalling();
     };
     const seeked = () => {
+      if (running) running = watchRun();
       watchdog.cancel();
       checkLanding();
       if (!rawEl) armChapter(el.currentTime);
