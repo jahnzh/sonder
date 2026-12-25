@@ -219,6 +219,44 @@ test("headphone seeks cross audio files while paused and retain the 30-second of
     tracks: aliceBefore.tracks.map((track: any) => track.duration),
   });
 });
+test("a book that plays on after a jump shows Pause, on the lock screen too, when the browser leaves out `playing`", async ({
+  page,
+  browserName,
+}) => {
+  await instrument(page);
+  await page.goto("/");
+  await playFromLibrary(page, "Alice’s Adventures in Wonderland");
+  const dock = page.locator(".player-dock");
+  const button = (name: string) => dock.getByRole("button", { name, exact: true });
+  const lockScreen = () => page.evaluate(() => navigator.mediaSession?.playbackState);
+  await expect(button("Pause")).toBeVisible();
+  await button("Pause").click();
+  await expect(button("Play")).toBeVisible();
+  // As WebKit does after a jump to a place it has not read yet: the audio plays, and `playing` never comes.
+  await page.evaluate(() => {
+    const audio = ((window as any).__audioElements as HTMLAudioElement[]).find((item) => !!item.src)!;
+    (window as any).__withheld = 0;
+    audio.addEventListener("playing", (event) => {
+      (window as any).__withheld++;
+      event.stopImmediatePropagation();
+    }, true);
+  });
+  await button("Forward 30 seconds").click();
+  // The jump alone moves the time of a paused book: it still shows Play.
+  await expect(button("Play")).toBeVisible();
+  expect(await lockScreen()).toBe("paused");
+  await button("Play").click();
+  await expect(button("Pause")).toBeVisible();
+  expect(await lockScreen()).toBe("playing");
+  // The event was really held back; WebKit may not have sent one at all.
+  if (browserName !== "webkit") expect(await page.evaluate(() => (window as any).__withheld)).toBeGreaterThan(0);
+  // A pause is a pause: no time update after it brings Pause back.
+  await button("Pause").click();
+  await expect(button("Play")).toBeVisible();
+  await page.waitForTimeout(1_000);
+  await expect(button("Play")).toBeVisible();
+  expect(await lockScreen()).toBe("paused");
+});
 test("Space toggles playback across views and arrows skip 30 seconds while ignoring inputs, buttons and dialogs", async ({
   page,
 }) => {
