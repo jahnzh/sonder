@@ -502,32 +502,49 @@ test.describe("failed source retry",()=>{
 });
 });
 
-test.describe("chapters that start at the same second",()=>{
+test.describe("the end of a file plays the next file",()=>{
  // Else the service worker reads the library, past the page's routes.
  test.use({serviceWorkers:"block"});
- test("the end of a file whose last two chapters start at the same second plays the next file",async({page})=>{
+ /** Plays the last second of the first of two files. `given` are chapter starts the server takes; its answers then have `shown` in place of the last. */
+ async function playsNextFile(page:Page,name:string,given:(length:number)=>number[],shown:(length:number)=>number){
   await instrument(page);
-  const title=unique("Same second at the end");
+  const title=unique(name);
   const file=(name:string)=>({name,mimeType:"audio/mpeg",buffer:readFileSync("server/demo/alice-01.mp3")});
   const id=await importBook(page,{title,author:"Playback QA",one:file("One.mp3"),two:file("Two.mp3")});
   const book=(await(await page.request.get("/api/books")).json()).find((b:any)=>b.id===id);
-  const chapters=[0,20,20.25,book.tracks[0].duration].map((start,index)=>({title:`Part ${index+1}`,start}));
+  const length=book.tracks[0].duration as number;
+  const ms=(seconds:number)=>Math.round(seconds*1000)/1000;
+  const starts=given(length).map(ms),from=String(starts.at(-1)),to=String(ms(shown(length)));
+  const chapters=[...starts,length].map((start,index)=>({title:`Part ${index+1}`,start}));
   expect((await page.request.put(`/api/recordings/${book.recordingId}/chapters`,{data:{chapters}})).ok()).toBe(true);
-  // Only a file's own markers can share a second, not chapters given by hand: the answers put both at 20.
+  let changed=false;
   await page.route(/\/api\/(library|books|works)/,async route=>{
    if(route.request().method()!=="GET")return route.fallback();
    // Without the tag of an answer it holds the browser gets a whole one, never a 304.
    const headers=await route.request().allHeaders();
    delete headers["if-none-match"];
-   const answer=await route.fetch({headers});
-   await route.fulfill({response:answer,body:(await answer.text()).replace(/"(start|end)":20\.25(?=[,}])/g,'"$1":20')});
+   const answer=await route.fetch({headers}),text=await answer.text();
+   const body=text.replace(/"(start|end)":([\d.]+)(?=[,}])/g,(whole,key,value)=>value===from?`"${key}":${to}`:whole);
+   changed||=body!==text;
+   await route.fulfill({response:answer,body});
   });
   await page.goto("/");await playAndPause(page,title);
+  expect(changed).toBe(true);
   const {duration,src}=await audioState(page);
   expect(src).toContain(book.tracks[0].id);
   await position(page,duration-1);
   await page.locator(".player-dock").getByRole("button",{name:"Play",exact:true}).click();
   await expect.poll(async()=>(await audioState(page)).src).toContain(book.tracks[1].id);
   await expect.poll(async()=>{const now=await audioState(page);return !now.paused&&now.position>0;}).toBe(true);
+  return duration;
+ }
+ test("after a last chapter that starts just past the length the browser gives the file",async({page})=>{
+  let start=0;
+  const duration=await playsNextFile(page,"Past the end",length=>[0,20,length-.5],length=>start=length+.5);
+  expect(start).toBeGreaterThan(duration);
+ });
+ test("after two last chapters that start at the same second",async({page})=>{
+  // Only a safeguard: the server drops a file's marker at the second of another, and the Edit page refuses one.
+  await playsNextFile(page,"Same second at the end",()=>[0,20,20.25],()=>20);
  });
 });

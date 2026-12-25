@@ -846,15 +846,20 @@ export function PlayerProvider({
     invalidateFeedbackLease();
     const { book, track } = state.current;
     if (!book || !track) return;
-    const all = listeningChapters(book),
-      current = currentChapter(book, track.id, elementPlace());
-    // Of chapters that start at the same second the last: one before it would lead back to the same place, and at the
-    // end of the file play that chapter again instead of the next file.
-    const idx = all.reduce(
-      (last, c, index) => (c.track.id === current?.track.id && c.start === current?.start ? index : last),
-      -1,
-    );
-    const target = all[idx + 1];
+    const all = listeningChapters(book);
+    let target;
+    if (automatic) {
+      // The file ended: the next file, not the next chapter. A chapter of this file can start past the length the
+      // browser gives it, and going there would end the file again.
+      const file = book.tracks[book.tracks.findIndex((item) => item.id === track.id) + 1];
+      target = all.find((c) => c.track.id === file?.id);
+    } else {
+      const current = currentChapter(book, track.id, elementPlace());
+      const idx = all.findIndex(
+        (c) => c.track.id === current?.track.id && c.start === current?.start,
+      );
+      target = all[idx + 1];
+    }
     if (target) void playRef.current(book, target.track, target.start, autoplay, false, automatic ? null : "chapter");
   }, [elementPlace, invalidateFeedbackLease]);
   const previous = useCallback(() => {
