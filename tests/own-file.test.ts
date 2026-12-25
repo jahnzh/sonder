@@ -132,6 +132,6 @@ test("an error of the file's own code is passed on", async () => {
   for (const own of [new ReferenceError("x is not defined"), new TypeError("Cannot read properties of null (reading 'name')")])
     await assert.rejects(startsWith(own), (error) => error === own);
   // What Chromium, Firefox and WebKit say of a file that did not come.
-  for (const message of [`Failed to fetch dynamically imported module: ${BASE}`, `error loading dynamically imported module: ${BASE}`, "Importing a module script failed."])
+  for (const message of [`Failed to fetch dynamically imported module: ${BASE}`, `error loading dynamically imported module: ${BASE}`, "Importing a module script failed.", "Importing a module script is canceled."])
     await assert.rejects(startsWith(new TypeError(message)), failure("unreached"));
 });

@@ -49,7 +49,7 @@ export async function askFor(url: string, ask: typeof fetch, wait: number): Prom
  */
 const didNotCome = (error: unknown) =>
   error instanceof TypeError &&
-  /^(Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed)/i.test(error.message);
+  /^(Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script (failed|is canceled))/i.test(error.message);
 
 /** How long a file may take before the page says it could not be loaded: a network without internet never answers. */
 const FILE_WAIT_MS = 15_000;

@@ -1426,7 +1426,7 @@ export function PlayerProvider({
     // What a surfaced failure does: the load is abandoned and the element is
     // stuck where the seek or buffer underrun left it.
     const failLoad = () => {
-      // The load is abandoned: its source switch must not apply to a later one.
+      // The load is abandoned.
       landing.current = null;
       setLoading(false);
       setPlaying(false);
