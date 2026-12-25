@@ -349,10 +349,19 @@ test("Now playing has an entry: Back closes it and leaves the page where it was,
     expect(after.paused).toBe(false);
     await expect.poll(async () => (await audio(page)).time).toBeGreaterThan(playing.time);
   }
+});
 
-  // Its address survives a reload (#593), and Back still closes it to the page it was opened over.
+test("Now playing's address survives a reload, and Back still closes it to the page it was opened over", async ({ page }) => {
+  // #593: `#listen/<work>`.
+  const title = unique("Now playing reload");
+  await importAudio(page, title);
+  await page.goto("/#discover");
   await tab(page, "Library").click();
   await expect(shown(page)).toHaveText("Library");
+  await playFromContinue(page, title);
+  const dock = page.locator(".player-dock");
+  await expect(dock.locator(".dock-book")).toContainText(title);
+  const nowPlaying = page.getByRole("dialog", { name: "Now playing", exact: true });
   await dock.locator(".dock-book").click();
   await expect(nowPlaying).toBeVisible();
   await page.reload();
