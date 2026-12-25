@@ -522,8 +522,9 @@ test.describe("failed source retry",()=>{
 test.describe("the end of a file plays the next file",()=>{
  // Else the service worker reads the library, past the page's routes.
  test.use({serviceWorkers:"block"});
- /** Plays the last second of the first of two files. `given` are chapter starts the server takes; its answers then have `shown` in place of the last. */
- async function playsNextFile(page:Page,name:string,given:(length:number)=>number[],shown:(length:number)=>number){
+ /** Plays the last second of the first of two files. `given` are chapter starts the server takes; its answers then have
+  *  `shown` in place of the last. The second file's one chapter starts `mark` seconds into it. */
+ async function playsNextFile(page:Page,name:string,given:(length:number)=>number[],shown:(length:number)=>number,mark=0){
   await instrument(page);
   const title=unique(name);
   const file=(name:string)=>({name,mimeType:"audio/mpeg",buffer:readFileSync("server/demo/alice-01.mp3")});
@@ -532,32 +533,37 @@ test.describe("the end of a file plays the next file",()=>{
   const length=book.tracks[0].duration as number;
   const ms=(seconds:number)=>Math.round(seconds*1000)/1000;
   const starts=given(length).map(ms),from=String(starts.at(-1)),to=String(ms(shown(length)));
-  const chapters=[...starts,length].map((start,index)=>({title:`Part ${index+1}`,start}));
+  const chapters=[...starts,ms(length+mark)].map((start,index)=>({title:`Part ${index+1}`,start}));
   expect((await page.request.put(`/api/recordings/${book.recordingId}/chapters`,{data:{chapters}})).ok()).toBe(true);
-  let changed=false;
+  let changed=false,marked=!mark;
   await page.route(/\/api\/(library|books|works)/,async route=>{
    if(route.request().method()!=="GET")return route.fallback();
    // Without the tag of an answer it holds the browser gets a whole one, never a 304.
    const headers=await route.request().allHeaders();
    delete headers["if-none-match"];
    const answer=await route.fetch({headers}),text=await answer.text();
-   const body=text.replace(/"(start|end)":([\d.]+)(?=[,}])/g,(whole,key,value)=>value===from?`"${key}":${to}`:whole);
-   changed||=body!==text;
+   const late=text.replace(/"(start|end)":([\d.]+)(?=[,}])/g,(whole,key,value)=>value===from?`"${key}":${to}`:whole);
+   changed||=late!==text;
+   // Before chapters given by hand the server puts one at the file's beginning; before a file's own markers it does not.
+   const body=mark?late.replace(/\{[^{}]*"continuesPrevious":true[^{}]*\},/g,""):late;
+   marked||=body!==late;
    await route.fulfill({response:answer,body});
   });
   await page.goto("/");await playAndPause(page,title);
-  expect(changed).toBe(true);
+  expect(changed&&marked).toBe(true);
   const {duration,src}=await audioState(page);
   expect(src).toContain(book.tracks[0].id);
   await position(page,duration-1);
   await page.locator(".player-dock").getByRole("button",{name:"Play",exact:true}).click();
   await expect.poll(async()=>(await audioState(page)).src).toContain(book.tracks[1].id);
   await expect.poll(async()=>{const now=await audioState(page);return !now.paused&&now.position>0;}).toBe(true);
+  // From its beginning, also when its first chapter starts later.
+  if(mark)expect((await audioState(page)).position).toBeLessThan(mark);
   return duration;
  }
- test("after a last chapter that starts just past the length the browser gives the file",async({page})=>{
+ test("after a last chapter that starts just past the length the browser gives the file, from its beginning before its first chapter",async({page})=>{
   let start=0;
-  const duration=await playsNextFile(page,"Past the end",length=>[0,20,length-.5],length=>start=length+.5);
+  const duration=await playsNextFile(page,"Past the end",length=>[0,20,length-.5],length=>start=length+.5,60);
   expect(start).toBeGreaterThan(duration);
  });
  test("after two last chapters that start at the same second",async({page})=>{
