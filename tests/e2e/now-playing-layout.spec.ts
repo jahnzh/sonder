@@ -18,7 +18,7 @@ const readerDesktopSizes=[[760,800],[900,800],[1280,800],[1600,800]] as const;
 // Smoke (#122): phone + one desktop width for Firefox/WebKit (Chromium runs the full sweep).
 const readerSmokeSizes=[[390,844],[1280,800]] as const;
 // WebKit draws the reader several times slower than the others on the ARM test host (#908).
-test.beforeEach(({browserName})=>{if(browserName==="webkit")test.setTimeout(120_000);});
+test.beforeEach(({browserName})=>{if(browserName==="webkit")test.setTimeout(60_000);});
 /** Geometry via getBoundingClientRect — Playwright's boundingBox waits for "stable", which WebKit may not reach while the text keeps reflowing. */
 const boxOf=async(l:Locator)=>{
  await expect(l).toBeVisible({timeout:READER_WAIT_MS.followHighlight});
@@ -567,6 +567,8 @@ test.describe("#122 reader Back to narration layout",()=>{
  test("Tab wraps inside Now playing while a closed explanation still holds the focus scope",async({page,browserName})=>{
   skipOnMobile(true,"needs a hardware keyboard (Tab)");
   const dialog=await open(page,browserName,"Layout plain",[390,844]);
+  // A resting pointer on an info mark would open that explanation by itself.
+  await page.mouse.move(0,0);
   const keep=dialog.getByRole("switch",{name:"Keep on this device",exact:true});
   await expect(keep).toBeEnabled();
   await dialog.getByRole("button",{name:"Earlier positions",exact:true}).focus();

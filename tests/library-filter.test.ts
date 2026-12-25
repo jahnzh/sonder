@@ -7,13 +7,14 @@ import {
   ALL_CHIP,
   chipLabel,
   continueShown,
-  continueWork,
   emptyShelf,
   filterLibrary,
   LIBRARY_CHIPS,
+  libraryShortcuts,
+  librarySource,
+  shortPlace,
   controlLabel,
   listLine,
-  listRowLine,
   matchesSearch,
   NO_SHELF,
   readShelf,
@@ -139,8 +140,8 @@ const ids = (works: LibraryWork[]) => works.map((w) => w.workId);
 const under = (chip: LibraryChip, parts: Partial<ShelfInput> = {}) => ids(filterLibrary(fixture, input({ chip, ...parts })));
 
 test("the chips in the boards' order, All shown as All and its heading All books", () => {
-  assert.deepEqual([...LIBRARY_CHIPS].map(chipLabel), ["All", "Series", "In progress", "Ready to listen", "Ready to read", "Not started", "Finished", "On device", "Favorites"]);
-  assert.deepEqual([...LIBRARY_CHIPS].map(shelfHeading), ["All books", "Series", "In progress", "Ready to listen", "Ready to read", "Not started", "Finished", "On device", "Favorites"]);
+  assert.deepEqual([...LIBRARY_CHIPS].map(chipLabel), ["All", "In progress", "On device", "Finished", "Series", "Ready to listen", "Ready to read", "Not started", "Favorites"]);
+  assert.deepEqual([...LIBRARY_CHIPS].map(shelfHeading), ["All books", "In progress", "On device", "Finished", "Series", "Ready to listen", "Ready to read", "Not started", "Favorites"]);
 });
 
 test("each chip on the fixture", () => {
@@ -242,14 +243,14 @@ test("progress never adds two recordings of one work together", () => {
 });
 
 test("Continue: the book in progress with the newest place, only on All with no filter and no search", () => {
-  assert.equal(continueWork(fixture)?.workId, "w-listening");
+  assert.equal(libraryShortcuts(fixture).recent[0]?.workId, "w-listening");
   // The ebook's place is newer: the book read in the reader.
   const newer = work("w-reading", "Frankenstein", "Mary Shelley", { ebooks: [ebook("e-frank", "epub", { progression: 0.4, origin: "reading", updatedAt: 9000 })] });
-  assert.equal(continueWork([listening, newer])?.workId, "w-reading");
+  assert.equal(libraryShortcuts([listening, newer]).recent[0]?.workId, "w-reading");
   // A finished book with a newer place is not continued, nor one not started.
   const finishedLater = work("w-done", "Done", "A", { recordings: [recording("r-done", place("r-done", 2, 599.9, 99999))], finished: true });
-  assert.equal(continueWork([finishedLater, listening])?.workId, "w-listening");
-  assert.equal(continueWork([pdfOnly, nothing, favorite]), null);
+  assert.equal(libraryShortcuts([finishedLater, listening]).recent[0]?.workId, "w-listening");
+  assert.deepEqual(libraryShortcuts([pdfOnly, nothing, favorite]).recent, []);
   assert.equal(continueShown(ALL_CHIP, "", "all"), true);
   assert.equal(continueShown("In progress", "", "all"), false);
   assert.equal(continueShown(ALL_CHIP, "frank", "all"), false);
@@ -287,7 +288,9 @@ test("the chip, sort and view read back from the device; earlier values map to t
   assert.equal(readSort("author"), "author");
   assert.equal(readSort("bogus"), "recent");
   assert.equal(readView("list"), "list");
-  assert.equal(readView(undefined), "grid");
+  assert.equal(readView("grid"), "grid");
+  assert.equal(readView(undefined), "list");
+  assert.equal(readView(null), "list");
 });
 
 test("the favourites migration: edition ids to work ids, placeholders included, unknown ids dropped", () => {
@@ -382,12 +385,82 @@ test("the shelf read back from the device; an earlier build's Hardcover shelf re
   assert.equal(readShelf("finished", JSON.stringify({ shelf: "1", list: "all" })), "finished");
 });
 
-test("the list row's second line: the author and each place line, or the download's line alone", () => {
-  assert.equal(listRowLine(nothing), "Octavia E. Butler · Not started");
-  assert.equal(listRowLine(pdfOnly), `${pdfOnly.author} · Not started`);
-  assert.equal(listRowLine(readingEbook), `${readingEbook.author} · 38% of the ebook`);
-  assert.equal(listRowLine(listening), `${listening.author} · Chapter 2 · 8 min left`);
-  assert.equal(listRowLine(finished), "Iain M. Banks · Finished");
-  assert.equal(listRowLine(downloading), "Downloading to server · 43%");
-  assert.equal(listRowLine({ ...nothing, author: "" }), "Not started");
+test("the list row's place: the place line without its chapter, or the download's line alone", () => {
+  assert.equal(shortPlace(nothing), "Not started");
+  assert.equal(shortPlace(pdfOnly), "Not started");
+  assert.equal(shortPlace(readingEbook), "38% of the ebook");
+  assert.equal(shortPlace(listening), "8 min left");
+  assert.equal(shortPlace(finished), "Finished");
+  assert.equal(shortPlace(downloading), "Downloading to server · 43%");
+});
+
+test("series shortcuts follow this account's numbered library and never duplicate recent books", () => {
+  function volume(book: LibraryWork, position: number | null): LibraryWork {
+    return { ...book, series: [{ id: "s", name: "Series", position, saved: true }] };
+  }
+  const first = volume(finished, 1);
+  const next = volume(epubOnly, 1.5);
+  const later = volume(favorite, 2);
+  const shelf = [later, volume(nothing, null), next, first];
+  assert.deepEqual(libraryShortcuts(shelf).series.map(({ work, label }) => [work.workId, label]), [[next.workId, "1.5"]]);
+  // Another reader with the same catalogue has no place or completion on this series.
+  assert.deepEqual(libraryShortcuts([later, next, { ...first, finished: false }]).series, []);
+  assert.deepEqual(libraryShortcuts([later, next, { ...first, inLibrary: false }]).series, []);
+  assert.deepEqual(libraryShortcuts([later, next, { ...first, completionOverride: "unread" }]).series, []);
+  const started = volume(readingEbook, 1.5);
+  const shortcuts = libraryShortcuts([first, later, started, listening]);
+  assert.deepEqual(ids(shortcuts.recent), [listening.workId, started.workId]);
+  assert.deepEqual(shortcuts.series, []);
+  assert.deepEqual(libraryShortcuts([first, volume(nothing, 2)]).series, []);
+});
+
+const inSeries = (book: LibraryWork, workId: string, position: number, positionLabel?: string): LibraryWork =>
+  ({ ...book, workId, series: [{ id: "s", name: "Series", position, positionLabel, saved: true }] });
+const readAt = (updatedAt: number): LibraryWork => ({ ...finished, recordings: [recording("r-matter", place("r-matter", 2, 600, updatedAt))] });
+const offered = (works: LibraryWork[]) => libraryShortcuts(works).series.map(({ work }) => work.workId);
+
+test("a series goes on from the volume finished last, not from the furthest one", () => {
+  const fifth = inSeries(readAt(1000), "5", 5);
+  const first = inSeries(readAt(9000), "1", 1);
+  assert.deepEqual(offered([first, inSeries(favorite, "2", 2), fifth]), ["2"]);
+  // What was read before is passed over.
+  assert.deepEqual(offered([first, inSeries(readAt(500), "2", 2), inSeries(favorite, "3", 3), fifth]), ["3"]);
+  // Finished by hand, without a place: the furthest one.
+  assert.deepEqual(offered([inSeries(finished, "1", 1), inSeries(finished, "2", 2), inSeries(favorite, "3", 3)]), ["3"]);
+});
+
+test("a collected volume is read up to the last number of its label", () => {
+  const next = [inSeries(favorite, "2", 2), inSeries(favorite, "4", 4)];
+  for (const label of ["1-3", "1–3", "Books 1 - 3"]) assert.deepEqual(offered([inSeries(readAt(1000), "all", 1, label), ...next]), ["4"]);
+  assert.deepEqual(offered([inSeries(readAt(1000), "one", 1, "1"), ...next]), ["2"]);
+});
+
+test("a next volume whose recording is marked faulty is not offered, unless its ebook opens", () => {
+  const faulty = (scope: "recording" | "server") =>
+    inSeries({ ...favorite, recordings: [{ ...recording("r-dorian"), faults: { [scope]: { reason: "", createdAt: 1 } } as never }] }, "2", 2);
+  const first = inSeries(readAt(1000), "1", 1);
+  assert.deepEqual(offered([first, faulty("recording")]), []);
+  assert.deepEqual(offered([first, faulty("server")]), []);
+  assert.deepEqual(offered([first, { ...faulty("recording"), ebooks: [ebook("e-two", "epub")] }]), ["2"]);
+});
+
+test("an older active volume outside the four most recent books stays reachable once across series", () => {
+  const active = {
+    ...readingEbook,
+    series: ["first", "second"].map((id) => ({ id, name: id, position: 3, saved: true })),
+  };
+  const recent = [1, 2, 3, 4].map((id) => ({ ...listening, workId: String(id) }));
+  const shortcuts = libraryShortcuts([active, ...recent]);
+  assert.deepEqual(ids(shortcuts.recent), ids(recent));
+  assert.deepEqual(shortcuts.series.map(({ work }) => work.workId), [active.workId]);
+});
+
+test("row details keep reading, audio, server download and completed device copies distinct", () => {
+  assert.equal(shortPlace({ ...readingEbook, recordings: [recording("unused")] }), "38% of the ebook");
+  assert.equal(librarySource(downloading, false, true), null);
+  assert.equal(librarySource(epubOnly, false, true), null);
+  assert.equal(librarySource(epubOnly, true, false), "On device");
+  assert.equal(librarySource(listening, false, true), "Stream");
+  assert.equal(librarySource(listening, false, false), null);
+  assert.equal(librarySource(listening, true, false), "On device");
 });

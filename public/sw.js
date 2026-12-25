@@ -378,8 +378,10 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(appPage(request));
     return;
   }
+  // A file of the app is asked for again as "?again=1" (src/own-file.ts): the same file, whatever the query.
+  const ignoreSearch = url.pathname.startsWith("/assets/");
   event.respondWith(
-    caches.match(request).then((cached) => cached || fetch(request)),
+    caches.match(request, { ignoreSearch }).then((cached) => cached || fetch(request)),
   );
 });
 self.addEventListener("message", (event) => {

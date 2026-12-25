@@ -168,6 +168,7 @@ test("the Library against its boards at 390 by 844 and on a desktop: one tile pe
   });
 
   await openLibrary(page);
+  await chooseView(page, "Grid");
   // One Title; Search and the plus, 44 by 44 (Library.dc.html's head).
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(["Library"]);
   for (const name of ["Search your library", "Add a book"]) {
@@ -176,7 +177,7 @@ test("the Library against its boards at 390 by 844 and on a desktop: one tile pe
     expect(await box(page, button)).toMatchObject({ width: 44, height: 44 });
   }
   // The chips in the boards' order, each 44 high, All chosen; the heading names it.
-  await expect(chips(page).getByRole("button")).toHaveText(["All", "Series", "In progress", "Ready to listen", "Ready to read", "Not started", "Finished", "On device", "Favorites"]);
+  await expect(chips(page).getByRole("button")).toHaveText(["All", "In progress", "On device", "Finished", "Series", "Ready to listen", "Ready to read", "Not started", "Favorites"]);
   for (const button of await chips(page).getByRole("button").all()) expect((await box(page, button)).height).toBe(44);
   await expect(chip(page, "All")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("heading", { level: 2, name: "All books", exact: true })).toBeVisible();
@@ -211,19 +212,36 @@ test("the Library against its boards at 390 by 844 and on a desktop: one tile pe
   // the marks muted on the right.
   await chooseView(page, "List");
   const epubAuthor = ((await (await page.request.get(`/api/works/${encodeURIComponent(epub.workId)}`)).json()) as { author: string }).author;
-  await expect(row(page, `Piranesi ${run}`).locator(".part-book-row-status")).toHaveText(epubAuthor ? `${epubAuthor} · Not started` : "Not started");
-  await expect(row(page, `Snow Crash ${run}`).locator(".part-book-row-status")).toHaveText("Downloading to server · 43%");
-  await expect(row(page, left.title).locator(".part-book-row-status")).toHaveText("Ursula K. Le Guin · Not started");
+  await expect(row(page, `Piranesi ${run}`).locator(".library-row-author")).toHaveText(epubAuthor || "");
+  await expect(row(page, `Snow Crash ${run}`).locator(".library-row-time")).toHaveText("Downloading to server · 43%");
+  const details = row(page, left.title);
+  await expect(details.locator(".library-row-author")).toHaveText("Ursula K. Le Guin");
+  await expect(details.locator(".library-row-time")).toHaveText("Not started");
+  await expect(details.getByRole("img", { name: "Stream", exact: true })).toBeVisible();
+  const authorBox = await box(page, details.locator(".library-row-author"));
+  const timeBox = await box(page, details.locator(".library-row-time"));
+  expect(authorBox.y + authorBox.height).toBeLessThanOrEqual(timeBox.y);
+  expect(await details.locator(".library-row-time").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await row(page, left.title).locator(".part-book-row-edge-marks svg").evaluateAll((svgs) => svgs.map((svg) => svg.getAttribute("aria-label")))).toEqual(["Audiobook", "Reading sync ready"]);
   await expect(row(page, `Kindred ${run}`).locator(".part-book-row-edge-marks svg")).toHaveCount(0);
   await expect(page.locator(".library-list .part-chevron")).toHaveCount(0);
   expect((await box(page, row(page, left.title))).height).toBeGreaterThanOrEqual(64);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   if (test.info().project.name === "chromium") await page.screenshot({ path: `${OUT}/library-list-phone.png` });
+  // Time and availability sit beside both title and author, clear of clipped text.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const desktopRow = await box(page, details.locator(".part-book-row"));
+  const desktopAuthor = await box(page, details.locator(".library-row-author"));
+  const desktopTime = await box(page, details.locator(".library-row-time"));
+  const desktopSource = await box(page, details.locator(".library-row-source"));
+  expect(desktopTime.x).toBeGreaterThan(desktopAuthor.x + desktopAuthor.width);
+  expect(desktopSource.x).toBeGreaterThan(desktopTime.x + desktopTime.width);
+  for (const cell of [desktopTime, desktopSource]) {
+    expect(Math.abs(cell.y + cell.height / 2 - desktopRow.y - desktopRow.height / 2)).toBeLessThan(1);
+  }
   await chooseView(page, "Grid");
 
   // A desktop (DesktopLibrary.dc.html): the search field beside the Title, Add a book with its words, a wider grid.
-  await page.setViewportSize({ width: 1280, height: 800 });
   await expect(page.getByRole("searchbox", { name: "Search your library", exact: true })).toBeVisible();
   // The field is one piece: the input takes the field's raised colour, not the ground every other text input has.
   expect(await page.getByRole("searchbox", { name: "Search your library", exact: true }).evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
@@ -256,6 +274,7 @@ test("each chip, the chip kept after a reload, Continue, Search, the plus and th
   const fresh = await importRecording(page, `${run} Fresh`);
   const reading = await importEbookOnly(page, `${run} Reading`, "epub");
   await openLibrary(page);
+  await chooseView(page, "Grid");
   // Guard 3 (spec #572): Finished with no finished book of this run says "No books", names what is in use, and Clear filters.
   await page.getByRole("button", { name: "Search your library", exact: true }).click();
   const field = page.getByRole("searchbox", { name: "Search your library", exact: true });
@@ -285,9 +304,11 @@ test("each chip, the chip kept after a reload, Continue, Search, the plus and th
   await expect(card.getByRole("button", { name: `Continue ${listening.title}`, exact: true })).toBeVisible();
   await expect(card.getByRole("button", { name: "Play", exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
-  expect(await card.locator(".library-continue-title").evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  expect(await card.locator(".library-continue-title").first().evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
   if (test.info().project.name === "chromium") await card.screenshot({ path: `${OUT}/library-continue-phone.png` });
-  expect((await box(page, card.locator(".library-continue-cover"))).width).toBe(72);
+  await expect(card.getByRole("button", { name: `Continue ${run} Reading`, exact: true })).toBeVisible();
+  expect((await box(page, card.locator(".library-continue-cover").first())).width).toBeLessThanOrEqual(60);
+  await expect(card.locator(".library-continue")).toHaveCount(await card.locator(".part-progress").count());
 
   // Search: on the device, by title (words, any case); Continue stays away while a search is in use.
   await page.getByRole("button", { name: "Search your library", exact: true }).click();
@@ -352,6 +373,7 @@ test("Favorite on the Book page puts the work under Favorites, one tile for its 
   const left = await importRecording(page, `Favourite two recordings ${run}`);
   await secondRecording(page, left);
   await openLibrary(page);
+  await chooseView(page, "Grid");
   await choose(page, "Favorites");
   await expect(tile(page, left.title)).toHaveCount(0);
   await choose(page, "All");
@@ -450,6 +472,7 @@ test("the device database's upgrade keeps places, downloads, favourites and posi
   );
   expect(seeded).toBe(60);
   await openLibrary(page);
+  await chooseView(page, "Grid");
   await choose(page, "Favorites");
   // Today's favourites, kept: the work of the favourite edition (one tile) and the placeholder's book.
   await expect(tile(page, left.title)).toHaveCount(1);
@@ -553,6 +576,7 @@ test.describe("two accounts on one device", () => {
     await page.getByRole("button", { name: "Favorite", exact: true }).click();
     await expect(page.getByRole("button", { name: "Favorite", exact: true })).toHaveAttribute("aria-pressed", "true");
     await page.goto(`${base}/#library`);
+    await chooseView(page, "Grid");
     await choose(page, "Favorites");
     await expect(page.locator(".library-tile")).toHaveCount(1);
     await signOut(page);
@@ -563,6 +587,7 @@ test.describe("two accounts on one device", () => {
     expect(readerWorks.map((work) => work.workId)).toContain(frankenstein.workId);
     expect(readerWorks.length).toBeGreaterThan(1);
     await expect(chip(page, "All")).toHaveAttribute("aria-pressed", "true");
+    await chooseView(page, "Grid");
     await expect(page.locator(".library-tile")).toHaveCount(readerWorks.length);
     await expect(tile(page, "Frankenstein")).toHaveCount(1);
     // The administrator's favourite is not the reader's.

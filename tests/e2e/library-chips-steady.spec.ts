@@ -2,7 +2,7 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readerFixture } from "../reader-fixture";
-// The Library's chips do not move after they first appear (#841). The Continue block stands above them, and whether
+// The Library's chips do not move after they first appear (#841). The Continue block now follows them. Whether
 // there is one is known only from the library's works: on a device that has none stored, the chips used to be drawn
 // at once and pushed down 118 px when the server's answer brought a book in progress. A tap or a test's click in
 // that moment pressed a chip and was released on the Continue block, so it chose nothing.
@@ -71,7 +71,10 @@ test("on a device with no stored library the chips appear together with the Cont
   await expect(page.getByRole("button", { name: `About ${title}`, exact: true })).toBeVisible();
   const seen = await seenChips(page);
   expect(seen.length).toBeGreaterThan(0);
-  // From their first moment the chips stand under the Continue block, where they stay.
+  // New recent and series shortcuts cannot push the filters down.
+  const filters = (await chips(page).boundingBox())!;
+  const recent = (await continueBlock(page).boundingBox())!;
+  expect(filters.y + filters.height).toBeLessThanOrEqual(recent.y);
   expect(seen[0]).toMatchObject({ continue: true });
   expect([...new Set(seen.map((entry) => entry.top))], "the places the chips stood at").toHaveLength(1);
   expect(seen.at(-1)!.tiles).toBe(true);

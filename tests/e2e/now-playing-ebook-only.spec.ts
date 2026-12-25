@@ -93,8 +93,23 @@ const checkpoint = (page: Page, id: string) =>
     .then((response) => response.json())
     .then((book: { checkpoint: { locator: { section: number; paragraphId: string } } | null }) => book.checkpoint);
 
+/** The book on its Read face, opened by its address, with the controls shown. */
+async function openWithControls(page: Page, book: { workId: string }) {
+  await open(page, `#read/${encodeURIComponent(book.workId)}`);
+  await expect(frame(page).getByText("Alice was beginning", { exact: false })).toBeVisible();
+  await showControls(page);
+  await expect(slider(page)).toBeVisible();
+}
+/** A click on the slider past the middle, which lands in the second chapter: the page shows it and the server has it. */
+async function slideToSecondChapter(page: Page, id: string) {
+  const range = (await slider(page).boundingBox())!;
+  await page.mouse.click(range.x + range.width * 0.8, range.y + range.height / 2);
+  await expect(foot(page).locator(".reader-player-info strong")).toHaveText("The Pool of Tears");
+  await expect(frame(page).getByText("Passage", { exact: false }).first()).toBeVisible();
+  await expect.poll(async () => (await checkpoint(page, id))?.locator.section, { timeout: 15_000 }).toBe(1);
+}
+
 test("an ebook-only book: Read from the Book page opens Now playing on Read; its foot holds the place and a slider, never the narration", async ({ page }) => {
-  test.setTimeout(90_000);
   const book = await ebookOnly(page, "Ebook alone");
   await page.goto(`/#book/${encodeURIComponent(book.workId)}`);
   const bookPage = page.getByRole("region", { name: "Book", exact: true });
@@ -129,6 +144,12 @@ test("an ebook-only book: Read from the Book page opens Now playing on Read; its
   await expect(page.locator(".now-playing-screen .sonder-follow")).toHaveCount(0);
   // The bookmark marks the first sentence on the page.
   await expect(screen(page).getByRole("button", { name: "Bookmark the first sentence on this page", exact: true })).toBeVisible();
+});
+
+test("an ebook-only book's head, text and foot at 390 by 844 measure as on the board", async ({ page }) => {
+  const book = await ebookOnly(page, "Ebook measured");
+  await openWithControls(page, book);
+  const info = foot(page).locator(".reader-player-info");
   const boxes = await expectTextUncovered(room(page));
 
   // Measured against ReaderEbookOnly.dc.html at 390 by 844: a head of 44, a foot of 72 holding a line of 20 and a
@@ -157,14 +178,16 @@ test("an ebook-only book: Read from the Book page opens Now playing on Read; its
   expect(Math.round(place.x + place.width)).toBe(374);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   await page.screenshot({ path: "artifacts/now-playing-ebook-only-controls-390.png" });
+});
 
+test("an ebook-only book's slider moves the page and saves the place, which a reload keeps", async ({ page }) => {
+  const book = await ebookOnly(page, "Ebook slider");
+  await openWithControls(page, book);
+  const info = foot(page).locator(".reader-player-info");
   // The slider moves the page when let go, and the place is saved: a click past the middle lands in the second
   // chapter, which the page, the foot's line and the server's checkpoint then show.
   const before = await checkpoint(page, book.id);
-  await page.mouse.click(range.x + range.width * 0.8, range.y + range.height / 2);
-  await expect(info.locator("strong")).toHaveText("The Pool of Tears");
-  await expect(frame(page).getByText("Passage", { exact: false }).first()).toBeVisible();
-  await expect.poll(async () => (await checkpoint(page, book.id))?.locator.section, { timeout: 15_000 }).toBe(1);
+  await slideToSecondChapter(page, book.id);
   expect((await checkpoint(page, book.id))?.locator.paragraphId).not.toBe(before?.locator.paragraphId);
   const percent = Number((await info.locator("span").textContent())!.match(/^(\d+)%/)![1]);
   expect(percent).toBeGreaterThan(50);
@@ -173,7 +196,12 @@ test("an ebook-only book: Read from the Book page opens Now playing on Read; its
   // A reload keeps the place: the page opens in the second chapter again.
   await page.reload();
   await expect(foot(page).locator(".reader-foot-place")).toHaveText(/^The Pool of Tears · \d+% of the book$/);
+});
 
+test("an ebook-only book that was read is In progress in the Library, and opens at its place on a desktop", async ({ page }) => {
+  const book = await ebookOnly(page, "Ebook in progress");
+  await openWithControls(page, book);
+  await slideToSecondChapter(page, book.id);
   // After reading, the book is In progress in the Library (#556), read through Now playing.
   await page.goto("/#library");
   await page.reload();

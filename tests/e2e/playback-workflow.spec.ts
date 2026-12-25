@@ -229,8 +229,8 @@ test.describe("with no service worker",()=>{
   });
 });
 
-test("playback opens the reader and title page; downloaded sources can be switched",async({page})=>{
-  test.setTimeout(60_000);
+/** A book with its EPUB, paused at 160 s, the service worker in control and Now playing on its Read face. */
+async function openedAt160(page: Page) {
   skipWithoutBlobStore();
   await instrument(page);
   const title=unique("Managed playback story");
@@ -245,10 +245,10 @@ test("playback opens the reader and title page; downloaded sources can be switch
   await position(page,160);
   // Now playing opens the Read face (#593).
   await openRead(page);
-  await expect(page.locator(".inline-reader .reader-viewport .prepared-text").getByText("Alice was beginning to get very tired",{exact:false})).toBeVisible();
-  await showReaderControls(page);
-  // Listen, and its head's book button opens the Book page (#532), with Read; its This device switch saves the book.
-  await page.locator(".inline-reader .reader-topbar").getByRole("radio",{name:"Listen",exact:true}).click();
+  return book;
+}
+/** From Listen, its head's book button opens the Book page (#532); its This device switch saves the book. */
+async function keepOnBookPage(page: Page) {
   await listenFace(page).getByRole("button",{name:"Open this book’s page",exact:true}).click();
   const bookPage=page.getByRole("region",{name:"Book",exact:true});
   await expect(bookPage).toBeVisible();
@@ -257,6 +257,25 @@ test("playback opens the reader and title page; downloaded sources can be switch
   await keep.click();
   await expect(keep).toHaveAttribute("aria-checked","true");
   await expect(page.locator("#book-keep-line")).toHaveText(/^Audiobook and ebook · /,{timeout:20000});
+}
+
+test("playback opens the reader and title page, which keeps the book on this device",async({page})=>{
+  await openedAt160(page);
+  await expect(page.locator(".inline-reader .reader-viewport .prepared-text").getByText("Alice was beginning to get very tired",{exact:false})).toBeVisible();
+  await showReaderControls(page);
+  await page.locator(".inline-reader .reader-topbar").getByRole("radio",{name:"Listen",exact:true}).click();
+  await keepOnBookPage(page);
+  // Back to Listen, on the source the player chooses.
+  await page.goBack();
+  await expect(listenFace(page)).toBeVisible();
+  await expect(listenFace(page).getByRole("button",{name:"Plays from",exact:true})).toHaveText("Automatic");
+});
+
+test("a book kept on this device plays from the device's copy and the server's, at the same place",async({page})=>{
+  const book=await openedAt160(page);
+  await showReaderControls(page);
+  await page.locator(".inline-reader .reader-topbar").getByRole("radio",{name:"Listen",exact:true}).click();
+  await keepOnBookPage(page);
   // Back to Listen: Plays from switches the source and keeps the place (#593).
   await page.goBack();
   await expect(listenFace(page)).toBeVisible();
@@ -334,7 +353,6 @@ test("a device copy marked faulty no longer plays",async({page})=>{
 });
 
 test("a device copy marked faulty stays marked and unplayed after a reload",async({page})=>{
-  test.setTimeout(60_000);
   const {id,title,book,manager}=await managed(page,"Managed faulty reload");
   await report(page,manager,"Device copy");
   await expect(manager.getByRole("button",{name:"Device copy Marked faulty",exact:true})).toBeVisible();
@@ -352,7 +370,6 @@ test("a device copy marked faulty stays marked and unplayed after a reload",asyn
 });
 
 test("removing the device copy asks once and clears its mark",async({page})=>{
-  test.setTimeout(60_000);
   const {id,manager}=await managed(page,"Managed removed copy");
   await report(page,manager,"Device copy");
   // Removing the device copy asks once, says what stays, and clears its mark.

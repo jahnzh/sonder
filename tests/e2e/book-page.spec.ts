@@ -502,7 +502,6 @@ test("the heart and the Favorites chip agree", async ({ page }) => {
 });
 
 test("the This device switch: on saves the recording and the EPUB", async ({ page }) => {
-  test.setTimeout(60_000);
   skipWithoutBlobStore();
   const book = await importBook(page, unique("Kept book"));
   await page.goto(address(book.workId));

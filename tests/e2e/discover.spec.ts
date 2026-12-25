@@ -26,7 +26,10 @@ const discover = (page: Page) => page.getByRole("region", { name: "Discover", ex
 const field = (page: Page, name = "Search for a book") => discover(page).getByRole("searchbox", { name, exact: true });
 const group = (page: Page, caption: string) => discover(page).getByRole("list", { name: caption, exact: true });
 /** Each browse button by its title and line, excluding the separate Want to read and Choose books actions. */
-const rowsOf = (page: Page, caption: string) => group(page, caption).locator("li > button:not(.part-button)");
+const ROW = "li > button:not(.part-button), .discover-row-open";
+const rowsOf = (page: Page, caption: string) => group(page, caption).locator(ROW);
+/** The rows of the book: a row's button lies under the author's link and has its name from the texts beside it. */
+const rowOf = (page: Page, caption: string, title: string) => group(page, caption).getByRole("listitem").filter({ hasText: title }).locator(ROW.replace("li > ", ":scope > "));
 /** The group has this one row. */
 async function onlyRow(rows: ReturnType<typeof rowsOf>, name: string) {
   await expect(rows).toHaveCount(1);
@@ -139,7 +142,7 @@ test("banks: the server's group with the library first, AudiobookDB's and Open L
   await expect.poll(() => asked).toEqual(expect.arrayContaining(searches));
   const server = rowsOf(page, "On the server");
   await expect(server.first()).toHaveAccessibleName("Matter Iain M. Banks · In your library");
-  await expect(server.filter({ hasText: "The Wasp Factory" }).first()).toHaveAccessibleName("The Wasp Factory Iain Banks · Audiobook");
+  await expect(rowOf(page, "On the server", "The Wasp Factory").first()).toHaveAccessibleName("The Wasp Factory Iain Banks · Audiobook");
   // AudiobookDB includes the German translation, with its credit.
   const audiobooks = rowsOf(page, "From AudiobookDB");
   await banksAudiobooks(audiobooks);
@@ -226,7 +229,7 @@ test("a newer search keeps its ranked results when the previous four answers arr
   const rows = rowsOf(page, "On the server");
   await expect(rows.first()).toHaveAccessibleName("Banks Ada North · Ebook");
   await expect(rows.nth(1)).toHaveAccessibleName("Bnaks Bea South · In your library");
-  await expect(rowsOf(page, "From AudiobookDB").filter({ hasText: "Die Wespenfabrik" })).toHaveCount(1);
+  await expect(rowOf(page, "From AudiobookDB", "Die Wespenfabrik")).toHaveCount(1);
   await onlyRow(rowsOf(page, "From Open Library"), "河岸 A. Banks");
 });
 
@@ -487,7 +490,8 @@ test("series search: two equal names told apart by AudiobookDB's id, the chosen 
       const path = new URL(request.url()).pathname;
       if (path.startsWith("/api/discover/series/")) previews.push(path);
     });
-    await rows.nth(1).click();
+    // The middle of this narrow row is the author's link; its cover opens the series.
+    await rows.nth(1).click({ position: { x: 30, y: 30 } });
     // The row opens #series/702: a series this account has not saved opens as its page with Save series (#564), read
     // from AudiobookDB for the chosen series only.
     await expect.poll(() => opened).toContain("#series/702");
@@ -573,7 +577,7 @@ for (const [words, title, author, groupName] of [
     expect([after.inLibrary, after.wantToRead]).toEqual([true, false]);
     // Read again, the book is the server's, in the library, and not the provider's row as well.
     await search(page, words);
-    await expect(rowsOf(page, "On the server").filter({ hasText: title })).toHaveAccessibleName(`${title} ${author} · In your library`);
+    await expect(rowOf(page, "On the server", title)).toHaveAccessibleName(`${title} ${author} · In your library`);
     await expect(bookRow(discover(page))).toHaveCount(1);
     if (!wasInLibrary) expect((await page.request.delete(`/api/works/${encodeURIComponent(answer.workId)}/library`)).ok()).toBe(true);
   });

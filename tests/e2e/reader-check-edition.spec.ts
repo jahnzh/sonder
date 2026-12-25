@@ -56,8 +56,9 @@ async function listenAndPause(page:Page,workId:string){
  await page.evaluate(()=>((window as any).__audio as HTMLAudioElement[]).find(a=>!!a.src)?.pause());
 }
 
-test("the reader check opens the EPUB of the map it sampled for a work with no shared default, though another book was listened to last",async({page,baseURL})=>{
- test.setTimeout(60_000);
+/** The check's setup: a work with two EPUBs, no shared default and a map of the second, chosen on this device; another
+ *  book listened to after it; the check's progress writes blocked. */
+async function selected(page:Page,baseURL:string|undefined){
  // The selected work: two EPUBs and no shared default; only the second has a map of the recording.
  const {book:target,title:targetTitle}=await importBook(page,"Masquerade");
  const first=await addEpub(page,target.workId,"First edition");
@@ -86,14 +87,22 @@ test("the reader check opens the EPUB of the map it sampled for a work with no s
  },{workId:target.workId,ebook:mapped});
  const report={errors:[] as string[],protectedWrites:0};
  await protectBrowserMutations(page.context(),baseURL,report);
+ return {target,targetTitle,mapped,otherTitle,otherEpub,report};
+}
 
- // The old path: a reload after Listen. The dock shows the latest saved progress's book and Read opens its EPUB.
+test("a reload after Listen opens the EPUB of the book listened to last, not the one of the sampled map",async({page,baseURL})=>{
+ const {target,otherTitle,otherEpub,report}=await selected(page,baseURL);
+ // The check's old path: a reload after Listen. The dock shows the latest saved progress's book and Read opens its EPUB.
  await listenAndPause(page,target.workId);
  await page.goto("/");
  await expect(page.locator(".player-dock .dock-book")).toContainText(otherTitle);
  await openRead(page);
  await expect(room(page)).toHaveAttribute("data-ebook",otherEpub);
+ expect(report.protectedWrites).toBeGreaterThan(0);
+});
 
+test("the reader check opens the EPUB of the map it sampled for a work with no shared default, though another book was listened to last",async({page,baseURL})=>{
+ const {target,targetTitle,mapped,report}=await selected(page,baseURL);
  // The check's path now: leave Now playing by its address; the player keeps the selected book.
  await listenAndPause(page,target.workId);
  await page.evaluate(()=>{location.hash="#library";});

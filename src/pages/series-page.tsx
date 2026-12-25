@@ -9,6 +9,7 @@ import { api, userId } from "../lib";
 import { refreshLibraryWorks, useLibraryDecided, useStoredWorksWithPlaces } from "../library-works-store";
 import { useAddress } from "../navigation";
 import { LEAVING_MS, pageLeaving } from "../page-leaving";
+import { AuthorLinks } from "../parts/AuthorLinks";
 import { BookRow } from "../parts/BookRow";
 import { Button } from "../parts/Button";
 import { Group } from "../parts/Group";
@@ -361,18 +362,21 @@ export function SeriesPage({ id, admin, mayGet, online, books, revision, onSaved
     />
   );
   if (pickerOnly) return picker;
+  const intro = series?.author && model?.intro.startsWith(series.author)
+    ? <><AuthorLinks names={[series.author]} />{model.intro.slice(series.author.length)}</>
+    : model?.intro;
 
   return (
     <section className="series-page" aria-label="Series">
       {beside ? (
         <div className="series-page-beside-head">
           <h2 className="type-heading">{model?.title ?? ""}</h2>
-          <span className="type-label">{model ? model.intro : error ? "" : "Loading…"}</span>
+          <span className="type-label">{model ? intro : error ? "" : "Loading…"}</span>
         </div>
       ) : (
         <>
           <PageHeader title={model?.title ?? ""} back />
-          {model && <p className="series-page-intro type-label">{model.intro}</p>}
+          {model && <p className="series-page-intro type-label">{intro}</p>}
           {!model && !error && <p className="series-page-intro type-label">Loading…</p>}
         </>
       )}

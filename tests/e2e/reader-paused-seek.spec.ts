@@ -11,6 +11,7 @@ import {createServer} from "node:http";
 import type {AddressInfo} from "node:net";
 import {randomUUID} from "node:crypto";
 import {readerFixture} from "../reader-fixture";
+import {parseRange} from "../../server/range";
 import {READER_WAIT_MS} from "./timing";
 import {openRead,openListen,listenFace,showReadControls} from "./now-playing";
 import {expectPlaysDeviceCopy} from "./device-copy";
@@ -103,8 +104,9 @@ async function slowUpstream(page:Page){
  let release!:()=>void;const released=new Promise<void>(resolve=>{release=resolve;});
  const file=readFileSync("server/demo/alice-01.mp3"),part=256*1024;
  const server=createServer(async(request,response)=>{
-  const range=/bytes=(\d+)-(\d*)/.exec(request.headers.range??"");
-  const from=range?Number(range[1]):0,to=range?.[2]?Math.min(Number(range[2]),file.length-1):file.length-1;
+  const range=parseRange(request.headers.range,file.length);
+  if(range==="invalid"){response.writeHead(416,{"content-range":`bytes */${file.length}`}).end();return;}
+  const from=range?.start??0,to=range?.end??file.length-1;
   const at=from===0?Math.min(part,to+1):from;
   const answer=()=>response.writeHead(range?206:200,{"content-type":"audio/mpeg","accept-ranges":"bytes","content-length":to-from+1,...(range?{"content-range":`bytes ${from}-${to}/${file.length}`}:{})});
   if(from===0){answer();response.write(file.subarray(0,at));}
@@ -196,17 +198,25 @@ test.describe("on a stream",()=>{
   await seekTo(page,saved);
  });
 
- test("paused seeks move the highlight once the load's seek has landed",async({page})=>{
+ /** Read opened on the saved place, with the load's own seek there landed. */
+ async function landed(page:Page,name:string){
   await instrument(page);
-  const {book,saved,backwards,forwards}=await fixture(page,"Paused seek landed");
+  const made=await fixture(page,name),{book,saved}=made;
   await savePlace(page,book,middle(saved));
   await page.goto("/");
   await openRead(page);
   await expect(room(page)).toHaveAttribute("data-current-passage",saved.paragraphId,{timeout:READER_WAIT_MS.followHighlight});
   await expect.poll(async()=>(await audio(page)).position).toBeCloseTo(middle(saved),0);
+  return made;
+ }
+ test("paused seeks move the highlight once the load's seek has landed",async({page})=>{
+  const {backwards,forwards}=await landed(page,"Paused seek landed");
   await seekTo(page,backwards);
   await seekTo(page,forwards);
   await page.screenshot({path:`artifacts/reader-paused-seek-390-${test.info().project.name}.png`});
+ });
+ test("paused seeks move the highlight after the window grew to a desktop's",async({page})=>{
+  const {saved,backwards}=await landed(page,"Paused seek wide");
   await page.setViewportSize({width:1280,height:800});
   await seekTo(page,backwards);
   await page.screenshot({path:`artifacts/reader-paused-seek-1280-${test.info().project.name}.png`});

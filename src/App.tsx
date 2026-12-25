@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useState,
   useEffect,
   useCallback,
@@ -92,10 +90,13 @@ import { ALL_CHIP, readChip, readShelf, readSort, readView, type LibraryChip, ty
 const LIBRARY_CHIP_KEY = "sonder-library-chip";
 // The sort-and-view control's choices (#578), remembered on this device for this account like the chip.
 const LIBRARY_SORT_KEY = "sonder-library-sort";
-const LIBRARY_VIEW_KEY = "sonder-library-view";
+// A name of its own since List is the view a device starts with: builds before it wrote "grid" without a choice.
+const LIBRARY_VIEW_KEY = "sonder-library-view-chosen";
 // The Hardcover shelf and list an earlier build kept; read once as the shelf it stood for (#721 part c1).
 const LIBRARY_HARDCOVER_KEY = "sonder-library-hardcover";
 const LIBRARY_SHELF_KEY = "sonder-library-shelf";
+import { pageFile } from "./components/PageFile";
+import { ownFile } from "./own-file";
 import { bookStatus, workProgress } from "./work-progress";
 import { classifyStop, type StopCause } from "./keep";
 import { activeSaves, claimRecording, keepSaver, pauseKeep, resumeKeep, keepOffAndRemove, onKeepJob, savesInOtherTabs, startKeepSaver, stopKeepSaver, useKeptWorks } from "./keep-runtime";
@@ -256,9 +257,15 @@ function useServerActivity(enabled: boolean, nowShown: boolean): ServerActivity 
   const reload = useCallback(() => loadRef.current(), []);
   return useMemo(() => ({ ...state, reload }), [state, reload]);
 }
-const ActivityServer = lazy(() => import("./pages/activity-server").then(({ ActivityServer }) => ({ default: ActivityServer })));
-const Gallery = lazy(() => import("./gallery/Gallery").then(({ Gallery }) => ({ default: Gallery })));
-const SettingsPage = lazy(() => import("./pages/settings-page").then(({ SettingsPage }) => ({ default: SettingsPage })));
+// The pages that are files of their own (src/own-file.ts).
+const ActivityServer = pageFile(
+  ownFile(() => import("./pages/activity-server")),
+  (file) => file.ActivityServer,
+  // A worker's page on a phone stands without Activity's header.
+  ({ worker, beside }) => (worker && !beside ? "Activity" : null),
+);
+const Gallery = pageFile(ownFile(() => import("./gallery/Gallery")), (file) => file.Gallery, () => "Gallery");
+const SettingsPage = pageFile(ownFile(() => import("./pages/settings-page")), (file) => file.SettingsPage, () => "Settings");
 
 /**
  * The address (src/routes.ts) and the history (src/navigation.ts), read once the user is known, so an
@@ -268,7 +275,7 @@ function SignedIn(props: { user: Account; needsPassword: boolean; onLogout: () =
   useState(() => startNavigation({ admin: props.user.role === "admin", mayGet: mayGetMedia(props.user) }));
   useEffect(() => startLibraryWorks(), []);
   const { route } = useAddress();
-  if (isGalleryRoute(route.name)) return <Suspense fallback={null}><Gallery /></Suspense>;
+  if (isGalleryRoute(route.name)) return <Gallery />;
   return <LibraryApp {...props} />;
 }
 const routeOf = (p: Page): Route => firstPage(p);
@@ -278,7 +285,7 @@ function shownPage(route: Route, under: { current: Page }): Page {
     under.current = route.name;
   else if (route.name === "settings-page") under.current = "settings";
   // The recording search without a book (#575) is a sheet over Discover.
-  else if (route.name === "discover-get") under.current = "discover";
+  else if (route.name === "author" || route.name === "discover-get") under.current = "discover";
   // A worker's page (#520) is a page of Activity's Server.
   else if (route.name === "worker") under.current = "activity";
   return under.current;
@@ -316,7 +323,7 @@ function LibraryApp({
   const recordingQuery = address.route.name === "discover-get" ? address.route.query : null;
   // Choosing books directly keeps the Discover results or Book page mounted under the picker.
   const covered = coveredPage();
-  const directSeries = address.route.name === "series-add" && (covered?.name === "discover" || covered?.name === "book") ? address.route.id : null;
+  const directSeries = address.route.name === "series-add" && (covered?.name === "discover" || covered?.name === "author" || covered?.name === "book") ? address.route.id : null;
   // Now playing (#593) covers the page it was opened over too; opened by a link, its Book page.
   const nowPlaying = address.route.name === "listen" || address.route.name === "read";
   const pageRoute: Route =
@@ -352,12 +359,16 @@ function LibraryApp({
     readShelf(localStorage.getItem(userStorageKey(LIBRARY_SHELF_KEY)), localStorage.getItem(userStorageKey(LIBRARY_HARDCOVER_KEY))),
   );
   const [sort, setSort] = useState<SortOrder>(() => readSort(localStorage.getItem(userStorageKey(LIBRARY_SORT_KEY))));
-  const [view, setView] = useState<LibraryView>(() => readView(localStorage.getItem(userStorageKey(LIBRARY_VIEW_KEY))));
+  const [view, showView] = useState<LibraryView>(() => readView(localStorage.getItem(userStorageKey(LIBRARY_VIEW_KEY))));
   useEffect(() => {
     localStorage.setItem(userStorageKey(LIBRARY_SORT_KEY), sort);
-    localStorage.setItem(userStorageKey(LIBRARY_VIEW_KEY), view);
     localStorage.setItem(userStorageKey(LIBRARY_SHELF_KEY), shelf);
-  }, [sort, view, shelf]);
+  }, [sort, shelf]);
+  // Only a view that was chosen is stored, so that a default can still be told from it.
+  const setView = (view: LibraryView) => {
+    localStorage.setItem(userStorageKey(LIBRARY_VIEW_KEY), view);
+    showView(view);
+  };
   // The favourites by work (#577): work ids, read from this account's device database.
   const [favorites, setFavorites] = useState<string[]>([]);
   const [online, setOnline] = useState(navigator.onLine);
@@ -988,6 +999,7 @@ function LibraryApp({
                 beside={seriesBeside && seriesRouteId !== null ? { id: seriesRouteId, page: seriesPage(seriesRouteId, true) } : null}
                 favorites={favorites}
                 onDevice={keptComplete}
+                online={online}
                 openWork={openWork}
                 navigate={navigate}
               />
@@ -996,7 +1008,8 @@ function LibraryApp({
               <DiscoverPage
                 // Opened on the Get sheet without a book (a reload, a link: #576), Discover stands under it without its
                 // entry's search; Close mounts it again from its own entry, with its kept query and results.
-                key={recordingQuery !== null && !coveredPage() ? "under-sheet" : "discover"}
+                key={pageRoute.name === "author" ? `author-${pageRoute.author}` : recordingQuery !== null && !coveredPage() ? "under-sheet" : "discover"}
+                author={pageRoute.name === "author" ? pageRoute.author : undefined}
                 admin={user.role === "admin"}
                 mayGet={mayGet}
                 online={online}
@@ -1014,7 +1027,7 @@ function LibraryApp({
                 part={address.route.name === "activity" ? address.route.part : address.route.name === "worker" ? "server" : "now"}
                 onPart={(part) => address.navigate({ name: "activity", part })}
                 alone={address.route.name === "worker" && !sideBySide}
-                server={<Suspense fallback={null}><ActivityServer
+                server={<ActivityServer
                   online={online}
                   worker={address.route.name === "worker" ? address.route.worker : null}
                   beside={sideBySide}
@@ -1022,7 +1035,7 @@ function LibraryApp({
                   onWorker={(worker) => address.navigate({ name: "worker", worker }, { replace: sideBySide })}
                   onUnknownWorker={showServer}
                   notify={notify}
-                /></Suspense>}
+                />}
                 now={<ActivityNow
                   now={nowState}
                   serverError={admin ? serverActivity.error : null}
@@ -1088,7 +1101,7 @@ function LibraryApp({
               />
             )}
             {shownPlace === "settings" && (
-              <Suspense fallback={null}><SettingsPage
+              <SettingsPage
                 user={user}
                 settings={settings}
                 onSaved={() => {
@@ -1105,7 +1118,7 @@ function LibraryApp({
                       .prompt()
                       .then(() => setInstallPrompt(null));
                 }}
-              /></Suspense>
+              />
             )}
             </>}
           </main>
