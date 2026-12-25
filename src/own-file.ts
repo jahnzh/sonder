@@ -43,6 +43,14 @@ export async function askFor(url: string, ask: typeof fetch, wait: number): Prom
   }
 }
 
+/**
+ * Whether an import failed because the file, or one it imports, did not come: the browser's own TypeError, known by its
+ * message in Chromium, Firefox and WebKit. Any other error is of the file's own code, also a TypeError.
+ */
+const didNotCome = (error: unknown) =>
+  error instanceof TypeError &&
+  /^(Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script (failed|is canceled))/i.test(error.message);
+
 /** How long a file may take before the page says it could not be loaded: a network without internet never answers. */
 const FILE_WAIT_MS = 15_000;
 
@@ -105,8 +113,7 @@ export function ownFile<Module>(load: () => Promise<Module>, { base, fetch, impo
     try {
       return await take(importAt(again.href) as Promise<Module>);
     } catch (error) {
-      // The browser's own error for a file that did not come is a TypeError; another one is of the file's code.
-      throw error instanceof TypeError ? new FileNotLoaded("unreached", { cause: error }) : error;
+      throw didNotCome(error) ? new FileNotLoaded("unreached", { cause: error }) : error;
     }
   };
   // One request at a time, also for two callers; an earlier import that comes first ends it.
