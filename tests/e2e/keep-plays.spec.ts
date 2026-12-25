@@ -57,7 +57,7 @@ async function advances(page: Page) {
   await expect.poll(async () => {
     const now = await audioState(page);
     return now && !now.paused && now.error === null ? now.time - start : -1;
-  }, { timeout: 20_000 }).toBeGreaterThan(1);
+  }, { timeout: 20_000, intervals: [250] }).toBeGreaterThan(1);
 }
 
 /**
@@ -164,14 +164,14 @@ async function playsWorkerCopy(page: Page, requests: Awaited<ReturnType<typeof p
 const dock = (page: Page) => page.locator(".player-dock");
 const book = (page: Page) => page.getByRole("region", { name: "Book", exact: true });
 
-/** The app is controlled by its service worker from its first load on: registered as main.tsx does, on a page without it. */
-async function controlled(page: Page) {
+/** The book's page, controlled by the service worker from the app's first load on: registered as main.tsx does, on a page without the app. */
+async function openControlled(page: Page, workId: string) {
   await page.goto("/covers/meditations.svg");
   await page.evaluate(async () => {
     await navigator.serviceWorker.register("/sw.js");
     await navigator.serviceWorker.ready;
   });
-  await page.goto("/");
+  await page.goto(`/#book/${encodeURIComponent(workId)}`);
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);
 }
 
@@ -218,9 +218,8 @@ async function keptAndListened(page: Page, context: BrowserContext, choice?: "de
   // The owner listens far into the book: the saved place is minutes in.
   const saved = await page.request.post("/api/progress", { data: { recordingId: kept.recordingId, trackId: kept.trackId, position: FAR, duration: 640, updatedAt: Date.now() } });
   expect(saved.ok()).toBe(true);
-  await controlled(page);
+  await openControlled(page, kept.workId);
   const requests = await playbackRequests(context, kept.trackId);
-  await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
   await keepAndWait(page, kept);
   if (choice) await chooseSource(page, kept.recordingId, choice);
   // Listen plays it (Automatic): from the device copy the service worker serves, at the saved place.
@@ -279,9 +278,8 @@ test("Keep on, the save finishes, Listen, then offline: a reload with no connect
   const kept = await importBook(page);
   const saved = await page.request.post("/api/progress", { data: { recordingId: kept.recordingId, trackId: kept.trackId, position: FAR, duration: 640, updatedAt: Date.now() } });
   expect(saved.ok()).toBe(true);
-  await controlled(page);
+  await openControlled(page, kept.workId);
   const requests = await playbackRequests(context, kept.trackId);
-  await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
   await keepAndWait(page, kept);
   await book(page).getByRole("button", { name: "Listen", exact: true }).click();
   await expect(listenFace(page)).toBeVisible();
@@ -303,8 +301,7 @@ test("Keep on, the save finishes, Listen, then offline: a reload with no connect
 test("Keep on while the book streams: once the save finishes it plays on, also after a pause", async ({ page }) => {
   await watchAudio(page);
   const kept = await importBook(page);
-  await controlled(page);
-  await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
+  await openControlled(page, kept.workId);
   await book(page).getByRole("button", { name: "Listen", exact: true }).click();
   await expect(listenFace(page)).toBeVisible();
   await advances(page);
@@ -323,9 +320,8 @@ test("Keep on while the book streams: once the save finishes it plays on, also a
 test("Keep on while the book streams: after a reload, Play plays the device copy at the stored place", async ({ page, context }) => {
   await watchAudio(page);
   const kept = await importBook(page);
-  await controlled(page);
+  await openControlled(page, kept.workId);
   const requests = await playbackRequests(context, kept.trackId);
-  await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
   await book(page).getByRole("button", { name: "Listen", exact: true }).click();
   await expect(listenFace(page)).toBeVisible();
   await advances(page);

@@ -458,6 +458,7 @@ async function openAlignedReader(page:Page,request:APIRequestContext,size:readon
   let attempt=0;
   (window as any).__layoutPlaySettled=false;
   HTMLMediaElement.prototype.play=function(){
+   (window as any).__layoutAudio=this;
    const current=++attempt;
    (window as any).__layoutPlaySettled=false;
    const result=play.call(this);
@@ -474,7 +475,8 @@ async function openAlignedReader(page:Page,request:APIRequestContext,size:readon
  const dialog=page.getByRole("dialog",{name:"Now playing",exact:true});
  await expect(dialog).toBeVisible();
  await expect.poll(()=>dialog.evaluate(el=>el.getAnimations().length)).toBe(0);
- await expect.poll(()=>page.evaluate(()=>(window as any).__layoutPlaySettled),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
+ // Paused on the element: WebKit can play without settling play() or saying so, and Now playing then shows Play.
+ await expect.poll(()=>page.evaluate(()=>{(window as any).__layoutAudio?.pause();return (window as any).__layoutPlaySettled;}),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
  await expect(page.locator(".inline-reader .reader-viewport .prepared-text")).toBeVisible({timeout:READER_WAIT_MS.checkpointRestore});
  const player=dialog.getByRole("region",{name:"Player",exact:true});
  await expect(player).toBeVisible({timeout:READER_WAIT_MS.followHighlight});

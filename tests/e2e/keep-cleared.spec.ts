@@ -181,7 +181,12 @@ test("cleared files are saved again without a tap, and This device says so until
   expect(await fileRows(page, book.trackId)).toBe(1);
   await expect.poll(async () => (await serverKeep(page, book.workId))?.completeAt).toBeGreaterThan(completedAt);
   await expect(page.getByRole("img", { name: DOT })).toHaveCount(0);
-  // Said once: a reload does not bring it back.
+});
+
+test("once cleared files are complete again, a reload does not bring the note back", async ({ context }) => {
+  const { page, book, gate, note } = await cleared(context);
+  gate.open();
+  await expect(note).toHaveCount(0, { timeout: 30_000 });
   await page.reload();
   await expect(group(page, "Storage")).toBeVisible();
   await expect(group(page, "Kept on this device").getByRole("listitem").filter({ hasText: book.title })).toContainText("Audiobook · 5.1 MB");
