@@ -471,12 +471,12 @@ async function openAlignedReader(page:Page,request:APIRequestContext,size:readon
  await page.goto("/");
  await playContinueCard(page,title,(button)=>tap(page,button));
  await expect(page.locator(".player-dock .dock-book")).toContainText(title);
+ // Paused on the element: WebKit can play without settling play() or saying so, and Now playing then shows Play.
+ await expect.poll(()=>page.evaluate(()=>{(window as any).__layoutAudio?.pause();return (window as any).__layoutPlaySettled;}),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
  await page.evaluate((address)=>{location.hash=address;},`#read/${encodeURIComponent(book.workId)}`);
  const dialog=page.getByRole("dialog",{name:"Now playing",exact:true});
  await expect(dialog).toBeVisible();
  await expect.poll(()=>dialog.evaluate(el=>el.getAnimations().length)).toBe(0);
- // Paused on the element: WebKit can play without settling play() or saying so, and Now playing then shows Play.
- await expect.poll(()=>page.evaluate(()=>{(window as any).__layoutAudio?.pause();return (window as any).__layoutPlaySettled;}),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
  await expect(page.locator(".inline-reader .reader-viewport .prepared-text")).toBeVisible({timeout:READER_WAIT_MS.checkpointRestore});
  const player=dialog.getByRole("region",{name:"Player",exact:true});
  await expect(player).toBeVisible({timeout:READER_WAIT_MS.followHighlight});
@@ -610,6 +610,9 @@ test.describe("#122 reader Back to narration layout",()=>{
 
 });
 
+test.describe("keyboard focus",()=>{
+ // Behaviour, not drawing: at an iPhone's three pixels to a point each repaint is slow in WebKit without a graphics card.
+ test.use({deviceScaleFactor:1});
  // An info mark's explanation is a Radix popover whose focus scope pauses Now playing's while it is open and resumes
  // it only in a timer after it closed: a Tab from the last control before that timer ran left the dialog (#737).
  // The timer is held back here, so the Tab always comes first.
@@ -685,3 +688,4 @@ test.describe("#122 reader Back to narration layout",()=>{
   await expect(page.locator(".player-dock .dock-book")).toBeFocused();
   await tap(page,page.getByRole("navigation", { name: "Main", exact: true }).getByRole("button", {name:"Settings",exact:true}));
  });
+});
