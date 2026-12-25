@@ -133,7 +133,6 @@ type PlayerState = {
   resetSpeed: (recordingId: string) => Promise<void>;
   setSleep: (minutes: SleepChoice) => void;
   setSleepFade: (enabled: boolean) => void;
-  next: () => void;
   previous: () => void;
 };
 /**
@@ -836,18 +835,17 @@ export function PlayerProvider({
   );
   const playRef = useRef(play);
   playRef.current = play;
-  const next = useCallback(({ automatic = false, autoplay = true } = {}) => {
+  /**
+   * A file ended: the next file from its beginning, not the next chapter. A chapter of the file that ended can start
+   * past the length the browser gives it, and the first one of the next file can start after its beginning.
+   */
+  const playNextFile = useCallback((autoplay: boolean) => {
     invalidateFeedbackLease();
     const { book, track } = state.current;
     if (!book || !track) return;
-    const all = listeningChapters(book),
-      current = currentChapter(book, track.id, elementPlace());
-    const idx = all.findIndex(
-      (c) => c.track.id === current?.track.id && c.start === current?.start,
-    );
-    const target = all[idx + 1];
-    if (target) void playRef.current(book, target.track, target.start, autoplay, false, automatic ? null : "chapter");
-  }, [elementPlace, invalidateFeedbackLease]);
+    const file = book.tracks[book.tracks.findIndex((item) => item.id === track.id) + 1];
+    if (file) void playRef.current(book, file, 0, autoplay);
+  }, [invalidateFeedbackLease]);
   const previous = useCallback(() => {
     invalidateFeedbackLease();
     const { book, track } = state.current;
@@ -1395,7 +1393,7 @@ export function PlayerProvider({
       const stop = timer.current?.kind === "chapter" && !continues;
       if (stop) clearSleep();
       // Leave the next file ready to resume instead of replaying the finished one.
-      if (index < book.tracks.length - 1) next({ automatic: true, autoplay: !stop });
+      if (index < book.tracks.length - 1) playNextFile(!stop);
       else {
         void api(`/library/${book.id}`, {
           method: "PATCH",
@@ -1591,7 +1589,7 @@ export function PlayerProvider({
       window.removeEventListener("keydown", keydown);
       navigator.serviceWorker?.removeEventListener("message", mediaSource);
     };
-  }, [armChapter, clearSleep, persist, next, previous, skip, seek, toggle, recoverOnDevice, recoverAfterError, pendingItem, failures, rememberPosition, catchUp, resumeFromPause, restoreNativeCheckpoint, speeds, invalidateFeedbackLease]);
+  }, [armChapter, clearSleep, persist, playNextFile, previous, skip, seek, toggle, recoverOnDevice, recoverAfterError, pendingItem, failures, rememberPosition, catchUp, resumeFromPause, restoreNativeCheckpoint, speeds, invalidateFeedbackLease]);
   const speedTarget = book?.recordingId ?? fallback?.recordingId;
   useEffect(() => {
     // Shows the fallback book's speed before playback and follows a changed
@@ -1744,7 +1742,6 @@ export function PlayerProvider({
         resetSpeed,
         setSleep,
         setSleepFade,
-        next,
         previous,
       }}
     >
