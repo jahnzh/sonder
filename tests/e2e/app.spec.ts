@@ -103,12 +103,12 @@ test("dark mobile library, browsing, filters, favorites and ebook sources", asyn
   await page.goto("/#library");
   const chips = page.getByRole("group", { name: "Filter your library", exact: true });
   await chips.getByRole("button", { name: "Favorites", exact: true }).click();
-  await expect(page.locator(".library-tile")).toHaveCount(1);
+  await expect(page.locator(".library-list .part-book-row-item")).toHaveCount(1);
   await expect(
     page.getByRole("button", { name: "About Frankenstein", exact: true }),
   ).toBeVisible();
   await page.reload();
-  await expect(page.locator(".library-tile")).toHaveCount(1);
+  await expect(page.locator(".library-list .part-book-row-item")).toHaveCount(1);
   await expect(
     page.getByRole("heading", { name: "Favorites", exact: true, level: 2 }),
   ).toBeVisible();
@@ -377,7 +377,7 @@ test("import, complete device download, service-worker ranges and offline relaun
   await expect(page.getByRole("status").filter({ hasText: "No connection · Books on this device still play" })).toBeVisible();
   // On device (#577): Keep on and complete.
   await page.getByRole("group", { name: "Filter your library", exact: true }).getByRole("button", { name: "On device", exact: true }).click();
-  await expect(page.locator(".library-tile")).toHaveCount(1);
+  await expect(page.locator(".library-list .part-book-row-item")).toHaveCount(1);
   await page
     .getByRole("button", { name: `About ${story}`, exact: true })
     .click();

@@ -1,6 +1,6 @@
 // @projects firefox, mobile-iphone-slice13
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
-import { chooseView, listRow } from "./library-view";
+import { listRow } from "./library-view";
 import { randomUUID } from "node:crypto";
 import { readerFixture } from "../reader-fixture";
 import { installCpuThrottle } from "./cpu-throttle";
@@ -49,26 +49,21 @@ async function read(request: APIRequestContext, book: { id: string; paragraphId:
 }
 
 const card = (page: Page, title: string) =>
-  page.locator(".library-tile").filter({ has: page.getByRole("button", { name: `About ${title}`, exact: true }) });
+  page.locator(".library-list .part-book-row-item").filter({ has: page.getByRole("button", { name: `About ${title}`, exact: true }) });
 
 async function filterBy(page: Page, name: string) {
   const chip = page.getByRole("group", { name: "Filter your library", exact: true }).getByRole("button", { name, exact: true });
   await chip.click();
-  // The chip took the click: a tile left on screen then means its state, not a click the page lost.
+  // The chip took the click: a row left on screen then means its state, not a click the page lost.
   await expect(chip).toHaveAttribute("aria-pressed", "true");
 }
 
-/**
- * The list row's place line (LibraryList.dc.html): the list view, the row's line, then the grid again. The line is
- * awaited as shown, not read once (#662): a single read could come before the row showed the work's place.
- */
+/** The row's place line, awaited as shown, not read once (#662): a single read could come before the row showed the work's place. */
 async function expectPlaceLine(page: Page, title: string, line: RegExp, { not = false } = {}) {
-  await chooseView(page, "List");
-  const status = listRow(page, title).locator(".part-book-row-status");
+  const status = listRow(page, title).locator(".library-row-time");
   await expect(status).toBeVisible();
   if (not) await expect(status).not.toHaveText(line);
   else await expect(status).toHaveText(line);
-  await chooseView(page, "Grid");
 }
 
 test("an ebook-only book read past its start is In progress after a reload; one read to the end shows Finished", async ({ page }) => {

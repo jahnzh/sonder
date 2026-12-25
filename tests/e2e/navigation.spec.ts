@@ -433,8 +433,8 @@ test.describe("with answers from the test", () => {
     // The books on screen and where they stand, to compare with what Back shows.
     const onScreen = () =>
       page.evaluate(() =>
-        [...document.querySelectorAll<HTMLElement>(".library-tile")]
-          .map((card) => ({ card: card.querySelector(".library-tile-title")?.textContent ?? "", top: Math.round(card.getBoundingClientRect().top) }))
+        [...document.querySelectorAll<HTMLElement>(".library-list .part-book-row-item")]
+          .map((card) => ({ card: card.querySelector(".part-book-row-title")?.textContent ?? "", top: Math.round(card.getBoundingClientRect().top) }))
           .filter(({ top }) => top >= 0 && top < innerHeight),
       );
     const seen = await onScreen();

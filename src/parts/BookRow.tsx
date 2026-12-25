@@ -2,7 +2,7 @@
 // title and one status line, 64 high. With a number in front (its place in a series) it is 56 high: the series row.
 // Small marks before the status line say which files the book has; a thin accent bar under the line shows that
 // something moves. It is an item of a Group; a row that opens the book is one button with a chevron.
-// The status line is a plain string: the functions that make it are in src/status-lines.ts.
+// For a plain status line, the functions that make it are in src/status-lines.ts; the Library's list passes its own lines.
 import { useId, type ReactNode } from "react";
 import { Chevron, FileIcon, fileKindName, type FileKind } from "./icons";
 import { ProgressBar } from "./ProgressBar";
@@ -11,8 +11,10 @@ import "./book-row.css";
 
 export type BookRowProps = {
   title: string;
+  /** The button's name in place of the row's texts; the status and the marks are then its description. */
+  actionLabel?: string;
   /** One status line. */
-  status: string;
+  status: ReactNode;
   /** The status line with links in it (an author's page, `AuthorLinks`): the row's own button then lies under them. */
   linkedStatus?: ReactNode;
   /** A word in front of the status line, in the accent colour ("New · Not in your library" on the Series page). */
@@ -54,7 +56,7 @@ export type BookRowProps = {
   workId?: string | null;
 };
 
-export function BookRow({ title, status, linkedStatus, lead, cover, number, marks = [], progress, onClick, action, failed, trailing, coverIcon, raised, edgeMarks, wrap, workId }: BookRowProps) {
+export function BookRow({ title, actionLabel, status, linkedStatus, lead, cover, number, marks = [], progress, onClick, action, failed, trailing, coverIcon, raised, edgeMarks, wrap, workId }: BookRowProps) {
   const id = useId();
   const numbered = number != null && number !== "";
   const names = [
@@ -67,6 +69,9 @@ export function BookRow({ title, status, linkedStatus, lead, cover, number, mark
   ]
     .filter(Boolean)
     .join(" ");
+  const buttonName = actionLabel
+    ? { "aria-label": actionLabel, "aria-describedby": names.split(" ").filter((name) => name !== `${id}-title`).join(" ") }
+    : { "aria-labelledby": names };
   const body = (
     <>
       {numbered && (
@@ -126,11 +131,11 @@ export function BookRow({ title, status, linkedStatus, lead, cover, number, mark
       <li className="part-book-row-item" data-action="" data-raised={raised ? "" : undefined} aria-labelledby={onClick ? undefined : names}>
         {onClick && linkedStatus ? (
           <div className="part-book-row discover-linked-row" {...data}>
-            <button type="button" className="discover-row-open" aria-labelledby={names} onClick={onClick} />
+            <button type="button" className="discover-row-open" {...buttonName} onClick={onClick} />
             {body}
           </div>
         ) : onClick ? (
-          <button type="button" className="part-book-row" {...data} aria-labelledby={names} onClick={onClick}>
+          <button type="button" className="part-book-row" {...data} {...buttonName} onClick={onClick}>
             {body}
           </button>
         ) : (
@@ -145,7 +150,7 @@ export function BookRow({ title, status, linkedStatus, lead, cover, number, mark
   if (onClick) {
     return (
       <li className="part-book-row-item">
-        <button type="button" className="part-book-row" {...data} aria-labelledby={names} onClick={onClick}>
+        <button type="button" className="part-book-row" {...data} {...buttonName} onClick={onClick}>
           {body}
           {!trailing && !edgeMarks && (
             <span className="part-book-row-end">
