@@ -148,6 +148,8 @@ test("the offline line: on the Library, a Book page and Settings, not on Activit
   await page.getByRole("button", { name: `About ${title}`, exact: true }).click();
   await expect(page).toHaveURL(/#book\//);
   await expect(line(page)).toHaveCount(0);
+  // The mini player reads the books in a request of its own, which must be answered before the connection goes.
+  await expect(page.locator(".player-dock")).toBeVisible();
 
   await context.setOffline(true);
   // The Book page of a book in the library stays without a connection.
@@ -222,6 +224,8 @@ for (const [name, open, typing] of [
     const field = page.getByRole("searchbox", { name: "Search your library" });
     if (open.width < 760) await page.getByRole("button", { name: "Search your library" }).click();
     await field.click();
+    // The mini player needs the answer to the Library's first read of its books: without a connection it never comes.
+    await expect(page.locator(".player-dock")).toBeVisible();
     await context.setOffline(true);
     for (const bar of bars) await expect(bar).toBeVisible();
     await page.setViewportSize(typing);
