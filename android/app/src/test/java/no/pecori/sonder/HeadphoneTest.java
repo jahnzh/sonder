@@ -54,6 +54,8 @@ abstract class HeadphoneTest {
     }
 
     @Before public void setUp() throws Exception {
+        // Before every time a test names: a stall of the player while it starts is a place reached, too.
+        at(1);
         controller = Robolectric.buildService(SonderAudioService.class).create();
         player = SonderAudioService.getActivePlayer();
         assertNotNull(player);

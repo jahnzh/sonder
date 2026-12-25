@@ -82,20 +82,20 @@ public class NotificationTapTest extends HeadphoneTest {
 
     @Test public void theSoundLostToAnotherAppAndUnpluggedHeadphonesCountAsAPause() throws Exception {
         AudioManager sound = RuntimeEnvironment.getApplication().getSystemService(AudioManager.class);
+        long time = 1_000; // it only goes on, as a stall while the player starts is a place reached, too
         for (int loss : new int[]{AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT}) {
             playing();
-            at(2_000 - loss);
+            at(time += 1_000);
             shadowOf(sound).getLastAudioFocusRequest().listener.onAudioFocusChange(loss);
             eventually("the other app has the sound", () -> !player.isPlaying());
-            assertEquals(2_000 - loss, keptAfterATapAt(9_000));
+            assertEquals(time, keptAfterATapAt(time += 1_000));
             player.pause();
         }
-        at(9_000);
         playing();
-        at(10_000);
+        at(time += 1_000);
         RuntimeEnvironment.getApplication().sendBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
         eventually("the headphones are out", () -> !player.isPlaying());
-        assertEquals(10_000, keptAfterATapAt(20_000));
+        assertEquals(time, keptAfterATapAt(time + 1_000));
     }
 
     // The page opens a paused book at its saved place, and saves its own moves: neither is a newer place.
