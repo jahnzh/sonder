@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   bookResults,
   catalogueRow,
+  creditedTo,
   discoverHandoff,
   hasLine,
   keptOf,
@@ -245,4 +246,35 @@ test("a Library search opens Discover with the carried words ready to search", (
   const longQuery = discoverHandoff("books", "x".repeat(170));
   assert.equal(longQuery.text.length, 150);
   assert.equal(longQuery.searched, longQuery.text);
+});
+
+test("an author's page keeps what is credited to the author, not what only matches the words", () => {
+  const hits = [abdb("a", "Excession"), abdb("b", "Iain M. Banks: a life", { authors: ["Paul Kincaid"] }), abdb("c", "Two of them", { authors: ["Ken MacLeod", "iain m banks"] })];
+  assert.deepEqual(creditedTo(hits, "Iain M. Banks").map((hit) => hit.id), ["a", "c"]);
+  const works = [work("1", "Matter"), work("2", "Together", { author: "Ken MacLeod, Iain M. Banks" }), work("3", "The Wasp Factory", { author: "Iain Banks" })];
+  assert.deepEqual(creditedTo(works, "Iain M. Banks").map((entry) => entry.workId), ["1", "2"]);
+  // A comma in one name does not hide the author; without an author nothing is left out.
+  assert.equal(creditedTo([{ author: "Sammy Davis, Jr." }], "Sammy Davis, Jr.").length, 1);
+  assert.equal(creditedTo([{ author: null }], "Iain M. Banks").length, 0);
+  assert.equal(creditedTo(works).length, 3);
+});
+
+test("the page of authors joined in one text keeps their books, also those that name them one by one", () => {
+  const both = "Terry Pratchett, Neil Gaiman";
+  const hits = [
+    abdb("a", "Good Omens", { authors: ["Terry Pratchett", "Neil Gaiman"] }),
+    abdb("b", "Mort", { authors: ["Terry Pratchett"] }),
+    abdb("c", "Stardust", { authors: ["Neil Gaiman"] }),
+  ];
+  assert.deepEqual(creditedTo(hits, both).map((hit) => hit.id), ["a"]);
+  assert.deepEqual(creditedTo([work("1", "Good Omens", { author: both }), work("2", "Mort", { author: "Terry Pratchett" })], both).map((entry) => entry.workId), ["1"]);
+  assert.deepEqual(creditedTo(hits, "Neil Gaiman").map((hit) => hit.id), ["a", "c"]);
+});
+
+test("names without letters or numbers are compared as written", () => {
+  const books = ["!!", "🦊", "C#", "C", "c#"].map((author) => ({ author }));
+  assert.deepEqual(creditedTo(books, "!!"), [{ author: "!!" }]);
+  assert.deepEqual(creditedTo(books, "🦊"), [{ author: "🦊" }]);
+  assert.deepEqual(creditedTo(books, "C#"), [{ author: "C#" }, { author: "c#" }]);
+  assert.equal(sameBook({ title: "Signs", authors: ["!!"] }, { title: "Signs", authors: ["🦊"] }), false);
 });

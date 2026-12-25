@@ -13,6 +13,8 @@ export type BookRowProps = {
   title: string;
   /** One status line. */
   status: string;
+  /** The status line with links in it (an author's page, `AuthorLinks`): the row's own button then lies under them. */
+  linkedStatus?: ReactNode;
   /** A word in front of the status line, in the accent colour ("New · Not in your library" on the Series page). */
   lead?: string | null;
   /** The cover's address; without one the cover is an empty raised square. */
@@ -52,7 +54,7 @@ export type BookRowProps = {
   workId?: string | null;
 };
 
-export function BookRow({ title, status, lead, cover, number, marks = [], progress, onClick, action, failed, trailing, coverIcon, raised, edgeMarks, wrap, workId }: BookRowProps) {
+export function BookRow({ title, status, linkedStatus, lead, cover, number, marks = [], progress, onClick, action, failed, trailing, coverIcon, raised, edgeMarks, wrap, workId }: BookRowProps) {
   const id = useId();
   const numbered = number != null && number !== "";
   const names = [
@@ -92,7 +94,7 @@ export function BookRow({ title, status, lead, cover, number, marks = [], progre
                 {" · "}
               </>
             )}
-            {status}
+            {linkedStatus ?? status}
           </span>
         </span>
         {progress != null && <ProgressBar progress={progress} />}
@@ -122,7 +124,12 @@ export function BookRow({ title, status, lead, cover, number, marks = [], progre
   if (action) {
     return (
       <li className="part-book-row-item" data-action="" data-raised={raised ? "" : undefined} aria-labelledby={onClick ? undefined : names}>
-        {onClick ? (
+        {onClick && linkedStatus ? (
+          <div className="part-book-row discover-linked-row" {...data}>
+            <button type="button" className="discover-row-open" aria-labelledby={names} onClick={onClick} />
+            {body}
+          </div>
+        ) : onClick ? (
           <button type="button" className="part-book-row" {...data} aria-labelledby={names} onClick={onClick}>
             {body}
           </button>
