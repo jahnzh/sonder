@@ -634,17 +634,29 @@ test.describe("#122 reader Back to narration layout",()=>{
   }
  });
 
- test("Now Playing keeps keyboard focus inside the open dialog, and Close gives it back",async({page,browserName})=>{
+ test("Now Playing keeps keyboard focus inside the open dialog",async({page,browserName})=>{
   skipOnMobile(true,"needs a hardware keyboard (Tab, Escape)");
   const dialog=await open(page,browserName,"Layout plain",[390,844],"listen",fromContinue);
   const close=dialog.getByRole("button",{name:"Close now playing",exact:true});
   await close.focus();
-  for(let i=0;i<30;i++){
-   await page.keyboard.press("Tab");
-   expect(await dialog.evaluate(el=>el.contains(document.activeElement))).toBe(true);
-  }
+  // The page notes after each Tab whether the focus is in the dialog: asking it 30 times takes 10 s. A Tab that leaves
+  // the page's own content ends in no key here, so the notes come short.
+  const tabs=await dialog.evaluateHandle((el)=>{
+   const inside:boolean[]=[];
+   window.addEventListener("keyup",(event)=>{if(event.key==="Tab")inside.push(el.contains(document.activeElement));},true);
+   return inside;
+  });
+  for(let i=0;i<30;i++)await page.keyboard.press("Tab");
+  expect(await tabs.jsonValue()).toEqual(Array(30).fill(true));
+  expect(await dialog.evaluate(el=>el.contains(document.activeElement))).toBe(true);
   expect(await page.locator("#root").evaluate(el => (el as HTMLElement).inert)).toBe(true);
-  await tap(page,close);
+ });
+
+ test("Close closes Now playing and gives the mini player its focus back",async({page,browserName})=>{
+  skipOnMobile(true,"needs a hardware keyboard (Tab, Escape)");
+  const dialog=await open(page,browserName,"Layout plain",[390,844],"listen",fromContinue);
+  expect(await page.locator("#root").evaluate(el => (el as HTMLElement).inert)).toBe(true);
+  await tap(page,dialog.getByRole("button",{name:"Close now playing",exact:true}));
   expect(await page.locator("#root").evaluate(el => (el as HTMLElement).inert)).toBe(false);
   await expect(page.locator(".player-dock .dock-book")).toBeFocused();
   // Closed, Now playing leaves the page (it stays mounted only under the Read face's own pages); focus is not in it.
