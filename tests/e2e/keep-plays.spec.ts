@@ -133,6 +133,8 @@ async function playsAtPlace(page: Page, place: number) {
   await expect.poll(async () => (await audioState(page))?.time ?? -1, { timeout: 10_000 }).toBeGreaterThanOrEqual(place - 1);
   expect((await audioState(page))!.time).toBeLessThan(place + 15);
   await advances(page);
+  // Still there: right after a change of source the first time read can be the one of the file being left.
+  expect((await audioState(page))!.time).toBeGreaterThanOrEqual(place);
 }
 
 /** The element plays the service worker's device copy address, never a stream or a Blob URL (#783). */
