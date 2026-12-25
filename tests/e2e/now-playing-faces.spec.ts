@@ -447,7 +447,10 @@ test.describe("answers of the server that are slow, fail or are changed", () => 
     // Only a file's own markers can share a second, not chapters given by hand: the answers put these three at 10.
     await page.route(/\/api\/(library|books|works)/, async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
-      const answer = await route.fetch();
+      // Without the tag of an answer it holds the browser gets a whole one, never a 304.
+      const headers = await route.request().allHeaders();
+      delete headers["if-none-match"];
+      const answer = await route.fetch({ headers });
       await route.fulfill({ response: answer, body: (await answer.text()).replace(/"(start|end)":10\.(25|5)(?=[,}])/g, '"$1":10') });
     });
     await page.goto("/");
