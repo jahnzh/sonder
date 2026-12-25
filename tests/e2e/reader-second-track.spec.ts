@@ -10,7 +10,9 @@ import {READER_WAIT_MS} from "./timing";
 import {openRead} from "./now-playing";
 import {textFrame} from "./reader-view";
 
-test.use({viewport:{width:390,height:844}});
+// The tests answer some of the reader's requests themselves: once a service worker controls the page, WebKit's requests
+// no longer pass page.route (#523), so it is blocked, as in the other reader specs (#596).
+test.use({viewport:{width:390,height:844},serviceWorkers:"block"});
 const imported:string[]=[];
 test.afterEach(async({page})=>{
  await page.unrouteAll({behavior:"ignoreErrors"});

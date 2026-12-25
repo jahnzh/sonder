@@ -58,7 +58,8 @@ async function instrument(page: Page) {
     (window as any).__jumpHandlers = handlers;
     if ("mediaSession" in navigator) {
       const register = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
-      navigator.mediaSession.setActionHandler = (action, handler) => {
+      // On the prototype: WebKit does not keep a function set on the navigator.mediaSession object itself.
+      MediaSession.prototype.setActionHandler = (action, handler) => {
         handlers[action] = handler;
         register(action, handler);
       };

@@ -25,7 +25,8 @@ async function instrument(page: Page) {
       const native = navigator.mediaSession.setActionHandler.bind(
         navigator.mediaSession,
       );
-      navigator.mediaSession.setActionHandler = (action, handler) => {
+      // On the prototype: WebKit does not keep a function set on the navigator.mediaSession object itself.
+      MediaSession.prototype.setActionHandler = (action, handler) => {
         handlers[action] = handler;
         native(action, handler);
       };
@@ -33,7 +34,7 @@ async function instrument(page: Page) {
       (window as any).__positionStates = states;
       const report = navigator.mediaSession.setPositionState?.bind(navigator.mediaSession);
       if (report)
-        navigator.mediaSession.setPositionState = (state?: MediaPositionState) => {
+        MediaSession.prototype.setPositionState = (state?: MediaPositionState) => {
           if (state) states.push({ ...state });
           report(state);
         };
