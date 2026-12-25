@@ -10,7 +10,6 @@ import { test, expect, type Page } from "./device-store";
 import { mkdirSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { readerFixture } from "../reader-fixture";
-import { openRead } from "./now-playing";
 import { gotoRead } from "./read-face";
 import { skipWithoutBlobStore } from "./mobile";
 
@@ -179,8 +178,9 @@ test("a kept book with a ready reading sync reads and follows offline", async ({
   await page.evaluate(() => navigator.serviceWorker.ready);
   await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
   await context.setOffline(true);
-  await page.goto("/");
-  await openRead(page);
+  // A load without a connection, at the reader's own address.
+  await page.goto("about:blank");
+  await page.goto(`/#read/${encodeURIComponent(book.workId)}`);
   const text = page.locator(".inline-reader .reader-viewport .prepared-text");
   await expect(text.getByText("The first paragraph opens here.", { exact: false })).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(".inline-reader")).toHaveAttribute("data-current-passage", interval.paragraphId, { timeout: 30_000 });

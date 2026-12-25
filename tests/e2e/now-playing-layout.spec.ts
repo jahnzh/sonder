@@ -32,7 +32,6 @@ const tap=async(page:Page,l:Locator,timeout?:number)=>{
 };
 /** The ways to a playing book that leave the Library's page alone: the walk over the Book page is slow in WebKit, and "Now Playing without an ebook" makes it at 1280 px. */
 const fromContinue=(page:Page,title:string)=>playFromContinue(page,title,(button)=>tap(page,button));
-const fromItsPlace=(page:Page,title:string)=>playContinueCard(page,title,(button)=>tap(page,button));
 async function importBook(request:APIRequestContext,title:string,withEbook:boolean){
  const response=await request.post("/api/import",{multipart:{title,author:"Layout QA",file:{name:"Narration.mp3",mimeType:"audio/mpeg",buffer:readFileSync("server/demo/alice-01.mp3")}}});
  expect(response.ok()).toBe(true);
@@ -445,7 +444,7 @@ async function showReaderTopbar(page:Page,room:Locator){
  await expect(topbar).toBeVisible({timeout:READER_WAIT_MS.followHighlight});
 }
 /** Seed narration progress and open the aligned Layout reader once for a #122 fixture. */
-async function openAlignedReader(page:Page,browserName:string,request:APIRequestContext,size:readonly [number,number],title="Layout reader"){
+async function openAlignedReader(page:Page,request:APIRequestContext,size:readonly [number,number],title="Layout reader"){
  const {book,ebookId,jobId}=await installLayoutAlignment(request,title);
  const detail=await(await request.get(`/api/alignments/${jobId}/map`)).json();
  expect(detail.recordingId).toBe(book.recordingId);
@@ -466,14 +465,24 @@ async function openAlignedReader(page:Page,browserName:string,request:APIRequest
    return result;
   };
  });
- const dialog=await open(page,browserName,title,size,"read",fromItsPlace);
+ // From the Continue card straight to the reader's address: the mini player and its way in have tests of their own.
+ await page.setViewportSize({width:size[0],height:size[1]});
+ await page.goto("/");
+ await playContinueCard(page,title,(button)=>tap(page,button));
+ await expect(page.locator(".player-dock .dock-book")).toContainText(title);
+ await page.evaluate((address)=>{location.hash=address;},`#read/${encodeURIComponent(book.workId)}`);
+ const dialog=page.getByRole("dialog",{name:"Now playing",exact:true});
+ await expect(dialog).toBeVisible();
+ await expect.poll(()=>dialog.evaluate(el=>el.getAnimations().length)).toBe(0);
  await expect.poll(()=>page.evaluate(()=>(window as any).__layoutPlaySettled),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
  await expect(page.locator(".inline-reader .reader-viewport .prepared-text")).toBeVisible({timeout:READER_WAIT_MS.checkpointRestore});
  const player=dialog.getByRole("region",{name:"Player",exact:true});
  await expect(player).toBeVisible({timeout:READER_WAIT_MS.followHighlight});
- const pause=player.getByRole("button",{name:"Pause narration",exact:true});
- if(await pause.isVisible())await tap(page,pause);
- await expect(player.getByRole("button",{name:"Play narration",exact:true})).toBeVisible();
+ // On a phone the controls show with the head's (#932).
+ if(size[0]<760)await showReaderTopbar(page,dialog.locator(".inline-reader"));
+ const pause=player.getByRole("button",{name:"Pause narration",exact:true}),played=player.getByRole("button",{name:"Play narration",exact:true});
+ // The audio may start only now, which turns Play into Pause.
+ await expect.poll(async()=>{if(await pause.isVisible())await tap(page,pause,1000).catch(()=>{});return played.isVisible();},{timeout:20000}).toBe(true);
  await expect(dialog.locator(".inline-reader")).toHaveAttribute("data-current-passage",/./,{timeout:READER_WAIT_MS.followHighlight});
  // On a phone the foot's controls show with the head's (#587).
  if(size[0]<760)await showReaderTopbar(page,dialog.locator(".inline-reader"));
@@ -514,7 +523,7 @@ test.describe("#122 reader Back to narration layout",()=>{
  for(const state of ["disabled","enabled"] as const){
   test(`chromium: phone transport centred with Back to narration ${state}`,async({page,browserName,request})=>{
    test.skip(browserName!=="chromium","Full width sweep is Chromium-only: engine-independent CSS grid maths; WebKit is slow on the Deck");
-   const {dialog,player}=await openAlignedReader(page,browserName,request,readerCentreSizes[0]);
+   const {dialog,player}=await openAlignedReader(page,request,readerCentreSizes[0]);
    const back=player.getByRole("button",{name:"Back to narration",exact:true});
    await expect(back).toBeVisible();
    if(state==="enabled")await pageAwayFromNarration(page,dialog,back);
@@ -543,7 +552,7 @@ test.describe("#122 reader Back to narration layout",()=>{
  test("chromium: desktop Back to narration stays in the control row across widths",async({page,browserName,request})=>{
   test.skip(browserName!=="chromium","Full width sweep is Chromium-only: engine-independent CSS grid maths; WebKit is slow on the Deck");
   skipOnMobile(true,"desktop layout (min-width: 760px) is not reachable on a phone profile");
-  const {dialog,player}=await openAlignedReader(page,browserName,request,readerDesktopSizes[0]);
+  const {dialog,player}=await openAlignedReader(page,request,readerDesktopSizes[0]);
   const back=player.getByRole("button",{name:"Back to narration",exact:true});
   await expect(back).toBeVisible();
   for(const size of readerDesktopSizes){
@@ -560,7 +569,7 @@ test.describe("#122 reader Back to narration layout",()=>{
  test("chromium: player control DOM and Tab order across phone and desktop",async({page,browserName,request})=>{
   test.skip(browserName!=="chromium","Full width sweep is Chromium-only: engine-independent CSS grid maths; WebKit is slow on the Deck");
   skipOnMobile(true,"needs a hardware keyboard (Tab); desktop layout is not reachable on a phone profile");
-  const {dialog,player}=await openAlignedReader(page,browserName,request,readerSmokeSizes[0]);
+  const {dialog,player}=await openAlignedReader(page,request,readerSmokeSizes[0]);
   const back=player.getByRole("button",{name:"Back to narration",exact:true});
   for(const size of readerSmokeSizes){
    const [width]=size;
@@ -582,7 +591,7 @@ test.describe("#122 reader Back to narration layout",()=>{
    test.skip(browserName==="chromium","Chromium runs the full width sweep instead");
    skipOnMobile(true,"needs a hardware keyboard (Tab); desktop layout is not reachable on a phone profile");
    const [width]=size;
-   const {dialog,player}=await openAlignedReader(page,browserName,request,size);
+   const {dialog,player}=await openAlignedReader(page,request,size);
    const back=player.getByRole("button",{name:"Back to narration",exact:true});
    if(width<760)await showReaderTopbar(page,dialog.locator(".inline-reader"));
    else await expect(page.getByLabel("Contents sidebar")).toBeVisible();
