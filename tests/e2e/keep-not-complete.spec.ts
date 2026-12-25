@@ -204,9 +204,8 @@ test("a full device: This device is full on the book, and the note under Storage
   await expect(kept).toContainText("Audiobook · 5.1 MB", { timeout: 30_000 });
 });
 
-/** A kept book whose save was paused on This device while its first range was held; `asked` counts the save's requests. */
-async function pausedSave(page: Page) {
-  const book = await importBook(page, unique("Paused"));
+/** Keeps the book and pauses its save on This device while its first range was held; `asked` counts the save's requests. */
+async function pausedSave(page: Page, book: Awaited<ReturnType<typeof importBook>>) {
   // The first range of the paused book is held, so the save is running when Pause is tapped.
   let hold = true;
   let requests = 0;
@@ -227,7 +226,7 @@ async function pausedSave(page: Page) {
   await expect(saving).toHaveCount(0);
   hold = false;
   for (const resolve of waiting.splice(0)) resolve();
-  return { book, asked: () => requests };
+  return { asked: () => requests };
 }
 /** Resume on the Book page saves the paused book. */
 async function resume(page: Page, book: { workId: string }) {
@@ -239,7 +238,8 @@ async function resume(page: Page, book: { workId: string }) {
 
 test("a paused save waits with Resume after a reload and resumes on Resume", async ({ page }) => {
   skipWithoutBlobStore();
-  const { book, asked } = await pausedSave(page);
+  const book = await importBook(page, unique("Paused"));
+  const { asked } = await pausedSave(page, book);
   // A reload: the pause stands; nothing is fetched, Now lists it under Waiting with Resume.
   const before = asked();
   await page.reload();
@@ -259,12 +259,13 @@ test("a paused save waits with Resume after a reload and resumes on Resume", asy
 
 test("a paused save is under On device only once it is resumed and complete", async ({ page }) => {
   skipWithoutBlobStore();
-  // A complete kept book first.
+  // A complete kept book first; both are in the library the app reads when it opens.
+  const book = await importBook(page, unique("Paused"));
   const done = await importBook(page, unique("Complete"));
   await page.goto(address(done.workId));
   await keep(page).click();
   await expect(line(page)).toHaveText(/^Audiobook · 5\.1 MB$/, { timeout: 30_000 });
-  const { book } = await pausedSave(page);
+  await pausedSave(page, book);
   // The paused book is not under On device; the complete one is.
   await page.goto("/#library");
   const onDevice = page.getByRole("group", { name: "Filter your library", exact: true }).getByRole("button", { name: "On device", exact: true });
