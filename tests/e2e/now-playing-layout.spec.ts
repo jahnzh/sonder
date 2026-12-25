@@ -30,7 +30,7 @@ const tap=async(page:Page,l:Locator,timeout?:number)=>{
  await expect.poll(async()=>{at=await centre(l);const now=`${at.x} ${at.y}`,still=now===last;last=now;return still;},{intervals:[50],timeout}).toBe(true);
  await page.mouse.click(at.x,at.y);
 };
-/** The ways to a playing book that leave the Library's page alone: the walk over the Book page is slow in WebKit, and "Now Playing without an ebook" makes it. */
+/** The ways to a playing book that leave the Library's page alone: the walk over the Book page is slow in WebKit, and "Now Playing without an ebook" makes it at 1280 px. */
 const fromContinue=(page:Page,title:string)=>playFromContinue(page,title,(button)=>tap(page,button));
 const fromItsPlace=(page:Page,title:string)=>playContinueCard(page,title,(button)=>tap(page,button));
 async function importBook(request:APIRequestContext,title:string,withEbook:boolean){
@@ -169,7 +169,7 @@ for(const size of sizes)test.describe(`at ${size[0]}px`,()=>{
   test(`Now Playing without an ebook is aligned at ${size[0]}px`,async({page,browserName})=>{
    skipOnMobile(size[0]>=760,"desktop layout (min-width: 760px) is not reachable on a phone profile");
    // A book without an EPUB opens on Listen, measured against its board (#593).
-   const dialog=await open(page,browserName,"Layout plain",size);
+   const dialog=await open(page,browserName,"Layout plain",size,"listen",size[0]<760?fromContinue:playFromLibrary);
    await expect(dialog.locator(".now-playing-listen")).toBeVisible();
    const transport=dialog.locator(".now-playing-transport");
    if(size[0]<760){
