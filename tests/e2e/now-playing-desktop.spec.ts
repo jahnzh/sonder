@@ -196,10 +196,14 @@ for (const size of SIZES) {
     const current = chapters.locator('button[aria-current="true"]');
     await expect(current).toHaveCount(1);
     await expect(current.getByRole("img", { name: "Narrating", exact: true })).toBeVisible();
-    // The middle: the cover of 200, the book, and the two groups of the phone without Chapters.
+    // The middle: the responsive cover, the book, and the two groups of the phone without Chapters.
     const middle = face.locator(".now-playing-middle");
     const cover = await rect(middle.locator(".now-playing-cover"));
-    expect([Math.round(cover.width), Math.round(cover.height)]).toEqual([200, 200]);
+    expect(cover.width).toBeGreaterThan(200);
+    expect(cover.width).toBeLessThanOrEqual(300);
+    expect(cover.height).toBeCloseTo(cover.width, 0);
+    await expect(middle.locator(".now-playing-left")).toHaveText(/left in book$/);
+    await expect(current.locator("small")).toHaveText(/\d+:\d{2}/);
     expect(cover.x).toBeGreaterThanOrEqual(nav.x + nav.width);
     await expect(middle.getByRole("heading", { level: 1 })).toHaveText(title);
     await expect(middle.getByText("Desktop QA", { exact: true })).toBeVisible();

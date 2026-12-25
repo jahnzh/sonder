@@ -567,6 +567,8 @@ test.describe("#122 reader Back to narration layout",()=>{
  test("Tab wraps inside Now playing while a closed explanation still holds the focus scope",async({page,browserName})=>{
   skipOnMobile(true,"needs a hardware keyboard (Tab)");
   const dialog=await open(page,browserName,"Layout plain",[390,844]);
+  // A resting pointer on an info mark would open that explanation by itself.
+  await page.mouse.move(0,0);
   const keep=dialog.getByRole("switch",{name:"Keep on this device",exact:true});
   await expect(keep).toBeEnabled();
   await dialog.getByRole("button",{name:"Earlier positions",exact:true}).focus();

@@ -6,8 +6,8 @@
 // Listen: the cover and the book, the timeline, the transport, then Speed, Sleep timer and Chapters, then Plays from,
 // Earlier positions and Keep on this device, as rows. Read: the reader's page with the face control in its head. It
 // replaces the expanded player, its Playback options panel and the reader inside it.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Loader2, Pause, Play } from "lucide-react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { Loader2, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import { Dialog } from "../components/ui/dialog";
 import { PositionHistoryDialog } from "../components/PositionHistoryDialog";
 import { PlaybackTimeline } from "../components/PlaybackTimeline";
@@ -27,17 +27,18 @@ import { goBackFrom, useAddress } from "../navigation";
 import { useWork } from "../library-works-store";
 import { useDeviceEbookChoice } from "../ebook-device-copy";
 import { chosenEbook } from "../ebook-choice";
-import { userStorageKey } from "../lib";
+import { clock, userStorageKey } from "../lib";
 import { useBookSpeed, useHasOwnSpeed, usePlayer } from "../player";
-import { SPEED_MAX, SPEED_MIN, SPEED_STEP, formatSpeed } from "../playback-speed";
+import { SPEED_MAX, SPEED_MIN, SPEED_STEP, formatSpeed, timeAtSpeed } from "../playback-speed";
 import { SLEEP_CHOICES, formatSleep, sleepShown } from "../sleep-timer";
-import { chapterTimeLeft, currentChapter, listeningChapters, type ListeningChapter } from "../chapters";
+import { chapterBeside, chapterTimeLeft, currentChapter, currentChapterIndex, listeningChapters, playbackTimeline, type ListeningChapter } from "../chapters";
 import { listenChapterLine, listenPlaces, useDesktop } from "../now-playing-desktop";
 import { isReaderPage, openedFromListen, useOpenerAny } from "../reader-pages";
 import { type Face, faceFacts, faceKeyName, faceToOpen, prepareOnOpen, readFace } from "../now-playing-face";
 import { tip } from "../tooltip-texts";
 import type { DeviceSaveRecord } from "../device-saves";
 import type { Book, Download, DownloadPart, LibraryWork } from "../types";
+import { lengthLine } from "./audiobook-model";
 import { chosenRecording } from "./book-model";
 import { KeepItems } from "./keep-item";
 import { PlaysFromRow } from "./plays-from";
@@ -234,6 +235,7 @@ function ListenChapterList({ book, current, onChoose }: { book: Book; current: L
           >
             {now && <HeadphonesIcon />}
             <span>{chapter.title}</span>
+            {chapter.end > chapter.start && <small aria-hidden="true">{clock(chapter.end - chapter.start)}</small>}
           </button>
         );
       })}
@@ -308,13 +310,20 @@ function ListenFace({
   // beside, so no control is in two places.
   const places = listenPlaces(desktop);
   const chapterLine = desktop ? listenChapterLine(chapterTitle, chapter ? chapterTimeLeft(chapter, position, speed) : null) : chapterTitle;
+  const whole = trackId ? playbackTimeline(book, trackId, position, playsThis ? p.length : 0, "book") : null;
+  const left = whole?.scope === "book" ? lengthLine(timeAtSpeed(whole.duration - whole.position, speed)) : "";
   const intro = (
     <div className="now-playing-intro">
       <Cover className="now-playing-cover" src={cover} title={work.title || book.title} author={work.author || book.author} workId={work.workId} />
       <div className="now-playing-names">
-        <h1 className={desktop ? "type-title" : "type-heading"}>{work.title || book.title}</h1>
+        <h1 className="type-title">{work.title || book.title}</h1>
         <p className={desktop ? "type-body" : "type-label"}>{work.author || book.author}</p>
-        {chapterLine && <p className="type-label now-playing-chapter">{chapterLine}</p>}
+        {(chapterLine || left) && (
+          <div className="now-playing-place type-label">
+            {chapterLine && <span className="now-playing-chapter">{chapterLine}</span>}
+            {left && <span className="now-playing-left">{left} left in book</span>}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -323,8 +332,53 @@ function ListenFace({
       <PlaybackTimeline book={book} compact={desktop} scoped={desktop} />
     </div>
   );
+  const playChapter = (target: ListeningChapter) => p.play(book, target.track, target.start, { kind: "chapter" });
+  const chapters = !desktop && trackId ? listeningChapters(book) : [];
+  const shown = trackId ? currentChapterIndex(chapters, trackId, position) : -1;
+  // The chapter Previous or Next last asked for, until the player is there or its load ended: the place shown is still
+  // the old one meanwhile, and the next press counts from here.
+  const asked = useRef<ListeningChapter | null>(null);
+  const [, askedChanged] = useReducer((n: number) => n + 1, 0);
+  const ask = (target: ListeningChapter | null) => {
+    asked.current = target;
+    askedChanged();
+  };
+  const askedIndex = chapters.findIndex((item) => item.track.id === asked.current?.track.id && item.start === asked.current.start);
+  const arrived = askedIndex >= 0 && chapter?.track.id === asked.current?.track.id && chapter?.start === asked.current?.start;
+  // Before the next press, which may ask for another.
+  useLayoutEffect(() => {
+    if (arrived) asked.current = null;
+  }, [arrived]);
+  const openChapter = (target: ListeningChapter) => {
+    ask(null);
+    void playChapter(target);
+  };
+  function jumpTo(target: ListeningChapter) {
+    ask(target);
+    void playChapter(target).finally(() => {
+      if (asked.current === target) ask(null);
+    });
+  }
+  // Previous and Next chapter beside the phone's transport; a desktop has the chapters in the list beside.
+  function chapterJump(direction: -1 | 1) {
+    if (chapters.length < 2) return null;
+    const target = chapterBeside(chapters, askedIndex >= 0 ? askedIndex : shown, direction);
+    const Icon = direction < 0 ? SkipBack : SkipForward;
+    return (
+      <button
+        type="button"
+        className="now-playing-jump"
+        aria-label={direction < 0 ? "Previous chapter" : "Next chapter"}
+        disabled={!target}
+        onClick={() => target && jumpTo(target)}
+      >
+        <Icon size={20} aria-hidden="true" />
+      </button>
+    );
+  }
   const transport = (
     <div className="now-playing-transport">
+      {chapterJump(-1)}
       <button type="button" className="now-playing-skip type-label" aria-label="Rewind 30 seconds" disabled={!playsThis} onClick={() => p.skip(-30)}>
         −30
       </button>
@@ -334,9 +388,9 @@ function ListenFace({
       <button type="button" className="now-playing-skip type-label" aria-label="Forward 30 seconds" disabled={!playsThis} onClick={() => p.skip(30)}>
         +30
       </button>
+      {chapterJump(1)}
     </div>
   );
-  const openChapter = (target: ListeningChapter) => void p.play(book, target.track, target.start, { kind: "chapter" });
   const rows = (
     <>
       {showUpdate && <NativeAppUpdate inDialog />}
