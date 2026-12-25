@@ -382,12 +382,16 @@ async function sampleFrames(page:Page){
   requestAnimationFrame(tick);
  });
 }
+// Three tests a window, each beginning with the jump the one before ended with, so every step of the row is made.
 for(const [label,viewport] of [["phone",{width:390,height:844}],["desktop",{width:1440,height:900}]] as const)
-test(`following narration on ${label} never paints another page on the way`,async({page})=>{
- test.setTimeout(60_000);
+test.describe(()=>{
+// A desktop's window has a desktop's pixels: at an iPhone profile's three to a point WebKit takes 5 s for a jump.
+if(label==="desktop")test.use({deviceScaleFactor:1});
+for(const [row,way] of [["near","sentence by sentence"],["over","across a chapter end and to the next one"],["far","by long jumps in both directions"]] as const)
+test(`following narration on ${label} ${way} never paints another page on the way`,async({page})=>{
  skipOnMobile(label==="desktop","desktop layout (min-width: 900px) is not reachable on a phone profile");
  await page.setViewportSize(viewport);
- const {map,title}=await fixture(page,`Follow pages ${label}`);
+ const {map,title}=await fixture(page,`Follow pages ${label} ${row}`);
  await start(page,title);
  const room=page.locator(".inline-reader");
  await sampleFrames(page);
@@ -399,8 +403,8 @@ test(`following narration on ${label} never paints another page on the way`,asyn
  const usable=map.intervals.filter((i:any)=>at(i)<i.end);
  const one=usable.filter((i:any)=>i.section===0),two=usable.filter((i:any)=>i.section===1);
  const late=one.length-6;
- // Sentence by sentence on a later page of a chapter, across the chapter end, and long jumps in both directions.
- const jumps:[string,any][]=[
+ const steps:[string,any][]=[
+  // Sentence by sentence on a later page of a chapter, across the chapter end, and long jumps in both directions.
   ["chapter one late",one[late]],
   ["next sentence",one[late+1]],
   ["next sentence again",one[late+2]],
@@ -409,6 +413,7 @@ test(`following narration on ${label} never paints another page on the way`,asyn
   ["chapter one end",one[one.length-1]],
   ["chapter two end again",two[two.length-1]],
  ];
+ const from={near:0,over:2,far:4}[row],jumps=steps.slice(from,from+3);
  for(const [name,interval] of jumps){
   await page.evaluate((mark)=>{(window as any).__mark=mark;},name);
   await showControls(page,".inline-reader");
@@ -431,6 +436,7 @@ test(`following narration on ${label} never paints another page on the way`,asyn
   const allowed=new Set([...origin,...target]);
   for(const shown of painted)expect(shown.filter(key=>!allowed.has(key)),name).toEqual([]);
  }
+});
 });
 
 test("a cached sync map is not used once the server refuses it", async ({page}) => {

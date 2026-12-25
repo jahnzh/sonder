@@ -8,7 +8,7 @@
 // while the spec holds the token (`POST /api/__fixture/alignment-hold`), so the real new job stays running over the
 // real map in use for as long as the spec needs. The suite runs the window runner, so the whole-book stages are routed
 // into the listing's `rebuild` on the Reading sync page only; the reader's page reads the server's own answers.
-import { test, expect, type Page, type Response } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page, type Response } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { readerFixture } from "../reader-fixture";
@@ -118,9 +118,12 @@ async function routeStages(page: Page, ebook: string) {
   });
 }
 
-test("Prepare again on a ready book keeps the reader following; Cancel leaves the page as before", async ({ page, context }) => {
-  test.setTimeout(60_000);
-  const pair = await readyPair(page, "Prepared again");
+/**
+ * A ready book open in two tabs: the reader, following a sentence of the map in use, and the Reading sync page, where
+ * Prepare again was pressed. The new job's worker requests are held, so it stays running over the map in use.
+ */
+async function preparingAgain(page: Page, context: BrowserContext, name: string) {
+  const pair = await readyPair(page, name);
   const first = await pair.map();
   const before = await pair.listed();
   const interval = first.intervals[Math.min(2, first.intervals.length - 1)];
@@ -150,9 +153,14 @@ test("Prepare again on a ready book keeps the reader following; Cancel leaves th
   await shownPage(sync).getByRole("button", { name: "Prepare again", exact: true }).click();
   expect((await prepared).postDataJSON()).toEqual({ ebookId: pair.ebook, recordingId: pair.recordingId });
   await expect.poll(() => heldRequests(page, pair.token), { timeout: 20000 }).toBeGreaterThan(0);
+  await expect(shownPage(sync)).toHaveAttribute("data-state", "preparing-again", { timeout: 9000 });
+  return { pair, first, before, interval, reader, mapAnswers, sync, errors, asBefore, stateBefore, readyName };
+}
+
+test("Prepare again on a ready book keeps the reader following while the new job runs", async ({ page, context }) => {
+  const { pair, first, before, interval, reader, mapAnswers, sync, errors, readyName } = await preparingAgain(page, context, "Prepared again");
 
   // The page: the map in use, its line, then the Preparing again group with the new job's steps, Pause, Cancel, the note.
-  await expect(shownPage(sync)).toHaveAttribute("data-state", "preparing-again", { timeout: 9000 });
   expect(await captions(sync)).toEqual(["STATUS", "PREPARING AGAIN"]);
   await expect(statusRows(sync)).toHaveText([`${readyName}In use until the new one is ready`]);
   await expect(shownPage(sync).getByRole("button", { name: "About Preparing again", exact: true })).toBeVisible();
@@ -183,6 +191,11 @@ test("Prepare again on a ready book keeps the reader following; Cancel leaves th
   expect(await heldRequests(page, pair.token)).toBeGreaterThan(0);
   expect(mapAnswers.filter((status) => status !== 200 && status !== 304)).toEqual([]);
   expect(mapAnswers.length).toBeGreaterThan(0);
+  expect(errors).toEqual([]);
+});
+
+test("Cancel of a Prepare again leaves the page as before, and the reader still follows", async ({ page, context }) => {
+  const { pair, first, before, interval, reader, mapAnswers, sync, errors, asBefore, stateBefore } = await preparingAgain(page, context, "Prepared and cancelled");
 
   // Cancel: the page reads as before Prepare again; the map in use stays, and the reader still follows.
   const cancelled = sync.waitForRequest((request) => isAction(request, pair.job.id));
