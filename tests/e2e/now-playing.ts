@@ -1,7 +1,7 @@
 // Now playing as one screen with Listen and Read (#593): how the specs reach its faces. The mini player opens it on
 // its face rule (Listen the first time, then the face last shown for the work on this device); the head's Listen or
 // Read control switches faces. Read's head shows its controls only after a tap on the head or the foot (#932).
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { tapHead } from "./reader-controls";
 
 export const nowPlaying = (page: Page) => page.getByRole("dialog", { name: "Now playing", exact: true });
@@ -18,9 +18,13 @@ export async function showReadControls(page: Page) {
   await expect(topbar).toBeVisible();
 }
 
+/** How a helper here clicks a button; a spec for a slow browser can give its own. */
+type Click = (button: Locator) => Promise<void>;
+const click: Click = (button) => button.click();
+
 /** Opens Now playing from the mini player, on whichever face its rule picks; resolves to that face. */
-export async function openNowPlaying(page: Page): Promise<"listen" | "read"> {
-  await page.locator(".player-dock .dock-book").click();
+export async function openNowPlaying(page: Page, press = click): Promise<"listen" | "read"> {
+  await press(page.locator(".player-dock .dock-book"));
   await expect(nowPlaying(page)).toBeVisible();
   await expect.poll(() => page.evaluate(() => location.hash.split("/")[0])).toMatch(/^#(listen|read)$/);
   return (await page.evaluate(() => location.hash.split("/")[0])) === "#read" ? "read" : "listen";
@@ -37,10 +41,10 @@ export async function openListen(page: Page) {
 }
 
 /** Now playing on its Read face, from the mini player: the reader that replaced "Open ebook reader". */
-export async function openRead(page: Page) {
-  if ((await openNowPlaying(page)) === "listen") {
+export async function openRead(page: Page, press = click) {
+  if ((await openNowPlaying(page, press)) === "listen") {
     await expect(listenFace(page)).toBeVisible();
-    await listenFace(page).getByRole("radio", { name: "Read", exact: true }).click();
+    await press(listenFace(page).getByRole("radio", { name: "Read", exact: true }));
   }
   await expect(page.locator(".now-playing-screen .reader-viewport")).toBeVisible();
 }

@@ -6,7 +6,7 @@ import {readFileSync} from "node:fs";
 import {readerFixture} from "../reader-fixture";
 import {skipOnMobile} from "./mobile";
 import {READER_WAIT_MS} from "./timing";
-import { playFromLibrary } from "./library-play";
+import { playContinueCard, playFromContinue, playFromLibrary } from "./library-play";
 import {openListen,openRead} from "./now-playing";
 import { tapHead } from "./reader-controls";
 // Geometry regression checks for issues #1 (seek/heading alignment) and #2 (reader-first Now Playing), on Now playing's
@@ -17,14 +17,22 @@ const readerCentreSizes=[[360,740],[390,844],[412,915]] as const;
 const readerDesktopSizes=[[760,800],[900,800],[1280,800],[1600,800]] as const;
 // Smoke (#122): phone + one desktop width for Firefox/WebKit (Chromium runs the full sweep).
 const readerSmokeSizes=[[390,844],[1280,800]] as const;
-// WebKit draws the reader several times slower than the others on the ARM test host (#908).
-test.beforeEach(({browserName})=>{if(browserName==="webkit")test.setTimeout(60_000);});
 /** Geometry via getBoundingClientRect — Playwright's boundingBox waits for "stable", which WebKit may not reach while the text keeps reflowing. */
 const boxOf=async(l:Locator)=>{
  await expect(l).toBeVisible({timeout:READER_WAIT_MS.followHighlight});
  return l.evaluate((el)=>{const r=el.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};});
 };
 const centre=async(l:Locator)=>{const b=await boxOf(l);return {x:b.x+b.width/2,y:b.y+b.height/2,box:b};};
+/** A click on the middle of a button that stands still. Playwright's own click waits for several frames, which take WebKit seconds each here. */
+const tap=async(page:Page,l:Locator,timeout?:number)=>{
+ await l.evaluate((el)=>el.scrollIntoView({block:"nearest",inline:"nearest"}));
+ let last="",at={x:0,y:0};
+ await expect.poll(async()=>{at=await centre(l);const now=`${at.x} ${at.y}`,still=now===last;last=now;return still;},{intervals:[50],timeout}).toBe(true);
+ await page.mouse.click(at.x,at.y);
+};
+/** The ways to a playing book that leave the Library's page alone: the walk over the Book page is slow in WebKit, and "Now Playing without an ebook" makes it. */
+const fromContinue=(page:Page,title:string)=>playFromContinue(page,title,(button)=>tap(page,button));
+const fromItsPlace=(page:Page,title:string)=>playContinueCard(page,title,(button)=>tap(page,button));
 async function importBook(request:APIRequestContext,title:string,withEbook:boolean){
  const response=await request.post("/api/import",{multipart:{title,author:"Layout QA",file:{name:"Narration.mp3",mimeType:"audio/mpeg",buffer:readFileSync("server/demo/alice-01.mp3")}}});
  expect(response.ok()).toBe(true);
@@ -34,10 +42,10 @@ async function importBook(request:APIRequestContext,title:string,withEbook:boole
  // EPUB imports deduplicate by bytes across the whole browser run, not by work.
  expect((await request.post(`/api/ebooks/import?workId=${book.workId}`,{multipart:{file:{name:"Companion.epub",mimeType:"application/epub+zip",buffer:await readerFixture({language:"en-NZ",title})}}})).ok()).toBe(true);
 }
-async function open(page:Page,browserName:string,title:string,[width,height]:readonly [number,number],face:"listen"|"read"="listen"){
+async function open(page:Page,browserName:string,title:string,[width,height]:readonly [number,number],face:"listen"|"read"="listen",play=playFromLibrary){
  await page.setViewportSize({width,height});
  await page.goto("/");
- await playFromLibrary(page, title);
+ await play(page, title);
  // Headless Firefox/WebKit may refuse to start audio; the layout only needs the book loaded and paused.
  const dock=page.locator(".player-dock");
  await expect(dock.locator(".dock-book")).toContainText(title);
@@ -49,8 +57,8 @@ async function open(page:Page,browserName:string,title:string,[width,height]:rea
   const play=dock.getByRole("button",{name:"Play",exact:true});
   await expect.poll(async()=>{
    if(await pause.isVisible()){
-    try{await pause.click({timeout:1000});}
-    catch{/* Pause raced away or was not clickable; retry on the next poll. */}
+    try{await tap(page,pause,1000);await play.waitFor({timeout:2000});}
+    catch{/* Pause raced away or the audio went on; retry on the next poll. */}
    }
    return play.isVisible();
   },{timeout:20000}).toBe(true);
@@ -61,10 +69,20 @@ async function open(page:Page,browserName:string,title:string,[width,height]:rea
  await page.mouse.move(0,0);
  await checkTransport(page,page.locator(".player-dock .transport"));
  // The mini player opens Now playing on its face rule (Listen the first time); the head's control switches faces (#593).
- if(face==="read")await openRead(page);else await openListen(page);
+ if(face==="read")await openRead(page,(button)=>tap(page,button));else await openListen(page);
  const dialog=page.getByRole("dialog",{name:"Now playing",exact:true});
  await expect(dialog).toBeVisible();
  // Wait until the open animation (scale/translate) has finished before measuring.
+ await expect.poll(()=>dialog.evaluate(el=>el.getAnimations().length)).toBe(0);
+ return dialog;
+}
+/** The reader of "Layout reader", opened at its address: the way there from the mini player has a test of its own. */
+async function openReaderAtItsAddress(page:Page,[width,height]:readonly [number,number]){
+ await page.setViewportSize({width,height});
+ const books=await(await page.request.get("/api/books")).json();
+ await page.goto(`/#read/${encodeURIComponent(books.find((b:any)=>b.title==="Layout reader").workId)}`);
+ const dialog=page.getByRole("dialog",{name:"Now playing",exact:true});
+ await expect(page.locator(".inline-reader .reader-viewport .prepared-text")).toBeVisible({timeout:READER_WAIT_MS.followHighlight});
  await expect.poll(()=>dialog.evaluate(el=>el.getAnimations().length)).toBe(0);
  return dialog;
 }
@@ -145,116 +163,136 @@ test.beforeAll(async({request})=>{
  if(!books.some((b:any)=>b.title==="Layout plain"))await importBook(request,"Layout plain",false);
  if(!books.some((b:any)=>b.title==="Layout reader"))await importBook(request,"Layout reader",true);
 });
-for(const size of sizes){
- test(`Now Playing without an ebook is aligned at ${size[0]}px`,async({page,browserName})=>{
-  skipOnMobile(size[0]>=760,"desktop layout (min-width: 760px) is not reachable on a phone profile");
-  // A book without an EPUB opens on Listen, measured against its board (#593).
-  const dialog=await open(page,browserName,"Layout plain",size);
-  await expect(dialog.locator(".now-playing-listen")).toBeVisible();
-  const transport=dialog.locator(".now-playing-transport");
-  if(size[0]<760){
-   await checkListenTransport(page,transport);
-   await checkTimeline(dialog,transport);
-  }else await checkDesktopListenFooter(page,dialog);
-  // The head: Close, Listen or Read, the book's page, 44 high on one line and in the window.
-  const close=await centre(dialog.getByRole("button",{name:"Close now playing",exact:true}));
-  const faces=await centre(dialog.getByRole("radiogroup",{name:"Listen or read",exact:true}));
-  const bookPage=await centre(dialog.getByRole("button",{name:"Open this book’s page",exact:true}));
-  for(const item of [close,faces,bookPage]){
-   expect(Math.round(item.box.height)).toBe(44);
-   expect(Math.abs(item.y-close.y)).toBeLessThanOrEqual(1);
-   expect(item.box.x).toBeGreaterThanOrEqual(0);expect(item.box.x+item.box.width).toBeLessThanOrEqual(size[0]);
-  }
-  expect(close.x).toBeLessThan(faces.x);expect(faces.x).toBeLessThan(bookPage.x);
-  // Read does not exist for this book; the suite's administrator gets Get ebook from it, so it is not off.
-  await expect(dialog.getByRole("radio",{name:"Listen",exact:true})).toHaveAttribute("aria-checked","true");
- });
- test(`reader-first Now Playing is aligned at ${size[0]}px`,async({page,browserName})=>{
-  skipOnMobile(size[0]>=760,"desktop layout (min-width: 760px) is not reachable on a phone profile");
-  const [width,height]=size;
-  const dialog=await open(page,browserName,"Layout reader",size,"read");
-  await expect(page.locator(".inline-reader .reader-viewport .prepared-text")).toBeVisible();
-  // On a phone the foot's transport row shows with the controls (#587); at rest the foot has a small Play only.
-  if(width<760)await showReaderTopbar(page,dialog.locator(".inline-reader"));
-  // With an ebook, Now Playing is the full-screen reader with one player bar (#22).
-  await expect(dialog.locator(".now-playing-transport")).toBeHidden();
-  const player=dialog.getByRole("region",{name:"Player",exact:true});
-  const back=player.getByRole("button",{name:"Back 30 seconds",exact:true}),forward=player.getByRole("button",{name:"Forward 30 seconds",exact:true});
-  const play=await centre(player.getByRole("button",{name:/^(Play|Pause) narration$/}));
-  const seeks=[];
-  for(const button of [back,forward]){
-   const b=await centre(button),icon=await centre(button.locator("svg")),label=await centre(button.locator("span"));
-   expect(b.box.width).toBeGreaterThanOrEqual(44);expect(b.box.height).toBeGreaterThanOrEqual(44);
-   for(const axis of ["x","y"] as const){
-    expect(Math.abs(label[axis]-icon[axis])).toBeLessThanOrEqual(1);
-    expect(Math.abs(icon[axis]-b[axis])).toBeLessThanOrEqual(1);
+for(const size of sizes)test.describe(`at ${size[0]}px`,()=>{
+ // A desktop window has a desktop's pixels, also in the iPhone projects.
+ if(size[0]>=760)test.use({deviceScaleFactor:1});
+  test(`Now Playing without an ebook is aligned at ${size[0]}px`,async({page,browserName})=>{
+   skipOnMobile(size[0]>=760,"desktop layout (min-width: 760px) is not reachable on a phone profile");
+   // A book without an EPUB opens on Listen, measured against its board (#593).
+   const dialog=await open(page,browserName,"Layout plain",size);
+   await expect(dialog.locator(".now-playing-listen")).toBeVisible();
+   const transport=dialog.locator(".now-playing-transport");
+   if(size[0]<760){
+    await checkListenTransport(page,transport);
+    await checkTimeline(dialog,transport);
+   }else await checkDesktopListenFooter(page,dialog);
+   // The head: Close, Listen or Read, the book's page, 44 high on one line and in the window.
+   const close=await centre(dialog.getByRole("button",{name:"Close now playing",exact:true}));
+   const faces=await centre(dialog.getByRole("radiogroup",{name:"Listen or read",exact:true}));
+   const bookPage=await centre(dialog.getByRole("button",{name:"Open this book’s page",exact:true}));
+   for(const item of [close,faces,bookPage]){
+    expect(Math.round(item.box.height)).toBe(44);
+    expect(Math.abs(item.y-close.y)).toBeLessThanOrEqual(1);
+    expect(item.box.x).toBeGreaterThanOrEqual(0);expect(item.box.x+item.box.width).toBeLessThanOrEqual(size[0]);
    }
-   expect(Math.abs(b.y-play.y)).toBeLessThanOrEqual(1);
-   seeks.push(b);
-  }
-  expect(Math.abs((play.x-seeks[0].x)-(seeks[1].x-play.x))).toBeLessThanOrEqual(1);
-  const timer=player.getByRole("button",{name:/^Sleep timer: /});
-  const timerBox=await centre(timer),forwardBox=await boxOf(forward);
-  // The timer is on the transport's row: the foot's lower row on a phone, the footer's one row on a desktop (#595).
-  expect(Math.abs(timerBox.y-play.y)).toBeLessThanOrEqual(2);
-  expect(timerBox.box.width).toBeGreaterThanOrEqual(44);
-  expect(timerBox.box.x+timerBox.box.width).toBeLessThanOrEqual(width);
-  expect(timerBox.box.x).toBeGreaterThanOrEqual(forwardBox.x+forwardBox.width);
-  // The sleep timer opens its pop-up above its button with its presets (#589, #890); it stays in the window and the
-  // transport row stays.
-  await timer.click();
-  const popup=page.getByRole("group",{name:"Sleep timer",exact:true});
-  const preset=popup.getByRole("button",{name:"15 min",exact:true});
-  await expect(preset).toBeVisible();
-  const rowBox=await boxOf(popup);
-  expect(rowBox.x).toBeGreaterThanOrEqual(0);expect(rowBox.x+rowBox.width).toBeLessThanOrEqual(width);
-  await expect(forward).toBeVisible();
-  await preset.click();
-  await expect(popup).toHaveCount(0);
-  await expect(timer).toContainText("15 min");
-  await timer.click();
-  await popup.getByRole("button",{name:"Off",exact:true}).click();
-  await expect(popup).toHaveCount(0);
-  await expect(timer).toHaveAccessibleName("Sleep timer: off");
-  const box=await boxOf(dialog);
-  expect(box.y).toBeGreaterThanOrEqual(0); expect(box.y+box.height).toBeLessThanOrEqual(height);
-  expect((await boxOf(page.locator(".inline-reader .reader-viewport"))).height).toBeGreaterThan(height*.6);
-  const surface=await page.locator(".inline-reader").evaluate(el=>getComputedStyle(el).backgroundColor);
-  // The text lies on the reader's surface: nothing between the prepared text and the room paints another colour.
-  expect(await page.locator(".inline-reader .reader-viewport .prepared-text").evaluate((text,surface)=>{
-   const room=text.closest(".inline-reader")!,others:string[]=[];
-   for(let el:Element|null=text;el&&el!==room;el=el.parentElement){
-    const colour=getComputedStyle(el).backgroundColor;
-    if(colour!=="rgba(0, 0, 0, 0)"&&colour!=="transparent"&&colour!==surface)others.push(`${el.className}: ${colour}`);
+   expect(close.x).toBeLessThan(faces.x);expect(faces.x).toBeLessThan(bookPage.x);
+   // Read does not exist for this book; the suite's administrator gets Get ebook from it, so it is not off.
+   await expect(dialog.getByRole("radio",{name:"Listen",exact:true})).toHaveAttribute("aria-checked","true");
+  });
+  test(`reader-first Now Playing is aligned at ${size[0]}px`,async({page})=>{
+   skipOnMobile(size[0]>=760,"desktop layout (min-width: 760px) is not reachable on a phone profile");
+   const [width,height]=size;
+   const dialog=await openReaderAtItsAddress(page,size);
+   // On a phone the foot's transport row shows with the controls (#587); at rest the foot has a small Play only.
+   if(width<760)await showReaderTopbar(page,dialog.locator(".inline-reader"));
+   // With an ebook, Now Playing is the full-screen reader with one player bar (#22).
+   await expect(dialog.locator(".now-playing-transport")).toBeHidden();
+   const player=dialog.getByRole("region",{name:"Player",exact:true});
+   const back=player.getByRole("button",{name:"Back 30 seconds",exact:true}),forward=player.getByRole("button",{name:"Forward 30 seconds",exact:true});
+   const play=await centre(player.getByRole("button",{name:/^(Play|Pause) narration$/}));
+   const seeks=[];
+   for(const button of [back,forward]){
+    const b=await centre(button),icon=await centre(button.locator("svg")),label=await centre(button.locator("span"));
+    expect(b.box.width).toBeGreaterThanOrEqual(44);expect(b.box.height).toBeGreaterThanOrEqual(44);
+    for(const axis of ["x","y"] as const){
+     expect(Math.abs(label[axis]-icon[axis])).toBeLessThanOrEqual(1);
+     expect(Math.abs(icon[axis]-b[axis])).toBeLessThanOrEqual(1);
+    }
+    expect(Math.abs(b.y-play.y)).toBeLessThanOrEqual(1);
+    seeks.push(b);
    }
-   return others;
-  },surface)).toEqual([]);
-  // The controls shown above stay until the next tap (#587: no timer); this shows them if anything hid them.
-  if(width<760)await showReaderTopbar(page,dialog.locator(".inline-reader"));
-  // The bar is the narration's position; the page follows it.
-  await expect(player.getByRole("slider",{name:/^Seek in /})).toBeVisible();
-  await expect(player.getByRole("slider",{name:"Position in book"})).toHaveCount(0);
-  // Read's head carries the face control after Close (#593).
-  await expect(dialog.locator(".inline-reader .reader-topbar").getByRole("radio",{name:"Read",exact:true})).toHaveAttribute("aria-checked","true");
-  const names=["Close reader","Bookmark current sentence","Search this book","Reader appearance","Back to narration","Back 30 seconds","Play narration","Forward 30 seconds",/^Sleep timer: /];
-  if(width<760)names.push("Chapters");
-  for(const name of names){
-   // The transport button reads "Play narration" or "Pause narration" depending on whether the tap above started playback.
-   const button=dialog.locator(".inline-reader").getByRole("button",{name:name==="Play narration"?/^(Play|Pause) narration$/:name,exact:true});
-   await expect(button).toBeVisible();
-   const rect=await boxOf(button);
-   expect(rect.width).toBeGreaterThanOrEqual(44);
-   expect(rect.x).toBeGreaterThanOrEqual(0); expect(rect.x+rect.width).toBeLessThanOrEqual(width);
-   expect(rect.y).toBeGreaterThanOrEqual(0); expect(rect.y+rect.height).toBeLessThanOrEqual(height);
-  }
-  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
-  if(width>=760) await expect(page.getByLabel("Contents sidebar")).toBeVisible();
-  // Escape works from the reader's own controls.
-  await dialog.locator(".inline-reader").getByRole("button",{name:"Search this book",exact:true}).focus();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
- });
-}
+   expect(Math.abs((play.x-seeks[0].x)-(seeks[1].x-play.x))).toBeLessThanOrEqual(1);
+   const timer=player.getByRole("button",{name:/^Sleep timer: /});
+   const timerBox=await centre(timer),forwardBox=await boxOf(forward);
+   // The timer is on the transport's row: the foot's lower row on a phone, the footer's one row on a desktop (#595).
+   expect(Math.abs(timerBox.y-play.y)).toBeLessThanOrEqual(2);
+   expect(timerBox.box.width).toBeGreaterThanOrEqual(44);
+   expect(timerBox.box.x+timerBox.box.width).toBeLessThanOrEqual(width);
+   expect(timerBox.box.x).toBeGreaterThanOrEqual(forwardBox.x+forwardBox.width);
+   const box=await boxOf(dialog);
+   expect(box.y).toBeGreaterThanOrEqual(0); expect(box.y+box.height).toBeLessThanOrEqual(height);
+   expect((await boxOf(page.locator(".inline-reader .reader-viewport"))).height).toBeGreaterThan(height*.6);
+   const surface=await page.locator(".inline-reader").evaluate(el=>getComputedStyle(el).backgroundColor);
+   // The text lies on the reader's surface: nothing between the prepared text and the room paints another colour.
+   expect(await page.locator(".inline-reader .reader-viewport .prepared-text").evaluate((text,surface)=>{
+    const room=text.closest(".inline-reader")!,others:string[]=[];
+    for(let el:Element|null=text;el&&el!==room;el=el.parentElement){
+     const colour=getComputedStyle(el).backgroundColor;
+     if(colour!=="rgba(0, 0, 0, 0)"&&colour!=="transparent"&&colour!==surface)others.push(`${el.className}: ${colour}`);
+    }
+    return others;
+   },surface)).toEqual([]);
+  });
+  // These look at what the taps do. An iPhone's three pixels to a point make each repaint take seconds in WebKit without
+  // a graphics card, and the text is measured at them in the test above.
+  test.describe("drawn at one pixel to a point",()=>{
+   test.use({deviceScaleFactor:1});
+   test(`reader-first Now Playing opens from the mini player at ${size[0]}px`,async({page,browserName})=>{
+    skipOnMobile(size[0]>=760,"desktop layout (min-width: 760px) is not reachable on a phone profile");
+    const dialog=await open(page,browserName,"Layout reader",size,"read",fromContinue);
+    await expect(dialog.locator(".inline-reader .reader-viewport .prepared-text")).toBeVisible({timeout:READER_WAIT_MS.followHighlight});
+   });
+   test(`reader-first Now Playing has its sleep timer, its controls and Escape at ${size[0]}px`,async({page})=>{
+    skipOnMobile(size[0]>=760,"desktop layout (min-width: 760px) is not reachable on a phone profile");
+    const [width,height]=size;
+    const dialog=await openReaderAtItsAddress(page,size);
+    if(width<760)await showReaderTopbar(page,dialog.locator(".inline-reader"));
+    const player=dialog.getByRole("region",{name:"Player",exact:true});
+    const forward=player.getByRole("button",{name:"Forward 30 seconds",exact:true});
+    const timer=player.getByRole("button",{name:/^Sleep timer: /});
+    // The sleep timer opens its pop-up above its button with its presets (#589, #890); it stays in the window and the
+    // transport row stays.
+    await tap(page,timer);
+    const popup=page.getByRole("group",{name:"Sleep timer",exact:true});
+    const preset=popup.getByRole("button",{name:"15 min",exact:true});
+    await expect(preset).toBeVisible();
+    const rowBox=await boxOf(popup);
+    expect(rowBox.x).toBeGreaterThanOrEqual(0);expect(rowBox.x+rowBox.width).toBeLessThanOrEqual(width);
+    await expect(forward).toBeVisible();
+    await tap(page,preset);
+    await expect(popup).toHaveCount(0);
+    await expect(timer).toContainText("15 min");
+    await tap(page,timer);
+    await tap(page,popup.getByRole("button",{name:"Off",exact:true}));
+    await expect(popup).toHaveCount(0);
+    await expect(timer).toHaveAccessibleName("Sleep timer: off");
+    // The controls shown above stay until the next tap (#587: no timer); this shows them if anything hid them.
+    if(width<760)await showReaderTopbar(page,dialog.locator(".inline-reader"));
+    // The bar is the narration's position; the page follows it.
+    await expect(player.getByRole("slider",{name:/^Seek in /})).toBeVisible();
+    await expect(player.getByRole("slider",{name:"Position in book"})).toHaveCount(0);
+    // Read's head carries the face control after Close (#593).
+    await expect(dialog.locator(".inline-reader .reader-topbar").getByRole("radio",{name:"Read",exact:true})).toHaveAttribute("aria-checked","true");
+    const names=["Close reader","Bookmark current sentence","Search this book","Reader appearance","Back to narration","Back 30 seconds","Play narration","Forward 30 seconds",/^Sleep timer: /];
+    if(width<760)names.push("Chapters");
+    for(const name of names){
+     // The transport button reads "Play narration" or "Pause narration" depending on whether the tap above started playback.
+     const button=dialog.locator(".inline-reader").getByRole("button",{name:name==="Play narration"?/^(Play|Pause) narration$/:name,exact:true});
+     await expect(button).toBeVisible();
+     const rect=await boxOf(button);
+     expect(rect.width).toBeGreaterThanOrEqual(44);
+     expect(rect.x).toBeGreaterThanOrEqual(0); expect(rect.x+rect.width).toBeLessThanOrEqual(width);
+     expect(rect.y).toBeGreaterThanOrEqual(0); expect(rect.y+rect.height).toBeLessThanOrEqual(height);
+    }
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
+    if(width>=760) await expect(page.getByLabel("Contents sidebar")).toBeVisible();
+    // Escape works from the reader's own controls.
+    await dialog.locator(".inline-reader").getByRole("button",{name:"Search this book",exact:true}).focus();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+   });
+  });
+});
 
 async function installLayoutAlignment(request:APIRequestContext,title:string){
  const books=await(await request.get("/api/books")).json();
@@ -428,13 +466,13 @@ async function openAlignedReader(page:Page,browserName:string,request:APIRequest
    return result;
   };
  });
- const dialog=await open(page,browserName,title,size,"read");
+ const dialog=await open(page,browserName,title,size,"read",fromItsPlace);
  await expect.poll(()=>page.evaluate(()=>(window as any).__layoutPlaySettled),{timeout:READER_WAIT_MS.followHighlight}).toBe(true);
  await expect(page.locator(".inline-reader .reader-viewport .prepared-text")).toBeVisible({timeout:READER_WAIT_MS.checkpointRestore});
  const player=dialog.getByRole("region",{name:"Player",exact:true});
  await expect(player).toBeVisible({timeout:READER_WAIT_MS.followHighlight});
  const pause=player.getByRole("button",{name:"Pause narration",exact:true});
- if(await pause.isVisible())await pause.click();
+ if(await pause.isVisible())await tap(page,pause);
  await expect(player.getByRole("button",{name:"Play narration",exact:true})).toBeVisible();
  await expect(dialog.locator(".inline-reader")).toHaveAttribute("data-current-passage",/./,{timeout:READER_WAIT_MS.followHighlight});
  // On a phone the foot's controls show with the head's (#587).
@@ -443,7 +481,7 @@ async function openAlignedReader(page:Page,browserName:string,request:APIRequest
 }
 async function pageAwayFromNarration(page:Page,dialog:Locator,back:Locator){
  const next=dialog.getByRole("button",{name:"Next page",exact:true});
- if(await next.isVisible())await next.click();
+ if(await next.isVisible())await tap(page,next);
  else{
   const pageBox=await boxOf(dialog.locator(".inline-reader .reader-viewport"));
   await page.mouse.click(pageBox.x+pageBox.width*0.9,pageBox.y+pageBox.height/2);
@@ -538,27 +576,27 @@ test.describe("#122 reader Back to narration layout",()=>{
    await assertPlayerControlTabOrder(page,player,true);
   }
  });
- for(const size of readerSmokeSizes)test(`firefox/webkit smoke: transport centred and ordered at ${size[0]}px`,async({page,browserName,request})=>{
-  test.skip(browserName==="chromium","Chromium runs the full width sweep instead");
-  skipOnMobile(true,"needs a hardware keyboard (Tab); desktop layout is not reachable on a phone profile");
-  const [width]=size;
-  const {dialog,player}=await openAlignedReader(page,browserName,request,size);
-  const back=player.getByRole("button",{name:"Back to narration",exact:true});
-  if(width<760)await showReaderTopbar(page,dialog.locator(".inline-reader"));
-  else await expect(page.getByLabel("Contents sidebar")).toBeVisible();
-  await ensureFollowingNarration(back);
-  if(width<760)await assertReaderTransportCentred(dialog,player);
-  else await assertDesktopBackNarration(dialog,player,width);
-  await assertPlayerControlDomOrder(player);
-  await assertPlayerControlTabOrder(page,player,false);
-  await pageAwayFromNarration(page,dialog,back);
-  if(width<760){
-   await assertReaderTransportCentred(dialog,player);
-   await showReaderTopbar(page,dialog.locator(".inline-reader"));
-  }else await assertDesktopBackNarration(dialog,player,width);
-  await assertPlayerControlDomOrder(player);
-  await assertPlayerControlTabOrder(page,player,true);
+ for(const size of readerSmokeSizes)test.describe(`firefox/webkit smoke at ${size[0]}px`,()=>{
+  if(size[0]>=760)test.use({deviceScaleFactor:1});
+  for(const state of ["disabled","enabled"] as const)test(`transport centred and ordered with Back to narration ${state}`,async({page,browserName,request})=>{
+   test.skip(browserName==="chromium","Chromium runs the full width sweep instead");
+   skipOnMobile(true,"needs a hardware keyboard (Tab); desktop layout is not reachable on a phone profile");
+   const [width]=size;
+   const {dialog,player}=await openAlignedReader(page,browserName,request,size);
+   const back=player.getByRole("button",{name:"Back to narration",exact:true});
+   if(width<760)await showReaderTopbar(page,dialog.locator(".inline-reader"));
+   else await expect(page.getByLabel("Contents sidebar")).toBeVisible();
+   await ensureFollowingNarration(back);
+   if(state==="enabled")await pageAwayFromNarration(page,dialog,back);
+   if(width<760){
+    await assertReaderTransportCentred(dialog,player);
+    await showReaderTopbar(page,dialog.locator(".inline-reader"));
+   }else await assertDesktopBackNarration(dialog,player,width);
+   await assertPlayerControlDomOrder(player);
+   await assertPlayerControlTabOrder(page,player,state==="enabled");
+  });
  });
+
 });
 
  // An info mark's explanation is a Radix popover whose focus scope pauses Now playing's while it is open and resumes
@@ -566,7 +604,7 @@ test.describe("#122 reader Back to narration layout",()=>{
  // The timer is held back here, so the Tab always comes first.
  test("Tab wraps inside Now playing while a closed explanation still holds the focus scope",async({page,browserName})=>{
   skipOnMobile(true,"needs a hardware keyboard (Tab)");
-  const dialog=await open(page,browserName,"Layout plain",[390,844]);
+  const dialog=await open(page,browserName,"Layout plain",[390,844],"listen",fromContinue);
   // A resting pointer on an info mark would open that explanation by itself.
   await page.mouse.move(0,0);
   const keep=dialog.getByRole("switch",{name:"Keep on this device",exact:true});
@@ -596,9 +634,9 @@ test.describe("#122 reader Back to narration layout",()=>{
   }
  });
 
- test("Now Playing keeps keyboard focus inside the open dialog",async({page,browserName})=>{
+ test("Now Playing keeps keyboard focus inside the open dialog, and Close gives it back",async({page,browserName})=>{
   skipOnMobile(true,"needs a hardware keyboard (Tab, Escape)");
-  const dialog=await open(page,browserName,"Layout plain",[390,844]);
+  const dialog=await open(page,browserName,"Layout plain",[390,844],"listen",fromContinue);
   const close=dialog.getByRole("button",{name:"Close now playing",exact:true});
   await close.focus();
   for(let i=0;i<30;i++){
@@ -606,16 +644,19 @@ test.describe("#122 reader Back to narration layout",()=>{
    expect(await dialog.evaluate(el=>el.contains(document.activeElement))).toBe(true);
   }
   expect(await page.locator("#root").evaluate(el => (el as HTMLElement).inert)).toBe(true);
-  await close.click();
+  await tap(page,close);
   expect(await page.locator("#root").evaluate(el => (el as HTMLElement).inert)).toBe(false);
   await expect(page.locator(".player-dock .dock-book")).toBeFocused();
   // Closed, Now playing leaves the page (it stays mounted only under the Read face's own pages); focus is not in it.
   expect(await page.evaluate(() => !!document.activeElement?.closest(".now-playing-screen"))).toBe(false);
   expect(await page.evaluate(() => getComputedStyle(document.activeElement!).visibility)).toBe("visible");
-  await page.locator(".player-dock .dock-book").click();
-  await expect(dialog).toBeVisible();
+ });
+
+ test("Escape closes Now playing and gives the mini player its focus back",async({page,browserName})=>{
+  skipOnMobile(true,"needs a hardware keyboard (Tab, Escape)");
+  const dialog=await open(page,browserName,"Layout plain",[390,844],"listen",fromContinue);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(page.locator(".player-dock .dock-book")).toBeFocused();
-  await page.getByRole("navigation", { name: "Main", exact: true }).getByRole("button", {name:"Settings",exact:true}).click();
+  await tap(page,page.getByRole("navigation", { name: "Main", exact: true }).getByRole("button", {name:"Settings",exact:true}));
  });
