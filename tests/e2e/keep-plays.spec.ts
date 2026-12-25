@@ -216,24 +216,30 @@ test("Keep on, the save finishes, Listen: the book plays from the device copy at
   await expect(page.locator(".player-error")).toHaveCount(0);
 });
 
-test("a kept book plays on from the device copy by Device copy and by Automatic again, and a pause stores its place", async ({ page, context }) => {
-  test.setTimeout(60_000);
+test("a kept book plays on from the device copy by Device copy and by Automatic again", async ({ page, context }) => {
   const { kept, requests } = await keptAndListened(page, context);
   // The first load has asked for all it wants before the source is switched.
   await playsWorkerCopy(page, requests, kept.trackId);
   // Plays from › Device copy plays it on from where it is, and so does Automatic again.
+  for (const source of ["Device copy", "Automatic"] as const) {
+    const place = (await audioState(page))!.time;
+    await choosePlaysFrom(page, source);
+    await playsAtPlace(page, place);
+    await playsWorkerCopy(page, requests, kept.trackId);
+  }
+  await expect(page.locator(".player-error")).toHaveCount(0);
+});
+
+test("a kept book playing by Device copy: a pause stores its place", async ({ page, context }) => {
+  const { kept, requests } = await keptAndListened(page, context);
+  await playsWorkerCopy(page, requests, kept.trackId);
   let place = (await audioState(page))!.time;
   await choosePlaysFrom(page, "Device copy");
   await playsAtPlace(page, place);
-  await playsWorkerCopy(page, requests, kept.trackId);
   await page.screenshot({ path: "OUT/keep-plays-device-copy-phone.png" });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: "OUT/keep-plays-device-copy-desktop.png" });
   await page.setViewportSize({ width: 390, height: 844 });
-  place = (await audioState(page))!.time;
-  await choosePlaysFrom(page, "Automatic");
-  await playsAtPlace(page, place);
-  await playsWorkerCopy(page, requests, kept.trackId);
   await expect(page.locator(".player-error")).toHaveCount(0);
   // Pausing stores the place on the recording: moved on from the saved one, never back to the start.
   await page.keyboard.press("Escape");
@@ -290,7 +296,6 @@ test("Keep on while the book streams: once the save finishes it plays on, also a
 });
 
 test("Keep on while the book streams: after a reload, Play plays the device copy at the stored place", async ({ page, context }) => {
-  test.setTimeout(60_000);
   await watchAudio(page);
   const kept = await importBook(page);
   await controlled(page);
