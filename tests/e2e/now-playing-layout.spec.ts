@@ -657,11 +657,13 @@ test.describe("#122 reader Back to narration layout",()=>{
   const dialog=await open(page,browserName,"Layout plain",[390,844],"listen",fromContinue);
   expect(await page.locator("#root").evaluate(el => (el as HTMLElement).inert)).toBe(true);
   await tap(page,dialog.getByRole("button",{name:"Close now playing",exact:true}));
-  expect(await page.locator("#root").evaluate(el => (el as HTMLElement).inert)).toBe(false);
+  await expect.poll(()=>page.locator("#root").evaluate(el => (el as HTMLElement).inert)).toBe(false);
   await expect(page.locator(".player-dock .dock-book")).toBeFocused();
   // Closed, Now playing leaves the page (it stays mounted only under the Read face's own pages); focus is not in it.
   expect(await page.evaluate(() => !!document.activeElement?.closest(".now-playing-screen"))).toBe(false);
   expect(await page.evaluate(() => getComputedStyle(document.activeElement!).visibility)).toBe("visible");
+  await tap(page,page.locator(".player-dock .dock-book"));
+  await expect(dialog).toBeVisible();
  });
 
  test("Escape closes Now playing and gives the mini player its focus back",async({page,browserName})=>{

@@ -34,7 +34,8 @@ export async function playFromContinue(page: Page, title: string, press?: (butto
 /** Play on the Library's Continue card, for a book that already has the newest place. */
 export async function playContinueCard(page: Page, title: string, press: (button: Locator) => Promise<void> = (button) => button.click()) {
   const card = page.getByRole("region", { name: "Continue", exact: true });
-  await expect(card.getByRole("button", { name: `Continue ${title}`, exact: true })).toBeVisible();
+  // Up to four books stand here and only the first, the one in progress with the newest place, has Play (#1113).
+  await expect(card.getByRole("button", { name: /^Continue / }).first()).toHaveAccessibleName(`Continue ${title}`);
   await press(card.getByRole("button", { name: "Play", exact: true }));
 }
 
