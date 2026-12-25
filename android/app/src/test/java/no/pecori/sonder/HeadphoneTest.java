@@ -18,6 +18,7 @@ import java.io.File;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.time.Duration;
 import org.junit.After;
 import org.junit.Before;
 import org.robolectric.Robolectric;
@@ -53,6 +54,8 @@ abstract class HeadphoneTest {
     }
 
     @Before public void setUp() throws Exception {
+        // Before every time a test names: a stall of the player while it starts is a place reached, too.
+        at(1);
         controller = Robolectric.buildService(SonderAudioService.class).create();
         player = SonderAudioService.getActivePlayer();
         assertNotNull(player);
@@ -86,10 +89,45 @@ abstract class HeadphoneTest {
         }
     }
 
+    /** A key held down, as Android sends it: the first key-down, its repeats, and the key-up. */
+    final void hold(int key, int repeats) {
+        for (int i = 0; i <= repeats + 1; i++) {
+            KeyEvent event = new KeyEvent(0, i * 50L, i > repeats ? KeyEvent.ACTION_UP : KeyEvent.ACTION_DOWN, key, i > repeats ? 0 : i);
+            Intent intent = new Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(Intent.EXTRA_KEY_EVENT, event);
+            intent.setClass(RuntimeEnvironment.getApplication(), SonderAudioService.class);
+            controller.withIntent(intent).startCommand(0, 1);
+            shadowOf(Looper.getMainLooper()).idle();
+        }
+    }
+
     final long after(long from, int... keys) {
         player.seekTo(from);
         shadowOf(Looper.getMainLooper()).idle();
         for (int key : keys) press(key);
         return player.getCurrentPosition();
     }
+
+    final void playing() throws Exception {
+        SonderSleepTimer.INSTANCE.setProgressContext("book", "track", 1, "https://fixture.invalid", 0);
+        player.seekTo(300_000);
+        player.setPlayWhenReady(true);
+        plays();
+    }
+
+    /** The player's own thread works in steps of the simulated clock. */
+    final void plays() throws Exception {
+        eventually("it plays", () -> {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10));
+            return player.isPlaying();
+        });
+    }
+
+    final void at(long time) { SonderSleepTimer.INSTANCE.wallClock = () -> time; }
+
+    /** A page of the app with a book open. */
+    static final SonderAudioService.ExternalSeekListener PAGE_WITH_A_BOOK = new SonderAudioService.ExternalSeekListener() {
+        @Override public void onExternalSeek(Player player, long jumpedFromMs) {}
+        @Override public boolean onJumpPastFile(Player player, long deltaMs) { return true; }
+        public boolean holdsBook() { return true; }
+    };
 }

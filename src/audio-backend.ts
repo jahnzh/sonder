@@ -41,6 +41,9 @@ export type NativePlaybackCheckpoint = {
   position: number; duration: number; updatedAt: number;
 };
 
+/** What the Android service kept: its latest place, and places an earlier page opened a book without taking. */
+export type NativePlaybackCheckpoints = { checkpoint: NativePlaybackCheckpoint | null; left: NativePlaybackCheckpoint[] };
+
 export type AudioBackendMetadata = {
   title: string;
   artist: string;
@@ -69,7 +72,7 @@ export interface AudioBackend {
   /** Its optimistic seek position is for display until the seek has landed. */
   readonly requiresSeekConfirmation?: boolean;
   setNativeSleep?(timer: NativeSleepTimer): void;
-  getNativeCheckpoint?(): Promise<NativePlaybackCheckpoint | null>;
+  getNativeCheckpoints?(): Promise<NativePlaybackCheckpoints>;
   clearNativeCheckpoint?(checkpoint: NativePlaybackCheckpoint): Promise<void>;
   noteNativeProgress?(updatedAt: number): void;
   refreshNativeStatus?(): Promise<void>;

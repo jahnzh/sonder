@@ -33,6 +33,7 @@ public class HeadphonePageTest extends HeadphoneTest {
         final List<Long> left = new ArrayList<>(), past = new ArrayList<>();
         @Override public void onExternalSeek(Player player, long jumpedFromMs) { left.add(jumpedFromMs); }
         @Override public boolean onJumpPastFile(Player player, long deltaMs) { past.add(deltaMs); return true; }
+        public boolean holdsBook() { return true; }
     }
 
     @Test public void aJumpTellsThePageThePlaceItLeft() {

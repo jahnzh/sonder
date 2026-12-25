@@ -15,7 +15,6 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.session.MediaSession;
 import com.getcapacitor.JSObject;
 import java.lang.reflect.Field;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Test;
@@ -46,23 +45,6 @@ public class NotificationTapTest extends HeadphoneTest {
         assertNotNull("a tap on the notification opens something", open);
         return new Intent(shadowOf(open).getSavedIntent());
     }
-
-    private void playing() throws Exception {
-        SonderSleepTimer.INSTANCE.setProgressContext("book", "track", 1, "https://fixture.invalid", 0);
-        player.seekTo(300_000);
-        player.setPlayWhenReady(true);
-        plays();
-    }
-
-    /** The player's own thread works in steps of the simulated clock. */
-    private void plays() throws Exception {
-        eventually("it plays", () -> {
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10));
-            return player.isPlaying();
-        });
-    }
-
-    private void at(long time) { SonderSleepTimer.INSTANCE.wallClock = () -> time; }
 
     /** What a page that holds no book takes over after a tap at `time`: the moment the place was reached. */
     private long keptAfterATapAt(long time) {
@@ -100,20 +82,20 @@ public class NotificationTapTest extends HeadphoneTest {
 
     @Test public void theSoundLostToAnotherAppAndUnpluggedHeadphonesCountAsAPause() throws Exception {
         AudioManager sound = RuntimeEnvironment.getApplication().getSystemService(AudioManager.class);
+        long time = 1_000; // it only goes on, as a stall while the player starts is a place reached, too
         for (int loss : new int[]{AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT}) {
             playing();
-            at(2_000 - loss);
+            at(time += 1_000);
             shadowOf(sound).getLastAudioFocusRequest().listener.onAudioFocusChange(loss);
             eventually("the other app has the sound", () -> !player.isPlaying());
-            assertEquals(2_000 - loss, keptAfterATapAt(9_000));
+            assertEquals(time, keptAfterATapAt(time += 1_000));
             player.pause();
         }
-        at(9_000);
         playing();
-        at(10_000);
+        at(time += 1_000);
         RuntimeEnvironment.getApplication().sendBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
         eventually("the headphones are out", () -> !player.isPlaying());
-        assertEquals(10_000, keptAfterATapAt(20_000));
+        assertEquals(time, keptAfterATapAt(time + 1_000));
     }
 
     // The page opens a paused book at its saved place, and saves its own moves: neither is a newer place.
@@ -146,16 +128,19 @@ public class NotificationTapTest extends HeadphoneTest {
         assertEquals("one tap is told once", 1, page.told.size());
     }
 
-    @Test public void aPageThatHoldsNoBookIsGivenThePlaceAndAnotherKeepsItsOwn() throws Exception {
-        playing();
+    // A page may hold a book of before (one Android stopped, or loaded again): the place is kept whatever it says.
+    @Test public void everyTapKeepsThePlace() throws Exception {
         Page holding = new Page();
         Field loadId = SonderAudioPlugin.class.getDeclaredField("currentLoadId");
         loadId.setAccessible(true);
         loadId.set(holding, "load-1");
-        holding.opened(tap());
+        SonderAudioService.setExternalSeekListener(PAGE_WITH_A_BOOK);
+        try {
+            playing();
+            assertNull(NativeSleepCheckpoint.read(RuntimeEnvironment.getApplication()));
+            holding.opened(tap());
+        } finally { SonderAudioService.clearExternalSeekListener(PAGE_WITH_A_BOOK); }
         assertEquals(1, holding.told.size());
-        assertNull(NativeSleepCheckpoint.read(RuntimeEnvironment.getApplication()));
-        new Page().opened(tap());
         JSObject kept = NativeSleepCheckpoint.read(RuntimeEnvironment.getApplication());
         assertNotNull(kept);
         assertEquals("book", kept.optString("recordingId"));

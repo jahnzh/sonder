@@ -58,8 +58,10 @@ import {
 } from "./device-fallback";
 import { bookCover, coverBooks } from "./cover-choice";
 import { apiUrl, getAuthToken, getServerOrigin } from "./api-config";
-import { createAudioBackend, WebAudioBackend, type AudioBackend } from "./audio-backend";
-import { recoverNativeCheckpoint } from "./native-checkpoint";
+import { createAudioBackend, WebAudioBackend, type AudioBackend, type NativePlaybackCheckpoint, type NativePlaybackCheckpoints } from "./audio-backend";
+import { CHECKPOINT_TIMEOUT_MS, lateDecision, recoverNativeCheckpoint } from "./native-checkpoint";
+import { lateOpening } from "./late-opening";
+import { within } from "./within";
 import { storedWorkCover } from "./library-works-store";
 import { keyEventContext, playbackKeyAction } from "./keyboard";
 import { useAppearance } from "./components/Appearance";
@@ -149,6 +151,9 @@ export function useTransport() {
   return useContext(TransportContext);
 }
 const Context = createContext<PlayerState>(null!);
+/** What a start learns from the service's place: the recording, and the server's place for it already read. */
+type TakenCheckpoint = { recordingId: string; server: Progress | null | undefined };
+
 export function PlayerProvider({
   children,
   onProgress,
@@ -250,16 +255,76 @@ export function PlayerProvider({
   const knownDurations = useRef(new Map<string, number>());
   // The device copy playing: a Blob URL, or the service worker's `?source=device` address (#783); null for a stream.
   const objectUrl = useRef<string | null>(null);
-  const restoreNativeCheckpoint = useCallback(async (live: () => boolean) => {
+  /** The player still stands at the place it opened without the server's answer, and no seek is to come. */
+  const standsUnconfirmed = useCallback(() => {
+    const { book, track } = state.current;
+    const opened = unconfirmed.current;
+    return !!opened && !!book && !!track && pendingSeek.current === null &&
+      opened.recordingId === book.recordingId && opened.trackId === track.id && Math.abs(elementPlace() - opened.position) < 0.5;
+  }, [elementPlace]);
+  /** A load that began without the service's answer: settled once the book is in the player, or the load has ended. */
+  const lateLoad = useRef<{ request: number; ready: Promise<void>; release: () => void } | null>(null);
+  /** Goes to a late place in the book the player holds; the function of the last render. */
+  const goToLateRef = useRef<(place: Progress, newestAt: number) => Promise<boolean>>(async () => false);
+  /** The places already worked through: a clear that has not arrived yet makes the service tell one again. */
+  const checkpointsDone = useRef(new Set<string>());
+  /** The question to the service on its way, shared while it is younger than a start's wait. */
+  const asking = useRef<{ until: number; work: Promise<TakenCheckpoint | undefined> } | null>(null);
+  const settling = useRef<Promise<unknown>>(Promise.resolve());
+  const settleCheckpointRef = useRef<(checkpoint: NativePlaybackCheckpoint, left: boolean, askedAt: number,
+    account: ReturnType<typeof accountDatabase>, origin: string) => Promise<TakenCheckpoint | undefined>>(async () => undefined);
+  /**
+   * Works through one place the service kept. It is cleared there only once it is this device's save or in Position
+   * history, or a newer save has passed it over. `late`: the page opened a book without it.
+   */
+  const settleCheckpoint = useCallback(async (checkpoint: NativePlaybackCheckpoint, left: boolean, askedAt: number,
+                                              { owner, db }: ReturnType<typeof accountDatabase>, origin: string): Promise<TakenCheckpoint | undefined> => {
     const el = audio.current;
-    if (!el.getNativeCheckpoint) return;
-    const { owner, db } = accountDatabase();
-    const origin = getServerOrigin();
-    const checkpoint = await el.getNativeCheckpoint();
+    // Nothing waits for the clear: without an answer the place is told again, and passed over then.
+    const clear = (): undefined => { void Promise.resolve(el.clearNativeCheckpoint?.(checkpoint)).catch(() => {}); };
     const candidate = recoverNativeCheckpoint(checkpoint, undefined, owner, origin);
-    if (!candidate || !checkpoint) return;
+    if (!candidate) return;
+    const key = JSON.stringify([owner, origin, candidate.recordingId, candidate.trackId, candidate.updatedAt]);
+    if (checkpointsDone.current.has(key)) return clear();
     const server = await serverProgressOf(candidate.recordingId, 1500);
-    if (!live() || owner !== userId() || origin !== getServerOrigin()) return;
+    while (lateLoad.current) await lateLoad.current.ready;
+    const same = () => owner === userId() && origin === getServerOrigin();
+    if (!same()) return;
+    const done = () => { checkpointsDone.current.add(key); return clear(); };
+    const holds = state.current.book?.recordingId === candidate.recordingId;
+    const opened = lateOpening.get();
+    const late = left || (opened?.recordingId === candidate.recordingId && opened.openedAt >= askedAt);
+    // The page stands at a place it holds and has not saved (one past the file's reported length, or one opened without
+    // the server's answer). The service only knows where its player stands, so its place is not taken for that one.
+    const held = wantedPlace(short.current, generation.current) !== null ? short.current!.target : standsUnconfirmed() ? elementPlace() : null;
+    if (held !== null && holds && state.current.track?.id === candidate.trackId && Math.abs(candidate.position - held) <= SAME_PLACE) return done();
+    if (late) {
+      const local = await db.progress.get(candidate.recordingId);
+      if (!same()) return;
+      const newest = server && (!local || server.updatedAt > local.updatedAt) ? server : local;
+      const newestAt = newest?.updatedAt ?? 0;
+      const { book, track } = state.current;
+      const inPlayer = book?.recordingId === candidate.recordingId && !!track;
+      const now = inPlayer ? { trackId: track.id, position: pendingSeek.current ?? elementPlace() } : newest ?? null;
+      let action = lateDecision({ place: candidate, opened, now, newestAt, server });
+      if (action === "take") {
+        if (inPlayer) {
+          if (!await goToLateRef.current(candidate, newestAt)) action = "history";
+        } else {
+          // Only newer than the saves it was judged by: what the service kept after it, or another device's place the
+          // server did not tell of, stays the newer one.
+          const taken = { ...candidate, updatedAt: Math.max(candidate.updatedAt, newestAt + 1) };
+          await db.progress.put({ ...taken, pending: true });
+          if (same()) onProgressRef.current(taken);
+          void syncProgress().catch(() => {});
+        }
+      }
+      if (action === "history")
+        await updatePositionHistory(candidate.recordingId, { trackId: candidate.trackId, position: candidate.position, timestamp: Date.now(), kind: "device" });
+      return done();
+    }
+    // Out of view nothing moves the player there, and its next save would replace the place: it is read again in view.
+    if (holds && document.visibilityState !== "visible") return;
     const restored = await db.transaction("rw", db.progress, async () => {
       const local = await db.progress.get(candidate.recordingId);
       const newest = server && (!local || server.updatedAt > local.updatedAt) ? server : local;
@@ -267,17 +332,49 @@ export function PlayerProvider({
       if (progress) await db.progress.put({ ...progress, pending: true });
       return progress;
     });
-    if (restored && live() && owner === userId()) {
+    if (restored && same()) {
       onProgressRef.current(restored);
       void syncProgress().catch(() => {});
     }
-    if (live() && owner === userId()) await el.clearNativeCheckpoint?.(checkpoint);
-  }, []);
+    // A start's wait ran out during that write, so it may have read the save before it.
+    if (lateLoad.current) return settleCheckpointRef.current(checkpoint, true, askedAt, { owner, db }, origin);
+    done();
+    return { recordingId: candidate.recordingId, server };
+  }, [standsUnconfirmed, elementPlace]);
+  settleCheckpointRef.current = settleCheckpoint;
+  /**
+   * Takes the place the Android service kept, when it is newer than this device's and the server's. Answers with what
+   * the server said about that recording, so that a load need not ask again. It fails when the answer takes longer than
+   * a start may wait; the answer is worked through all the same when it comes.
+   */
+  const restoreNativeCheckpoint = useCallback(async (): Promise<TakenCheckpoint | undefined> => {
+    const el = audio.current;
+    if (!el.getNativeCheckpoints) return;
+    const askedAt = Date.now();
+    if (!asking.current || asking.current.until <= askedAt) {
+      const account = accountDatabase(), origin = getServerOrigin();
+      const settle = async ({ checkpoint, left }: NativePlaybackCheckpoints) => {
+        // The newest first: once it is taken the listener is there, and an older one goes to the history.
+        for (const place of [...left].reverse()) await settleCheckpoint(place, true, askedAt, account, origin);
+        const taken = checkpoint ? await settleCheckpoint(checkpoint, false, askedAt, account, origin) : undefined;
+        if (account.owner === userId()) lateOpening.forget();
+        return taken;
+      };
+      // One answer at a time: two of them can tell the same place.
+      const work = el.getNativeCheckpoints().then((answer) => {
+        const turn = settling.current.then(() => settle(answer));
+        settling.current = turn.catch(() => {});
+        return turn;
+      });
+      const mine = { until: askedAt + CHECKPOINT_TIMEOUT_MS, work };
+      asking.current = mine;
+      const over = () => { if (asking.current === mine) asking.current = null; };
+      work.then(over, (error) => { over(); console.warn("Could not restore native playback progress", error); });
+    }
+    return within(CHECKPOINT_TIMEOUT_MS, asking.current.work);
+  }, [settleCheckpoint]);
   useEffect(() => {
-    let live = true;
-    checkpointReady.current = restoreNativeCheckpoint(() => live)
-      .catch((error) => console.warn("Could not restore native playback progress", error));
-    return () => { live = false; };
+    checkpointReady.current = restoreNativeCheckpoint().then(() => {}, () => {});
   }, [restoreNativeCheckpoint]);
   // Wall-clock deadline in milliseconds, or follow the chapter being played.
   const timer = useRef<SleepTimer>(null);
@@ -365,13 +462,6 @@ export function PlayerProvider({
       speeds.speedOf(recordingId, preferredSpeedRef.current),
     [speeds],
   );
-  /** The player still stands at the place it opened without the server's answer, and no seek is to come. */
-  const standsUnconfirmed = useCallback(() => {
-    const { book, track } = state.current;
-    const opened = unconfirmed.current;
-    return !!opened && !!book && !!track && pendingSeek.current === null &&
-      opened.recordingId === book.recordingId && opened.trackId === track.id && Math.abs(elementPlace() - opened.position) < 0.5;
-  }, [elementPlace]);
   /**
    * A place another device saved later than the one opened without the server's answer goes to Position history before
    * this device's own save replaces it on the server. Nothing waits for it but that save, so it may take longer than a
@@ -545,6 +635,11 @@ export function PlayerProvider({
   // Jumps that load another track record the position left a moment after they
   // start; an undo waits for them so it sees that entry.
   const pendingJumps = useRef(new Set<Promise<void>>());
+  const releaseLate = useCallback((request: number) => {
+    if (lateLoad.current?.request !== request) return;
+    lateLoad.current.release();
+    lateLoad.current = null;
+  }, []);
   const load = useCallback(
     async (
       b: Book,
@@ -569,13 +664,17 @@ export function PlayerProvider({
       const el = audio.current;
       asked.current = b.recordingId;
       setAskedRecordingId(b.recordingId);
-      await checkpointReady.current;
+      // A page that holds no book did not hear what the service played since it opened (the app was swiped away
+      // meanwhile): its place of now is taken, whatever was read at the start.
+      let late = false;
+      const kept = state.current.book ? void await checkpointReady.current
+        : await restoreNativeCheckpoint().catch(() => { late = true; return undefined; });
       if (superseded()) return;
-      // A page that holds no book did not hear the jumps of headphones since it opened: the service kept their place.
-      if (!state.current.book) {
-        await restoreNativeCheckpoint(() => !superseded())
-          .catch((error) => console.warn("Could not restore native playback progress", error));
-        if (superseded()) return;
+      // An answer that comes from here on waits until the book is in the player, to be judged by where it opened.
+      if (late) {
+        let release!: () => void;
+        lateLoad.current?.release();
+        lateLoad.current = { request, ready: new Promise<void>((resolve) => { release = resolve; }), release };
       }
       if (!b.tracks.length) {
         setError("No audio is available for this book yet.");
@@ -587,7 +686,8 @@ export function PlayerProvider({
       const [saved, rate, server] = await Promise.all([
         localDB.progress.get(b.recordingId),
         speedFor(b.recordingId),
-        opens && connection.get().reached ? serverProgressOf(b.recordingId, CATCH_UP_TIMEOUT_MS) : undefined,
+        !opens || !connection.get().reached ? undefined
+          : kept?.recordingId === b.recordingId ? kept.server : serverProgressOf(b.recordingId, CATCH_UP_TIMEOUT_MS),
       ]);
       if (superseded()) return;
       const known =
@@ -759,6 +859,8 @@ export function PlayerProvider({
         position: pendingSeek.current,
         length: selected.duration,
       };
+      if (late) lateOpening.set({ recordingId: b.recordingId, trackId: selected.id, position: targetPosition,
+        savedAt: progress?.updatedAt ?? 0, chosen: !!t, openedAt: Date.now() });
       applyRate(rate);
       const token = getAuthToken();
       const checkpoint = { recordingId: b.recordingId, trackId: selected.id, userId: userId(),
@@ -774,6 +876,7 @@ export function PlayerProvider({
             }
           : { url: local!, trackId: selected.id, position: targetPosition, checkpoint },
       );
+      releaseLate(request);
       // The one cover choice (#763); a book with none shows no artwork rather than another book's.
       const artwork = bookCover(b, coverBooks(), storedWorkCover(b.workId));
       el.setMetadata({
@@ -805,7 +908,7 @@ export function PlayerProvider({
         }
       }
     },
-    [persist, restoreNativeCheckpoint, speedFor, applyRate, recoverAfterError, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, moveTo, pendingItem],
+    [persist, restoreNativeCheckpoint, speedFor, applyRate, recoverAfterError, failures, currentPosition, rememberCurrent, rememberPosition, elementPlace, moveTo, pendingItem, releaseLate],
   );
   const play = useCallback(
     async (
@@ -820,18 +923,24 @@ export function PlayerProvider({
       onRecord?: RecordedPosition,
       saveLeaving = true,
     ) => {
-      if (!jump) return load(b, t, start, autoplay, forceReload, jump, previousProgress, saveAfterLoad, onRecord, undefined, saveLeaving);
+      const run = async (moved?: () => void) => {
+        const loading = load(b, t, start, autoplay, forceReload, jump, previousProgress, saveAfterLoad, onRecord, moved, saveLeaving);
+        // `load` counts itself before it waits for anything.
+        const request = playRequests.current;
+        try { await loading; } finally { releaseLate(request); }
+      };
+      if (!jump) return run();
       let moved!: () => void;
       const gate = new Promise<void>((resolve) => { moved = resolve; });
       pendingJumps.current.add(gate);
       void gate.then(() => pendingJumps.current.delete(gate));
       try {
-        await load(b, t, start, autoplay, forceReload, jump, previousProgress, saveAfterLoad, onRecord, moved, saveLeaving);
+        await run(moved);
       } finally {
         moved();
       }
     },
-    [load],
+    [load, releaseLate],
   );
   const playRef = useRef(play);
   playRef.current = play;
@@ -889,6 +998,26 @@ export function PlayerProvider({
     [persist, rememberCurrent, elementPlace, moveTo, invalidateFeedbackLease],
   );
   const seek = useCallback((n: number) => seekTo(n, "seek"), [seekTo]);
+  // The service's place came after the book was opened, and the listener is still where it opened.
+  goToLateRef.current = async (place, newestAt) => {
+    const { book, track } = state.current;
+    const target = book?.tracks.find((item) => item.id === place.trackId);
+    if (!book || !track || !target) return false;
+    const opened = unconfirmed.current;
+    unconfirmed.current = null;
+    if (target.id !== track.id)
+      void playRef.current(book, target, place.position, !audio.current.paused, false, null, undefined, false, undefined, false).catch(() => {});
+    else if (!seekTo(place.position, null, false)) {
+      unconfirmed.current = opened;
+      return false;
+    }
+    const taken = { ...place, updatedAt: progressClock(book.recordingId, Math.max(Date.now(), newestAt + 1), book.progress?.updatedAt) };
+    lastSave.current = Date.now();
+    onProgressRef.current(taken);
+    audio.current.noteNativeProgress?.(taken.updatedAt);
+    await saveProgress(taken, opened?.recordingId === book.recordingId ? keepOtherPlace(book, opened.savedAt, taken) : undefined);
+    return true;
+  };
   const performSkip = useCallback(
     (n: number, recordingId: string) => {
       const { book, track } = state.current;
@@ -1496,7 +1625,7 @@ export function PlayerProvider({
       if (document.visibilityState !== "visible") invalidateFeedbackLease();
       if (document.visibilityState === "visible") {
         void (el.refreshNativeStatus?.() ?? Promise.resolve()).catch(() => {})
-          .then(() => restoreNativeCheckpoint(() => document.visibilityState === "visible"))
+          .then(() => restoreNativeCheckpoint())
           .catch(() => {}).then(() => catchUp(false));
       }
     };

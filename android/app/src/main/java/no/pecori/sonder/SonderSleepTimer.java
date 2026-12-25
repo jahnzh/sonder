@@ -36,6 +36,9 @@ final class SonderSleepTimer implements Player.Listener {
     WallClock wallClock = System::currentTimeMillis;
     /** When the place the player stands still at was reached; 0 when that is the place the app loaded or last saved. */
     private long reachedAt;
+    /** How often the place is kept while the book plays and no page of the app saves it. */
+    static final long KEEP_EVERY_MS = 60_000;
+    private final Runnable keep = this::keepWhilePlaying;
 
     private static final class ProgressContext {
         final String recordingId, trackId, origin;
@@ -95,7 +98,11 @@ final class SonderSleepTimer implements Player.Listener {
     }
 
     void detach() {
+        // Also with a page that holds the book: it may have stood still since the pause and saved nothing. The place is
+        // as old as that pause.
+        savePlace();
         handler.removeCallbacks(tick);
+        handler.removeCallbacks(keep);
         model.reset();
         chapter = null;
         if (player != null) {
@@ -139,6 +146,17 @@ final class SonderSleepTimer implements Player.Listener {
         if (player == null || player.getCurrentMediaItem() == null) return;
         ProgressContext context = progressContexts.get(trackId(player.getCurrentMediaItem()));
         reachedAt = Math.max(wallClock.now(), context != null ? context.updatedAt + 1 : 0);
+        savePlaceWithoutPage();
+    }
+
+    /** A page that holds the book saves its own places; without one the phone may switch off before anybody asks. */
+    private void savePlaceWithoutPage() {
+        if (!SonderAudioService.pageHoldsBook()) savePlace();
+    }
+
+    private void keepWhilePlaying() {
+        savePlaceWithoutPage();
+        handler.postDelayed(keep, KEEP_EVERY_MS);
     }
 
     /**
@@ -245,7 +263,11 @@ final class SonderSleepTimer implements Player.Listener {
     @Override public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) { schedule(); }
 
     /** A pause, a loss of the sound to another app, unplugged headphones, the end and a stalled stream alike. */
-    @Override public void onIsPlayingChanged(boolean isPlaying) { if (!isPlaying) placeReached(); }
+    @Override public void onIsPlayingChanged(boolean isPlaying) {
+        handler.removeCallbacks(keep);
+        if (isPlaying) handler.postDelayed(keep, KEEP_EVERY_MS);
+        else placeReached();
+    }
 
     @Override public void onPlaybackParametersChanged(@NonNull PlaybackParameters parameters) { schedule(); }
 
