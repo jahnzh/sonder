@@ -96,12 +96,100 @@ for (const [name, start] of [
   });
 }
 
-test("a service that does not tell its place holds a start up for a second at most", async ({ page }) => {
+// The service is asked at the start, but the page opens the book before the answer: after a cold start the plugin can
+// be slow. Its place is never lost, however late the answer is.
+const fixture = (page: Page, set: Record<string, boolean>) => page.evaluate((set) => { Object.assign((window as any).__nativeSeekFixture, set); }, set);
+const answers = (page: Page) => page.evaluate(() => { (window as any).__nativeSeekFixture.answer(); });
+/** Everything the service still keeps. */
+const keptPlaces = (page: Page) => page.evaluate(() => {
+  const { checkpoint, left } = (window as any).__nativeSeekFixture;
+  return [...left(), ...(checkpoint ? [checkpoint] : [])].map((place: any) => place.position);
+});
+const history = (page: Page, recordingId: string) => page.evaluate(async (id) => {
+  const found: { position: number; kind: string }[] = [];
+  for (const { name } of await indexedDB.databases()) {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open(name!); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+    if (db.objectStoreNames.contains("positionHistory")) {
+      const row: any = await new Promise((resolve, reject) => { const r = db.transaction("positionHistory").objectStore("positionHistory").get(id); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      found.push(...(row?.entries ?? []));
+    }
+    db.close();
+  }
+  return found.map(({ position, kind }) => ({ position: Math.round(position), kind }));
+}, recordingId);
+const inLibrary = (page: Page, title: string) => expect(page.locator(".library-page").getByText(title).first()).toBeVisible();
+const pressPlay = (page: Page) => page.locator(".player-dock").getByRole("button", { name: "Play", exact: true }).click();
+/** The book started at its saved place, 160 s, while the service's place, 300 s, is not told. */
+async function startsWithoutAnswer(page: Page) {
   const book = await openApp(page);
-  await expect(page.locator(".library-page").getByText(book.title).first()).toBeVisible();
-  await page.evaluate(() => { (window as any).__nativeSeekFixture.checkpointHangs = true; });
-  await page.locator(".player-dock").getByRole("button", { name: "Play", exact: true }).click();
-  await expect.poll(() => native(page), { timeout: 4000 }).toEqual({ paused: false, at: 160, loads: 1 });
+  await inLibrary(page, book.title);
+  await keeps(page, book, 300, 0);
+  await fixture(page, { checkpointHangs: true });
+  await pressPlay(page);
+  await expect.poll(() => native(page), { timeout: 8000 }).toEqual({ paused: false, at: 160, loads: 1 });
+  await expect.poll(() => keptPlaces(page)).toEqual([300]);
+  return book;
+}
+
+test("a start waits five seconds at most for the service, and an answer after that still brings the listener to its place", async ({ page }) => {
+  const book = await startsWithoutAnswer(page);
+  // The app comes back into view meanwhile: the place is still the service's to tell.
+  await comesBack(page);
+  await page.waitForTimeout(500);
+  expect(await keptPlaces(page)).toEqual([300]);
+  await answers(page);
+  await expect.poll(() => native(page)).toEqual({ paused: false, at: 300, loads: 1 });
+  await expect.poll(() => progress(page, book.recordingId)).toBe(300);
+  await expect.poll(() => keptPlaces(page)).toEqual([]);
+  expect(await history(page, book.recordingId)).toEqual([]);
+});
+
+test("an answer after the listener moved on puts the service's place in Position history", async ({ page }) => {
+  const book = await startsWithoutAnswer(page);
+  await page.evaluate(() => { (window as any).__nativeSeekFixture.jump(30); });
+  await expect.poll(() => native(page)).toEqual({ paused: false, at: 190, loads: 1 });
+  await answers(page);
+  await expect.poll(() => keptPlaces(page)).toEqual([]);
+  expect(await native(page)).toEqual({ paused: false, at: 190, loads: 1 });
+  expect(await history(page, book.recordingId)).toEqual([{ position: 160, kind: "skip" }, { position: 300, kind: "device" }]);
+  expect(await progress(page, book.recordingId)).toBe(190);
+});
+
+for (const moved of [false, true]) {
+  test(`the page closed before the answer: the next one ${moved ? "puts the place in Position history" : "goes on from it"}`, async ({ page }) => {
+    const book = await startsWithoutAnswer(page);
+    if (moved) await page.evaluate(() => { (window as any).__nativeSeekFixture.jump(30); });
+    else await page.evaluate(() => { (window as any).__nativeSeekFixture.external(161); });
+    await expect.poll(() => progress(page, book.recordingId)).toBe(moved ? 190 : 161);
+    await page.reload();
+    await inLibrary(page, book.title);
+    await expect.poll(() => keptPlaces(page)).toEqual([]);
+    await pressPlay(page);
+    await expect.poll(() => native(page)).toEqual({ paused: false, at: moved ? 190 : 300, loads: 1 });
+    expect((await history(page, book.recordingId)).filter(({ kind }) => kind === "device")).toEqual(moved ? [{ position: 300, kind: "device" }] : []);
+  });
+}
+
+test("an answer after the wait of the page's start brings the Library to the service's place", async ({ page }) => {
+  await page.addInitScript(() => { addEventListener("DOMContentLoaded", () => { (window as any).__nativeSeekFixture.checkpointHangs = true; }); });
+  const book = await openApp(page);
+  await inLibrary(page, book.title);
+  await expect.poll(() => page.evaluate(() => (window as any).__nativeSeekFixture.checkpointReads)).toBeGreaterThan(0);
+  await page.waitForTimeout(5500);
+  await keeps(page, book, 300);
+  await answers(page);
+  await expect.poll(() => progress(page, book.recordingId)).toBe(300);
+  await expect.poll(() => keptPlaces(page)).toEqual([]);
+  expect(await native(page)).toEqual({ paused: true, at: 0, loads: 0 });
+});
+
+test("a start does not wait for the service to clear the place it told", async ({ page }) => {
+  const book = await openApp(page);
+  await inLibrary(page, book.title);
+  await keeps(page, book, 300);
+  await fixture(page, { clearHangs: true });
+  await pressPlay(page);
+  await expect.poll(() => native(page), { timeout: 3000 }).toEqual({ paused: false, at: 300, loads: 1 });
 });
 
 // The service knows where its player stands, not that the page holds another place for the book.

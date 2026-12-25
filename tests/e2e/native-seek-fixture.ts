@@ -10,6 +10,10 @@ export function nativeSeekBridge(holdSeeks: boolean) {
     seeking: false, readyState: 4, playbackRate: 1, bufferedEnd: 640, seekGeneration: 1 };
   const seeks: number[] = [];
   const loads: { url: string; loadId: string }[] = [];
+  // The service outlives a page: what it put aside is there for the next one.
+  const left = (): any[] => JSON.parse(sessionStorage.getItem("fixture-left") ?? "[]");
+  const setLeft = (kept: any[]) => sessionStorage.setItem("fixture-left", JSON.stringify(kept));
+  const waiting: ((answer: unknown) => void)[] = [];
   const emit = (name: string, status: unknown = { ...state }) => {
     for (const listener of listeners.get(name) ?? []) listener(status);
   };
@@ -41,14 +45,19 @@ export function nativeSeekBridge(holdSeeks: boolean) {
       if (plugin !== "SonderAudio") return Promise.resolve({});
       if (method === "getCheckpoint") {
         w.__nativeSeekFixture.checkpointReads++;
-        if (w.__nativeSeekFixture.checkpointHangs) return new Promise(() => {});
-        return Promise.resolve({ checkpoint: w.__nativeSeekFixture.checkpoint });
+        if (w.__nativeSeekFixture.checkpointHangs) return new Promise((resolve) => waiting.push(resolve));
+        return Promise.resolve({ checkpoint: w.__nativeSeekFixture.checkpoint, left: left() });
       }
       if (method === "clearCheckpoint") {
-        w.__nativeSeekFixture.checkpoint = undefined;
-        return Promise.resolve({});
+        const fixture = w.__nativeSeekFixture, is = (kept: any) => kept?.updatedAt === options.updatedAt && kept.recordingId === options.recordingId;
+        if (is(fixture.checkpoint)) fixture.checkpoint = undefined;
+        setLeft(left().filter((kept) => !is(kept)));
+        return fixture.clearHangs ? new Promise(() => {}) : Promise.resolve({});
       }
       if (method === "load") {
+        // The first book of a page puts a place aside that the page did not take, as the plugin does.
+        const fixture = w.__nativeSeekFixture;
+        if (!loads.length && fixture.checkpoint) { setLeft([...left(), fixture.checkpoint]); fixture.checkpoint = undefined; }
         loads.push({ url: options.url, loadId: options.loadId });
         Object.assign(state, { src: options.url, loadId: options.loadId, currentTime: 0, paused: true, seeking: false });
         setTimeout(() => emit("loadedmetadata"), 50);
@@ -93,8 +102,14 @@ export function nativeSeekBridge(holdSeeks: boolean) {
     state,
     /** The place the service keeps after a jump it made itself. */
     checkpoint: undefined, checkpointReads: 0,
-    /** The plugin does not answer when it is asked for that place. */
-    checkpointHangs: false,
+    /** The plugin does not answer when it is asked for that place, until `answer` is called; nor when one is cleared. */
+    checkpointHangs: false, clearHangs: false,
+    /** The answers held back, told as they were before the page opened a book. */
+    answer: () => {
+      const checkpoint = w.__nativeSeekFixture.checkpoint ?? left().at(-1);
+      for (const resolve of waiting.splice(0)) resolve({ checkpoint });
+    },
+    left,
     staleSameSource: () => emit("seeked", { ...state, loadId: loads[0].loadId,
       currentTime: 30, seekGeneration: 2, seekOrigin: "external" }),
     external: (position: number) => {

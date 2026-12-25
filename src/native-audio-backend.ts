@@ -9,7 +9,7 @@ import type {
   AudioBackendPositionState,
   AudioBackendSource,
   NativeSleepTimer,
-  NativePlaybackCheckpoint,
+  NativePlaybackCheckpoint, NativePlaybackCheckpoints,
 } from "./audio-backend";
 
 export type SonderAudioStatus = {
@@ -66,7 +66,7 @@ export interface SonderAudioPluginInterface {
   seek(options: { position: number; seekId?: string; seekGeneration?: number; loadId?: string }): Promise<SonderAudioStatus>;
   setPlaybackRate(options: { rate: number }): Promise<SonderAudioStatus>;
   setSleep(options: Exclude<NativeSleepTimer, null> | { kind: "off" }): Promise<void>;
-  getCheckpoint(): Promise<{ checkpoint?: NativePlaybackCheckpoint }>;
+  getCheckpoint(): Promise<{ checkpoint?: NativePlaybackCheckpoint; left?: NativePlaybackCheckpoint[] }>;
   clearCheckpoint(options: NativePlaybackCheckpoint): Promise<void>;
   noteProgress(options: { updatedAt: number }): Promise<void>;
   setMetadata(options: {
@@ -736,8 +736,9 @@ export class NativeAudioBackend implements AudioBackend {
     });
   }
 
-  async getNativeCheckpoint(): Promise<NativePlaybackCheckpoint | null> {
-    return (await this.plugin.getCheckpoint()).checkpoint ?? null;
+  async getNativeCheckpoints(): Promise<NativePlaybackCheckpoints> {
+    const { checkpoint, left } = await this.plugin.getCheckpoint();
+    return { checkpoint: checkpoint ?? null, left: left ?? [] };
   }
 
   async clearNativeCheckpoint(checkpoint: NativePlaybackCheckpoint): Promise<void> {

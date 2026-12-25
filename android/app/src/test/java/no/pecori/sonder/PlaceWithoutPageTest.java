@@ -49,14 +49,22 @@ public class PlaceWithoutPageTest extends HeadphoneTest {
         void gone() { handleOnDestroy(); }
 
         /** What the page is answered; null when nothing is kept. */
-        JSObject checkpoint() {
+        JSObject checkpoint() { return answer().getJSObject("checkpoint"); }
+
+        void clears(JSObject kept) {
+            clearCheckpoint(new PluginCall(null, "SonderAudio", "2", "clearCheckpoint", kept) {
+                @Override public void resolve() {}
+            });
+        }
+
+        JSObject answer() {
             JSObject[] answer = new JSObject[1];
             getCheckpoint(new PluginCall(null, "SonderAudio", "1", "getCheckpoint", new JSObject()) {
                 @Override public void resolve(JSObject data) { answer[0] = data; }
             });
             shadowOf(Looper.getMainLooper()).idle();
             assertNotNull("the page is answered", answer[0]);
-            return answer[0].getJSObject("checkpoint");
+            return answer[0];
         }
     }
 
@@ -224,6 +232,47 @@ public class PlaceWithoutPageTest extends HeadphoneTest {
         assertNotNull(kept());
         assertEquals(200, kept().optDouble("position"), 0.001);
         assertEquals(2_000, kept().optLong("updatedAt"));
+    }
+
+    // The answer reached the page too late, and it opened the book elsewhere: what is kept next must not replace the place.
+    @Test public void aPlaceThePageDidNotTakeIsToldUntilItIsCleared() throws Exception {
+        Told told = told();
+        at(7_200_000);
+        told.is(true, 500_000);
+        Page page = new Page();
+        JSObject first = page.checkpoint();
+        NativeSleepCheckpoint.putAside(RuntimeEnvironment.getApplication());
+        assertNull(kept());
+        page.opens("load-1");
+        at(7_300_000);
+        told.is(true, 70_000);
+        page.gone();
+
+        Page next = new Page();
+        JSObject answer = next.answer();
+        assertEquals(70, answer.getJSObject("checkpoint").optDouble("position"), 0.001);
+        assertEquals(1, answer.getJSONArray("left").length());
+        assertEquals(500, answer.getJSONArray("left").getJSONObject(0).optDouble("position"), 0.001);
+        next.clears(answer.getJSObject("checkpoint"));
+        assertEquals(1, next.answer().getJSONArray("left").length());
+        next.clears(first);
+        assertFalse(next.answer().has("left"));
+    }
+
+    @Test public void nothingIsPutAsideWhenThePageTookThePlaceAndTheNewestFiveStay() throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        NativeSleepCheckpoint.putAside(app);
+        assertEquals(0, NativeSleepCheckpoint.left(app).length());
+        Told told = told();
+        for (int i = 1; i <= 7; i++) {
+            at(i * 1_000);
+            told.is(true, i * 10_000);
+            SonderSleepTimer.INSTANCE.savePlace();
+            NativeSleepCheckpoint.putAside(app);
+        }
+        assertEquals(5, NativeSleepCheckpoint.left(app).length());
+        assertEquals(30, NativeSleepCheckpoint.left(app).getJSONObject(0).optDouble("position"), 0.001);
+        assertEquals(70, NativeSleepCheckpoint.left(app).getJSONObject(4).optDouble("position"), 0.001);
     }
 
     @Test public void thePlaceIsKeptAsThePageGoes() throws Exception {

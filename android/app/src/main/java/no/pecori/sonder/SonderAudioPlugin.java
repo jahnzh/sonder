@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
+import org.json.JSONArray;
 
 @CapacitorPlugin(name = "SonderAudio")
 @UnstableApi
@@ -502,6 +503,8 @@ public class SonderAudioPlugin extends Plugin {
 
         withController(call, ctrl -> {
             SonderAudioService.setRequestHeaders(headers.isEmpty() ? null : headers);
+            // The first book of this page: a place still kept is one the page did not take.
+            if (currentLoadId == null) NativeSleepCheckpoint.putAside(getContext());
             if (checkpoint != null && trackId != null && trackId.equals(checkpoint.getString("trackId"))) {
                 String recordingId = checkpoint.getString("recordingId");
                 String origin = checkpoint.getString("serverOrigin");
@@ -760,6 +763,8 @@ public class SonderAudioPlugin extends Plugin {
             JSObject result = new JSObject();
             JSObject checkpoint = NativeSleepCheckpoint.read(getContext());
             if (checkpoint != null) result.put("checkpoint", checkpoint);
+            JSONArray left = NativeSleepCheckpoint.left(getContext());
+            if (left.length() > 0) result.put("left", left);
             call.resolve(result);
         });
     }
