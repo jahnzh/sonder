@@ -15,6 +15,7 @@ import { chunkValidator, completeChunks } from "./device-chunks";
 import { deviceCopyUrl } from "./device-copy-url";
 import { UNREADABLE_KEY_PREFIX, bytesReadable, copyName, failedAgain, failuresOf, isLasting, type UnreadableCopy } from "./unreadable-copies";
 import { getOfflineBackend } from "./offline-backend";
+import { ownFile } from "./own-file";
 import {
   apiUrl,
   getAuthToken,
@@ -625,6 +626,8 @@ export function percent(book: Book) {
       .reduce((a, t) => a + t.duration, 0) + book.progress.position;
   return Math.min(100, Math.round((played / book.duration) * 100));
 }
+/** A file of its own; a save that cannot load it stops as one without a connection, and asks for it again. */
+const mediaDownload = ownFile(() => import("./media-download"));
 export async function downloadTrack(
   track: Track,
   signal: AbortSignal,
@@ -639,7 +642,7 @@ export async function downloadTrack(
       if (answer !== "unreadable") return void (await noteCheck(entry, answer));
     } else if (entry.storage !== "native") await removeIncomplete(entry);
   }
-  const { downloadInChunks } = await import("./media-download");
+  const { downloadInChunks } = await mediaDownload();
   return downloadInChunks(track, signal, onProgress);
 }
 /**

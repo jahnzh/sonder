@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useState,
   useEffect,
   useCallback,
@@ -96,6 +94,8 @@ const LIBRARY_VIEW_KEY = "sonder-library-view";
 // The Hardcover shelf and list an earlier build kept; read once as the shelf it stood for (#721 part c1).
 const LIBRARY_HARDCOVER_KEY = "sonder-library-hardcover";
 const LIBRARY_SHELF_KEY = "sonder-library-shelf";
+import { pageFile } from "./components/PageFile";
+import { ownFile } from "./own-file";
 import { bookStatus, workProgress } from "./work-progress";
 import { classifyStop, type StopCause } from "./keep";
 import { activeSaves, claimRecording, keepSaver, pauseKeep, resumeKeep, keepOffAndRemove, onKeepJob, savesInOtherTabs, startKeepSaver, stopKeepSaver, useKeptWorks } from "./keep-runtime";
@@ -256,9 +256,15 @@ function useServerActivity(enabled: boolean, nowShown: boolean): ServerActivity 
   const reload = useCallback(() => loadRef.current(), []);
   return useMemo(() => ({ ...state, reload }), [state, reload]);
 }
-const ActivityServer = lazy(() => import("./pages/activity-server").then(({ ActivityServer }) => ({ default: ActivityServer })));
-const Gallery = lazy(() => import("./gallery/Gallery").then(({ Gallery }) => ({ default: Gallery })));
-const SettingsPage = lazy(() => import("./pages/settings-page").then(({ SettingsPage }) => ({ default: SettingsPage })));
+// The pages that are files of their own (src/own-file.ts).
+const ActivityServer = pageFile(
+  ownFile(() => import("./pages/activity-server")),
+  (file) => file.ActivityServer,
+  // A worker's page on a phone stands without Activity's header.
+  ({ worker, beside }) => (worker && !beside ? "Activity" : null),
+);
+const Gallery = pageFile(ownFile(() => import("./gallery/Gallery")), (file) => file.Gallery, () => "Gallery");
+const SettingsPage = pageFile(ownFile(() => import("./pages/settings-page")), (file) => file.SettingsPage, () => "Settings");
 
 /**
  * The address (src/routes.ts) and the history (src/navigation.ts), read once the user is known, so an
@@ -268,7 +274,7 @@ function SignedIn(props: { user: Account; needsPassword: boolean; onLogout: () =
   useState(() => startNavigation({ admin: props.user.role === "admin", mayGet: mayGetMedia(props.user) }));
   useEffect(() => startLibraryWorks(), []);
   const { route } = useAddress();
-  if (isGalleryRoute(route.name)) return <Suspense fallback={null}><Gallery /></Suspense>;
+  if (isGalleryRoute(route.name)) return <Gallery />;
   return <LibraryApp {...props} />;
 }
 const routeOf = (p: Page): Route => firstPage(p);
@@ -1014,7 +1020,7 @@ function LibraryApp({
                 part={address.route.name === "activity" ? address.route.part : address.route.name === "worker" ? "server" : "now"}
                 onPart={(part) => address.navigate({ name: "activity", part })}
                 alone={address.route.name === "worker" && !sideBySide}
-                server={<Suspense fallback={null}><ActivityServer
+                server={<ActivityServer
                   online={online}
                   worker={address.route.name === "worker" ? address.route.worker : null}
                   beside={sideBySide}
@@ -1022,7 +1028,7 @@ function LibraryApp({
                   onWorker={(worker) => address.navigate({ name: "worker", worker }, { replace: sideBySide })}
                   onUnknownWorker={showServer}
                   notify={notify}
-                /></Suspense>}
+                />}
                 now={<ActivityNow
                   now={nowState}
                   serverError={admin ? serverActivity.error : null}
@@ -1088,7 +1094,7 @@ function LibraryApp({
               />
             )}
             {shownPlace === "settings" && (
-              <Suspense fallback={null}><SettingsPage
+              <SettingsPage
                 user={user}
                 settings={settings}
                 onSaved={() => {
@@ -1105,7 +1111,7 @@ function LibraryApp({
                       .prompt()
                       .then(() => setInstallPrompt(null));
                 }}
-              /></Suspense>
+              />
             )}
             </>}
           </main>
