@@ -357,10 +357,12 @@ test("Space toggles playback across views and arrows skip 30 seconds while ignor
     nowPlaying.getByRole("button", { name: "Play", exact: true }),
   ).toBeVisible();
   expect(await paused()).toBe(true);
+  // The page played for a moment, so the arrows are measured from where it was paused.
+  const listenStart = await audioPosition(page);
   await page.keyboard.press("ArrowRight");
-  await expect.poll(() => audioPosition(page)).toBeCloseTo(130, 0);
+  await expect.poll(() => audioPosition(page)).toBeCloseTo(listenStart + 30, 0);
   await page.keyboard.press("ArrowLeft");
-  await expect.poll(() => audioPosition(page)).toBeCloseTo(100, 0);
+  await expect.poll(() => audioPosition(page)).toBeCloseTo(listenStart, 0);
   await nowPlaying
     .getByRole("button", { name: "Close now playing", exact: true })
     .click();
