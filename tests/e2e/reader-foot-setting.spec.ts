@@ -91,7 +91,8 @@ async function instrument(page: Page) {
     (window as any).__positionStates = states;
     if ("mediaSession" in navigator && navigator.mediaSession.setPositionState) {
       const native = navigator.mediaSession.setPositionState.bind(navigator.mediaSession);
-      navigator.mediaSession.setPositionState = (state?: MediaPositionState) => {
+      // On the prototype: WebKit does not keep a function set on the navigator.mediaSession object itself.
+      MediaSession.prototype.setPositionState = (state?: MediaPositionState) => {
         if (state) states.push({ ...state });
         native(state);
       };

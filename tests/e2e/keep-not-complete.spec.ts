@@ -266,7 +266,8 @@ test("a paused save is under On device only once it is resumed and complete", as
   await keep(page).click();
   await expect(line(page)).toHaveText(/^Audiobook · 5\.1 MB$/, { timeout: 30_000 });
   await pausedSave(page, book);
-  // The paused book is not under On device; the complete one is.
+  // The app opened again: the paused book is not under On device; the complete one is.
+  await page.reload();
   await page.goto("/#library");
   const onDevice = page.getByRole("group", { name: "Filter your library", exact: true }).getByRole("button", { name: "On device", exact: true });
   await expect(onDeviceIcon(page, done.title)).toBeVisible();

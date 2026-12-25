@@ -15,7 +15,9 @@ import {readEdition,sharedEdition} from "../../scripts/live-check-recording.mjs"
 import {protectBrowserMutations} from "../../scripts/verification-safety.mjs";
 import {textFrame} from "./reader-view";
 
-test.use({viewport:{width:390,height:844}});
+// The write guard (protectBrowserMutations) routes every request of the page: once a service worker controls the page, WebKit's requests
+// no longer pass a route (#523), so it is blocked, as in the other reader specs (#596).
+test.use({viewport:{width:390,height:844},serviceWorkers:"block"});
 const imported:string[]=[];
 test.afterEach(async({page})=>{
  await page.unrouteAll({behavior:"ignoreErrors"});

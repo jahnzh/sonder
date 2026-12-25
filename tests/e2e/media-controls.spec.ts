@@ -25,7 +25,8 @@ async function instrument(page: Page) {
       const native = navigator.mediaSession.setActionHandler.bind(
         navigator.mediaSession,
       );
-      navigator.mediaSession.setActionHandler = (action, handler) => {
+      // On the prototype: WebKit does not keep a function set on the navigator.mediaSession object itself.
+      MediaSession.prototype.setActionHandler = (action, handler) => {
         handlers[action] = handler;
         native(action, handler);
       };
@@ -33,7 +34,7 @@ async function instrument(page: Page) {
       (window as any).__positionStates = states;
       const report = navigator.mediaSession.setPositionState?.bind(navigator.mediaSession);
       if (report)
-        navigator.mediaSession.setPositionState = (state?: MediaPositionState) => {
+        MediaSession.prototype.setPositionState = (state?: MediaPositionState) => {
           if (state) states.push({ ...state });
           report(state);
         };
@@ -356,10 +357,14 @@ test("Space toggles playback across views and arrows skip 30 seconds while ignor
     nowPlaying.getByRole("button", { name: "Play", exact: true }),
   ).toBeVisible();
   expect(await paused()).toBe(true);
+  // The page played for a moment, so the arrows are measured from where it was paused.
+  const listenStart = await audioPosition(page);
+  expect(listenStart).toBeGreaterThanOrEqual(99.5);
+  expect(listenStart).toBeLessThan(115);
   await page.keyboard.press("ArrowRight");
-  await expect.poll(() => audioPosition(page)).toBeCloseTo(130, 0);
+  await expect.poll(() => audioPosition(page)).toBeCloseTo(listenStart + 30, 0);
   await page.keyboard.press("ArrowLeft");
-  await expect.poll(() => audioPosition(page)).toBeCloseTo(100, 0);
+  await expect.poll(() => audioPosition(page)).toBeCloseTo(listenStart, 0);
   await nowPlaying
     .getByRole("button", { name: "Close now playing", exact: true })
     .click();
