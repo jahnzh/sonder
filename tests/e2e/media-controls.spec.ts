@@ -220,6 +220,7 @@ test("headphone seeks cross audio files while paused and retain the 30-second of
 });
 test("a book that plays on after a jump shows Pause, on the lock screen too, when the browser leaves out `playing`", async ({
   page,
+  browserName,
 }) => {
   await instrument(page);
   await page.goto("/");
@@ -246,6 +247,8 @@ test("a book that plays on after a jump shows Pause, on the lock screen too, whe
   await button("Play").click();
   await expect(button("Pause")).toBeVisible();
   expect(await lockScreen()).toBe("playing");
+  // The event was really held back; WebKit may not have sent one at all.
+  if (browserName !== "webkit") expect(await page.evaluate(() => (window as any).__withheld)).toBeGreaterThan(0);
   // A pause is a pause: no time update after it brings Pause back.
   await button("Pause").click();
   await expect(button("Play")).toBeVisible();
