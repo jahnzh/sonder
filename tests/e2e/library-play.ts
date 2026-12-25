@@ -2,7 +2,7 @@
 // Library.dc.html, LibraryList.dc.html), so the specs that tapped a card's "Play <title>" open the tile, tap Listen on
 // the Book page (which opens Now playing over it), and come back to the Library with Back twice: the book plays on
 // in the dock, as it did after the card's Play.
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 /** Listen on the shown Book page; Now playing opens over it, and Back closes it so the dock shows again. */
 export async function listenOnBookPage(page: Page) {
@@ -19,7 +19,7 @@ export async function listenOnBookPage(page: Page) {
  * Plays a book from the Library's Continue card without leaving the Library (no entries of other pages ahead in the
  * history): the book is given a place past its start first, so it is the book in progress with the newest place.
  */
-export async function playFromContinue(page: Page, title: string) {
+export async function playFromContinue(page: Page, title: string, press?: (button: Locator) => Promise<void>) {
   const books = (await (await page.request.get("/api/books")).json()) as { title: string; recordingId: string; tracks: { id: string; duration: number }[] }[];
   const book = books.find((b) => b.title === title)!;
   const saved = await page.request.post("/api/progress", {
@@ -28,9 +28,15 @@ export async function playFromContinue(page: Page, title: string) {
   expect(saved.ok()).toBe(true);
   // The Library reads the library by work again when the app comes back to the foreground.
   await page.evaluate(() => window.dispatchEvent(new Event("sonder:library-changed")));
+  await playContinueCard(page, title, press);
+}
+
+/** Play on the Library's Continue card, for a book that already has the newest place. */
+export async function playContinueCard(page: Page, title: string, press: (button: Locator) => Promise<void> = (button) => button.click()) {
   const card = page.getByRole("region", { name: "Continue", exact: true });
-  await expect(card.getByRole("button", { name: `Continue ${title}`, exact: true })).toBeVisible();
-  await card.getByRole("button", { name: "Play", exact: true }).click();
+  // Up to four books stand here and only the first, the one in progress with the newest place, has Play (#1113).
+  await expect(card.getByRole("button", { name: /^Continue / }).first()).toHaveAccessibleName(`Continue ${title}`);
+  await press(card.getByRole("button", { name: "Play", exact: true }));
 }
 
 export async function playFromLibrary(page: Page, title: string) {

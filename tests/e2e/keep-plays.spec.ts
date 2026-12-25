@@ -57,7 +57,7 @@ async function advances(page: Page) {
   await expect.poll(async () => {
     const now = await audioState(page);
     return now && !now.paused && now.error === null ? now.time - start : -1;
-  }, { timeout: 20_000 }).toBeGreaterThan(1);
+  }, { timeout: 20_000, intervals: [250] }).toBeGreaterThan(1);
 }
 
 /**
@@ -133,6 +133,8 @@ async function playsAtPlace(page: Page, place: number) {
   await expect.poll(async () => (await audioState(page))?.time ?? -1, { timeout: 10_000 }).toBeGreaterThanOrEqual(place - 1);
   expect((await audioState(page))!.time).toBeLessThan(place + 15);
   await advances(page);
+  // Still there: right after a change of source the first time read can be the one of the file being left.
+  expect((await audioState(page))!.time).toBeGreaterThanOrEqual(place);
 }
 
 /** The element plays the service worker's device copy address, never a stream or a Blob URL (#783). */
@@ -164,10 +166,14 @@ async function playsWorkerCopy(page: Page, requests: Awaited<ReturnType<typeof p
 const dock = (page: Page) => page.locator(".player-dock");
 const book = (page: Page) => page.getByRole("region", { name: "Book", exact: true });
 
-async function controlled(page: Page) {
-  await page.goto("/");
-  await page.evaluate(() => navigator.serviceWorker.ready);
-  await page.reload();
+/** The book's page, controlled by the service worker from the app's first load on: registered as main.tsx does, on a page without the app. */
+async function openControlled(page: Page, workId: string) {
+  await page.goto("/covers/meditations.svg");
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+  });
+  await page.goto(`/#book/${encodeURIComponent(workId)}`);
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);
 }
 
@@ -178,6 +184,24 @@ async function keepAndWait(page: Page, made: Made) {
   await expect(book(page).locator("#book-keep-line")).toHaveText(/^Audiobook · 5\.1 MB$/, { timeout: 30_000 });
 }
 
+/** The choice Plays from stores on this device, for a book not loaded yet. */
+async function chooseSource(page: Page, recordingId: string, value: "device") {
+  await page.evaluate(async ({ key, value }) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("sonder");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("preferences", "readwrite");
+      tx.objectStore("preferences").put({ key, value });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  }, { key: `playback-source:${recordingId}`, value });
+}
+
 async function choosePlaysFrom(page: Page, name: "Automatic" | "Device copy" | "Server copy") {
   await listenFace(page).getByRole("button", { name: "Plays from", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Plays from", exact: true });
@@ -186,17 +210,20 @@ async function choosePlaysFrom(page: Page, name: "Automatic" | "Device copy" | "
   await expect(listenFace(page).getByRole("button", { name: "Plays from", exact: true })).toHaveText(name);
 }
 
-/** A book with its saved place minutes in, kept from its Book page, and Listen: it plays by Automatic at that place. */
-async function keptAndListened(page: Page, context: BrowserContext) {
+/**
+ * A book with its saved place minutes in, kept from its Book page, and Listen: it plays at that place, by Automatic or
+ * by the source chosen for it on this device before.
+ */
+async function keptAndListened(page: Page, context: BrowserContext, choice?: "device") {
   await watchAudio(page);
   const kept = await importBook(page);
   // The owner listens far into the book: the saved place is minutes in.
   const saved = await page.request.post("/api/progress", { data: { recordingId: kept.recordingId, trackId: kept.trackId, position: FAR, duration: 640, updatedAt: Date.now() } });
   expect(saved.ok()).toBe(true);
-  await controlled(page);
+  await openControlled(page, kept.workId);
   const requests = await playbackRequests(context, kept.trackId);
-  await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
   await keepAndWait(page, kept);
+  if (choice) await chooseSource(page, kept.recordingId, choice);
   // Listen plays it (Automatic): from the device copy the service worker serves, at the saved place.
   await book(page).getByRole("button", { name: "Listen", exact: true }).click();
   await expect(listenFace(page)).toBeVisible();
@@ -216,22 +243,27 @@ test("Keep on, the save finishes, Listen: the book plays from the device copy at
   await expect(page.locator(".player-error")).toHaveCount(0);
 });
 
-test("a kept book plays on from the device copy by Device copy and by Automatic again, and a pause stores its place", async ({ page, context }) => {
-  test.setTimeout(60_000);
-  const { kept, requests } = await keptAndListened(page, context);
+test("a kept book playing by Device copy plays on from the device copy by Automatic again", async ({ page, context }) => {
+  const { kept, requests } = await keptAndListened(page, context, "device");
+  await expect(listenFace(page).getByRole("button", { name: "Plays from", exact: true })).toHaveText("Device copy");
   // The first load has asked for all it wants before the source is switched.
-  await playsWorkerCopy(page, requests, kept.trackId);
-  // Plays from › Device copy plays it on from where it is, and so does Automatic again.
-  let place = (await audioState(page))!.time;
-  await choosePlaysFrom(page, "Device copy");
-  await playsAtPlace(page, place);
   await playsWorkerCopy(page, requests, kept.trackId);
   await page.screenshot({ path: "OUT/keep-plays-device-copy-phone.png" });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: "OUT/keep-plays-device-copy-desktop.png" });
   await page.setViewportSize({ width: 390, height: 844 });
-  place = (await audioState(page))!.time;
+  const place = (await audioState(page))!.time;
   await choosePlaysFrom(page, "Automatic");
+  await playsAtPlace(page, place);
+  await playsWorkerCopy(page, requests, kept.trackId);
+  await expect(page.locator(".player-error")).toHaveCount(0);
+});
+
+test("a kept book plays on from the device copy by Device copy, and a pause stores its place", async ({ page, context }) => {
+  const { kept, requests } = await keptAndListened(page, context);
+  await playsWorkerCopy(page, requests, kept.trackId);
+  let place = (await audioState(page))!.time;
+  await choosePlaysFrom(page, "Device copy");
   await playsAtPlace(page, place);
   await playsWorkerCopy(page, requests, kept.trackId);
   await expect(page.locator(".player-error")).toHaveCount(0);
@@ -248,9 +280,8 @@ test("Keep on, the save finishes, Listen, then offline: a reload with no connect
   const kept = await importBook(page);
   const saved = await page.request.post("/api/progress", { data: { recordingId: kept.recordingId, trackId: kept.trackId, position: FAR, duration: 640, updatedAt: Date.now() } });
   expect(saved.ok()).toBe(true);
-  await controlled(page);
+  await openControlled(page, kept.workId);
   const requests = await playbackRequests(context, kept.trackId);
-  await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
   await keepAndWait(page, kept);
   await book(page).getByRole("button", { name: "Listen", exact: true }).click();
   await expect(listenFace(page)).toBeVisible();
@@ -272,8 +303,7 @@ test("Keep on, the save finishes, Listen, then offline: a reload with no connect
 test("Keep on while the book streams: once the save finishes it plays on, also after a pause", async ({ page }) => {
   await watchAudio(page);
   const kept = await importBook(page);
-  await controlled(page);
-  await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
+  await openControlled(page, kept.workId);
   await book(page).getByRole("button", { name: "Listen", exact: true }).click();
   await expect(listenFace(page)).toBeVisible();
   await advances(page);
@@ -290,12 +320,10 @@ test("Keep on while the book streams: once the save finishes it plays on, also a
 });
 
 test("Keep on while the book streams: after a reload, Play plays the device copy at the stored place", async ({ page, context }) => {
-  test.setTimeout(60_000);
   await watchAudio(page);
   const kept = await importBook(page);
-  await controlled(page);
+  await openControlled(page, kept.workId);
   const requests = await playbackRequests(context, kept.trackId);
-  await page.goto(`/#book/${encodeURIComponent(kept.workId)}`);
   await book(page).getByRole("button", { name: "Listen", exact: true }).click();
   await expect(listenFace(page)).toBeVisible();
   await advances(page);

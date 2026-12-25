@@ -166,7 +166,6 @@ async function cleared(context: BrowserContext) {
 }
 
 test("cleared files are saved again without a tap, and This device says so until they are complete; Turn on asks once", async ({ context }) => {
-  test.setTimeout(60_000);
   const { page, book, gate, note, completedAt } = await cleared(context);
   const turnOn = valueOf(page, "Protected storage").getByRole("button", { name: "Turn on protected storage", exact: true });
   // Turn on asks the browser, once, and the row shows its answer.
@@ -182,7 +181,12 @@ test("cleared files are saved again without a tap, and This device says so until
   expect(await fileRows(page, book.trackId)).toBe(1);
   await expect.poll(async () => (await serverKeep(page, book.workId))?.completeAt).toBeGreaterThan(completedAt);
   await expect(page.getByRole("img", { name: DOT })).toHaveCount(0);
-  // Said once: a reload does not bring it back.
+});
+
+test("once cleared files are complete again, a reload does not bring the note back", async ({ context }) => {
+  const { page, book, gate, note } = await cleared(context);
+  gate.open();
+  await expect(note).toHaveCount(0, { timeout: 30_000 });
   await page.reload();
   await expect(group(page, "Storage")).toBeVisible();
   await expect(group(page, "Kept on this device").getByRole("listitem").filter({ hasText: book.title })).toContainText("Audiobook · 5.1 MB");
@@ -191,7 +195,6 @@ test("cleared files are saved again without a tap, and This device says so until
 });
 
 test("This device while cleared files are saved again, measured at phone size and on a desktop", async ({ context }) => {
-  test.setTimeout(60_000);
   const { page, gate, note } = await cleared(context);
   // Measured against KeepCleared.dc.html at 390 by 844: Storage, Saving now, Kept on this device; the note under the
   // Storage card, 8 below it, 12/16, muted, inset 16; Protected storage Off with Turn on (44 high); one Title.
