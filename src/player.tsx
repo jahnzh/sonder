@@ -313,7 +313,9 @@ export function PlayerProvider({
         if (inPlayer) {
           if (!await goToLateRef.current(candidate, newestAt)) action = "history";
         } else {
-          const taken = { ...candidate, updatedAt: Math.max(Date.now(), newestAt + 1) };
+          // Only newer than the saves it was judged by: what the service kept after it, or another device's place the
+          // server did not tell of, stays the newer one.
+          const taken = { ...candidate, updatedAt: Math.max(candidate.updatedAt, newestAt + 1) };
           await db.progress.put({ ...taken, pending: true });
           if (same()) onProgressRef.current(taken);
           void syncProgress().catch(() => {});
@@ -354,7 +356,8 @@ export function PlayerProvider({
     if (!asking.current || asking.current.until <= askedAt) {
       const account = accountDatabase(), origin = getServerOrigin();
       const settle = async ({ checkpoint, left }: NativePlaybackCheckpoints) => {
-        for (const place of left) await settleCheckpoint(place, true, askedAt, account, origin);
+        // The newest first: once it is taken the listener is there, and an older one goes to the history.
+        for (const place of [...left].reverse()) await settleCheckpoint(place, true, askedAt, account, origin);
         const taken = checkpoint ? await settleCheckpoint(checkpoint, false, askedAt, account, origin) : undefined;
         if (account.owner === userId()) lateOpening.forget();
         return taken;

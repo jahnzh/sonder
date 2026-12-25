@@ -170,6 +170,44 @@ for (const moved of [false, true]) {
   });
 }
 
+test("the next page goes on from where the service played on to, not from the place put aside before", async ({ page }) => {
+  const book = await startsWithoutAnswer(page);
+  await page.evaluate(() => { (window as any).__nativeSeekFixture.external(161); });
+  await expect.poll(() => progress(page, book.recordingId)).toBe(161);
+  await page.goto("about:blank");
+  // The app was swiped away and the service played on. This runs after the bridge, before the page asks.
+  await page.addInitScript((checkpoint) => {
+    const fixture = (window as any).__nativeSeekFixture;
+    if (fixture) fixture.checkpoint = { ...checkpoint, serverOrigin: location.origin, updatedAt: Date.now() };
+  }, { recordingId: book.recordingId, trackId: book.tracks[0].id, userId: 1, position: 500, duration: 640 });
+  await page.goto("/#library");
+  await inLibrary(page, book.title);
+  await expect.poll(() => keptPlaces(page)).toEqual([]);
+  await page.evaluate(() => { (window as any).__nativeSeekFixture.checkpoint = undefined; });
+  await pressPlay(page);
+  await expect.poll(() => native(page)).toEqual({ paused: false, at: 500, loads: 1 });
+  await expect.poll(() => progress(page, book.recordingId)).toBe(500);
+});
+
+test("a place put aside does not replace another device's newer one while the server does not answer", async ({ page }) => {
+  const book = await startsWithoutAnswer(page);
+  await page.evaluate(() => { (window as any).__nativeSeekFixture.external(161); });
+  await expect.poll(() => progress(page, book.recordingId)).toBe(161);
+  await page.goto("about:blank");
+  await page.waitForTimeout(300);
+  expect((await page.request.post("/api/progress", { data: {
+    recordingId: book.recordingId, trackId: book.tracks[0].id, position: 400, duration: 640, updatedAt: Date.now(),
+  } })).ok()).toBe(true);
+  expect(await progress(page, book.recordingId)).toBe(400);
+  await page.route("**/api/progress/*", (route) => route.abort());
+  const sent = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/api/progress");
+  await page.goto("/#library");
+  await inLibrary(page, book.title);
+  await expect.poll(() => keptPlaces(page)).toEqual([]);
+  await sent;
+  expect(await progress(page, book.recordingId)).toBe(400);
+});
+
 test("an answer after the wait of the page's start brings the Library to the service's place", async ({ page }) => {
   await page.addInitScript(() => { addEventListener("DOMContentLoaded", () => { (window as any).__nativeSeekFixture.checkpointHangs = true; }); });
   const book = await openApp(page);
