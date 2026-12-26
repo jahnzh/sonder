@@ -123,7 +123,7 @@ export function BookPage(props: Props) {
   const address = useAddress();
   const openListen = useOpenListen();
   const { work, status, reload } = useWork(workId);
-  const missingDescription = online && work?.inLibrary && !work.description?.trim() && !work.details?.edited.includes("description");
+  const missingDescription = admin && online && work?.inLibrary && !work.description?.trim() && !work.details?.edited.includes("description");
   useEffect(() => {
     if (!missingDescription) return;
     // Optional enrichment never blocks opening the book. Refresh the normal offline copy on success.

@@ -258,3 +258,44 @@ test("a failed media state reads Download failed; Retry sends the work's retry a
   await expect.poll(() => retries).toEqual(["POST"]);
   await expect(files(page).getByRole("button", { name: "Audiobook Finding a source", exact: true })).toBeVisible();
 });
+
+for (const supported of [false, true]) {
+  test(supported ? "a filled description reaches the offline library" : "an older server leaves a book usable without a description", async ({ page }) => {
+    const { workId } = await importHeld(page, unique("Saved description"));
+    let description = "";
+    let requests = 0;
+    await routeWork(page, workId, (work) => ({ ...work, description }));
+    await page.route(`**/api/works/${workId}/description`, async (route) => {
+      requests++;
+      if (!supported) return route.fulfill({ status: 404, json: { error: "Route not found" } });
+      description = "The description from this book’s catalogue link.";
+      await route.fulfill({ json: { filled: true } });
+    });
+    const response = page.waitForResponse((r) => r.url().endsWith(`/works/${workId}/description`));
+    await page.goto(address(workId));
+    await response;
+    const shown = region(page);
+    await expect(shown.getByRole("button", { name: "Listen", exact: true })).toBeEnabled();
+    const about = shown.getByRole("button", { name: "Show the whole description" });
+    if (supported) {
+      await expect(about).toHaveText(description);
+      const stored = await page.evaluate((id) => new Promise<string>((resolve, reject) => {
+        const open = indexedDB.open("sonder");
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const read = db.transaction("works").objectStore("works").get(id);
+          read.onsuccess = () => resolve(read.result?.description);
+          read.onerror = () => reject(read.error);
+          db.close();
+        };
+      }), workId);
+      expect(stored).toBe(description);
+    } else {
+      await expect(about).toHaveCount(0);
+      await expect(shown.getByRole("alert")).toHaveCount(0);
+    }
+    await settled(page);
+    expect(requests).toBe(1);
+  });
+}

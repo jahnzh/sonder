@@ -707,15 +707,21 @@ export function workMetadata(userId: number, workId: string) {
 // Series imports can have a link but no description. Only the opened book needs a live detail
 // (catalogue_cache deliberately strips descriptions). Recheck edits, membership and the link after I/O.
 function descriptionTarget(userId: number, workId: string) {
+  // Older clients may request this for readers too. They can read the result but never trigger a shared edit.
+  if (!userIsAdmin(userId)) return null;
   const work = libraryWork(userId, workId);
   if (!work?.inLibrary || work.description.trim() || work.details?.edited.includes("description")) return null;
   const link = workLink(workId);
   if (link?.provider !== "audiobookdb") return null;
-  const seriesLanguages = sqlite.prepare(
-    "SELECT language FROM series_catalogue_works WHERE provider='audiobookdb' AND book_id=? AND work_id=?",
-  ).pluck().all(link.id, workId) as (string | null)[];
-  const languages = new Set([work.details?.language, ...seriesLanguages].flatMap(languagesNamed));
-  return { work, bookId: link.id, languages };
+  const evidence = sqlite.prepare(
+    `SELECT language FROM series_catalogue_works WHERE provider='audiobookdb' AND book_id=? AND work_id=?
+     UNION SELECT language FROM audio_editions WHERE work_id=?
+     UNION SELECT l.language FROM recording_release_links l
+       JOIN recordings r ON r.id=l.recording_id JOIN audio_editions e ON e.id=r.edition_id WHERE e.work_id=?`,
+  ).pluck().all(link.id, workId, workId, workId) as (string | null)[];
+  const languages = new Set([work.details?.language, ...evidence].flatMap(languagesNamed));
+  if (languages.size !== 1) return null;
+  return { work, bookId: link.id, language: [...languages][0] };
 }
 
 async function fillDescription(userId: number, workId: string, bookId: string) {
@@ -727,8 +733,11 @@ async function fillDescription(userId: number, workId: string, bookId: string) {
         !authorMatches(target.work.author, book.authors)) return false;
     // The synopsis is book-wide. Do not guess between translations or across conflicting editions.
     const languages = new Set(book.languages.flatMap(languagesNamed));
-    if (languages.size !== 1 || [...target.languages].some(language => !languages.has(language))) return false;
-    return sqlite.prepare("UPDATE works SET description=? WHERE id=? AND trim(description)=''").run(book.description, workId).changes > 0;
+    if (languages.size !== 1 || !languages.has(target.language)) return false;
+    // Match the exact blank checked with JS trim above, including tabs, newlines and non-breaking spaces.
+    return sqlite.prepare(`UPDATE works SET description=? WHERE id=? AND description=?
+      AND NOT EXISTS (SELECT 1 FROM work_metadata_overrides WHERE work_id=works.id AND field='description')`)
+      .run(book.description, workId, target.work.description).changes > 0;
   } catch (error) {
     if (error instanceof CatalogueError) return false;
     throw error;
