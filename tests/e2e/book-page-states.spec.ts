@@ -117,7 +117,12 @@ test("a Discover result outside the library opens the Book page; Add to library 
   const addBox = await box(add);
   const wantBox = await box(shown.getByRole("button", { name: "Want to read", exact: true }));
   const descriptionBox = await box(description);
-  expect(descriptionBox.y + descriptionBox.height).toBeLessThanOrEqual(addBox.y);
+  await description.click();
+  await expect(description).toHaveAttribute("aria-expanded", "true");
+  await description.click();
+  await expect(description).toHaveAttribute("aria-expanded", "false");
+  expect(descriptionBox.y).toBeGreaterThanOrEqual(addBox.y + addBox.height);
+  expect(descriptionBox.y + descriptionBox.height).toBeLessThanOrEqual((await box(files(page))).y);
   expect(addBox.height).toBe(44);
   expect(wantBox.height).toBe(44);
   expect(Math.abs(wantBox.x + wantBox.width - addBox.x - column.width)).toBeLessThanOrEqual(1);
@@ -198,11 +203,14 @@ test("a PDF-only book: Read off, the PDF line, Needs an audiobook, and the Ebook
 
 test("a book with nothing yet, as board BookNothing draws it; a held work's line", async ({ page }) => {
   const book = await importHeld(page, unique("Held book"));
-  await routeWork(page, book.workId, withoutAudio({ state: "missing", holdReason: "unreleased", acquisition: null }));
+  const held = withoutAudio({ state: "missing", holdReason: "unreleased", acquisition: null });
+  await routeWork(page, book.workId, (work) => ({ ...held(work), description: "  " }));
   await noHardcover(page);
   await page.goto(address(book.workId));
   const shown = region(page);
   await expect(shown.getByTestId("book-place")).toHaveText("Not started");
+  await expect(shown.locator(".book-page-actions + .part-group-block")).toBeVisible();
+  await expect(shown.getByRole("button", { name: "Show the whole description" })).toHaveCount(0);
   await expect(shown.getByRole("button", { name: "Listen", exact: true })).toBeDisabled();
   await expect(shown.getByRole("button", { name: "Read", exact: true })).toBeDisabled();
   await expect(files(page).getByRole("listitem").nth(0)).toHaveAccessibleName("Audiobook Not added · not released yet");

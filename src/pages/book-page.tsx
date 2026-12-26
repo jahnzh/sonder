@@ -1,7 +1,7 @@
 // The Book page (#532, spec #526 "The Book page"; boards Book.dc.html, BookMore.dc.html, BookGetting.dc.html,
 // BookSeries.dc.html; and #533's BookNotInLibrary.dc.html, BookNothing.dc.html, BookPdf.dc.html): `#book/<workId>`. The head (the back button named after where it goes, Favorite), the intro
-// (cover, title, author, the series line, the place line), Listen and Read; Files (Audiobook, Ebook, Reading sync);
-// This device (Keep on this device, the work's standing choice on this device, #550); About; then Want to read, Match
+// (cover, title, author, the series line, the place line), Listen and Read; description; Files (Audiobook, Ebook, Reading sync);
+// This device (Keep on this device, the work's standing choice on this device, #550); then Want to read, Match
 // (the administrator's), Mark as finished and Remove from library (the Hardcover row went with Hardcover, #721 part d). It replaces the book dialog (`BookDetail`). The words and rules are in
 // book-model.ts; the work comes from the library by work on the device (`useWork`), so it opens without a connection.
 import { useEffect, useMemo, useState } from "react";
@@ -311,19 +311,6 @@ export function BookPage(props: Props) {
         Retry
       </Button>
     ) : undefined;
-  const description = work.description?.trim() && (
-    <button
-      type="button"
-      className="book-page-about type-label"
-      aria-expanded={expanded}
-      aria-label="Show the whole description"
-      data-expanded={expanded ? "" : undefined}
-      onClick={() => setExpanded((value) => !value)}
-    >
-      <span className="book-page-about-text">{work.description}</span>
-      <ExpandIcon />
-    </button>
-  );
   const guidance = mayGet && bookGuidance(work, model);
   const chooseAudio = model.audiobook.action === "retry" || model.audiobook.action === "retry-search";
   const chooseEbook = model.ebook.action === "retry-search";
@@ -360,7 +347,6 @@ export function BookPage(props: Props) {
         </div>
       </div>
 
-      {!model.inLibrary && description}
       {mayGet && (guidance || chooseAudio || chooseEbook) && (
         <div className="book-page-feedback">
           {guidance && <p role="status" className="book-page-guidance type-label">{guidance}</p>}
@@ -402,6 +388,20 @@ export function BookPage(props: Props) {
         >
           {model.inLibrary ? "Add more from this series" : "Choose books from this series"}
         </Button>
+      )}
+
+      {work.description?.trim() && (
+        <button
+          type="button"
+          className="book-page-about type-label"
+          aria-expanded={expanded}
+          aria-label="Show the whole description"
+          data-expanded={expanded ? "" : undefined}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <span className="book-page-about-text">{work.description}</span>
+          <ExpandIcon />
+        </button>
       )}
 
       <Group caption="Files">
@@ -467,13 +467,6 @@ export function BookPage(props: Props) {
             onError={setError}
           />
         </Group>
-      )}
-
-      {model.inLibrary && description && (
-        <div className="part-group-block">
-          <h2 className="part-group-caption type-caption">About</h2>
-          {description}
-        </div>
       )}
 
       {/* A catalogue book not on the server (#721): AudiobookDB's terms ask for the credit where its data shows. */}

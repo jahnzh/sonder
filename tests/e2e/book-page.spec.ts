@@ -131,8 +131,8 @@ test("a book with both files and a ready reading sync, as the boards draw it, at
   await expect(shown.getByTestId("book-place")).toHaveText("Not started");
   await expect(shown.getByRole("button", { name: "Listen", exact: true })).toBeEnabled();
   await expect(shown.getByRole("button", { name: "Read", exact: true })).toBeEnabled();
-  // The groups in the boards' order: Files, This device, About; then the group of Hardcover, Mark as finished, Remove.
-  await expect(shown.getByRole("heading", { level: 2 })).toHaveText(["Files", "This device", "About"]);
+  // The groups in the boards' order: Files, This device; then the group of Hardcover, Mark as finished, Remove.
+  await expect(shown.getByRole("heading", { level: 2 })).toHaveText(["Files", "This device"]);
   await expect(files(page).getByRole("listitem")).toHaveText([/^Audiobook/, /^Ebook/, /^Reading sync/]);
   await expect(files(page).getByRole("button", { name: /^Audiobook Book page QA · \d+ min · On server$/ })).toBeVisible();
   await expect(files(page).getByRole("button", { name: /^Ebook EPUB · [\d.]+ (KB|MB) · On server/ })).toBeVisible();
@@ -160,7 +160,9 @@ test("a book with both files and a ready reading sync, as the boards draw it, at
   await expect(about).toHaveAttribute("aria-expanded", "true");
   expect((await box(about)).height).toBeGreaterThan(collapsed);
   await about.click();
-  const tops = await Promise.all([shown.getByRole("button", { name: "Listen", exact: true }), files(page), keep(page), about, more].map(async (l) => (await box(l)).y));
+  await expect(about).toHaveAttribute("aria-expanded", "false");
+  await expect(shown.locator(".book-page-feedback")).toHaveCount(0);
+  const tops = await Promise.all([shown.getByTestId("book-place"), shown.getByRole("button", { name: "Listen", exact: true }), about, files(page), keep(page), more].map(async (l) => (await box(l)).y));
   expect([...tops].sort((a, b) => a - b)).toEqual(tops);
   await noOverflow(page);
   await settled(page);

@@ -551,7 +551,10 @@ test("book feedback follows searches and transfers to a playable file or offers 
   assert.match(line(failed), /Ebook download failed.*Get/);
   assert.equal(view(failed).ebook.action, "get");
   const ready = { ...failed, ebookDownload: undefined, ebooks: [ebook("e")], recordings: [recording("r")] };
-  assert.equal(line(ready), "Ready to listen and read.");
+  assert.equal(line(ready), "");
+  assert.equal(line(work({ recordings: [recording("r")] })), "");
+  assert.equal(line(work({ ebooks: [ebook("e")] })), "");
+  assert.equal(line(work({ wantToRead: true })), "");
   assert.equal(view(ready).ebook.opens, true);
   assert.doesNotMatch(line({ ...failed, ebooks: [ebook("p", "pdf")] }), /Ready to read/);
 });

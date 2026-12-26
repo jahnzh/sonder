@@ -367,7 +367,6 @@ function fileOutcome(work: LibraryWork, model: BookModel) {
 export function bookGuidance(work: LibraryWork, model: BookModel): string {
   if (!work.inLibrary) return "";
   const { active, failed, transferFailed, noMatch } = fileOutcome(work, model);
-  const ready = model.listen && model.readEbookId ? "Ready to listen and read." : model.listen ? "Ready to listen." : model.readEbookId ? "Ready to read." : "";
   let next = "";
   if (work.additionalAudio?.status === "error" || (transferFailed && model.ebook.opens)) {
     next = "Your existing files are still here. Open the file below to choose another copy.";
@@ -377,11 +376,8 @@ export function bookGuidance(work: LibraryWork, model: BookModel): string {
       : "Retry the failed step below or choose a file yourself.";
   } else if (noMatch) {
     next = "No clear audiobook match. Use Get to choose a recording.";
-  } else if (!active && !ready && (model.audiobook.action === "get" || model.ebook.action === "get")) {
-    next = "Use Get to choose a file.";
   }
   return [
-    ready || (work.wantToRead ? "Saved to Want to read." : "In your library."),
     active ? "Follow progress here or in Library under Searches and downloads." : "",
     next,
   ].filter(Boolean).join(" ");
