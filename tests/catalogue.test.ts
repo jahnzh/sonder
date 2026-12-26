@@ -718,7 +718,7 @@ test("opening saved series books repairs only a blank description from the exact
   const requests = control.calls.length;
   assert.equal((await app.inject({ method: "POST", url: "/api/works/lean/description" })).statusCode, 401);
   assert.ok((await call(reader, "GET", "/api/library")).json().some((w: { workId: string }) => w.workId === "lean"));
-  assert.equal((await call(reader, "POST", "/api/works/lean/description")).json().filled, false);
+  assert.equal((await call(reader, "POST", "/api/works/lean/description")).statusCode, 403);
   assert.equal(await fill("bedlam"), false);
   assert.equal(await description("bedlam"), "Already matched");
   assert.equal(await fill("lean"), true);

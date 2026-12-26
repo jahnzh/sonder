@@ -707,7 +707,7 @@ export function workMetadata(userId: number, workId: string) {
 // Series imports can have a link but no description. Only the opened book needs a live detail
 // (catalogue_cache deliberately strips descriptions). Recheck edits, membership and the link after I/O.
 function descriptionTarget(userId: number, workId: string) {
-  // Older clients may request this for readers too. They can read the result but never trigger a shared edit.
+  // Check the current role again after the provider answers, even if the request began as admin.
   if (!userIsAdmin(userId)) return null;
   const work = libraryWork(userId, workId);
   if (!work?.inLibrary || work.description.trim() || work.details?.edited.includes("description")) return null;
@@ -747,6 +747,7 @@ async function fillDescription(userId: number, workId: string, bookId: string) {
 export function registerLibraryWorks(app: FastifyInstance) {
   const lookups = new Map<string, { until: number; result: Promise<boolean> }>();
   app.post("/api/works/:workId/description", async (req) => {
+    requireAdmin(req);
     const { workId } = req.params as { workId: string };
     const userId = currentUserId(req);
     const target = descriptionTarget(userId, workId);
