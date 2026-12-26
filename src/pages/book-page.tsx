@@ -123,6 +123,14 @@ export function BookPage(props: Props) {
   const address = useAddress();
   const openListen = useOpenListen();
   const { work, status, reload } = useWork(workId);
+  const missingDescription = online && work?.inLibrary && !work.description?.trim() && !work.details?.edited.includes("description");
+  useEffect(() => {
+    if (!missingDescription) return;
+    // Optional enrichment never blocks opening the book. Refresh the normal offline copy on success.
+    void api<{ filled: boolean }>(`/works/${encodeURIComponent(workId)}/description`, { method: "POST" })
+      .then(({ filled }) => { if (filled) return refreshLibraryWorks(); })
+      .catch(() => {});
+  }, [workId, missingDescription]);
   const deviceChoice = useDeviceEbookChoice(workId);
   // Keep on this device is the work's Keep record on this device (#550); undefined while it is read.
   const keepRecord = useKeepRecord(workId);

@@ -37,6 +37,9 @@ import { listServedAlignmentSummaries, type slimAlignmentJob } from "./alignment
 import { getWorkMediaStates } from "./work-media-state.ts";
 import { addWorkToLibrary, removeWorkFromLibrary, workVisibleByRule, savedSeriesIds, workVisibleTo } from "./work-library.ts";
 import { keepOffOnEveryDevice } from "./device-keep.ts";
+import { audiobookDbBook, authorMatches, titleMatches, workLink } from "./catalogue-links.ts";
+import { CatalogueError } from "./catalogue-provider.ts";
+import { languagesNamed } from "./release-language.ts";
 import { catalogueWorkOrLook, catalogueWorkToAdd } from "./discover-catalogue.ts";
 import { enqueueWorkSearches, retryWorkSearch, searchErrorFor } from "./series-acquisition.ts";
 import { dropWorkSearches, workSearchesByWork } from "./work-search.ts";
@@ -701,7 +704,55 @@ export function workMetadata(userId: number, workId: string) {
   return raw ? metadataOf(raw, savedSeriesIds(userId)) : null;
 }
 
+// Series imports can have a link but no description. Only the opened book needs a live detail
+// (catalogue_cache deliberately strips descriptions). Recheck edits, membership and the link after I/O.
+function descriptionTarget(userId: number, workId: string) {
+  const work = libraryWork(userId, workId);
+  if (!work?.inLibrary || work.description.trim() || work.details?.edited.includes("description")) return null;
+  const link = workLink(workId);
+  if (link?.provider !== "audiobookdb") return null;
+  const seriesLanguages = sqlite.prepare(
+    "SELECT language FROM series_catalogue_works WHERE provider='audiobookdb' AND book_id=? AND work_id=?",
+  ).pluck().all(link.id, workId) as (string | null)[];
+  const languages = new Set([work.details?.language, ...seriesLanguages].flatMap(languagesNamed));
+  return { work, bookId: link.id, languages };
+}
+
+async function fillDescription(userId: number, workId: string, bookId: string) {
+  try {
+    const book = await audiobookDbBook(bookId, { fresh: true, priority: "background" });
+    if (book.id !== bookId || !book.description?.trim()) return false;
+    const target = descriptionTarget(userId, workId);
+    if (!target || target.bookId !== bookId || !titleMatches(target.work.title, book.title, book.authors) ||
+        !authorMatches(target.work.author, book.authors)) return false;
+    // The synopsis is book-wide. Do not guess between translations or across conflicting editions.
+    const languages = new Set(book.languages.flatMap(languagesNamed));
+    if (languages.size !== 1 || [...target.languages].some(language => !languages.has(language))) return false;
+    return sqlite.prepare("UPDATE works SET description=? WHERE id=? AND trim(description)=''").run(book.description, workId).changes > 0;
+  } catch (error) {
+    if (error instanceof CatalogueError) return false;
+    throw error;
+  }
+}
+
 export function registerLibraryWorks(app: FastifyInstance) {
+  const lookups = new Map<string, { until: number; result: Promise<boolean> }>();
+  app.post("/api/works/:workId/description", async (req) => {
+    const { workId } = req.params as { workId: string };
+    const userId = currentUserId(req);
+    const target = descriptionTarget(userId, workId);
+    if (!target) return { filled: false };
+    // Share simultaneous opens and bound retries when a provider has no usable description.
+    const now = Date.now();
+    for (const [key, lookup] of lookups) if (lookup.until <= now) lookups.delete(key);
+    const key = JSON.stringify([workId, target.bookId]);
+    let lookup = lookups.get(key);
+    if (!lookup) {
+      lookup = { until: now + 60 * 60 * 1000, result: fillDescription(userId, workId, target.bookId) };
+      lookups.set(key, lookup);
+    }
+    return { filled: await lookup.result };
+  });
   registerWorkMetadataRoutes(app, workMetadata);
   /**
    * Discover's works (#573, `serverWorks`): `{ works: WorkResult[] }`. `q` is 2 to 150 characters
