@@ -342,9 +342,11 @@ test("Off while a run waits for the server: the run saves nothing, writes no rec
     await released;
     await route.continue().catch(() => {});
   });
-  await page.evaluate(() => window.dispatchEvent(new Event("sonder:library-works-stored")));
+  const libraryChanged = () => page.evaluate(() => window.dispatchEvent(new Event("sonder:library-works-stored")));
+  await libraryChanged();
   await held;
-  // A previous pass can retry the failed save before this GET is held. Count from the pass we interrupt.
+  // An earlier pass can consume the first event and retry before this GET. Make the held pass eligible too.
+  await libraryChanged();
   const before = refused;
   await keep(page).click();
   await expect(keep(page)).toHaveAttribute("aria-checked", "false");
