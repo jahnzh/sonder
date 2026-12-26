@@ -64,7 +64,7 @@ async function findInDiscover(page: Page, title: string) {
   const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const result = discover.getByRole("list", { name: "On the server", exact: true }).getByRole("button", { name: new RegExp(`^${escaped} `) });
   await expect(result).toBeVisible();
-  await expect(result).toContainText("In your library");
+  await expect(result).toHaveAccessibleName(/ · In your library$/);
   await expect(discover.getByRole("button", { name: /^Search for a recording/ })).toBeVisible();
 }
 // One library for every account (#968): a new account has the administrator's book. Each account's own stays apart:
