@@ -1,6 +1,6 @@
 // @projects firefox, mobile-iphone-slice13, mobile-iphone-series
 import { test, expect } from "@playwright/test";
-import { openSeriesResult, searchSeries, seriesResult } from "./discover-search";
+import { clickSeriesResult, openSeriesResult, searchSeries, seriesResult } from "./discover-search";
 import { openSavedSeries, savedSeriesList, savedSeriesRow, showSavedSeries } from "./library-series";
 import { ageSeries, connectAudiobookDb, disconnectAudiobookDb, listCrossingThree, unsaveSeries } from "./series-save";
 
@@ -46,7 +46,7 @@ test("discover and save chosen works from the intended series, then reopen it", 
   await expect(seriesResult(page, "The Crossing", "Ada North")).toHaveAccessibleName(/ · AudiobookDB 701$/);
   await expect(seriesResult(page, "The Crossing", "Bea South")).toHaveAccessibleName(/ · AudiobookDB 702$/);
   // The series opens as a page (#564): not saved, the same page with Save series; no dialog.
-  await seriesResult(page, "The Crossing", "Ada North").click();
+  await clickSeriesResult(page, "The Crossing", "Ada North");
   await expect(page).toHaveURL(/#series\/701$/);
   const notSaved = page.getByRole("region", { name: "Series", exact: true });
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(["The Crossing"]);
