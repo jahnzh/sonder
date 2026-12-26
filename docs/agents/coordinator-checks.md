@@ -45,6 +45,8 @@ Run `bash scripts/orca/worker-done.sh <run_id> <msg_id> <worktree path>`. It pri
 
 ## Landing
 
+Use [focused feedback](../LOCAL_CHECKS.md#small-changes) during iteration. After review fixes, refresh main and the PR head, verify a clean checkout of their merged candidate and record both parents and the candidate SHA. Check the queue and existing run logs before dispatch. Follow an in-flight land check for that exact candidate instead of submitting another. Inspect stage logs as they run so a failure can be investigated immediately. If either input moves, compare again before landing. A superseded result cannot cover the new candidate. Never cancel another run by branch name or reuse a pass by filename or tree similarity.
+
 The land gate is `npm run ci:run -- --level land <sha>` (`land` is the default level): a committed revision in a `git archive` copy on a CI host. A run helper that copies the working tree to lisa (`remote-run.sh '<command>'`) is for a worker's typecheck and unit files and never stands in for it.
 
 The coordinator lands a run's work after one land check of the merged tip (`npm run ci:run <sha>`), deploys at once (`scripts/deploy-prod.sh`) and closes the issues it delivers, without asking the owner (#905). It asks him only for an account or a product choice he would notice. The full browser suite runs nightly and never holds a landing; its failures arrive as `needs-triage` issues (`artifacts/ci/nightly/latest.json`).

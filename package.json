@@ -9,6 +9,7 @@
     "build": "node scripts/check-server-catches.mjs && tsc --noEmit && vite build && node scripts/build-sw.mjs",
     "start": "tsx server/index.ts",
     "test": "tsx --test --test-isolation=process --test-concurrency=3 tests/*.test.ts tests/*.test.mjs",
+    "test:focus": "node scripts/test-focus.mjs",
     "test:browser": "node scripts/test-browser.mjs",
     "test:android": "bash scripts/test-android-emulator.sh",
     "test:mobile": "node scripts/test-mobile.mjs",
