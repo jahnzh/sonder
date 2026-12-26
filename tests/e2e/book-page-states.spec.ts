@@ -100,19 +100,24 @@ test("a Discover result outside the library opens the Book page; Add to library 
   await expect(shown.getByRole("list", { name: "Book", exact: true })).toHaveCount(0);
   await expect(shown.getByRole("button", { name: /^(Mark as finished|Remove from library|Hardcover)/ })).toHaveCount(0);
   // Files with Get where a file is missing (a work outside the library lists none of its recordings), neither Get
-  // the main action; About.
+  // the main action.
   await expect(files(page).getByRole("listitem")).toHaveText([/^Audiobook/, /^Ebook/, /^Reading sync/]);
   await expect(files(page).getByRole("listitem").nth(0)).toHaveAccessibleName("Audiobook Not added");
   await expect(files(page).getByRole("listitem").nth(1)).toHaveAccessibleName("Ebook Not added");
   await expect(files(page).getByRole("button", { name: "Get an audiobook", exact: true })).toHaveAttribute("data-kind", "secondary");
   await expect(files(page).getByRole("button", { name: "Get an ebook", exact: true })).toHaveAttribute("data-kind", "secondary");
   await expect(files(page).getByRole("listitem").nth(2)).toHaveAccessibleName("Reading sync Needs an audiobook");
-  await expect(shown.getByRole("heading", { level: 2 })).toHaveText(["Files", "About"]);
+  await expect(shown.getByRole("heading", { level: 2 })).toHaveText(["Files"]);
+  const description = shown.getByRole("button", { name: "Show the whole description", exact: true });
+  await expect(description).toHaveAttribute("aria-expanded", "false");
+  await expect(shown.locator(".book-page-feedback")).toHaveCount(0);
   // Measures (board BookNotInLibrary, with Want to read beside it since #721 part c1, as Listen and Read stand): two
   // 44 buttons that fill the column, Add to library first; file rows 64.
   const column = await box(shown);
   const addBox = await box(add);
   const wantBox = await box(shown.getByRole("button", { name: "Want to read", exact: true }));
+  const descriptionBox = await box(description);
+  expect(descriptionBox.y + descriptionBox.height).toBeLessThanOrEqual(addBox.y);
   expect(addBox.height).toBe(44);
   expect(wantBox.height).toBe(44);
   expect(Math.abs(wantBox.x + wantBox.width - addBox.x - column.width)).toBeLessThanOrEqual(1);

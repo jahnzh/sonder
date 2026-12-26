@@ -311,6 +311,22 @@ export function BookPage(props: Props) {
         Retry
       </Button>
     ) : undefined;
+  const description = work.description?.trim() && (
+    <button
+      type="button"
+      className="book-page-about type-label"
+      aria-expanded={expanded}
+      aria-label="Show the whole description"
+      data-expanded={expanded ? "" : undefined}
+      onClick={() => setExpanded((value) => !value)}
+    >
+      <span className="book-page-about-text">{work.description}</span>
+      <ExpandIcon />
+    </button>
+  );
+  const guidance = mayGet && bookGuidance(work, model);
+  const chooseAudio = model.audiobook.action === "retry" || model.audiobook.action === "retry-search";
+  const chooseEbook = model.ebook.action === "retry-search";
   const syncInfo = <InfoMark name="Reading sync" text={tip("readingSync")} />;
 
   return (
@@ -344,15 +360,14 @@ export function BookPage(props: Props) {
         </div>
       </div>
 
-      {mayGet && (
+      {!model.inLibrary && description}
+      {mayGet && (guidance || chooseAudio || chooseEbook) && (
         <div className="book-page-feedback">
-          <p id="book-guidance" role="status" className="book-page-guidance type-label">
-            {bookGuidance(work, model)}
-          </p>
-          {(model.audiobook.action === "retry" || model.audiobook.action === "retry-search") && (
+          {guidance && <p role="status" className="book-page-guidance type-label">{guidance}</p>}
+          {chooseAudio && (
             <Button kind="quiet" disabled={busy || !online} onClick={getAudiobook}>Choose a recording</Button>
           )}
-          {model.ebook.action === "retry-search" && (
+          {chooseEbook && (
             <Button kind="quiet" disabled={busy || !online} onClick={getEbook}>Choose an ebook</Button>
           )}
         </div>
@@ -369,7 +384,7 @@ export function BookPage(props: Props) {
         </div>
       ) : (
         <div className="book-page-actions">
-          <Button kind="primary" icon={<AddIcon />} aria-describedby={mayGet ? "book-guidance" : undefined} disabled={busy || !online} onClick={() => void add()}>
+          <Button kind="primary" icon={<AddIcon />} disabled={busy || !online} onClick={() => void add()}>
             Add to library
           </Button>
           <Button kind="secondary" disabled={busy || !online} onClick={() => void toggleWantToRead()}>
@@ -454,20 +469,10 @@ export function BookPage(props: Props) {
         </Group>
       )}
 
-      {work.description && (
+      {model.inLibrary && description && (
         <div className="part-group-block">
           <h2 className="part-group-caption type-caption">About</h2>
-          <button
-            type="button"
-            className="book-page-about type-label"
-            aria-expanded={expanded}
-            aria-label="Show the whole description"
-            data-expanded={expanded ? "" : undefined}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            <span className="book-page-about-text">{work.description}</span>
-            <ExpandIcon />
-          </button>
+          {description}
         </div>
       )}
 
