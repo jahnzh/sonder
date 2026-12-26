@@ -4,6 +4,7 @@ import { focusedTests } from "../scripts/test-focus.mjs";
 
 test("book UI selects the model once and checks spec limits without server tests", () => {
   const model = "tests/book-model.test.ts";
+  assert.deepEqual(focusedTests(["src/pages/book-model.ts"], [], file => file === model), [model]);
   const files = ["src/pages/book-page.tsx", "src/pages/book-model.ts", model, "tests/e2e/book-page.spec.ts"];
   assert.deepEqual(focusedTests(files, [], file => file === model), [model, "tests/browser-test-limits.test.mjs"]);
 });
