@@ -1,5 +1,11 @@
 # Local checks and verification
 
+## Small changes
+
+1. Fetch `origin/main` and use Node 24 with dependencies installed (`npm ci` once per checkout or after a lockfile change). Run `npm run test:focus` while editing. Add any related unit files by name, for example `npm run test:focus -- tests/book-model.test.ts` for a book page layout edit. For heavy work use fleet admission.
+2. The command compares the working tree with the merge base of HEAD and origin/main, including staged, unstaged and non-ignored untracked files. It runs changed top-level unit files, same-name TypeScript tests for client and server modules, and the limits test for browser edits. Server changes and edits to `scripts/multi-user-forbidden.mjs` include `tests/users.test.ts` for the route inventory and actual access checks. For an unlisted route, verify who should have access and test enforcement before updating the appropriate list. No selection exits nonzero. This heuristic cannot infer all dependencies or verify layout.
+3. Keep the usual typecheck, build, review and regression coverage. Count a successful hook for the same working tree toward that local step. A hook without dependencies checks nothing. Settle edits before dispatching land. See [coordinator checks](agents/coordinator-checks.md#landing) for the clean merged candidate. Focused results never authorize a merge or replace any CI stage.
+
 ## Memory limits on the coordinator
 
 On andi run `npm run ci:run -- <sha>` in a checkout of that revision. Check placement with `npm run ci:targets -- <sha>` and the queue with `npm run ci:run -- --status`. The default land run reserves ao for install, build, unit and browser stages. When the plan includes Android, the runner archives the built dist, retrieves the pending report and releases ao before requesting exclusive lisa for the native stage.
