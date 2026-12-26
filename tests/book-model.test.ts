@@ -3,7 +3,7 @@
 // media state's forms, what is shown for a work outside the library, the This device switch and the heart.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addedElsewhere, addGuidance, addsBeforeGet, bookGuidance, bookModel, deviceHold, keepState, libraryActivity, placeLine, seriesLine } from "../src/pages/book-model.ts";
+import { addedElsewhere, addsBeforeGet, bookGuidance, bookModel, deviceHold, keepState, libraryActivity, placeLine, seriesLine } from "../src/pages/book-model.ts";
 import { bookSyncLine, mediaStateLine, NEEDS_EPUB_LINE } from "../src/status-lines.ts";
 import type { Download, DownloadPart, LibraryWork, Progress, ReadingSyncSummary, Track, WorkEbook, WorkRecording } from "../src/types.ts";
 
@@ -530,12 +530,11 @@ test("Get adds first only on a Hardcover book outside the library", () => {
   assert.equal(addsBeforeGet({ workId: "work-ol-27448", inLibrary: false }), false);
 });
 
-test("the add explanation distinguishes automatic matches, saving for later and Get on catalogue books", () => {
-  const book = work({ inLibrary: false, workId: "work-abdb-42" });
-  assert.match(addGuidance(book), /automatically searches.*audiobook and ebook.*downloads matches/);
-  assert.match(addGuidance(book), /Want to read saves without searching/);
-  assert.match(addGuidance(book), /Get lets you choose.*search for the other/);
-  assert.match(addGuidance({ ...book, workId: "work-ol-OL42W" }), /for the ebook only/);
+test("books outside the library have no add instructions", () => {
+  for (const workId of ["work-abdb-42", "work-ol-OL42W"]) {
+    const book = work({ inLibrary: false, workId });
+    assert.equal(bookGuidance(book, bookModel(book, { admin: false, mayGet: true })), "");
+  }
 });
 
 test("book feedback follows searches and transfers to a playable file or offers a next step", () => {
@@ -552,7 +551,10 @@ test("book feedback follows searches and transfers to a playable file or offers 
   assert.match(line(failed), /Ebook download failed.*Get/);
   assert.equal(view(failed).ebook.action, "get");
   const ready = { ...failed, ebookDownload: undefined, ebooks: [ebook("e")], recordings: [recording("r")] };
-  assert.equal(line(ready), "Ready to listen and read.");
+  assert.equal(line(ready), "");
+  assert.equal(line(work({ recordings: [recording("r")] })), "");
+  assert.equal(line(work({ ebooks: [ebook("e")] })), "");
+  assert.equal(line(work({ wantToRead: true })), "");
   assert.equal(view(ready).ebook.opens, true);
   assert.doesNotMatch(line({ ...failed, ebooks: [ebook("p", "pdf")] }), /Ready to read/);
 });

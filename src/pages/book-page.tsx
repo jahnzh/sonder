@@ -1,7 +1,7 @@
 // The Book page (#532, spec #526 "The Book page"; boards Book.dc.html, BookMore.dc.html, BookGetting.dc.html,
 // BookSeries.dc.html; and #533's BookNotInLibrary.dc.html, BookNothing.dc.html, BookPdf.dc.html): `#book/<workId>`. The head (the back button named after where it goes, Favorite), the intro
-// (cover, title, author, the series line, the place line), Listen and Read; Files (Audiobook, Ebook, Reading sync);
-// This device (Keep on this device, the work's standing choice on this device, #550); About; then Want to read, Match
+// (cover, title, author, the series line, the place line), Listen and Read; description; Files (Audiobook, Ebook, Reading sync);
+// This device (Keep on this device, the work's standing choice on this device, #550); then Want to read, Match
 // (the administrator's), Mark as finished and Remove from library (the Hardcover row went with Hardcover, #721 part d). It replaces the book dialog (`BookDetail`). The words and rules are in
 // book-model.ts; the work comes from the library by work on the device (`useWork`), so it opens without a connection.
 import { useEffect, useMemo, useState } from "react";
@@ -123,6 +123,14 @@ export function BookPage(props: Props) {
   const address = useAddress();
   const openListen = useOpenListen();
   const { work, status, reload } = useWork(workId);
+  const missingDescription = admin && online && work?.inLibrary && !work.description?.trim() && !work.details?.edited.includes("description");
+  useEffect(() => {
+    if (!missingDescription) return;
+    // Optional enrichment never blocks opening the book. Refresh the normal offline copy on success.
+    void api<{ filled: boolean }>(`/works/${encodeURIComponent(workId)}/description`, { method: "POST" })
+      .then(({ filled }) => { if (filled) return refreshLibraryWorks(); })
+      .catch(() => {});
+  }, [workId, missingDescription]);
   const deviceChoice = useDeviceEbookChoice(workId);
   // Keep on this device is the work's Keep record on this device (#550); undefined while it is read.
   const keepRecord = useKeepRecord(workId);
@@ -311,6 +319,9 @@ export function BookPage(props: Props) {
         Retry
       </Button>
     ) : undefined;
+  const guidance = mayGet && bookGuidance(work, model);
+  const chooseAudio = model.audiobook.action === "retry" || model.audiobook.action === "retry-search";
+  const chooseEbook = model.ebook.action === "retry-search";
   const syncInfo = <InfoMark name="Reading sync" text={tip("readingSync")} />;
 
   return (
@@ -344,15 +355,13 @@ export function BookPage(props: Props) {
         </div>
       </div>
 
-      {mayGet && (
+      {mayGet && (guidance || chooseAudio || chooseEbook) && (
         <div className="book-page-feedback">
-          <p id="book-guidance" role="status" className="book-page-guidance type-label">
-            {bookGuidance(work, model)}
-          </p>
-          {(model.audiobook.action === "retry" || model.audiobook.action === "retry-search") && (
+          {guidance && <p role="status" className="book-page-guidance type-label">{guidance}</p>}
+          {chooseAudio && (
             <Button kind="quiet" disabled={busy || !online} onClick={getAudiobook}>Choose a recording</Button>
           )}
-          {model.ebook.action === "retry-search" && (
+          {chooseEbook && (
             <Button kind="quiet" disabled={busy || !online} onClick={getEbook}>Choose an ebook</Button>
           )}
         </div>
@@ -369,7 +378,7 @@ export function BookPage(props: Props) {
         </div>
       ) : (
         <div className="book-page-actions">
-          <Button kind="primary" icon={<AddIcon />} aria-describedby={mayGet ? "book-guidance" : undefined} disabled={busy || !online} onClick={() => void add()}>
+          <Button kind="primary" icon={<AddIcon />} disabled={busy || !online} onClick={() => void add()}>
             Add to library
           </Button>
           <Button kind="secondary" disabled={busy || !online} onClick={() => void toggleWantToRead()}>
@@ -387,6 +396,20 @@ export function BookPage(props: Props) {
         >
           {model.inLibrary ? "Add more from this series" : "Choose books from this series"}
         </Button>
+      )}
+
+      {work.description?.trim() && (
+        <button
+          type="button"
+          className="book-page-about type-label"
+          aria-expanded={expanded}
+          aria-label="Show the whole description"
+          data-expanded={expanded ? "" : undefined}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <span className="book-page-about-text">{work.description}</span>
+          <ExpandIcon />
+        </button>
       )}
 
       <Group caption="Files">
@@ -452,23 +475,6 @@ export function BookPage(props: Props) {
             onError={setError}
           />
         </Group>
-      )}
-
-      {work.description && (
-        <div className="part-group-block">
-          <h2 className="part-group-caption type-caption">About</h2>
-          <button
-            type="button"
-            className="book-page-about type-label"
-            aria-expanded={expanded}
-            aria-label="Show the whole description"
-            data-expanded={expanded ? "" : undefined}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            <span className="book-page-about-text">{work.description}</span>
-            <ExpandIcon />
-          </button>
-        </div>
       )}
 
       {/* A catalogue book not on the server (#721): AudiobookDB's terms ask for the credit where its data shows. */}

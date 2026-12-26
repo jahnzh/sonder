@@ -692,3 +692,76 @@ test("linkRecording auto-applies matching release chapters and linkWorkRecording
   await links.linkWork("w-quiet", { provider: "openlibrary", id: "OL27448W", author: "Nora Reader" }, "manual");
   assert.equal(await links.linkWorkRecordings("w-quiet"), 0);
 });
+
+test("opening saved series books repairs only a blank description from the exact linked language and refreshes the library tag", async () => {
+  resetCatalogue();
+  const { fixtureBook } = await import("./audiobookdb-fixture.ts");
+  const add = async (id: string, title: string, author: string, language = "English") => {
+    work(id, title, author, { seconds: 900 });
+    sqlite.prepare("UPDATE audio_editions SET language=? WHERE work_id=?").run(language, id);
+    sqlite.prepare("INSERT INTO work_catalogue_links(work_id,provider,external_id,title,author,matched_by,linked_at) VALUES(?,'audiobookdb',?,?,?,'manual',0)")
+      .run(id, id, title, author);
+    control.books.set(id, fixtureBook(id, title, author, { releases: [{ id: "release", language: { name: "English" } }] }));
+    assert.equal((await call(admin, "PUT", `/api/works/${id}/library`)).statusCode, 200);
+  };
+  const fill = async (id: string) => (await call(admin, "POST", `/api/works/${id}/description`)).json().filled;
+  const library = async () => call(admin, "GET", "/api/library");
+  const description = async (id: string) => (await library()).json().find((w: { workId: string }) => w.workId === id).description;
+  await add("lean", "The Lean Startup", "Eric Ries");
+  await add("bedlam", "The Eye of the Bedlam Bride", "Matt Dinniman");
+  sqlite.prepare("INSERT INTO work_metadata_overrides(work_id,field,value,edited_at,source) VALUES('bedlam','description',?,0,'audiobookdb')")
+    .run(JSON.stringify("Already matched"));
+  await abdb.audiobookDbBook("lean");
+  assert.equal((await abdb.audiobookDbBook("lean")).description, null);
+  sqlite.prepare("UPDATE works SET description=? WHERE id='lean'").run(" \t\n\u00a0");
+  const before = (await library()).headers.etag;
+  const requests = control.calls.length;
+  assert.equal((await app.inject({ method: "POST", url: "/api/works/lean/description" })).statusCode, 401);
+  assert.ok((await call(reader, "GET", "/api/library")).json().some((w: { workId: string }) => w.workId === "lean"));
+  assert.equal((await call(reader, "POST", "/api/works/lean/description")).statusCode, 403);
+  assert.equal(await fill("bedlam"), false);
+  assert.equal(await description("bedlam"), "Already matched");
+  assert.equal(await fill("lean"), true);
+  assert.notEqual((await library()).headers.etag, before);
+  assert.equal(await fill("lean"), false);
+  assert.equal(control.calls.length, requests + 1);
+  control.offline = true;
+  assert.equal(await description("lean"), "The description of The Lean Startup.");
+  control.offline = false;
+
+  await add("translated", "The Lean Startup", "Eric Ries", "German");
+  assert.equal(await fill("translated"), false);
+  assert.equal(await description("translated"), "");
+  await add("wrong", "Other title", "Eric Ries");
+  control.books.set("wrong", fixtureBook("other-id", "The Lean Startup", "Eric Ries", { language: "en" }));
+  assert.equal(await fill("wrong"), false);
+  assert.equal(await description("wrong"), "");
+
+  const beforeConflict = control.calls.length;
+  await add("unknown-language", "Original", "One Author", "Unknown");
+  assert.equal(await fill("unknown-language"), false);
+  await add("conflict", "Original", "One Author");
+  sqlite.prepare("INSERT INTO recording_release_links(recording_id,book_id,release_id,language,matched_by,linked_at) VALUES('rec-conflict','conflict','release','French','manual',0)").run();
+  assert.equal(await fill("conflict"), false);
+  await add("other-edition", "Original", "One Author");
+  sqlite.prepare("INSERT INTO audio_editions(id,work_id,cover,narrator,rating,source_label,language) VALUES('other','other-edition','','',0,'Test','German')").run();
+  assert.equal(await fill("other-edition"), false);
+  assert.equal(control.calls.length, beforeConflict, "unknown or conflicting local languages need no provider lookup");
+
+  await add("outage", "Original", "One Author");
+  control.offline = true;
+  const beforeFailure = control.calls.length;
+  assert.equal(await fill("outage"), false);
+  assert.equal(await fill("outage"), false);
+  assert.equal(control.calls.length, beforeFailure + 1);
+  control.offline = false;
+
+  await add("racing-edit", "Original", "One Author");
+  abdb.configureAudiobookDbForTests({ fetch: async (input, init) => {
+    sqlite.prepare("INSERT INTO work_metadata_overrides(work_id,field,value,edited_at) VALUES('racing-edit','description',?,0)").run(JSON.stringify("My edit"));
+    return fixtureFetch(control)(input, init);
+  }, clock });
+  assert.equal(await fill("racing-edit"), false);
+  assert.equal(await description("racing-edit"), "My edit");
+  assert.equal(sqlite.prepare("SELECT description FROM works WHERE id='racing-edit'").pluck().get(), "");
+});

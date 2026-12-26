@@ -341,18 +341,6 @@ export function wantToReadAction(work: Pick<LibraryWork, "inLibrary" | "wantToRe
   return work.wantToRead ? { label: "Remove from Want to read", on: false } : { label: "Add to Want to read", on: true };
 }
 
-/** An outside work doesn't list recordings already on the server. Explain the rule without predicting a queue. */
-export function addGuidance(work: LibraryWork): string {
-  const ebookOnly = work.catalogue?.provider === "openlibrary" || work.workId.startsWith("work-ol-");
-  const add = ebookOnly
-    ? "Add to library searches for the ebook only and downloads a match."
-    : "Add to library automatically searches for missing audiobook and ebook files and downloads matches.";
-  const get = ebookOnly
-    ? "Getting audio can start the ebook search."
-    : "Get lets you choose one file and may search for the other.";
-  return [add, "Want to read saves without searching.", get].join(" ");
-}
-
 function transferLine(kind: "edition" | "recording", job: LibraryTransfer) {
   if (job.status === "preparing") return kind === "edition" ? "Preparing the ebook" : "Preparing the recording";
   return downloadLine(job)!;
@@ -377,9 +365,8 @@ function fileOutcome(work: LibraryWork, model: BookModel) {
 
 /** A concise next step above Files. Keep the precise progress, queue position and reason on the file itself. */
 export function bookGuidance(work: LibraryWork, model: BookModel): string {
-  if (!work.inLibrary) return addGuidance(work);
+  if (!work.inLibrary) return "";
   const { active, failed, transferFailed, noMatch } = fileOutcome(work, model);
-  const ready = model.listen && model.readEbookId ? "Ready to listen and read." : model.listen ? "Ready to listen." : model.readEbookId ? "Ready to read." : "";
   let next = "";
   if (work.additionalAudio?.status === "error" || (transferFailed && model.ebook.opens)) {
     next = "Your existing files are still here. Open the file below to choose another copy.";
@@ -389,11 +376,8 @@ export function bookGuidance(work: LibraryWork, model: BookModel): string {
       : "Retry the failed step below or choose a file yourself.";
   } else if (noMatch) {
     next = "No clear audiobook match. Use Get to choose a recording.";
-  } else if (!active && !ready && (model.audiobook.action === "get" || model.ebook.action === "get")) {
-    next = "Use Get to choose a file.";
   }
   return [
-    ready || (work.wantToRead ? "Saved to Want to read." : "In your library."),
     active ? "Follow progress here or in Library under Searches and downloads." : "",
     next,
   ].filter(Boolean).join(" ");

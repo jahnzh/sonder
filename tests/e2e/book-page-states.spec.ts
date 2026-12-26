@@ -100,19 +100,29 @@ test("a Discover result outside the library opens the Book page; Add to library 
   await expect(shown.getByRole("list", { name: "Book", exact: true })).toHaveCount(0);
   await expect(shown.getByRole("button", { name: /^(Mark as finished|Remove from library|Hardcover)/ })).toHaveCount(0);
   // Files with Get where a file is missing (a work outside the library lists none of its recordings), neither Get
-  // the main action; About.
+  // the main action.
   await expect(files(page).getByRole("listitem")).toHaveText([/^Audiobook/, /^Ebook/, /^Reading sync/]);
   await expect(files(page).getByRole("listitem").nth(0)).toHaveAccessibleName("Audiobook Not added");
   await expect(files(page).getByRole("listitem").nth(1)).toHaveAccessibleName("Ebook Not added");
   await expect(files(page).getByRole("button", { name: "Get an audiobook", exact: true })).toHaveAttribute("data-kind", "secondary");
   await expect(files(page).getByRole("button", { name: "Get an ebook", exact: true })).toHaveAttribute("data-kind", "secondary");
   await expect(files(page).getByRole("listitem").nth(2)).toHaveAccessibleName("Reading sync Needs an audiobook");
-  await expect(shown.getByRole("heading", { level: 2 })).toHaveText(["Files", "About"]);
+  await expect(shown.getByRole("heading", { level: 2 })).toHaveText(["Files"]);
+  const description = shown.getByRole("button", { name: "Show the whole description", exact: true });
+  await expect(description).toHaveAttribute("aria-expanded", "false");
+  await expect(shown.locator(".book-page-feedback")).toHaveCount(0);
   // Measures (board BookNotInLibrary, with Want to read beside it since #721 part c1, as Listen and Read stand): two
   // 44 buttons that fill the column, Add to library first; file rows 64.
   const column = await box(shown);
   const addBox = await box(add);
   const wantBox = await box(shown.getByRole("button", { name: "Want to read", exact: true }));
+  const descriptionBox = await box(description);
+  await description.click();
+  await expect(description).toHaveAttribute("aria-expanded", "true");
+  await description.click();
+  await expect(description).toHaveAttribute("aria-expanded", "false");
+  expect(descriptionBox.y).toBeGreaterThanOrEqual(addBox.y + addBox.height);
+  expect(descriptionBox.y + descriptionBox.height).toBeLessThanOrEqual((await box(files(page))).y);
   expect(addBox.height).toBe(44);
   expect(wantBox.height).toBe(44);
   expect(Math.abs(wantBox.x + wantBox.width - addBox.x - column.width)).toBeLessThanOrEqual(1);
@@ -193,11 +203,14 @@ test("a PDF-only book: Read off, the PDF line, Needs an audiobook, and the Ebook
 
 test("a book with nothing yet, as board BookNothing draws it; a held work's line", async ({ page }) => {
   const book = await importHeld(page, unique("Held book"));
-  await routeWork(page, book.workId, withoutAudio({ state: "missing", holdReason: "unreleased", acquisition: null }));
+  const held = withoutAudio({ state: "missing", holdReason: "unreleased", acquisition: null });
+  await routeWork(page, book.workId, (work) => ({ ...held(work), description: "  " }));
   await noHardcover(page);
   await page.goto(address(book.workId));
   const shown = region(page);
   await expect(shown.getByTestId("book-place")).toHaveText("Not started");
+  await expect(shown.locator(".book-page-actions + .part-group-block")).toBeVisible();
+  await expect(shown.getByRole("button", { name: "Show the whole description" })).toHaveCount(0);
   await expect(shown.getByRole("button", { name: "Listen", exact: true })).toBeDisabled();
   await expect(shown.getByRole("button", { name: "Read", exact: true })).toBeDisabled();
   await expect(files(page).getByRole("listitem").nth(0)).toHaveAccessibleName("Audiobook Not added · not released yet");
@@ -245,3 +258,44 @@ test("a failed media state reads Download failed; Retry sends the work's retry a
   await expect.poll(() => retries).toEqual(["POST"]);
   await expect(files(page).getByRole("button", { name: "Audiobook Finding a source", exact: true })).toBeVisible();
 });
+
+for (const supported of [false, true]) {
+  test(supported ? "a filled description reaches the offline library" : "an older server leaves a book usable without a description", async ({ page }) => {
+    const { workId } = await importHeld(page, unique("Saved description"));
+    let description = "";
+    let requests = 0;
+    await routeWork(page, workId, (work) => ({ ...work, description }));
+    await page.route(`**/api/works/${workId}/description`, async (route) => {
+      requests++;
+      if (!supported) return route.fulfill({ status: 404, json: { error: "Route not found" } });
+      description = "The description from this book’s catalogue link.";
+      await route.fulfill({ json: { filled: true } });
+    });
+    const response = page.waitForResponse((r) => r.url().endsWith(`/works/${workId}/description`));
+    await page.goto(address(workId));
+    await response;
+    const shown = region(page);
+    await expect(shown.getByRole("button", { name: "Listen", exact: true })).toBeEnabled();
+    const about = shown.getByRole("button", { name: "Show the whole description" });
+    if (supported) {
+      await expect(about).toHaveText(description);
+      const stored = await page.evaluate((id) => new Promise<string>((resolve, reject) => {
+        const open = indexedDB.open("sonder");
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const read = db.transaction("works").objectStore("works").get(id);
+          read.onsuccess = () => resolve(read.result?.description);
+          read.onerror = () => reject(read.error);
+          db.close();
+        };
+      }), workId);
+      expect(stored).toBe(description);
+    } else {
+      await expect(about).toHaveCount(0);
+      await expect(shown.getByRole("alert")).toHaveCount(0);
+    }
+    await settled(page);
+    expect(requests).toBe(1);
+  });
+}

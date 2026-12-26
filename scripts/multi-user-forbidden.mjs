@@ -105,6 +105,7 @@ export const FORBIDDEN_UNIT_ONLY = Object.freeze([
   ["PATCH", "/api/feedback/admin/999999999", { status: "resolved" }],
   ["DELETE", "/api/feedback/admin/999999999"],
   ["POST", "/api/catalogue/match", {}],
+  ["POST", "/api/works/qa-none/description", {}],
   ["POST", "/api/alignments/pool/staging/remove", {}],
   ["POST", "/api/alignments/backfill", {}],
   ["POST", "/api/prepared-text/backfill", {}],
