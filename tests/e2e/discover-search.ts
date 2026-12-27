@@ -18,9 +18,13 @@ export function seriesResult(page: Page, name: string, author: string) {
     .getByRole("region", { name: "Discover", exact: true })
     .getByRole("button", { name: new RegExp(`^${escape(name)} ${escape(author)} · `) });
 }
+/** The row centre can be the author's link. Tap the cover to open the series. */
+export function clickSeriesResult(page: Page, name: string, author: string) {
+  return seriesResult(page, name, author).click({ position: { x: 30, y: 30 } });
+}
 /** Searches for the words and opens the series of that name and author. */
 export async function openSeriesResult(page: Page, words: string, name: string, author: string) {
   await searchSeries(page, words);
   await expect(seriesResult(page, name, author)).toBeVisible();
-  await seriesResult(page, name, author).click();
+  await clickSeriesResult(page, name, author);
 }

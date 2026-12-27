@@ -116,7 +116,7 @@ export async function runSlicePass({browser,baseURL,out='artifacts',preferred=nu
 async function walkPlaces({page,context,size,book,snap,step}){
  const discover=page.getByRole('region',{name:'Discover',exact:true});
  const field=discover.getByRole('searchbox',{name:'Search for a book',exact:true});
- const onServer=discover.getByRole('list',{name:'On the server',exact:true}).locator('li > button').filter({hasText:book.title});
+ const onServer=discover.getByRole('list',{name:'On the server',exact:true}).getByRole('button',{name:new RegExp(`^${escape(book.title)} `)});
  await step('Discover search',async()=>{
   await page.goto('/#discover');
   await field.fill(book.title);await field.press('Enter');
@@ -136,7 +136,8 @@ async function walkPlaces({page,context,size,book,snap,step}){
   await expect(field).toHaveValue(book.title);
  });
  await step('A Book page',async()=>{
-  await shown(onServer).first().click();
+  // Tap the cover, clear of the author's link.
+  await shown(onServer).first().click({position:{x:30,y:30}});
   await expect.poll(()=>page.evaluate(()=>decodeURIComponent(location.hash))).toBe(`#book/${book.workId}`);
   const bookPage=page.getByRole('region',{name:'Book',exact:true});
   await expect(bookPage.getByRole('heading',{level:1})).toHaveText(book.title);
