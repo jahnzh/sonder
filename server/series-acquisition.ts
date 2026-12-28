@@ -1,3 +1,4 @@
+import { AudioSourceRest } from "./audio-source-rest.ts";
 import { isHeld, isPaused } from "./activity-pause.ts";
 import type { BackgroundProcess } from "./background-runner.ts";
 import { randomUUID } from "node:crypto";
@@ -127,6 +128,11 @@ export type SeriesAcquisitionDeps = {
 };
 
 let deps: SeriesAcquisitionDeps = {};
+let audioRest = new AudioSourceRest();
+
+function queueAudioDeps() {
+  return audioRest.forJob(deps.seriesAudioDeps ?? defaultSeriesAudioDeps(), deps.now ?? Date.now, SERIES_SOURCE_RETRY_STEP_MS);
+}
 
 export function setSeriesAcquisitionDeps(overrides: SeriesAcquisitionDeps) {
   deps = { ...deps, ...overrides };
@@ -134,6 +140,7 @@ export function setSeriesAcquisitionDeps(overrides: SeriesAcquisitionDeps) {
 
 export function resetSeriesAcquisitionDeps() {
   deps = {};
+  audioRest = new AudioSourceRest();
   seriesWorkAcquireInFlight.clear();
   resetPackSearches();
   // A test's own clock (`deps.now`) must not leave the next search's time behind for the next test.
@@ -885,7 +892,7 @@ async function runWorkAudioJob(job: WorkSearchJob, acquire: typeof defaultAcquir
   if (!canAcquireMedia(job.userId)) throw new Error("no_permission");
   if (seriesWorkAcquireInFlightFor(job.userId, job.workId)) return;
   await runWorkAudioSearch(job, {
-    audioDeps: deps.seriesAudioDeps ?? defaultSeriesAudioDeps(),
+    audioDeps: queueAudioDeps(),
     stillSearching: () => workSearchStillSearching(job.id),
     acquire: async (magnet, metadata) => {
       if (!enterSeriesWorkAcquire(job.userId, job.workId)) throw new Error("cancelled");
@@ -956,7 +963,7 @@ async function runAudioJob(
   // What the search found and chose, kept with the job for the Series page (#898): the sources' own facts of each
   // result (its page, language, seeders) are read as the search goes.
   const facts = new Map<string, SeriesCandidateFacts>();
-  const searchDeps = factsRecordingDeps(deps.seriesAudioDeps ?? defaultSeriesAudioDeps(), facts);
+  const searchDeps = factsRecordingDeps(queueAudioDeps(), facts);
   const keep = (candidates: SeriesAudioCandidate[], chosen: string | null, by: "queue" | "owner" = "queue", kept: StoredSeriesCandidate[] = []) => {
     try {
       writeSeriesChoice(job.id, {
@@ -973,6 +980,7 @@ async function runAudioJob(
   if (searchOnly) {
     const candidates = await searchVolumeAudioCandidates(ref, meta.name, author, refs, searchDeps);
     if (!seriesAudioJobStillSearching(job.id)) return;
+    if (!candidates.length) searchDeps.checkEmptySearch?.();
     // The release downloaded for the book stays the chosen one, by whoever chose it.
     const previous = readSeriesChoice(job.id);
     const still = !!previous?.chosen && candidates.some((candidate) => candidateKey(candidate) === previous.chosen);

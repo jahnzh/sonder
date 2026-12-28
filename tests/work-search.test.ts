@@ -1531,3 +1531,148 @@ test("the queries: the title, and the title with the author's last name", () => 
   assert.deepEqual(workSearchQueries({ title: "Leviathan Wakes", author: "Corey, James S. A." }), ["Leviathan Wakes", "Leviathan Wakes Corey"]);
   assert.deepEqual(workSearchQueries({ title: "Beowulf", author: "Unknown author" }), ["Beowulf"]);
 });
+
+for (const status of [200, 503]) test(`AudioBookBay challenge (${status}) rests across books while Prowlarr keeps searching, then the queue recovers`, async () => {
+  const { abbReleaseSearch } = await import("../server/services.ts");
+  let now = Date.now();
+  const recovery = now + 300_000;
+  setSeriesAcquisitionDeps({ now: () => now });
+  let requests = 0;
+  let other = 0;
+  const prowlarr = audioDeps.prowlarrSearch;
+  audioDeps.prowlarrSearch = (query) => {
+    other++;
+    return prowlarr(query);
+  };
+  audioDeps.abbSearch = abbReleaseSearch;
+  const saved = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    if (!(input instanceof URL) || !input.searchParams.has("s")) return noLiveRequest(input);
+    requests++;
+    if (now < recovery) return new Response("<title>Just a moment...</title>", { status });
+    return new Response(abbPost(english("exc-en", "Excession - Iain M. Banks")));
+  };
+  try {
+    await add(admin, EXCESSION);
+    await tickSeriesAcquisition();
+    const audio = () => jobs(EXCESSION).find((job) => job.kind === "audio")!;
+    assert.equal(requests, 1);
+    assert.equal(other, 2);
+    assert.equal(audio().status, "pending");
+    assert.equal((await workOf(admin, EXCESSION)).searches?.audio?.reason, "AudioBookBay could not be reached.");
+    assert.equal(audio().retryAt, now + 300_000);
+    assert.notEqual(getWorkMediaState(ADMIN_ID, EXCESSION)?.holdReason, "empty_search");
+
+    now += 299_999;
+    prowlarrRows = [{ id: "dune-p", title: "Dune - Frank Herbert [ENG]", infoHash: hashOf("dune-p") }];
+    await add(admin, DUNE);
+    await tickSeriesAcquisition();
+    assert.equal(requests, 1);
+    assert.equal(other, 4);
+    assert.equal(acquired[0]?.workId, DUNE);
+
+    now++;
+    await tickSeriesAcquisition();
+    assert.equal(requests, 3);
+    assert.equal(audio().status, "done");
+    assert.equal(acquired[1]?.workId, EXCESSION);
+  } finally {
+    globalThis.fetch = saved;
+  }
+});
+
+test("an ordinary AudioBookBay 503 still retries the query", async () => {
+  const { abbReleaseSearch } = await import("../server/services.ts");
+  audioDeps.abbSearch = abbReleaseSearch;
+  const queries: string[] = [];
+  globalThis.fetch = async (input) => {
+    if (!(input instanceof URL) || !input.searchParams.has("s")) return noLiveRequest(input);
+    queries.push(input.searchParams.get("s")!);
+    return queries.length === 1 ? new Response("Temporary outage", { status: 503 }) : new Response("");
+  };
+  try {
+    await add(admin, EXCESSION);
+    await tickSeriesAcquisition();
+    assert.deepEqual(queries, ["excession", "excession", "excession banks"]);
+    assert.equal(getWorkMediaState(ADMIN_ID, EXCESSION)?.holdReason, "empty_search");
+  } finally {
+    globalThis.fetch = noLiveRequest;
+  }
+});
+
+for (const failure of ["refused", "429", "429 with hash"]) test(`Prowlarr download ${failure} rests the source before alternate links or retries`, async () => {
+  const { resolveProwlarrLink } = await import("../server/sources/prowlarr.ts");
+  const config = { url: "https://prowlarr.test", key: "fake" };
+  const title = "Excession - Iain M. Banks [ENG]";
+  const infoHash = failure === "429 with hash" ? hashOf("known") : null;
+  prowlarrRows = infoHash ? [{ id: "1", title, infoHash }] : [{ id: "1", title }, { id: "2", title }];
+  audioDeps.prowlarrMagnetLink = (id, download) => resolveProwlarrLink(config, {
+    title, infoHash, magnetUrl: `${config.url}/${id}/download`, downloadUrl: `${config.url}/3/download`,
+  }, download);
+  const calls: string[] = [];
+  globalThis.fetch = async (input) => {
+    if (!String(input).startsWith(config.url)) return noLiveRequest(input);
+    const path = new URL(String(input)).pathname;
+    calls.push(path);
+    if (path === "/2/download") {
+      // Both requests are in flight. A late generic failure must not start a fresh HTTP request.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return new Response("", { status: 500 });
+    }
+    if (failure === "refused") throw new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) });
+    return new Response("", { status: 429 });
+  };
+  try {
+    await add(admin, EXCESSION);
+    await tickSeriesAcquisition();
+    assert.deepEqual(calls, infoHash ? ["/1/download"] : ["/1/download", "/2/download"]);
+    const audio = jobs(EXCESSION).find((job) => job.kind === "audio")!;
+    if (infoHash) {
+      assert.equal(audio.status, "done");
+      assert.equal(magnetHash(acquired[0].magnet), infoHash);
+    } else {
+      assert.equal(audio.status, "pending");
+      assert.equal(audio.error, "Prowlarr could not be reached.");
+      assert.notEqual(getWorkMediaState(ADMIN_ID, EXCESSION)?.holdReason, "empty_search");
+    }
+    await add(admin, DUNE);
+    await tickSeriesAcquisition();
+    assert.equal(jobs(DUNE).find((job) => job.kind === "audio")?.error, "Prowlarr could not be reached.");
+  } finally {
+    globalThis.fetch = noLiveRequest;
+  }
+});
+
+test("a challenge on a pack magnet page stops retries but keeps an in-flight success", async () => {
+  const { AudioSourceRest } = await import("../server/audio-source-rest.ts");
+  const { searchSeriesPackCandidates } = await import("../server/series-audio.ts");
+  const { abbMagnet } = await import("../server/services.ts");
+  const calls: string[] = [];
+  const ids = ["blocked", "late", "usable"];
+  const deps = new AudioSourceRest().forJob({
+    ...audioDeps,
+    abbSearch: async () => ({
+      results: ids.map((id) => ({ id, title: "Test Saga Books 1-2" })), page: 1, nextPage: null,
+    }),
+    abbMagnetLink: abbMagnet,
+  }, Date.now, 300_000);
+  globalThis.fetch = async (input) => {
+    const id = new URL(String(input)).pathname.split("/")[2];
+    if (!ids.includes(id)) return noLiveRequest(input);
+    calls.push(id);
+    if (id === "blocked") return new Response("Just a moment", { status: 503 });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    return id === "late" ? new Response("", { status: 500 }) : new Response(`Info Hash: ${hashOf(id)}`);
+  };
+  try {
+    const packs = await searchSeriesPackCandidates("Test Saga", "Ada Author", [
+      { title: "First", position: 1 }, { title: "Second", position: 2 },
+    ], deps);
+    assert.deepEqual(calls, ids);
+    assert.equal(packs.find((pack) => pack.id === "usable")?.hash, hashOf("usable"));
+    await assert.rejects(deps.abbMagnetLink("blocked"), /AudioBookBay could not be reached/);
+    assert.deepEqual(calls, ids);
+  } finally {
+    globalThis.fetch = noLiveRequest;
+  }
+});

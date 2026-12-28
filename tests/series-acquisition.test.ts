@@ -176,6 +176,63 @@ test("audio opt-in searches eligible works independently in the background", asy
   assert.notEqual(getWorkMediaState(1, first.workId)?.state, "available");
 });
 
+test("a refused Prowlarr connection rests across pack and volume searches until bounded retries run out", async () => {
+  const { prowlarrSearch } = await import("../server/sources/prowlarr.ts");
+  let now = Date.now();
+  let requests = 0;
+  const queries: string[] = [];
+  setSeriesAcquisitionDeps({
+    now: () => now,
+    seriesAudioDeps: {
+      abbSearch: async (query) => {
+        queries.push(query);
+        return { results: [], page: 1, nextPage: null };
+      },
+      prowlarrSearch: async (query) => {
+        await prowlarrSearch({ url: "https://prowlarr.test", key: "fake" }, query);
+        return { results: [], page: 1, nextPage: null };
+      },
+      abbMagnetLink: async () => "",
+      prowlarrMagnetLink: async () => "",
+      cachedHashes: async () => new Set<string>(),
+    },
+  });
+  globalThis.fetch = async (input) => {
+    if (!String(input).startsWith("https://prowlarr.test/")) return noLiveRequest(input);
+    requests++;
+    throw new TypeError("fetch failed", { cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }) });
+  };
+  try {
+    const result = await saveSeries(["bk-201", "bk-202"], { searchAudio: true });
+    assert.equal(result.statusCode, 200, result.body);
+    const jobs = () => db.select().from(schema.seriesAcquisitionJobs).all();
+    for (const attempt of [1, 2, 3, 4]) {
+      await tickSeriesAcquisition();
+      assert.equal(requests, attempt);
+      assert.equal(jobs().length, 2);
+      for (const job of jobs()) {
+        assert.equal(job.error, "Prowlarr could not be reached.");
+        assert.equal(job.status, attempt < 4 ? "pending" : "failed");
+        if (attempt < 4) assert.equal(job.retryAt, now + attempt * 300_000);
+        assert.notEqual(getWorkMediaState(1, job.workId)?.holdReason, "empty_search");
+      }
+      now += attempt * 300_000;
+    }
+    assert.ok(queries.includes("Test Saga"));
+    assert.ok(queries.includes("First volume"));
+    assert.ok(queries.includes("Second volume"));
+    assert.equal(externalRequests, 0);
+    const retry = await app.inject({
+      method: "POST",
+      url: `/api/series/${SERIES_ID}/works/bk-201/acquisition/retry`,
+      payload: { kind: "audio" },
+    });
+    assert.equal(retry.statusCode, 200, retry.body);
+  } finally {
+    globalThis.fetch = noLiveRequest;
+  }
+});
+
 test("unreleased selected work is held and not searched for audio", async () => {
   await saveSeries(["bk-203"], { searchAudio: true });
   await tickSeriesAcquisition();
