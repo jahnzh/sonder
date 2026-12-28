@@ -5,7 +5,7 @@
  * 1. Default OFF (`ALIGNMENT_MODAL_ENABLED` must be `"1"`).
  * 2. Requires explicit owner confirmation that a $0 net spend limit is configured on the Modal workspace
  *    (`ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED=1`) plus an explicit workspace name lock (`ALIGNMENT_MODAL_WORKSPACE`).
- * 3. Hard-caps the monthly usage budget at $25 (leaving at least a $5 safety margin below $30), per-job timeout at
+ * 3. Hard-caps the monthly usage budget at $30 (default $20), per-job timeout at
  *    30 minutes, concurrency at 10, and GPU selection to a pinned allowlist with conservative hourly rates.
  * 4. Fails closed if Modal's live `WorkspaceBillingSummary` cannot be read, if the token's workspace mismatches, if
  *    the billing period differs, active or uncertain runs fill all slots,
@@ -21,7 +21,7 @@ import { sqlite } from "./db.ts";
 
 export const MODAL_HOST_ID = "modal" as const;
 
-export const HARD_MAX_MONTHLY_CAP_USD = 25;
+export const HARD_MAX_MONTHLY_CAP_USD = 30;
 export const DEFAULT_MONTHLY_CAP_USD = 20;
 export const MIN_TIMEOUT_SECONDS = 60;
 export const DEFAULT_TIMEOUT_SECONDS = 900;
@@ -176,11 +176,15 @@ export function readModalConfig(
     };
   }
   const gpu = gpuRaw as ModalGpuType;
-  const monthlyCap = parseBoundedNumber(
-    env.ALIGNMENT_MODAL_MONTHLY_CAP_USD, DEFAULT_MONTHLY_CAP_USD, 0.5, HARD_MAX_MONTHLY_CAP_USD,
-    "ALIGNMENT_MODAL_MONTHLY_CAP_USD",
-  );
-  if (!monthlyCap.ok) return { enabled: true, ok: false, reason: monthlyCap.reason };
+  const rawCap = env.ALIGNMENT_MODAL_MONTHLY_CAP_USD;
+  const monthlyCapUsd = rawCap === undefined ? DEFAULT_MONTHLY_CAP_USD : parseModalUsd(rawCap);
+  if (monthlyCapUsd === null || monthlyCapUsd < 0.5 || monthlyCapUsd > HARD_MAX_MONTHLY_CAP_USD) {
+    return {
+      enabled: true,
+      ok: false,
+      reason: `ALIGNMENT_MODAL_MONTHLY_CAP_USD must be a decimal amount between 0.5 and ${HARD_MAX_MONTHLY_CAP_USD}.`,
+    };
+  }
   const timeout = parseBoundedNumber(
     env.ALIGNMENT_MODAL_TIMEOUT_SECONDS, DEFAULT_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS, HARD_MAX_TIMEOUT_SECONDS,
     "ALIGNMENT_MODAL_TIMEOUT_SECONDS", true,
@@ -220,7 +224,7 @@ export function readModalConfig(
       gpu,
       cpu: DEFAULT_MODAL_CPU,
       memoryMiB: DEFAULT_MODAL_MEMORY_MIB,
-      monthlyCapUsd: monthlyCap.value,
+      monthlyCapUsd,
       timeoutSeconds: timeout.value,
       idleTimeoutSeconds: Math.min(idle.value, timeout.value),
       maxConcurrent: maxConcurrent.value,
