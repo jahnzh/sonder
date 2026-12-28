@@ -199,9 +199,10 @@ export function parseAbbListings(
     });
 }
 
-function checkAbbResponse(response: Response, message: string) {
-  if (response.ok) return;
+async function abbPage(response: Response, message: string) {
+  if (response.ok) return response.text();
   if (response.status === 403 || response.status === 429) throw new AudioSourceBlocked(message);
+  checkAbbBlockPage(await response.text());
   throw new Error(message);
 }
 
@@ -218,8 +219,7 @@ export async function abbReleaseSearch(q: string, pageNumber = 1) {
   // This mirror redirects mixed-case search values to its front page.
   url.searchParams.set("s", q.toLocaleLowerCase());
   const response = await abbFetch(url, ABB_BROWSER_HEADERS);
-  checkAbbResponse(response, `AudioBookBay returned ${response.status}. Try another mirror in Settings.`);
-  const html = await response.text();
+  const html = await abbPage(response, `AudioBookBay returned ${response.status}. Try another mirror in Settings.`);
   const results = parseAbbListings(html, base);
   if (!results.length) checkAbbBlockPage(html);
   const root = parse(html);
@@ -294,8 +294,7 @@ export async function abbRelease(slug: string) {
 export async function abbMagnet(slug: string) {
   const base = getSetting("abbUrl") || "https://audiobookbay.lu";
   const response = await abbFetch(`${base}/abss/${encodeURIComponent(slug)}/`);
-  checkAbbResponse(response, "Could not read this book’s source page.");
-  const html = await response.text();
+  const html = await abbPage(response, "Could not read this book’s source page.");
   const root = parse(html);
   const magnet = root.querySelector('a[href^="magnet:"]')?.getAttribute("href");
   if (magnet) return magnet;
@@ -370,8 +369,8 @@ export function prowlarrRelease(id: string) {
     throw new ExpiredReleaseError("This search result has expired. Search again and choose the release.");
   return entry.link;
 }
-export async function prowlarrMagnet(id: string) {
+export async function prowlarrMagnet(id: string, download?: Parameters<typeof resolveProwlarrLink>[2]) {
   const config = prowlarrConfig();
   if (!config) throw new Error("Connect Prowlarr in Settings first.");
-  return resolveProwlarrLink(config, prowlarrRelease(id));
+  return resolveProwlarrLink(config, prowlarrRelease(id), download);
 }

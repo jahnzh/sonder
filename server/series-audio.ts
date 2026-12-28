@@ -865,17 +865,12 @@ async function resolveCandidateMagnet(
 ) {
   // A MAM torrent's link: its `.torrent` is fetched when it is added, by the local client only (#911).
   if (candidate.source === "mam") return mamLink(candidate.id);
-  if (candidate.source === "prowlarr" && candidate.hash) {
-    try {
-      return await deps.prowlarrMagnetLink(candidate.id);
-    } catch (error) {
-      logCaught(deps.log, "prowlarr magnet", error);
-    }
-  }
   try {
-    return await deps.abbMagnetLink(candidate.id);
+    return candidate.source === "prowlarr"
+      ? await deps.prowlarrMagnetLink(candidate.id)
+      : await deps.abbMagnetLink(candidate.id);
   } catch (error) {
-    logCaught(deps.log, "abb magnet", error);
+    logCaught(deps.log, `${candidate.source} magnet`, error);
     if (!candidate.hash) return null;
     return `magnet:?xt=urn:btih:${candidate.hash}&dn=${encodeURIComponent(candidate.title)}`;
   }

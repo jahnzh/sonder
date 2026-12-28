@@ -1,4 +1,4 @@
-import { AudioSourceBlocked } from "../audio-source-rest.ts";
+import { AudioSourceBlocked, sourceBlocked } from "../audio-source-rest.ts";
 import { createHash } from "node:crypto";
 import type { AudiobookRelease } from "../../src/types.ts";
 import { titleLanguageName } from "../release-language.ts";
@@ -292,15 +292,17 @@ export async function prowlarrEbookSearchRaw(config: ProwlarrConfig, query: stri
 export async function resolveProwlarrLink(
   config: ProwlarrConfig,
   link: ProwlarrLink,
+  download: (request: () => Promise<string>) => Promise<string> = (request) => request(),
 ) {
   let failure = new Error("Prowlarr did not provide a torrent for this release.");
   for (const candidate of [link.magnetUrl, link.downloadUrl]) {
     if (!candidate) continue;
     if (candidate.startsWith("magnet:")) return candidate;
     try {
-      return await fetchProwlarrDownload(config, candidate);
+      return await download(() => fetchProwlarrDownload(config, candidate));
     } catch (error) {
       failure = error as Error;
+      if (sourceBlocked(error)) break;
     }
   }
   // A bare hash still works for TorBox and DHT when the tracker list could not be fetched.
@@ -329,9 +331,10 @@ async function fetchProwlarrDownload(config: ProwlarrConfig, returned: string) {
       redirect: "manual",
       signal: AbortSignal.timeout(30000),
     });
-  } catch {
-    throw new Error("Prowlarr could not fetch this torrent. Try another release.");
+  } catch (cause) {
+    throw new Error("Prowlarr could not fetch this torrent. Try another release.", { cause });
   }
+  if (response.status === 429) throw new AudioSourceBlocked("Prowlarr could not fetch this torrent (429).");
   if (response.status >= 300 && response.status < 400) {
     const location = response.headers.get("location") || "";
     if (location.startsWith("magnet:")) return location;
