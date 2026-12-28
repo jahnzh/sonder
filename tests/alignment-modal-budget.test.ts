@@ -122,12 +122,17 @@ test("parseModalUsd and UTC billing cycle helpers reject malformed values", () =
 
 test("Modal accepts a $30 monthly override and fails closed outside the decimal range", () => {
   assert.equal(HARD_MAX_MONTHLY_CAP_USD, 30);
-  for (const amount of ["0.50", "25", "29.99", "30", "30.00"]) {
+  for (const amount of ["", " "]) {
+    const parsed = readModalConfig(validEnv({ ALIGNMENT_MODAL_MONTHLY_CAP_USD: amount }));
+    assert.ok(parsed.enabled && parsed.ok);
+    assert.equal(parsed.config.monthlyCapUsd, 20);
+  }
+  for (const amount of [".5", "0.50", "25", "29.99", "30", "30.00"]) {
     const parsed = readModalConfig(validEnv({ ALIGNMENT_MODAL_MONTHLY_CAP_USD: amount }));
     assert.ok(parsed.enabled && parsed.ok, amount);
     assert.equal(parsed.config.monthlyCapUsd, Number(amount));
   }
-  for (const amount of ["0.49", "30.0001", "31", "", " ", "NaN", "Infinity", "30usd", "0x1e", "3e1"]) {
+  for (const amount of ["0.49", "0.49999999999999999", "30.000000000000001", "30.0001", "31", "NaN", "Infinity", "30usd", "0x1e", "3e1"]) {
     const parsed = readModalConfig(validEnv({ ALIGNMENT_MODAL_MONTHLY_CAP_USD: amount }));
     assert.ok(parsed.enabled && !parsed.ok, amount);
     assert.match(parsed.reason, /ALIGNMENT_MODAL_MONTHLY_CAP_USD/);
@@ -145,12 +150,31 @@ test("a $30 cap counts existing usage and reservations before admitting another 
   assert.equal(first.remainingUsd, 5.3874);
 
   const ledger = readModalLedgerSummary(now);
-  const atLimit = { ...billing, meteredCostUsd: 29.25 };
-  assert.equal(evaluateModalBudget(parsed.config, atLimit, ledger).allowed, true);
-  const over = evaluateModalBudget(parsed.config, { ...billing, meteredCostUsd: 29.2501 }, ledger);
-  assert.ok(!over.allowed && over.kind === "exhausted");
+  const second = { jobId: "j2", workerJobId: "w2", now };
+  const over = reserveModalRun(parsed.config, { ...billing, meteredCostUsd: 29.25001 }, second);
+  assert.ok(!over.ok && over.kind === "exhausted");
+  assert.equal(listOpenModalRuns().length, 1);
+  const exact = reserveModalRun(parsed.config, { ...billing, meteredCostUsd: 29.25 }, second);
+  assert.ok(exact.ok);
+  assert.equal(exact.remainingUsd, 0);
   const billed = evaluateModalBudget(parsed.config, { ...billing, billedCostUsd: 0.01 }, ledger);
   assert.ok(!billed.allowed && billed.kind === "billed");
+});
+
+test("fractional reservations retain their full cost across an uncertain hold and billing lag", () => {
+  const parsed = readModalConfig(validEnv({ ALIGNMENT_MODAL_MONTHLY_CAP_USD: "30", ALIGNMENT_MODAL_TIMEOUT_SECONDS: "901" }));
+  assert.ok(parsed.enabled && parsed.ok);
+  const now = Date.UTC(2026, 11, 28);
+  const billing = { workspace: "sonder-starter", meteredCostUsd: 29.24918, billedCostUsd: 0, checkedAt: now };
+  const first = reserveModalRun(parsed.config, billing, { jobId: "j1", workerJobId: "w1", now });
+  assert.ok(first.ok);
+  assert.equal(first.run.reserved_usd, 901 * 1.5 / 3600);
+  const held = finishModalRun(first.run.id, "failed", { shutdown: "uncertain", now });
+  assert.ok(held?.hold_until);
+  for (const time of [now, held.hold_until]) {
+    const next = reserveModalRun(parsed.config, { ...billing, checkedAt: time }, { jobId: "j2", workerJobId: "w2", now: time });
+    assert.ok(!next.ok && next.kind === "exhausted");
+  }
 });
 
 test("evaluateModalBudget halts on workspace mismatch, any non-zero billedCost, lag-adjusted spend, or concurrency", () => {

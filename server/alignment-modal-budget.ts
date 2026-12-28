@@ -128,6 +128,19 @@ function hasModalCredentials(env: NodeJS.ProcessEnv, fileExists: (path: string) 
   return fileExists(configPath);
 }
 
+/** Check decimal bounds before conversion can round a value just outside the range onto a limit. */
+function monthlyCap(raw: string | undefined) {
+  const value = raw?.trim();
+  if (!value) return DEFAULT_MONTHLY_CAP_USD;
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) return null;
+  const [whole, fraction = ""] = value.split(".");
+  const dollars = BigInt(whole || "0");
+  if (dollars === 0n && !/^[5-9]/.test(fraction)) return null;
+  const ceiling = BigInt(HARD_MAX_MONTHLY_CAP_USD);
+  if (dollars > ceiling || (dollars === ceiling && /[1-9]/.test(fraction))) return null;
+  return Number(value);
+}
+
 function parseBoundedNumber(raw: string | undefined, fallback: number, min: number, max: number, label: string, integer = false) {
   if (raw === undefined || !raw.trim()) return { ok: true as const, value: fallback };
   const value = Number(raw.trim());
@@ -176,9 +189,8 @@ export function readModalConfig(
     };
   }
   const gpu = gpuRaw as ModalGpuType;
-  const rawCap = env.ALIGNMENT_MODAL_MONTHLY_CAP_USD;
-  const monthlyCapUsd = rawCap === undefined ? DEFAULT_MONTHLY_CAP_USD : parseModalUsd(rawCap);
-  if (monthlyCapUsd === null || monthlyCapUsd < 0.5 || monthlyCapUsd > HARD_MAX_MONTHLY_CAP_USD) {
+  const monthlyCapUsd = monthlyCap(env.ALIGNMENT_MODAL_MONTHLY_CAP_USD);
+  if (monthlyCapUsd === null) {
     return {
       enabled: true,
       ok: false,
@@ -275,13 +287,13 @@ export function gpuHourlyRate(gpu: string) {
 
 /** Worst-case cost reservation for one Sandbox bounded by `timeoutSeconds`. */
 export function worstCaseJobCostUsd(gpu: ModalGpuType, timeoutSeconds: number) {
-  return roundUsd((timeoutSeconds / 3600) * MODAL_GPU_HOURLY_USD[gpu]);
+  return (timeoutSeconds * MODAL_GPU_HOURLY_USD[gpu]) / 3600;
 }
 
 /** Conservative cost estimate from actual Sandbox wall-clock runtime. */
 export function estimateRunCostUsd(gpu: string, elapsedMs: number) {
   if (!(elapsedMs > 0)) return 0;
-  return roundUsd((elapsedMs / 3_600_000) * gpuHourlyRate(gpu));
+  return (elapsedMs * gpuHourlyRate(gpu)) / 3_600_000;
 }
 
 export function readModalLedgerSummary(now = Date.now()): ModalLedgerSummary {
@@ -315,9 +327,9 @@ export function readModalLedgerSummary(now = Date.now()): ModalLedgerSummary {
     billingMonth,
     activeRuns: row.active_runs ?? 0,
     uncertainRuns: row.uncertain_runs,
-    inFlightReservedUsd: roundUsd(row.in_flight_reserved),
-    recentSettledUsd: roundUsd(row.recent_settled),
-    localMonthUsd: roundUsd(row.local_month),
+    inFlightReservedUsd: row.in_flight_reserved,
+    recentSettledUsd: row.recent_settled,
+    localMonthUsd: row.local_month,
   };
 }
 
@@ -331,10 +343,11 @@ export function evaluateModalBudget(
   ledger: ModalLedgerSummary,
 ): ModalBudgetCheck {
   const reservationUsd = worstCaseJobCostUsd(config.gpu, config.timeoutSeconds);
-  const effectiveSpendUsd = roundUsd(Math.max(
+  // Keep the full metered and ledger precision through admission, including uncertain holds.
+  const effectiveSpendUsd = Math.max(
     billing.meteredCostUsd + ledger.inFlightReservedUsd + ledger.recentSettledUsd,
     ledger.localMonthUsd,
-  ));
+  );
   const remainingUsd = roundUsd(Math.max(0, config.monthlyCapUsd - effectiveSpendUsd));
   if (billing.workspace !== config.workspace) {
     return {
@@ -363,7 +376,7 @@ export function evaluateModalBudget(
       remainingUsd: 0,
     };
   }
-  if (effectiveSpendUsd + reservationUsd > config.monthlyCapUsd) {
+  if (!(effectiveSpendUsd + reservationUsd <= config.monthlyCapUsd)) {
     return {
       allowed: false,
       kind: "exhausted",
@@ -432,7 +445,7 @@ export function reserveModalRun(
       row.id, row.job_id, row.worker_job_id, row.sandbox_id, row.billing_month, row.workspace, row.gpu,
       row.status, row.reserved_usd, row.estimated_usd, row.started_at, row.finished_at, row.error,
     );
-    return { ok: true, run: row, remainingUsd: roundUsd(Math.max(0, check.remainingUsd - check.reservationUsd)) };
+    return { ok: true, run: row, remainingUsd: roundUsd(config.monthlyCapUsd - check.effectiveSpendUsd - check.reservationUsd) };
   }).immediate();
 }
 
