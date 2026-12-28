@@ -118,6 +118,7 @@ class AlignRequest(BaseModel):
     microbatch: int | None = Field(default=None, ge=1, le=64)
 
 class AnchorRequest(AlignRequest):
+    ebookCandidate: bool = False
     duration: float = Field(gt=0, le=60)
 
 class AnchorWindow(BaseModel):
@@ -145,7 +146,7 @@ def anchor(request: AnchorRequest):
     started = time.monotonic()
     engine = CTC_ENGINE
     try:
-        with gate.hold():
+        with gate.hold(ebook_candidate=request.ebookCandidate):
             with GpuMonitor() as gpu:
                 expected = os.environ.get("MEDIA_VOLUME_ID")
                 marker = root / ".media-volume"

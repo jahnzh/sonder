@@ -185,6 +185,19 @@ class BookRequestOverHttp(unittest.TestCase):
         self.assertEqual(during["bookJobs"]["stuck"], [])
         self.assertIs(self.align.book_jobs.stages.admission, self.align.gate, "book encodes use the window gate")
 
+    def test_only_marked_anchors_use_candidate_admission(self):
+        request = {"token": TOKEN, "audio": str(self.media / "staged" / "t0.wav"),
+                   "output": str(self.media / "alignment" / "anchor.json"),
+                   "fragments": ["A passage."], "duration": 10.0}
+        with mock.patch.object(self.align.gate, "hold", wraps=self.align.gate.hold) as hold, \
+                mock.patch.object(self.align, "align_ctc_section", return_value={"match": None}):
+            for marker in ({}, {"ebookCandidate": True}):
+                body = json.dumps({**request, **marker}).encode()
+                head = post_head(len(body), auth=False).replace(b"/book-jobs", b"/anchor")
+                status, answer = exchange(self.port, head, [body])
+                self.assertEqual(status, 200, answer)
+                hold.assert_called_with(ebook_candidate=bool(marker))
+
     def test_the_servers_order_health_then_a_window_request_is_served_within_one_batch(self):
         # The server reads /health first and dispatches only to a worker that is not busy
         # (server/alignment-pool.ts). A book encode runs batch after batch; the window request is served

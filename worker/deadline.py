@@ -48,10 +48,8 @@ class WorkerBusy(Exception):
 class GateWaitStopped(Exception):
     """A background holder stopped waiting for the gate (its job was cancelled)."""
 
-# Background work (whole-book encode batches) yields to the window endpoints: it takes a free slot only
-# when no window request runs or waits, none ended in the last WINDOW_GRACE_S (a window job's next request
-# follows within it), and no refused window request is still due to retry (the server retries a 409
-# after 3 s; WINDOW_RETRY_S bounds the wait for one that never comes back).
+# Background work yields to admitted windows. Only interactive windows reserve grace and retry time.
+# A window job follows up within WINDOW_GRACE_S and retries a 409 after 3 s.
 WINDOW_GRACE_S = 2.0
 WINDOW_RETRY_S = 5.0
 # A window request that finds a book batch on the device waits for it; a batch is a fraction of a second
@@ -130,6 +128,9 @@ class Gate:
         self._started = {}  # window requests, admitted (running or waiting for a batch) -> admission time
         self._running = set()  # window requests on the device
         self._stuck = set()
+        self._candidates = set()
+        self._book_waiters = set()
+        self._batches_started = 0
         self._background = {}  # background holders -> start time
         self.last_timeout = None
         self._window_admitted = None
@@ -172,7 +173,10 @@ class Gate:
                 self._started.pop(token, None)
                 self._running.discard(token)
                 self._stuck.discard(token)
-                self._window_ended = self._clock()
+                if token in self._candidates:
+                    self._candidates.remove(token)
+                else:
+                    self._window_ended = self._clock()
             self._changed.notify_all()
 
     def _background_may_start(self, now):
@@ -207,8 +211,12 @@ class Gate:
                         free = self._background_may_start(now)
                         if free and not waiting:
                             self._background[token] = now
+                            self._book_waiters.discard(token)
+                            self._batches_started += 1
+                            self._changed.notify_all()
                             taken = True
                             break
+                        self._book_waiters.add(token)
                     if free:
                         waiting = False
                         _report_wait(on_wait, False)  # outside the gate and before the slot is taken
@@ -220,6 +228,10 @@ class Gate:
                         _report_wait(on_wait, True)
                     time.sleep(poll)
             finally:
+                if not taken:
+                    with self._lock:
+                        self._book_waiters.discard(token)
+                        self._changed.notify_all()
                 if waiting:
                     _report_wait(on_wait, False)  # stopped while waiting: no slot is held
             yield
@@ -234,20 +246,36 @@ class Gate:
             self._free(token)
 
     @contextmanager
-    def hold(self):
+    def hold(self, *, ebook_candidate=False):
         token = object()
         with self._lock:
-            if len(self._started) >= self.slots:
-                self._window_refused = self._clock()
-                raise WorkerBusy()
-            self._started[token] = self._window_admitted = self._clock()
-            # A book batch on the slot this request needs: wait for it (it starts no new batch meanwhile).
             give_up = time.monotonic() + WINDOW_WAIT_MAX_S
+            if ebook_candidate:
+                # Drain the current probe wave before admitting another. Wait outside _started
+                # so interactive requests can still enter and a book can take its turn. Count
+                # starts because a short batch may finish before this thread wakes up.
+                before = self._batches_started
+                if not self._changed.wait_for(
+                        lambda: not self._book_waiters or self._batches_started != before,
+                        timeout=WINDOW_WAIT_MAX_S):
+                    raise WorkerBusy()
+            if len(self._started) >= self.slots:
+                if not ebook_candidate:
+                    self._window_refused = self._clock()
+                raise WorkerBusy()
+            self._started[token] = self._clock()
+            if ebook_candidate:
+                self._candidates.add(token)
+            else:
+                self._window_admitted = self._started[token]
+            # A book batch on the slot this request needs: wait for it (it starts no new batch meanwhile).
             while self._background and len(self._running) + len(self._background) >= self.slots:
                 left = give_up - time.monotonic()
                 if left <= 0:
                     del self._started[token]
-                    self._window_refused = self._clock()
+                    self._candidates.discard(token)
+                    if not ebook_candidate:
+                        self._window_refused = self._clock()
                     self._changed.notify_all()
                     raise WorkerBusy()
                 self._changed.wait(min(left, 0.5))

@@ -215,6 +215,7 @@ test("recovery stalled in remote cleanup answers at its deadline, kills the clea
 test("a recovery that finishes inside its deadline still locates the passage", async () => {
   globalThis.fetch = withCtcPoolFetch(temp, async (_input, init) => {
     const data = JSON.parse(String(init?.body));
+    assert.equal(data.ebookCandidate, undefined);
     return Response.json({
       engine: CTC_ENGINE, outcome: "mapped", start: 20, text: data.fragments[1], match: { index: 1, score: 0.9 },
     });

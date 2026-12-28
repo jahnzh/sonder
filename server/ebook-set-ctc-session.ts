@@ -36,7 +36,7 @@ export class ProbeUnavailable extends Error {}
 export function createCtcProbeSession(
   recordingId: string,
   /** `signal` ends staging, scoring and cleanup (and their child processes) when the caller's deadline passes. */
-  options: { waitMs?: number; sleep?: (ms: number) => Promise<void>; signal?: AbortSignal } = {},
+  options: { ebookCandidate?: boolean; waitMs?: number; sleep?: (ms: number) => Promise<void>; signal?: AbortSignal } = {},
 ): ProbeSession {
   const signal = options.signal;
   const waitMs = options.waitMs ?? PROBE_HOST_WAIT_MS;
@@ -106,6 +106,7 @@ export function createCtcProbeSession(
             outputDir: active.outputDir,
             recordingId,
             audioFingerprint: fingerprint,
+            ebookCandidate: options.ebookCandidate,
             signal,
           },
           { fragmentTexts, language, windows },

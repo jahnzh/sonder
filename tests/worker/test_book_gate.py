@@ -60,6 +60,69 @@ def batch_in_thread(gate, seconds, **kwargs):
 
 
 class BackgroundSlots(unittest.TestCase):
+    def test_back_to_back_candidates_give_a_waiting_book_a_turn(self):
+        for slots in (1, 3):
+            gate = Gate(slots)
+            for _ in range(5):
+                waiting = threading.Event()
+                with gate.hold(ebook_candidate=True):
+                    thread, entered = batch_in_thread(
+                        gate, 0.02, poll=0.005, on_wait=lambda value: waiting.set() if value else None)
+                    self.assertTrue(waiting.wait(1))
+                    self.assertFalse(entered.is_set())
+                # No think time between samples. On a three-slot host the new sample
+                # may overlap the batch, but only once the batch has taken a slot.
+                with gate.hold(ebook_candidate=True):
+                    self.assertTrue(entered.wait(1))
+                    self.assertLessEqual(gate.active + gate.background_active, slots)
+                thread.join(1)
+                self.assertFalse(thread.is_alive())
+
+    def test_candidate_wait_does_not_claim_a_slot_or_block_interactive_work(self):
+        gate = Gate(3)
+        waiting, stop, cancelled = threading.Event(), threading.Event(), threading.Event()
+
+        def book():
+            try:
+                with gate.hold_background(stop.is_set, poll=0.005, on_wait=lambda _: waiting.set()):
+                    return
+            except deadline.GateWaitStopped:
+                cancelled.set()
+
+        with gate.hold(ebook_candidate=True):
+            thread = threading.Thread(target=book)
+            thread.start()
+            try:
+                self.assertTrue(waiting.wait(1))
+                with mock.patch.object(deadline, "WINDOW_WAIT_MAX_S", 0.05), self.assertRaises(WorkerBusy):
+                    with gate.hold(ebook_candidate=True):
+                        pass
+                with gate.hold():
+                    self.assertEqual(gate.active, 2)
+            finally:
+                stop.set()
+                thread.join(1)
+            self.assertTrue(cancelled.is_set())
+            with mock.patch.object(deadline, "WINDOW_WAIT_MAX_S", 0.1), gate.hold(ebook_candidate=True):
+                self.assertEqual(gate.active, 2)
+
+    def test_candidate_does_not_clear_interactive_retry_or_reserve_its_own_grace(self):
+        now = [0.]
+        gate = Gate(1, clock=lambda: now[0])
+        with gate.hold():
+            now[0] = 1.
+            with self.assertRaises(WorkerBusy), gate.hold():
+                pass
+        now[0] = 4.
+        with gate.hold(ebook_candidate=True):
+            pass
+        self.assertFalse(gate._background_may_start(now[0]))
+        now[0] = 6.
+        with gate.hold(ebook_candidate=True):
+            with self.assertRaises(WorkerBusy), gate.hold(ebook_candidate=True):
+                pass
+        self.assertTrue(gate._background_may_start(now[0]))
+
     def test_a_book_batch_is_not_in_the_window_fields(self):
         gate = Gate(1)
         idle = (gate.active, gate.busy, gate.busy_seconds(), gate.stuck)
