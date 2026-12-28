@@ -1531,3 +1531,51 @@ test("the queries: the title, and the title with the author's last name", () => 
   assert.deepEqual(workSearchQueries({ title: "Leviathan Wakes", author: "Corey, James S. A." }), ["Leviathan Wakes", "Leviathan Wakes Corey"]);
   assert.deepEqual(workSearchQueries({ title: "Beowulf", author: "Unknown author" }), ["Beowulf"]);
 });
+
+test("a blocked AudioBookBay rests across books while Prowlarr keeps searching, then the queue recovers", async () => {
+  const { abbReleaseSearch } = await import("../server/services.ts");
+  let now = Date.now();
+  const recovery = now + 300_000;
+  setSeriesAcquisitionDeps({ now: () => now });
+  let requests = 0;
+  let other = 0;
+  const prowlarr = audioDeps.prowlarrSearch;
+  audioDeps.prowlarrSearch = (query) => {
+    other++;
+    return prowlarr(query);
+  };
+  audioDeps.abbSearch = abbReleaseSearch;
+  const saved = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    if (!(input instanceof URL) || !input.searchParams.has("s")) return noLiveRequest(input);
+    requests++;
+    return new Response(now < recovery ? "<title>Just a moment...</title>" : abbPost(english("exc-en", "Excession - Iain M. Banks")));
+  };
+  try {
+    await add(admin, EXCESSION);
+    await tickSeriesAcquisition();
+    const audio = () => jobs(EXCESSION).find((job) => job.kind === "audio")!;
+    assert.equal(requests, 1);
+    assert.equal(other, 2);
+    assert.equal(audio().status, "pending");
+    assert.equal((await workOf(admin, EXCESSION)).searches?.audio?.reason, "AudioBookBay could not be reached.");
+    assert.equal(audio().retryAt, now + 300_000);
+    assert.notEqual(getWorkMediaState(ADMIN_ID, EXCESSION)?.holdReason, "empty_search");
+
+    now += 299_999;
+    prowlarrRows = [{ id: "dune-p", title: "Dune - Frank Herbert [ENG]", infoHash: hashOf("dune-p") }];
+    await add(admin, DUNE);
+    await tickSeriesAcquisition();
+    assert.equal(requests, 1);
+    assert.equal(other, 4);
+    assert.equal(acquired[0]?.workId, DUNE);
+
+    now++;
+    await tickSeriesAcquisition();
+    assert.equal(requests, 3);
+    assert.equal(audio().status, "done");
+    assert.equal(acquired[1]?.workId, EXCESSION);
+  } finally {
+    globalThis.fetch = saved;
+  }
+});

@@ -1,3 +1,4 @@
+import { AudioSourceBlocked } from "./audio-source-rest.ts";
 import { ProxyAgent } from "undici";
 import { parse } from "node-html-parser";
 import { db } from "./db.ts";
@@ -197,27 +198,30 @@ export function parseAbbListings(
       ];
     });
 }
+
+function checkAbbResponse(response: Response, message: string) {
+  if (response.ok) return;
+  if (response.status === 403 || response.status === 429) throw new AudioSourceBlocked(message);
+  throw new Error(message);
+}
+
+function checkAbbBlockPage(html: string) {
+  if (/just a moment|checking your browser|verify you are human|access denied/i.test(html))
+    throw new AudioSourceBlocked(
+      "AudioBookBay requires browser verification. Try another mirror in Settings or open the source website.",
+    );
+}
+
 export async function abbReleaseSearch(q: string, pageNumber = 1) {
   const base = getSetting("abbUrl") || "https://audiobookbay.lu";
   const url = new URL(pageNumber === 1 ? "/" : `/page/${pageNumber}/`, base);
   // This mirror redirects mixed-case search values to its front page.
   url.searchParams.set("s", q.toLocaleLowerCase());
   const response = await abbFetch(url, ABB_BROWSER_HEADERS);
-  if (!response.ok)
-    throw new Error(
-      `AudioBookBay returned ${response.status}. Try another mirror in Settings.`,
-    );
+  checkAbbResponse(response, `AudioBookBay returned ${response.status}. Try another mirror in Settings.`);
   const html = await response.text();
   const results = parseAbbListings(html, base);
-  if (
-    !results.length &&
-    /just a moment|checking your browser|verify you are human|access denied/i.test(
-      html,
-    )
-  )
-    throw new Error(
-      "AudioBookBay requires browser verification. Try another mirror in Settings or open the source website.",
-    );
+  if (!results.length) checkAbbBlockPage(html);
   const root = parse(html);
   const hasMore = root
     .querySelectorAll(".wp-pagenavi a, .navigation a")
@@ -290,13 +294,14 @@ export async function abbRelease(slug: string) {
 export async function abbMagnet(slug: string) {
   const base = getSetting("abbUrl") || "https://audiobookbay.lu";
   const response = await abbFetch(`${base}/abss/${encodeURIComponent(slug)}/`);
-  if (!response.ok) throw new Error("Could not read this book’s source page.");
+  checkAbbResponse(response, "Could not read this book’s source page.");
   const html = await response.text();
   const root = parse(html);
   const magnet = root.querySelector('a[href^="magnet:"]')?.getAttribute("href");
   if (magnet) return magnet;
   const hash = /Info Hash:[\s\S]{0,200}?([a-f0-9]{40})/i.exec(html)?.[1];
   if (hash) return `magnet:?xt=urn:btih:${hash}`;
+  checkAbbBlockPage(html);
   throw new Error(
     "No torrent hash found on this source page. You can import its magnet link directly.",
   );

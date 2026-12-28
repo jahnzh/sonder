@@ -1,3 +1,4 @@
+import { AudioSourceBlocked } from "./audio-source-rest.ts";
 import {
   abbMagnet,
   abbReleaseSearch,
@@ -368,6 +369,7 @@ export async function withProviderRetry<T>(
     try {
       return await fn();
     } catch (error) {
+      if (error instanceof AudioSourceBlocked) return null;
       last = error;
       logSafely(log, `${label}: ${caughtMessage(error)} (attempt ${attempt + 1}/${attempts})`);
       if (attempt + 1 < attempts)
@@ -379,6 +381,8 @@ export async function withProviderRetry<T>(
 }
 
 export type SeriesAudioSearchDeps = {
+  /** Defer an incomplete queue search before it can leave an empty_search hold. */
+  checkEmptySearch?: () => void;
   abbSearch: (
     q: string,
     pageNumber?: number,
@@ -821,11 +825,13 @@ export async function acquireAutoPick(
   );
   input.onCandidates?.(candidates, chosen && canBeGot(chosen) ? chosen : null);
   if (!chosen || !canBeGot(chosen)) {
+    deps.checkEmptySearch?.();
     markWorkEmptySearch(userId, input.workId);
     return getWorkMediaState(userId, input.workId);
   }
   const magnet = await resolveCandidateMagnet(chosen, deps);
   if (!magnet) {
+    deps.checkEmptySearch?.();
     markWorkEmptySearch(userId, input.workId);
     return getWorkMediaState(userId, input.workId);
   }

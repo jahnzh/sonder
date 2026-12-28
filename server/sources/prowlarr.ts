@@ -1,3 +1,4 @@
+import { AudioSourceBlocked } from "../audio-source-rest.ts";
 import { createHash } from "node:crypto";
 import type { AudiobookRelease } from "../../src/types.ts";
 import { titleLanguageName } from "../release-language.ts";
@@ -243,10 +244,12 @@ async function request(
       (error as Error).name === "TimeoutError"
         ? "Prowlarr did not answer in time."
         : "Prowlarr could not be reached. Check its address in Settings.",
+      { cause: error },
     );
   }
   if (response.status === 401 || response.status === 403)
     throw new Error("Prowlarr rejected the API key. Check it in Settings.");
+  if (response.status === 429) throw new AudioSourceBlocked("Prowlarr returned 429.");
   if (!response.ok) throw new Error(`Prowlarr returned ${response.status}.`);
   return response.json().catch(() => {
     throw new Error("Prowlarr returned an unreadable response.");
