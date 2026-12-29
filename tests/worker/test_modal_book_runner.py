@@ -1,14 +1,15 @@
 import gzip
-import os
-import wave
-from unittest import mock
 import json
+import os
+import shutil
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import wave
 from pathlib import Path
+from unittest import mock
 
 WORKER_DIR = Path(__file__).resolve().parents[2] / "worker" if "__file__" in globals() else Path.cwd()
 if str(WORKER_DIR) not in sys.path:
@@ -201,6 +202,41 @@ class ModalBookRunnerTests(unittest.TestCase):
             self.assertFalse((work / "audio").exists())
             self.assertFalse((work / "media").exists())
             self.assertFalse((work / "request.json").exists())
+
+    def test_audio_cleanup_failure_never_reports_done_and_retries_after_shutdown(self):
+        remove = shutil.rmtree
+        for mode in ("transient", "persistent", "incomplete"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                audio = work / "audio" / "0000.mp3"
+                audio.parent.mkdir()
+                audio.write_bytes(b"private")
+                (work / "request.json").write_text(json.dumps(sample_request(audio)))
+                (work / "start.ready").touch()
+                attempts = []
+
+                def cleanup(path, **kwargs):
+                    if path == audio.parent:
+                        attempts.append(path)
+                        if mode == "incomplete":
+                            return
+                        if mode == "persistent" or len(attempts) == 1:
+                            raise PermissionError("private file name")
+                    return remove(path, **kwargs)
+
+                from modal_book_runner import write_json
+                with mock.patch("modal_book_runner.shutil.rmtree", side_effect=cleanup), \
+                        mock.patch("modal_book_runner.write_json", wraps=write_json) as status:
+                    code = run_modal_job(work, stages_factory=lambda _: StubStages(), poll_s=.01, ack_wait_seconds=0)
+                self.assertEqual(code, 1)
+                self.assertEqual(len(attempts), 2)
+                self.assertNotIn("done", [call.args[1]["state"] for call in status.call_args_list])
+                terminal = json.loads((work / "status.json").read_text())
+                self.assertEqual(terminal["state"], "failed")
+                self.assertEqual(terminal["error"], "Uploaded audio cleanup failed.")
+                self.assertEqual(audio.exists(), mode != "transient")
+                for name in ("media", "request.json", "result.json.gz"):
+                    self.assertFalse((work / name).exists())
 
     def test_cancel_sentinel_stops_job_and_cleans_temp_files(self):
         with tempfile.TemporaryDirectory() as tmp:

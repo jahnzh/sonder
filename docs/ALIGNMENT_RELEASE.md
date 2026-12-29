@@ -74,14 +74,17 @@ Before the first managed release, the server still uses its configured bootstrap
 ### Qualifying a sparse Modal image
 
 Deploy the matching server first. Keep production Modal disabled during initial qualification.
-Confirm the dedicated workspace, environment, app, provider budget, $0 net limit, zero billed spend
-and remaining credits including unsettled reservations. Get authorization for build, storage and test
-usage separately. The builder has a 30-minute timeout and its charges are outside the sandbox ledger.
+Independently confirm the dedicated workspace, environment, app and provider budget in the dashboard.
+Verify the provider enforces a $0 net spend limit and reports zero billed spend. Check remaining credits
+after metered usage, reporting lag, outstanding reservations and holds. Confirm that credits cover the
+image build and storage, including retained rollback images, as well as the test runtime. Stop if any
+cost, coverage or limit is uncertain. Get separate authorization for build, storage and test usage.
+The builder has a 30-minute timeout. The runtime reservation covers neither build nor storage.
 Use the reviewed revision and the independent Modal release command in an isolated test data directory
 with a fixture database. Preserve the previous selector and image. A dry run only prints the plan.
 
 For one authorized smoke test use an isolated server with a single generated English speech recording
-(about two minutes, under 5 MiB), matching synthetic ebook, one L4, 4 vCPU, 16 GiB, concurrency one
+(about two minutes, under 5 MiB), a dedicated English-tagged edition, matching synthetic ebook, one L4, 4 vCPU, 16 GiB, concurrency one
 and a 300-second timeout. This reserves $0.125 at Sonder’s conservative $1.50/hour rate.
 Exercise normal admission with no local GPU in the fixture pool. Check the immutable ID, sparse English
 CUDA diagnostics, mapped sentence IDs, track bounds and timing against the generated reference,

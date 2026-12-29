@@ -266,13 +266,46 @@ async function safeTerminate(sandbox: ModalSandboxHandle | null, sendCancel = fa
   }
 }
 
+// The catalogue stores only the first language and an ASIN can come from a
+// shared torrent. Even a manual link cannot establish spoken language alone.
+// Pack editions inherit one language for all files. Require a dedicated edition.
+function englishRecording(recordingId: string) {
+  const row = sqlite.prepare(`
+    SELECT e.language AS edition, l.language AS linked, l.recording_id AS link
+    FROM recordings r JOIN audio_editions e ON e.id=r.edition_id
+    LEFT JOIN recording_release_links l ON l.recording_id=r.id WHERE r.id=?
+      AND NOT EXISTS (SELECT 1 FROM acquisition_works WHERE book_id=e.id)
+      AND NOT EXISTS (SELECT 1 FROM recordings other WHERE other.edition_id=e.id AND other.id<>r.id)
+  `).get(recordingId) as { edition: string | null; linked: string | null; link: string | null } | undefined;
+  const english = (tag: string | null) => /^(?:english|eng|en(?:[-_](?:us|gb|uk|ca|au|nz|ie))?)$/i.test(tag?.trim() ?? "");
+  return !!row && english(row.edition) && (row.link === null || english(row.linked));
+}
+
+function validModalIntervals(result: BookResult, request: BookStartRequest) {
+  if (result.outcome !== "mapped")
+    return ["text_mismatch", "unsynced", "language_not_supported"].includes(result.outcome) && !result.intervals.length;
+  if (!result.intervals.length) return false;
+  const sections = new Map(request.sentences.map(s => [s.id, s.section]));
+  const durations = new Map(request.tracks.map(t => [t.id, t.duration]));
+  const seen = new Set<string>();
+  return result.intervals.every(({ paragraphId, section, trackId, start, end }) => {
+    const duration = durations.get(trackId);
+    if (!sections.has(paragraphId) || seen.has(paragraphId) ||
+        (section !== undefined && section !== sections.get(paragraphId)) ||
+        !duration || end <= start || end > duration) return false;
+    seen.add(paragraphId);
+    return true;
+  });
+}
+
 export type ModalBookRunHooks = {
   wanted: () => boolean;
   stopping: () => boolean;
   localAudio: (track: Track) => string | null;
   onStarting: () => boolean;
   onProgress: (progress: BookProgress, firstAnswer: boolean) => void;
-  onResult: (result: BookResult) => Promise<void>;
+  /** Publish synchronously before acknowledging the remote result. */
+  onResult: (result: BookResult) => void;
 };
 
 export type ModalBookRunOutcome =
@@ -313,6 +346,7 @@ export async function runModalBookJob(
   let runId: string | null = null;
   let sandbox: ModalSandboxHandle | null = null;
   let startedAt = clock.now();
+  let request: BookStartRequest | undefined;
 
   const closeRun = async (
     status: Exclude<ModalRunStatus, "starting" | "running">,
@@ -351,6 +385,8 @@ export async function runModalBookJob(
         return abortAndFallback(reason);
       }
     } else {
+      if (!englishRecording(input.recordingId))
+        return { kind: "fallback", reason: "language: English recording metadata required.", markTried: false };
       // Resolve once before billing and reservation. A concurrent rollback must not
       // substitute an older image between checking capability and creating the sandbox.
       let imageId: string | null;
@@ -452,9 +488,11 @@ export async function runModalBookJob(
             await closeRun("cancelled", "Stopped during upload before Modal job start.", true);
             return { kind: "stopped" };
           }
+          if (!englishRecording(input.recordingId)) return abortAndFallback("language: recording metadata changed.", "failed", true);
           await sandbox.copyFromLocal(item.localPath, item.remotePath);
         }
-        const request: BookStartRequest = {
+        if (!englishRecording(input.recordingId)) return abortAndFallback("language: recording metadata changed.", "failed", true);
+        request = {
           jobId: input.workerJobId,
           recordingId: input.recordingId,
           audioFingerprint: input.audioFingerprint,
@@ -530,10 +568,10 @@ export async function runModalBookJob(
         return abortAndFallback("worker: Modal alignment was cancelled inside the sandbox.", "cancelled");
       }
 
-      hooks.onProgress(progress, firstAnswer);
-      firstAnswer = false;
-
+      // Remote completion is still resumable until the map is committed locally.
       if (progress.state !== "done") {
+        hooks.onProgress(progress, firstAnswer);
+        firstAnswer = false;
         const exitCode = await sandbox.poll().catch(() => null);
         if (exitCode !== null) {
           // Re-check status once in case done was written right before exit.
@@ -546,7 +584,7 @@ export async function runModalBookJob(
               console.warn(`alignment: unreadable final Modal status for ${input.id}: ${(error as Error).message}`);
             }
           }
-          if (!finalParsed?.success || finalParsed.data.state !== "done") {
+          if (!finalParsed?.success || finalParsed.data.jobId !== input.workerJobId || finalParsed.data.state !== "done") {
             return abortAndFallback(`sandbox: Modal container exited while in state ${progress.state} (code ${exitCode}).`);
           }
         } else {
@@ -558,12 +596,34 @@ export async function runModalBookJob(
       // Fetch and validate the alignment result with the exact same schema and engine checks as local workers.
       let resultBody: unknown;
       try {
+        if (!request) {
+          // The runner keeps the actual uploaded request until ACK. Bind it to
+          // this generation and reject changed text, tracks or duration bounds.
+          const original: BookStartRequest = JSON.parse(await sandbox.readText(REMOTE_REQUEST_PATH));
+          const sentences = input.book.sections.flatMap(section => section.paragraphs.map(
+            p => ({ id: p.id, section: section.index, text: p.text })));
+          if (hooks.stopping()) return { kind: "stopped" };
+          if (original.jobId !== input.workerJobId || original.recordingId !== input.recordingId ||
+              original.audioFingerprint !== input.audioFingerprint || original.sparseSync !== input.sparseSync ||
+              JSON.stringify(original.sentences) !== JSON.stringify(sentences) ||
+              original.tracks.length !== input.tracks.length ||
+              !original.tracks.every((t, i) => t.id === input.tracks[i].id && t.duration === input.tracks[i].duration)) {
+            return abortAndFallback("result: Modal request changed during restart.");
+          }
+          request = original;
+        }
         const bytes = await sandbox.readBytes(REMOTE_RESULT_PATH);
         resultBody = decodeResultPayload(bytes);
       } catch (error) {
-        return abortAndFallback(`result: could not read Modal alignment result (${(error as Error).message}).`);
+        if (hooks.stopping()) return { kind: "stopped" };
+        return abortAndFallback(`result: could not read Modal alignment result (${(error as Error).name}).`);
       }
 
+      if (hooks.stopping()) return { kind: "stopped" };
+      if (!hooks.wanted()) {
+        await closeRun("cancelled", "Job stopped while reading its result.", true);
+        return { kind: "stopped" };
+      }
       const validated = bookResult.safeParse(resultBody);
       if (!validated.success || validated.data.jobId !== input.workerJobId) {
         return abortAndFallback("result: Modal returned an alignment result this server cannot read.");
@@ -582,11 +642,14 @@ export async function runModalBookJob(
         }
       }
 
-      // Acknowledge and immediately terminate the Sandbox so billing stops at once.
+      if (!validModalIntervals(validated.data, request))
+        return abortAndFallback("result: invalid Modal intervals for this book.");
+      // A crash before publication can resume. After publication the startup
+      // reaper owns any sandbox left between this write and termination.
+      hooks.onResult(validated.data);
       await sandbox.writeText(REMOTE_ACK_PATH, "1").catch(() => undefined);
       await closeRun("done");
       cachedStatus = null;
-      await hooks.onResult(validated.data);
       return { kind: "done" };
     }
   } catch (error) {

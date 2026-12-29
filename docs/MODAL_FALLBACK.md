@@ -15,16 +15,20 @@ Sonder can optionally fall back to a serverless Modal GPU Sandbox for whole-book
 A generation created with [sparse sync](SPARSE_READING_SYNC.md) retains that choice across restarts.
 Modal supports English sparse sync using the same pinned CUDA Wav2Vec2 Base checkpoint as dense jobs,
 RapidFuzz and the adaptive midpoint probes from #1049. German, Mandarin and uncertain sparse jobs stay local.
-The server requires English ebook metadata and text plus English audio evidence. If edition language is absent,
-only an English recording release linked manually or by ASIN qualifies. Conflicting tags block upload.
-Duration matching filters for English first, so it cannot establish the language. Verify the actual recording
-before manually linking a release. No metadata is rewritten by routing.
+Every new upload requires a dedicated recording edition with a single explicit English language tag.
+A missing, ambiguous or conflicting tag, a shared edition or a series pack keeps the job local.
+Catalogue release links retain only one language and ASIN matches can come from shared torrent names.
+Neither those links nor manual links, duration, titles or ebook text can establish spoken language.
+Sparse jobs also require English ebook metadata and text. Routing leaves metadata unchanged.
 
 A new sparse sandbox requires a managed protocol 1 selector with `sparseSync: "adaptive-en-v1"`.
 Missing, incompatible or dense-only selectors send sparse jobs to the local pool before billing or upload.
 The image ID checked at admission is the one used for creation. The sandbox fails if sparse recognition
 is unavailable. The server rejects dense or incompatible replies even on reconnect and retains the existing
 local recovery path. Dense generations omit the flag and retain bootstrap and managed image support.
+Remote completion stays resumable until the server validates and stores the map. It checks sentence IDs,
+sections, track IDs and time bounds against the request before acknowledging a result. Failed audio
+removal fails the job and triggers another cleanup attempt before sandbox destruction.
 
 ## Spend protection (defense in depth)
 

@@ -33,6 +33,23 @@ def _write_gzip_json(path, value):
     temporary.replace(path)
 
 
+def _remove_audio(folder):
+    """Fail closed on both reported errors and an incomplete recursive removal."""
+    try:
+        shutil.rmtree(folder)
+    except FileNotFoundError:
+        pass  # Absent directory or a race on one of its children. Verify below.
+    except OSError:
+        return False
+    try:
+        folder.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _prepare_model_link(media_root, models_root):
     """Link pre-baked read-only model weights into the job's ephemeral media root."""
     src = Path(models_root) / "alignment" / "models"
@@ -140,7 +157,10 @@ def run_modal_job(
                 result = jobs.result(job_id)
                 _write_gzip_json(result_path, result)
                 # Drop uploaded audio as soon as the result is written so temporary files live as briefly as possible.
-                shutil.rmtree(audio_dir, ignore_errors=True)
+                if not _remove_audio(audio_dir):
+                    _write_terminal_status(status_path, job_id, "failed", "Uploaded audio cleanup failed.")
+                    result_path.unlink(missing_ok=True)
+                    return 1
                 write_json(status_path, current)
                 ack_deadline = clock() + max(0.0, float(ack_wait_seconds))
                 while clock() < ack_deadline:
@@ -166,9 +186,14 @@ def run_modal_job(
                 jobs.shutdown()
             except Exception:  # noqa: BLE001
                 pass
-        shutil.rmtree(audio_dir, ignore_errors=True)
+        # Retry after shutdown, even when the first removal failed. A persistent
+        # failure requires sandbox destruction. Still clean the other private files.
+        removed = _remove_audio(audio_dir)
         shutil.rmtree(media_root, ignore_errors=True)
         request_path.unlink(missing_ok=True)
+        if not removed:
+            _write_terminal_status(status_path, job_id, "failed", "Uploaded audio cleanup failed.")
+            return 1
 
 
 def main(argv=None):

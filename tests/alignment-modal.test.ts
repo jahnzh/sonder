@@ -106,6 +106,8 @@ class FakeModalController {
   createCalls = 0;
   connectCalls = 0;
   omitSparseStats = false;
+  onReadResult?: () => void;
+  editIntervals?: (rows: { paragraphId: string; section: number; trackId: string; start: number; end: number }[]) => void;
   lastCreateInput: { imageId: string | null; command: string[]; tags: Record<string, string> } | null = null;
   sandboxes = new Map<string, FakeModalSandbox>();
   nextOptions: Partial<Pick<FakeModalSandbox, "stages" | "holdAtStage" | "failMessage" | "resultEngine" | "corruptResult" | "onPoll" | "onUpload">> = {};
@@ -172,6 +174,7 @@ class FakeModalController {
         sb.writes[remotePath] = content;
       },
       async readText(remotePath) {
+        if (remotePath === "/tmp/sonder-job/request.json") return sb.writes[remotePath];
         if (remotePath !== "/tmp/sonder-job/status.json") throw new Error(`ENOENT ${remotePath}`);
         const req = JSON.parse(sb.writes["/tmp/sonder-job/request.json"] || "{}");
         await sb.onPoll?.(sb);
@@ -192,6 +195,7 @@ class FakeModalController {
       },
       async readBytes(remotePath) {
         if (remotePath !== "/tmp/sonder-job/result.json.gz") throw new Error(`ENOENT ${remotePath}`);
+        modalCtrl.onReadResult?.();
         if (sb.corruptResult) return Buffer.from("not-json");
         const req = JSON.parse(sb.writes["/tmp/sonder-job/request.json"] || "{}");
         const intervals = (req.sentences as { id: string; section: number }[]).map((s, idx) => ({
@@ -202,6 +206,7 @@ class FakeModalController {
           end: idx * 5 + 4,
           confidence: 0.85,
         }));
+        modalCtrl.editIntervals?.(intervals);
         const payload = {
           jobId: req.jobId,
           recordingId: req.recordingId,
@@ -443,7 +448,7 @@ test("a dense reply to a sparse job is closed and retried locally", async () => 
   assert.equal(listOpenModalRuns().length, 0);
 });
 
-test("missing edition language requires a trusted recording match and conflicts stay local", async () => {
+test("only explicit English recording metadata qualifies, never a lossy release link", async () => {
   process.env.ALIGNMENT_SPARSE_SYNC = "1";
   selectImage();
   setModalEnv(true);
@@ -451,7 +456,10 @@ test("missing edition language requires a trusted recording match and conflicts 
   for (const [edition, link, tag, host] of [
     [null, null, null, "lisa"], [null, "length", "english", "lisa"], [null, "manual", "und", "lisa"],
     ["de", "asin", "en", "lisa"], ["en", "manual", "zh", "lisa"],
-    [null, "manual", "english", "modal"], [null, "asin", "en-US", "modal"],
+    [null, "manual", "english", "lisa"], [null, "asin", "en-US", "lisa"],
+    ["en-de", null, null, "lisa"], ["en-US, German", null, null, "lisa"], ["und", "manual", "en", "lisa"],
+    ["en", "asin", null, "lisa"], ["en", "manual", "en-zh", "lisa"],
+    ["English", null, null, "modal"], ["en-US", null, null, "modal"],
   ] as const) {
     const { recordingId } = makeRecording();
     sqlite.prepare("UPDATE audio_editions SET language=? WHERE id=(SELECT edition_id FROM recordings WHERE id=?)")
@@ -463,6 +471,113 @@ test("missing edition language requires a trusted recording match and conflicts 
     assert.equal((await settled(job.id)).bookJob?.hostId, host);
   }
   assert.equal(modalCtrl.billingCalls, 2);
+});
+
+test("pack and shared edition tags cannot identify an individual recording language", async () => {
+  setModalEnv(true);
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  selectImage();
+  fake.hosts.wsl.down = true;
+  const pack = makeRecording();
+  const shared = makeRecording();
+  sqlite.exec(`INSERT INTO acquisitions(id,hash,magnet,backend,title,author,cover,status,created_at,updated_at)
+    VALUES ('pack','pack','','local','B012345678 B098765432','','','ready',1,1)`);
+  sqlite.prepare(`INSERT INTO acquisition_works(acquisition_id,work_id,title,book_id,updated_at)
+    SELECT 'pack','modal-work','part',edition_id,1 FROM recordings WHERE id=?`).run(pack.recordingId);
+  sqlite.prepare("INSERT INTO recordings SELECT 'other',edition_id FROM recordings WHERE id=?").run(shared.recordingId);
+  for (const { recordingId } of [pack, shared]) {
+    const job = await createAlignment("modal-ebook", recordingId, undefined, "anchored");
+    assert.equal((await settled(job.id)).bookJob?.hostId, "lisa");
+  }
+  assert.equal(modalCtrl.billingCalls, 0);
+  assert.equal(modalCtrl.createCalls, 0);
+});
+
+test("dense jobs also require known English audio before upload", async () => {
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  const { recordingId } = makeRecording();
+  sqlite.prepare("UPDATE audio_editions SET language=NULL WHERE id=(SELECT edition_id FROM recordings WHERE id=?)")
+    .run(recordingId);
+  const job = await createAlignment("modal-ebook", recordingId, undefined, "anchored");
+  assert.equal((await settled(job.id)).bookJob?.hostId, "lisa");
+  assert.equal(modalCtrl.billingCalls, 0);
+  assert.equal(modalCtrl.createCalls, 0);
+});
+
+test("invalid sparse maps never get acknowledged or published", async () => {
+  setModalEnv(true);
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  selectImage();
+  fake.hosts.wsl.down = true;
+  const invalid: NonNullable<FakeModalController["editIntervals"]>[] = [
+    rows => rows.splice(0),
+    rows => { rows[0].paragraphId = "foreign"; },
+    rows => { rows[0].section += 1; },
+    rows => { rows[0].trackId = "foreign"; },
+    rows => rows.push(rows[0]),
+    rows => { rows[0].start = rows[0].end; },
+    rows => { rows[0].start = -1; },
+    rows => { rows[0].end = 400.001; },
+  ];
+  for (const edit of invalid) {
+    modalCtrl.editIntervals = edit;
+    const job = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+    const done = await settled(job.id);
+    assert.equal(done.bookJob?.hostId, "lisa");
+    assert.match(done.poolErrors?.modal ?? "", /result:/);
+    const sb = modalCtrl.sandboxes.get("sb-fake-" + modalCtrl.createCalls)!;
+    assert.equal(sb.writes["/tmp/sonder-job/ack"], undefined);
+    assert.equal(sb.terminated, true);
+  }
+  assert.equal(modalCtrl.createCalls, invalid.length);
+  assert.equal(listOpenModalRuns().length, 0);
+  assert.equal(sqlite.prepare("SELECT 1 FROM alignment_modal_runs WHERE status='done'").get(), undefined);
+});
+
+for (const mode of ["partial", "legacy done", "invalid"] as const) test(`restart during sparse result fetch handles ${mode}`, async () => {
+  setModalEnv(true);
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  selectImage();
+  fake.hosts.wsl.down = true;
+  modalCtrl.nextOptions = { stages: ["done"] };
+  modalCtrl.onReadResult = () => stopAlignments();
+  const job = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  await processAlignments();
+  await waitSchedulerIdle();
+  const sb = modalCtrl.sandboxes.get("sb-fake-1")!;
+  assert.equal(sb.writes["/tmp/sonder-job/ack"], undefined);
+  assert.equal(sb.terminated, false);
+  assert.equal(listOpenModalRuns().length, 1);
+  assert.notEqual(alignmentJob(job.id).bookJob?.state, "done");
+  if (mode === "legacy done") {
+    const current = alignmentJob(job.id);
+    current.bookJob!.state = "done";
+    transition.progress(current);
+  }
+  assert.deepEqual(await reapOrphanModalRuns(), { kept: 1, reaped: 0 });
+  modalCtrl.onReadResult = undefined;
+  modalCtrl.editIntervals = rows => {
+    rows.splice(1);
+    rows[0].end = mode === "invalid" ? 401 : 400;
+  };
+  let statusAtAck: string | undefined;
+  const write = sb.handle.writeText;
+  sb.handle.writeText = async (path, value) => {
+    if (path.endsWith("/ack")) statusAtAck = alignmentJob(job.id).status;
+    await write(path, value);
+  };
+  resetAlignmentRunnerForTests({ restart: true });
+  const done = await settled(job.id);
+  assert.equal(modalCtrl.createCalls, 1);
+  assert.equal(modalCtrl.billingCalls, 1);
+  assert.equal(modalCtrl.connectCalls, 1);
+  assert.equal(listOpenModalRuns().length, 0);
+  assert.equal(sb.terminated, true);
+  assert.equal(statusAtAck, mode === "invalid" ? undefined : "partial");
+  assert.equal(done.bookJob?.hostId, mode === "invalid" ? "lisa" : "modal");
+  assert.equal(fake.hosts.lisa.starts.length, mode === "invalid" ? 1 : 0);
+  if (mode !== "invalid") assert.equal(done.intervals.length, 1);
 });
 
 test("verified sparse English can use Modal after a local GPU failure", async () => {
