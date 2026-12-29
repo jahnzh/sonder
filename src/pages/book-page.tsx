@@ -125,7 +125,8 @@ export function BookPage(props: Props) {
   const { work, status, reload } = useWork(workId);
   const missingDescription = admin && online && work?.inLibrary && !work.description?.trim() && !work.details?.edited.includes("description");
   useEffect(() => {
-    if (!missingDescription) return;
+    // Read-only verification opens real library books, including ones with no description.
+    if (!missingDescription || (window as { __sonderSkipDescriptionRepair?: boolean }).__sonderSkipDescriptionRepair) return;
     // Optional enrichment never blocks opening the book. Refresh the normal offline copy on success.
     void api<{ filled: boolean }>(`/works/${encodeURIComponent(workId)}/description`, { method: "POST" })
       .then(({ filled }) => { if (filled) return refreshLibraryWorks(); })
