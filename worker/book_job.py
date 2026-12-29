@@ -303,7 +303,9 @@ class Job:
 class BookJobs:
     """All whole-book jobs of one worker process."""
 
-    def __init__(self, root, stages, registry=None, clock=time.monotonic, state_bytes=STATE_BYTES):
+    def __init__(self, root, stages, registry=None, clock=time.monotonic, state_bytes=STATE_BYTES,
+                 *, allow_dense_fallback=True):
+        self.allow_dense_fallback = allow_dense_fallback
         self.root = Path(root)
         self.state_bytes = state_bytes
         self.stages = stages
@@ -640,7 +642,7 @@ class BookJobs:
                     try:
                         sparse_job.run(self.stages, job, session, language, should_stop)
                     except SparseUnavailable as error:
-                        if language != "en":
+                        if not self.allow_dense_fallback or language != "en":
                             raise
                         # Keep the existing dense English path when an optional model is absent.
                         job.progress(sparseFallback=str(error))
@@ -649,7 +651,7 @@ class BookJobs:
                             raise Stopped()
                         self._finish(job, read_json(job.folder / "result.json"))
                         return
-                elif language and language != "en":
+                elif not self.allow_dense_fallback or (language and language != "en"):
                     # Another provisioned host may be able to run this job.
                     from sparse_recognizer import SparseUnavailable
                     raise SparseUnavailable("Sparse sync is disabled on this worker.")

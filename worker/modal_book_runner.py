@@ -113,10 +113,10 @@ def run_modal_job(
         job_id = str(request.get("jobId") or "unknown")
         _prepare_model_link(media_root, models_root)
         stages = (stages_factory or _default_stages)(media_root)
-        jobs = BookJobs(media_root / "alignment" / "book-jobs", stages)
+        jobs = BookJobs(media_root / "alignment" / "book-jobs", stages, allow_dense_fallback=False)
 
-        started = jobs.start(request)
-        write_json(status_path, started)
+        # start() may already report done. Only expose it after writing the result and deleting audio.
+        jobs.start(request)
         deadline = clock() + max(1.0, float(deadline_seconds))
         last_written = None
 

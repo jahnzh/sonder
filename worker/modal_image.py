@@ -44,6 +44,7 @@ WORKER_FILES = (
     "download_model.py",
     "modal_book_runner.py",
     "revision.py",
+    "sparse_job.py",
     "sparse_text.py",
     "sparse_recognizer.py",
 )
@@ -68,7 +69,7 @@ def build_image(worker_dir):
     image = (
         modal.Image.debian_slim(python_version="3.11")
         .apt_install("ffmpeg")
-        .pip_install("numpy==1.26.4", "psutil==7.1.3")
+        .pip_install("numpy==1.26.4", "psutil==7.1.3", "rapidfuzz==3.14.3")
         .pip_install(
             "torch==2.8.0+cu128",
             "torchaudio==2.8.0+cu128",
@@ -81,6 +82,7 @@ def build_image(worker_dir):
             "OPENBLAS_NUM_THREADS": "2",
             "ALIGNMENT_CTC_DEVICE": "cuda",
             "ALIGNMENT_CTC_PRECISION": "float16",
+            "ALIGNMENT_SPARSE_SYNC": "1",
             "ALIGNMENT_BOOK_MODEL": "wav2vec2-base",
             "ALIGNMENT_BOOK_NATIVE_VITERBI": "1",
             "ALIGNMENT_BOOK_ALIGN_WORKERS": "4",
@@ -132,15 +134,19 @@ def release_image(image, folder, revision):
         raise ValueError("invalid revision")
     hashes = {name: hashlib.sha256((folder/name).read_bytes()).hexdigest()
               for name in WORKER_FILES + NATIVE_VITERBI_FILES}
-    check = "from pathlib import Path; import hashlib, modal_book_runner, sparse_text; " + (
-        f"assert all(hashlib.sha256(Path(n).read_bytes()).hexdigest() == h for n,h in {hashes!r}.items())")
-    # The existing synthetic runner exercises the dense result path and cleanup without starting a Sandbox.
+    check = (
+        "from pathlib import Path; import hashlib, os, modal_book_runner, rapidfuzz, sparse_job, sparse_text; "
+        "assert os.environ['ALIGNMENT_SPARSE_SYNC'] == '1'; "
+        "assert [sparse_job.refinement_budget(n) for n in (1, 2406, 100000)] == [0, 1203, 2048]; "
+        f"assert all(hashlib.sha256(Path(n).read_bytes()).hexdigest() == h for n,h in {hashes!r}.items())"
+    )
+    # Exercise both result paths without starting a Sandbox or using private inputs.
     test = (folder.parent/"tests/worker/test_modal_book_runner.py").read_text()
     manifest = hashlib.sha256(json.dumps([revision, hashes], sort_keys=True).encode()).hexdigest()
     return image.run_commands(
         "python3 -c " + shlex.quote(check),
         "python3 -c " + shlex.quote(test)
-        + " ModalBookRunnerTests.test_happy_path_writes_gzipped_result_and_wipes_temporary_audio",
+        + " ModalBookRunnerTests.test_happy_path_writes_gzipped_result_and_wipes_temporary_audio ModalBookRunnerTests.test_sparse_image",
         f"echo {revision} > REVISION",
     ), manifest
 
@@ -193,7 +199,7 @@ def main(argv=None):
     published.hydrate()
     if published.object_id != image.object_id:
         raise ValueError("published image id mismatch")
-    print(json.dumps(dict(imageId=image.object_id, manifest=manifest, revision=args.release)))
+    print(json.dumps(dict(imageId=image.object_id, manifest=manifest, revision=args.release, sparseSync="adaptive-en-v1")))
     return 0
 
 

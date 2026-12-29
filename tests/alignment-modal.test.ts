@@ -3,7 +3,7 @@
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { tempDir } from "./temp-dir.ts";
@@ -105,7 +105,8 @@ class FakeModalController {
   billingCalls = 0;
   createCalls = 0;
   connectCalls = 0;
-  lastCreateInput: { command: string[]; tags: Record<string, string> } | null = null;
+  omitSparseStats = false;
+  lastCreateInput: { imageId: string | null; command: string[]; tags: Record<string, string> } | null = null;
   sandboxes = new Map<string, FakeModalSandbox>();
   nextOptions: Partial<Pick<FakeModalSandbox, "stages" | "holdAtStage" | "failMessage" | "resultEngine" | "corruptResult" | "onPoll" | "onUpload">> = {};
 
@@ -123,7 +124,7 @@ class FakeModalController {
       },
       createSandbox: async (input) => {
         this.createCalls++;
-        this.lastCreateInput = { command: input.command, tags: input.tags };
+        this.lastCreateInput = { imageId: input.imageId, command: input.command, tags: input.tags };
         if (this.createError) throw this.createError;
         const id = `sb-fake-${this.createCalls}`;
         const opts = { ...this.nextOptions };
@@ -203,6 +204,12 @@ class FakeModalController {
         }));
         const payload = {
           jobId: req.jobId,
+          recordingId: req.recordingId,
+          audioFingerprint: req.audioFingerprint,
+          stats: req.sparseSync && !modalCtrl.omitSparseStats ? {
+            sparse: true, model: "wav2vec2-base-cuda", language: "en", clips: 10, candidateClips: 20,
+            located: 8, retries: 0, audioSeconds: 400, recognizedSeconds: 60,
+          } : undefined,
           engine: sb.resultEngine ?? BOOK_ENGINE,
           outcome: "mapped",
           intervals,
@@ -280,7 +287,17 @@ async function settled(id: string, statuses = ["partial", "ready", "error", "can
   throw new Error(`job ${id} did not settle (status=${alignmentJob(id).status})`);
 }
 
+const selector = join(process.env.DATA_DIR!, "worker-releases", "modal.json");
+function selectImage(sparseSync: string | null = "adaptive-en-v1") {
+  mkdirSync(join(process.env.DATA_DIR!, "worker-releases"), { recursive: true });
+  writeFileSync(selector, JSON.stringify({ current: {
+    workspace: "sonder-starter", environment: "", app: "sonder-alignment", protocol: 1,
+    revision: "a".repeat(40), manifest: "b".repeat(64), imageId: "im-Sparse", sparseSync,
+  } }));
+}
+
 beforeEach(async () => {
+  rmSync(selector, { force: true });
   delete process.env.ALIGNMENT_SPARSE_SYNC;
   stopAlignments();
   await waitSchedulerIdle();
@@ -350,6 +367,7 @@ test("uses Modal GPU when local GPU is offline before local CPU, validates resul
 
   const sb = modalCtrl.sandboxes.get("sb-fake-1")!;
   assert.equal(sb.uploads.length, 1);
+  assert.equal(JSON.parse(sb.writes["/tmp/sonder-job/request.json"]).sparseSync, undefined);
   assert.equal(sb.writes["/tmp/sonder-job/start.ready"], "1");
   assert.equal(sb.writes["/tmp/sonder-job/ack"], "1");
   assert.equal(sb.terminated, true);
@@ -375,6 +393,7 @@ test("dense rollback keeps Modal eligibility for short English-tagged text", asy
 
 test("verified sparse English keeps the guarded Modal fallback and billed spend still forces local CPU", async () => {
   process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  selectImage();
   setModalEnv(true);
   fake.hosts.wsl.down = true;
   const first = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
@@ -382,7 +401,9 @@ test("verified sparse English keeps the guarded Modal fallback and billed spend 
   assert.equal(modalCtrl.createCalls, 1);
   const request = JSON.parse(modalCtrl.sandboxes.get("sb-fake-1")!.writes["/tmp/sonder-job/request.json"]);
   assert.equal(request.language, "eng");
-  assert.equal(request.sparseSync, undefined, "the English-only image uses dense alignment");
+  assert.equal(request.sparseSync, true);
+  assert.equal(modalCtrl.lastCreateInput?.imageId, "im-Sparse");
+  assert.equal((await settled(first.id)).sparseResult?.candidateClips, 20);
 
   modalCtrl.billedCostUsd = 0.02;
   const second = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
@@ -392,8 +413,61 @@ test("verified sparse English keeps the guarded Modal fallback and billed spend 
   assert.equal(modalCtrl.createCalls, 1, "billed spend never starts another sandbox");
 });
 
+test("sparse skips bootstrap and incompatible images before billing or reservation", async () => {
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  for (const capability of [undefined, null, "unknown"]) {
+    if (capability !== undefined) selectImage(capability);
+    const job = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+    assert.equal((await settled(job.id)).bookJob?.hostId, "lisa");
+  }
+  assert.equal(modalCtrl.billingCalls, 0);
+  assert.equal(modalCtrl.createCalls, 0);
+  assert.equal(sqlite.prepare("SELECT 1 FROM alignment_modal_runs").get(), undefined);
+  assert.ok(fake.hosts.lisa.starts.every((req) => req.sparseSync));
+});
+
+test("a dense reply to a sparse job is closed and retried locally", async () => {
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  selectImage();
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  modalCtrl.omitSparseStats = true;
+  const job = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
+  const done = await settled(job.id);
+  assert.equal(done.bookJob?.hostId, "lisa");
+  assert.match(done.poolErrors?.modal ?? "", /adaptive English sparse/);
+  assert.equal(fake.hosts.lisa.starts[0].sparseSync, true);
+  assert.ok(modalCtrl.sandboxes.get("sb-fake-1")!.terminated);
+  assert.equal(listOpenModalRuns().length, 0);
+});
+
+test("missing edition language requires a trusted recording match and conflicts stay local", async () => {
+  process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  selectImage();
+  setModalEnv(true);
+  fake.hosts.wsl.down = true;
+  for (const [edition, link, tag, host] of [
+    [null, null, null, "lisa"], [null, "length", "english", "lisa"], [null, "manual", "und", "lisa"],
+    ["de", "asin", "en", "lisa"], ["en", "manual", "zh", "lisa"],
+    [null, "manual", "english", "modal"], [null, "asin", "en-US", "modal"],
+  ] as const) {
+    const { recordingId } = makeRecording();
+    sqlite.prepare("UPDATE audio_editions SET language=? WHERE id=(SELECT edition_id FROM recordings WHERE id=?)")
+      .run(edition, recordingId);
+    if (link) sqlite.prepare(`INSERT INTO recording_release_links
+      (recording_id, book_id, release_id, language, matched_by, linked_at) VALUES (?, 'book', 'release', ?, ?, 1)`)
+      .run(recordingId, tag, link);
+    const job = await createAlignment("modal-ebook", recordingId, undefined, "anchored");
+    assert.equal((await settled(job.id)).bookJob?.hostId, host);
+  }
+  assert.equal(modalCtrl.billingCalls, 2);
+});
+
 test("verified sparse English can use Modal after a local GPU failure", async () => {
   process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  selectImage();
   setModalEnv(true);
   fake.hosts.wsl.failAt = { stage: "encoding", error: "CUDA failure" };
   const job = await createAlignment("modal-ebook", makeRecording().recordingId, undefined, "anchored");
@@ -405,6 +479,7 @@ test("verified sparse English can use Modal after a local GPU failure", async ()
 
 test("English-tagged German and Mandarin bypass the English-only Modal image", async () => {
   process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  selectImage();
   setModalEnv(true);
   fake.hosts.wsl.down = true;
   const texts = [
@@ -432,6 +507,7 @@ test("English-tagged German and Mandarin bypass the English-only Modal image", a
 
 test("non-English audio metadata bypasses Modal even when the ebook text is English", async () => {
   process.env.ALIGNMENT_SPARSE_SYNC = "1";
+  selectImage();
   setModalEnv(true);
   fake.hosts.wsl.down = true;
   for (const language of ["de", "zh"]) {
@@ -576,7 +652,11 @@ test("Modal timeout terminates the sandbox and falls back cleanly to local CPU",
   assert.match(done.poolErrors?.modal ?? "", /timeout/i);
 });
 
-test("server restart reconnects to an in-flight Modal sandbox without launching a second one", async () => {
+for (const sparse of [false, true]) test(`restart reconnects to an in-flight ${sparse ? "sparse" : "dense"} Modal sandbox`, async () => {
+  if (sparse) {
+    process.env.ALIGNMENT_SPARSE_SYNC = "1";
+    selectImage();
+  }
   setModalEnv(true);
   fake.hosts.wsl.down = true;
   const rec = makeRecording();
@@ -596,6 +676,9 @@ test("server restart reconnects to an in-flight Modal sandbox without launching 
   assert.equal(sb.terminated, false, "graceful stop leaves active sandbox for restart reconnect");
   assert.equal(listOpenModalRuns().length, 1);
 
+  // A rollback must not change the request or image of this generation.
+  delete process.env.ALIGNMENT_SPARSE_SYNC;
+  rmSync(selector, { force: true });
   // Restart server with a new scheduler claim owner and release the hold.
   sb.holdAtStage = undefined;
   sb.onPoll = undefined;
@@ -604,6 +687,7 @@ test("server restart reconnects to an in-flight Modal sandbox without launching 
 
   assert.equal(done.status, "partial");
   assert.equal(done.bookJob?.hostId, "modal");
+  assert.equal(!!done.sparseResult, sparse);
   assert.equal(modalCtrl.createCalls, 1, "must reconnect instead of creating a second paid sandbox");
   assert.equal(modalCtrl.connectCalls, 1);
   assert.equal(sb.terminated, true);

@@ -104,8 +104,18 @@ async function tryModalFallback(
   // New sparse jobs may have misleading language tags; verify them before
   // using the English-only image. Dense jobs keep their previous eligibility,
   // and a cloud job already in flight must still be resumed and released.
-  if (current.sparseSync && !resume && (language(run.audioLanguage ?? "") !== "en" || !verifiedEnglishForModal(book)))
-    return { handled: false, job: current };
+  if (current.sparseSync && !resume) {
+    // Duration matching prefilters English releases, so it cannot establish audio language.
+    const release = sqlite.prepare(
+      "SELECT language, matched_by FROM recording_release_links WHERE recording_id=?",
+    ).get(current.recordingId) as { language: string | null; matched_by: string } | undefined;
+    const editionTag = run.audioLanguage?.trim();
+    const releaseTag = release?.language?.trim();
+    const trustedLink = release?.matched_by === "asin" || release?.matched_by === "manual";
+    if ((editionTag && language(editionTag) !== "en") || (releaseTag && language(releaseTag) !== "en") ||
+        (!editionTag && !(trustedLink && releaseTag)) || !verifiedEnglishForModal(book))
+      return { handled: false, job: current };
+  }
   if (!run.localAudio) return { handled: false, job: current };
   let written = "";
   const outcome = await runModalBookJob({
@@ -113,6 +123,7 @@ async function tryModalFallback(
     recordingId: current.recordingId,
     audioFingerprint: current.audioFingerprint,
     workerJobId,
+    sparseSync: current.sparseSync,
     book,
     tracks,
     resume,

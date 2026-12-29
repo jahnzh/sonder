@@ -26,14 +26,19 @@ export function acknowledgeDrain(host: string, idle: () => boolean, route: () =>
 }
 
 // Read for new sandboxes only. Reconnection always uses the existing sandbox id.
-export function selectedModalImage(config: Pick<ModalFallbackConfig, "workspace" | "environment" | "appName">) {
+export function selectedModalImage(config: Pick<ModalFallbackConfig, "workspace" | "environment" | "appName">, sparseSync = false) {
   const file = resolve(root(), "modal.json");
-  if (!existsSync(file)) return null;
+  if (!existsSync(file)) {
+    if (sparseSync) throw new Error("Sparse Modal requires a managed image");
+    return null;
+  }
   const { current } = JSON.parse(readFileSync(file, "utf8"));
   if (current?.workspace !== config.workspace || current.environment !== (config.environment ?? "") ||
       current.app !== config.appName || current.protocol !== 1 || !/^im-[a-zA-Z0-9]+$/.test(current.imageId) ||
       !/^[a-f0-9]{40}$/.test(current.revision) || !/^[a-f0-9]{64}$/.test(current.manifest)) {
     throw new Error("Incompatible Modal release");
   }
+  if (sparseSync && current.sparseSync !== "adaptive-en-v1")
+    throw new Error("Modal image lacks adaptive English sparse sync");
   return current.imageId as string;
 }

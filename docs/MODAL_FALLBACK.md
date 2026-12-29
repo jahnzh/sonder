@@ -10,6 +10,22 @@ Sonder can optionally fall back to a serverless Modal GPU Sandbox for whole-book
 2. **Modal GPU (`modal`, opt-in)** — Used only when no local GPU can take the job (offline, unhealthy, disabled, stuck, or failed this job), and only if all billing, workspace, budget, concurrency, and size guards pass.
 3. **Local CPU (`lisa`)** — Preserved on every Modal error, refusal, misconfiguration, billing check failure, timeout, or exhausted budget.
 
+## Sparse reading sync
+
+A generation created with [sparse sync](SPARSE_READING_SYNC.md) retains that choice across restarts.
+Modal supports English sparse sync using the same pinned CUDA Wav2Vec2 Base checkpoint as dense jobs,
+RapidFuzz and the adaptive midpoint probes from #1049. German, Mandarin and uncertain sparse jobs stay local.
+The server requires English ebook metadata and text plus English audio evidence. If edition language is absent,
+only an English recording release linked manually or by ASIN qualifies. Conflicting tags block upload.
+Duration matching filters for English first, so it cannot establish the language. Verify the actual recording
+before manually linking a release. No metadata is rewritten by routing.
+
+A new sparse sandbox requires a managed protocol 1 selector with `sparseSync: "adaptive-en-v1"`.
+Missing, incompatible or dense-only selectors send sparse jobs to the local pool before billing or upload.
+The image ID checked at admission is the one used for creation. The sandbox fails if sparse recognition
+is unavailable. The server rejects dense or incompatible replies even on reconnect and retains the existing
+local recovery path. Dense generations omit the flag and retain bootstrap and managed image support.
+
 ## Spend protection (defense in depth)
 
 Modal's Starter plan includes **$30/month** in free compute credits, and requires a payment method for GPUs. Sonder layers account-level and server-level safeguards so cloud fallback fails closed rather than incurring out-of-pocket charges:

@@ -1,4 +1,7 @@
 import gzip
+import os
+import wave
+from unittest import mock
 import json
 import sys
 import tempfile
@@ -79,6 +82,77 @@ def sample_request(audio_path, job_id="job-modal-1"):
 
 
 class ModalBookRunnerTests(unittest.TestCase):
+    def test_sparse_image(self):
+        """Real WAV decode and sparse mapping through the network-free runner. Fake acoustic inference only."""
+        import numpy as np
+        import sparse_recognizer
+        from ctc_acoustic import checkpoint_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "job"
+            models = Path(tmp) / "models"
+            weight = checkpoint_path(models / "alignment")
+            weight.parent.mkdir(parents=True)
+            weight.touch()
+            audio = work / "audio" / "0000.wav"
+            audio.parent.mkdir(parents=True)
+            with wave.open(str(audio), "wb") as out:
+                out.setparams((1, 2, 16000, 0, "NONE", ""))
+                out.writeframes(np.repeat(np.arange(120) * 200, 16000).astype("<i2").tobytes())
+            sentences = [{"id": f"p{i}", "section": 0,
+                          "text": f"The traveller remembers the extraordinary journey number {i:05d}."}
+                         for i in range(40)]
+            request = dict(sample_request(audio), sparseSync=True, sentences=sentences)
+            request["tracks"][0]["duration"] = 120
+            (work / "request.json").write_text(json.dumps(request))
+            (work / "start.ready").touch()
+
+            def load(folder):
+                self.assertTrue(checkpoint_path(folder).samefile(weight))
+                model = mock.Mock()
+                model.device.type = "cuda"
+                return model
+
+            def recognize(clips, language):
+                self.assertEqual(language, "en")
+                rows = []
+                for clip in clips:
+                    i = round(float(clip[0]) * 32768 / 200) // 3
+                    rows.append([(" ".join(s["text"] for s in sentences[i:i + 2]), 0., 6.)])
+                return rows
+
+            with mock.patch.dict(os.environ, ALIGNMENT_SPARSE_SYNC="1", ALIGNMENT_CTC_DEVICE="cuda"), \
+                    mock.patch.object(sparse_recognizer, "_residents", {}), \
+                    mock.patch("ctc_acoustic.resident_model", side_effect=load), \
+                    mock.patch.object(sparse_recognizer.EnglishCtc, "recognize", side_effect=recognize):
+                code = run_modal_job(work, models, deadline_seconds=25, ack_wait_seconds=0, poll_s=.01)
+            self.assertEqual(code, 0, (work / "status.json").read_text())
+            result = json.loads(gzip.decompress((work / "result.json.gz").read_bytes()))
+            self.assertEqual(result["stats"]["model"], "wav2vec2-base-cuda")
+            self.assertTrue(result["stats"]["sparse"])
+            self.assertGreater(result["stats"]["candidateClips"], 0)
+            self.assertGreater(len(result["intervals"]), 5)
+            for name in ("audio", "media", "request.json"):
+                self.assertFalse((work / name).exists())
+
+    def test_sparse_unavailable_never_runs_dense(self):
+        from sparse_recognizer import SparseUnavailable
+        for enabled in ("0", "1"):
+            with tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                request = dict(sample_request(work / "audio.wav"), sparseSync=True)
+                (work / "request.json").write_text(json.dumps(request))
+                (work / "start.ready").touch()
+                stages = StubStages()
+                stages.env = {"ALIGNMENT_SPARSE_SYNC": enabled}
+                with mock.patch("sparse_job.run", side_effect=SparseUnavailable("missing model")), \
+                        mock.patch.object(stages, "run") as dense:
+                    code = run_modal_job(work, stages_factory=lambda _: stages, ack_wait_seconds=0, poll_s=.01)
+                    dense.assert_not_called()
+                self.assertEqual(code, 1)
+                self.assertFalse((work / "result.json.gz").exists())
+                self.assertFalse((work / "request.json").exists())
+
     def test_happy_path_writes_gzipped_result_and_wipes_temporary_audio(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / "job"
@@ -90,14 +164,16 @@ class ModalBookRunnerTests(unittest.TestCase):
             (work / "request.json").write_text(json.dumps(sample_request(audio)), encoding="utf-8")
             (work / "start.ready").write_text("1", encoding="utf-8")
 
-            # Acknowledge once status reports done so runner exits cleanly.
+            # Assert on the test thread even if the runner finishes before the first poll.
+            cleaned = threading.Event()
             def ack_when_done():
                 for _ in range(200):
                     status_file = work / "status.json"
                     if status_file.exists():
                         data = json.loads(status_file.read_text(encoding="utf-8"))
                         if data.get("state") == "done":
-                            self.assertFalse((work / "audio").exists(), "audio must be wiped as soon as result is ready")
+                            if not (work / "audio").exists() and (work / "result.json.gz").is_file():
+                                cleaned.set()
                             (work / "ack").write_text("1", encoding="utf-8")
                             return
                     time.sleep(0.02)
@@ -115,6 +191,7 @@ class ModalBookRunnerTests(unittest.TestCase):
                 poll_s=0.05,
             )
             watcher.join(timeout=5)
+            self.assertTrue(cleaned.is_set(), "done requires the result to be ready and uploaded audio removed")
             self.assertEqual(code, 0)
             result = json.loads(gzip.decompress((work / "result.json.gz").read_bytes()).decode("utf-8"))
             self.assertEqual(result["jobId"], "job-modal-1")

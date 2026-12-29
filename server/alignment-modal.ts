@@ -11,8 +11,8 @@ import { statSync } from "node:fs";
 import { extname } from "node:path";
 import { gunzipSync } from "node:zlib";
 import type { AlignmentModalStatus, AlignmentJob, ReaderBook } from "../src/reading-types.ts";
-import { bookProgress, bookResult, type BookProgress, type BookResult, type BookStartRequest } from "./alignment-book-worker.ts";
-import { BOOK_ENGINES, isBookEngine } from "./alignment-engine.ts";
+import { bookProgress, bookResult, sparseStats, type BookProgress, type BookResult, type BookStartRequest } from "./alignment-book-worker.ts";
+import { BOOK_ENGINE, BOOK_ENGINES, isBookEngine } from "./alignment-engine.ts";
 import { getAlignmentPoolCoordinator } from "./alignment-pool.ts";
 import {
   MODAL_HOST_ID,
@@ -63,6 +63,7 @@ export type ModalSandboxHandle = {
 };
 
 export type ModalSandboxCreateInput = {
+  imageId: string | null;
   config: ModalFallbackConfig;
   command: string[];
   tags: Record<string, string>;
@@ -168,15 +169,14 @@ const realModalTransport: ModalTransport = {
     }
   },
 
-  async createSandbox({ config, command, tags }) {
+  async createSandbox({ config, command, tags, imageId }) {
     const client = await createSdkClient(config);
     try {
       const app = await client.apps.fromName(config.appName, {
         ...(config.environment ? { environment: config.environment } : {}),
         createIfMissing: true,
       });
-      const pin = selectedModalImage(config);
-      const image = pin ? await client.images.fromId(pin) : await client.images.fromName(config.imageName, {
+      const image = imageId ? await client.images.fromId(imageId) : await client.images.fromName(config.imageName, {
         ...(config.environment ? { environment: config.environment } : {}),
       });
       const sandbox = await client.sandboxes.create(app, image, {
@@ -293,6 +293,7 @@ export async function runModalBookJob(
     recordingId: string;
     audioFingerprint?: string;
     workerJobId: string;
+    sparseSync?: true;
     book: BookText;
     tracks: Track[];
     resume: boolean;
@@ -350,6 +351,15 @@ export async function runModalBookJob(
         return abortAndFallback(reason);
       }
     } else {
+      // Resolve once before billing and reservation. A concurrent rollback must not
+      // substitute an older image between checking capability and creating the sandbox.
+      let imageId: string | null;
+      try {
+        imageId = selectedModalImage(config, input.sparseSync);
+      } catch (error) {
+        const reason = error instanceof SyntaxError ? "invalid selector JSON" : "missing or incompatible release";
+        return { kind: "fallback", reason: `image: Modal ${reason}.`, markTried: false };
+      }
       // Pre-validate tracks, durations, and upload/audio bounds BEFORE making any cloud call.
       const durations = new Map(
         (sqlite.prepare("SELECT id, duration FROM tracks WHERE recording_id=?").all(input.recordingId) as { id: string; duration: number }[])
@@ -420,6 +430,7 @@ export async function runModalBookJob(
       try {
         sandbox = await modalTransport().createSandbox({
           config,
+          imageId,
           command: runnerCommand(config),
           tags: { app: "sonder", jobId: input.id, workerJobId: input.workerJobId },
         });
@@ -448,6 +459,7 @@ export async function runModalBookJob(
           recordingId: input.recordingId,
           audioFingerprint: input.audioFingerprint,
           language: "eng",
+          ...(input.sparseSync ? { sparseSync: true } : {}),
           sentences: input.book.sections.flatMap((section) =>
             section.paragraphs.map((paragraph) => ({ id: paragraph.id, section: section.index, text: paragraph.text }))),
           tracks: uploads.map((item) => ({ id: item.track.id, audio: item.remotePath, duration: item.duration })),
@@ -558,6 +570,16 @@ export async function runModalBookJob(
       }
       if (!isBookEngine(validated.data.engine)) {
         return abortAndFallback(`result: Modal used engine ${validated.data.engine}, expected one of ${BOOK_ENGINES.join(", ")}.`);
+      }
+
+      if (input.sparseSync) {
+        const stats = sparseStats.safeParse(validated.data.stats);
+        if (validated.data.engine !== BOOK_ENGINE || !stats.success || stats.data.language !== "en" || stats.data.model !== "wav2vec2-base-cuda" ||
+            stats.data.candidateClips === undefined || validated.data.recordingId !== input.recordingId ||
+            validated.data.audioFingerprint !== input.audioFingerprint ||
+            !["mapped", "text_mismatch"].includes(validated.data.outcome)) {
+          return abortAndFallback("result: expected adaptive English sparse alignment from Modal.");
+        }
       }
 
       // Acknowledge and immediately terminate the Sandbox so billing stops at once.
