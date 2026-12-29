@@ -709,14 +709,21 @@ within 0.25 s.
   batch, with the batch's results back on the CPU before the slot is given
   back. `/health`'s `busy`, `activeRequests`, `busySeconds` and `stuck` do not
   count book batches (the server reads `/health` first and skips a worker that
-  says it is busy); `bookJobs.slotsHeld` does. Window requests come first: a
-  batch starts only when no window request runs or waits, none ended in the
+  says it is busy); `bookJobs.slotsHeld` does. A batch starts only when no admitted window
+  request runs or waits, no interactive window ended in the
   last 2 s (`WINDOW_GRACE_S`; a window job's next request follows within it)
-  and no window request refused with `409` is still due to retry (the server
+  and no interactive window request refused with `409` is still due to retry (the server
   retries after 3 s; the batch waits for it at most 5 s, `WINDOW_RETRY_S`). A
   window request is refused only when window requests hold every slot, as
   before. One that arrives while a batch holds the slot it needs waits for
   that batch, so for at most one batch, and no batch starts while it waits.
+  Automatic ebook checks mark their `/anchor` samples with `ebookCandidate: true`.
+  They take ordinary slots but reserve no grace or retry time. Once a book
+  waits, new candidates wait outside admission until a batch starts or all
+  waiting books withdraw. Existing samples drain first. The same 60 s wait
+  limit covers admission and waiting for a slot together. Passage location
+  and older clients omit the field and keep interactive priority. Release
+  the worker first. An older worker ignores the hint and can still starve books.
   The longest batch, measured on WSL (2026-11-15, 30 s windows, results back on
   the CPU): 8 windows on the RTX 3070 Ti in float16 take 0.13 s; on the CPU in
   float32 one window takes 0.93 s with 8 threads, 1.3 s with 4 and 4.8 s with
@@ -726,7 +733,7 @@ within 0.25 s.
   request's own limit (120 s plus 0.15 s per audio second) and the server's
   wait. A batch that holds the slot for more than 60 s
   (`WINDOW_WAIT_MAX_S`) is taken to be hung and the waiting request gets
-  `409`, as when every slot is taken. While window requests keep arriving
+  `409`, as when every slot is taken. While interactive requests keep arriving
   within 2 s of each other the encode waits, with no timeout; the job says so
   in its progress (`waitingForWindowRequests`, `gateWaitSeconds`) and later
   books keep their `encodeQueuePosition`. A cancel during that wait stops the

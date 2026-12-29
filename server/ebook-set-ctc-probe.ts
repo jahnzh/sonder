@@ -33,6 +33,8 @@ export type CtcProbeTarget = {
   /** Identity of the recording's acoustic cache; the same values a full alignment of it sends. */
   recordingId: string;
   audioFingerprint: string;
+  /** Only automatic candidate checks yield to books. Passage location shares this client. */
+  ebookCandidate?: boolean;
   /** Ends a request still running when the caller's deadline passes. */
   signal?: AbortSignal;
 };
@@ -146,6 +148,7 @@ export async function scoreCtcSamples(
         target,
         "/anchor",
         {
+          ...(target.ebookCandidate ? { ebookCandidate: true } : {}),
           audio: window.audio,
           output: join(target.outputDir, `probe-${index}.json`),
           fragments: blocks,

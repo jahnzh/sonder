@@ -84,7 +84,7 @@ export type EbookSetDeps = {
   queueAlignment?: (workId: string, filter: { ebookId: string }) => Promise<void>;
 };
 
-const probeSessionOptions = () => ({ waitMs: deps.probeWaitMs, sleep: deps.probeSleep });
+const probeSessionOptions = () => ({ ebookCandidate: true, waitMs: deps.probeWaitMs, sleep: deps.probeSleep });
 
 let deps: EbookSetDeps = {};
 

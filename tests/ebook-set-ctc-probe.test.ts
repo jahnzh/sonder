@@ -216,6 +216,7 @@ test("candidates are accepted and rejected by the unchanged outlier rule using C
   assert.equal(anchors.length, 3 * planned.length, "one request per sample and candidate");
   assert.ok(probes().every((r) => r.host === "wsl"));
   for (const { body } of anchors) {
+    assert.equal(body.ebookCandidate, true);
     assert.equal(body.engine, "ctc");
     assert.equal(body.language, "eng");
     assert.equal(body.recordingId, recordingId);
