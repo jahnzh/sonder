@@ -42,10 +42,11 @@ test('browser mutations are mocked with consumer-compatible responses and unexpe
       const bookmark=await send('/api/reader/e/bookmarks','POST',{id:'bookmark1',label:'Place',locator});
       const removed=await send('/api/reader/e/bookmarks/bookmark1','DELETE');
       const appearance=await send('/api/appearance','PUT',{reader:{display:'book'}});
+      const repair=await fetch('/api/works/fixture/description',{method:'POST'});
       const blockedPost=await fetch('/api/unknown',{method:'POST'});
       const blockedDelete=await fetch('/api/reader/e/bookmarks',{method:'DELETE'});
       const malformed=await fetch('/api/progress',{method:'POST',body:'not json'});
-      return {progress,checkpoint,bookmark,removed,appearance,statuses:[blockedPost.status,blockedDelete.status,malformed.status]};
+      return {progress,checkpoint,bookmark,removed,appearance,statuses:[repair.status,blockedPost.status,blockedDelete.status,malformed.status]};
     });
     assert.equal(results.progress.progress.position, 2);
     assert.equal(results.checkpoint.checkpoint.revision, 5);
@@ -54,9 +55,10 @@ test('browser mutations are mocked with consumer-compatible responses and unexpe
     assert.deepEqual(results.bookmark, {id:'bookmark1',label:'Place',locator:{paragraphId:'p1',section:0,progression:0.2}});
     assert.deepEqual(results.removed, {ok:true});
     assert.deepEqual(results.appearance, {reader:{display:'book'}});
-    assert.deepEqual(results.statuses, [403,403,400]);
+    assert.deepEqual(results.statuses, [403,403,403,400]);
     assert.equal(f.report.protectedWrites, 5);
-    assert.equal(f.report.errors.length, 3);
+    assert.equal(f.report.errors.length, 4);
+    assert.match(f.report.errors[0], /POST .*\/api\/works\/fixture\/description$/);
     assert.deepEqual(f.writes, []);
   } finally { await finish(f); }
   assert.equal(f.report.ok, false);

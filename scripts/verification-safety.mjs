@@ -40,6 +40,8 @@ export async function protectBrowserMutations(context, baseURL, report) {
   // fetches. Suppress them in every frame before application code runs.
   await context.exposeBinding('__verificationSuppressed', (_source, method, url, body, beacon) => answer(method, url, body, beacon));
   await context.addInitScript((origin) => {
+    // Opt out of optional Book page enrichment before React mounts. Any POST still fails the guard.
+    if (location.origin === origin) window.__sonderSkipDescriptionRepair = true;
     const queue = (method, url) => {
       try {
         const key = '__verification_suppressed_beacons';

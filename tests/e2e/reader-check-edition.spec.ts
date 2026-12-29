@@ -10,6 +10,7 @@ import {test,expect,type Page} from "@playwright/test";
 import {readFileSync} from "node:fs";
 import {randomUUID} from "node:crypto";
 import {readerFixture} from "../reader-fixture";
+import {routeWork} from "./route-work";
 import {openRead} from "./now-playing";
 import {readEdition,sharedEdition} from "../../scripts/live-check-recording.mjs";
 import {protectBrowserMutations} from "../../scripts/verification-safety.mjs";
@@ -51,9 +52,16 @@ async function savePlace(page:Page,book:any,position:number){
 }
 const room=(page:Page)=>page.locator(".inline-reader");
 const audio=(page:Page)=>page.evaluate(()=>{const a=((window as any).__audio as HTMLAudioElement[]).find(a=>!!a.src);return a&&{paused:a.paused,ready:a.readyState};});
-async function listenAndPause(page:Page,workId:string){
+async function listenAndPause(page:Page,workId:string,description?:string){
  await page.goto(`/#book/${encodeURIComponent(workId)}`);
- await page.getByRole("region",{name:"Book",exact:true}).getByRole("button",{name:"Listen",exact:true}).click();
+ const book=page.getByRole("region",{name:"Book",exact:true});
+ await expect(book.getByRole("button",{name:"Listen",exact:true})).toBeEnabled();
+ if(description!==undefined){
+  const about=book.getByRole("button",{name:"Show the whole description"});
+  if(description.trim())await expect(about).toHaveText(description);
+  else await expect(about).toHaveCount(0);
+ }
+ await book.getByRole("button",{name:"Listen",exact:true}).click();
  await expect.poll(async()=>{const a=await audio(page);return !!a&&a.ready>=2&&!a.paused;},{timeout:30000}).toBe(true);
  await page.evaluate(()=>((window as any).__audio as HTMLAudioElement[]).find(a=>!!a.src)?.pause());
 }
@@ -103,10 +111,13 @@ test("a reload after Listen opens the EPUB of the book listened to last, not the
  expect(report.protectedWrites).toBeGreaterThan(0);
 });
 
-test("the reader check opens the EPUB of the map it sampled for a work with no shared default, though another book was listened to last",async({page,baseURL})=>{
+for (const description of ["Saved description", "  "]) {
+test(`the reader check opens the sampled EPUB despite newer progress and no shared default (${description.trim() ? "saved" : "missing"} description)`,async({page,baseURL})=>{
  const {target,targetTitle,mapped,report}=await selected(page,baseURL);
+ // The imported book normally has a description. Vary only that field on both paths into useWork.
+ await routeWork(page,target.workId,work=>({...work,description}));
  // The check's path now: leave Now playing by its address; the player keeps the selected book.
- await listenAndPause(page,target.workId);
+ await listenAndPause(page,target.workId,description);
  await page.evaluate(()=>{location.hash="#library";});
  await expect(page.getByRole("dialog",{name:"Now playing",exact:true})).toBeHidden();
  await expect(page.locator(".player-dock .dock-book")).toContainText(targetTitle);
@@ -115,7 +126,10 @@ test("the reader check opens the EPUB of the map it sampled for a work with no s
  await expect(room(page)).toHaveAttribute("data-ebook",mapped);
  await expect(textFrame(page.locator(".inline-reader"))).toBeVisible();
  expect(report.protectedWrites).toBeGreaterThan(0);
+ expect(report.errors).toEqual([]);
+ if(!description.trim())return;
  await page.screenshot({path:`artifacts/reader-check-edition-390-${test.info().project.name}.png`});
  await page.setViewportSize({width:1280,height:800});
  await page.screenshot({path:`artifacts/reader-check-edition-1280-${test.info().project.name}.png`});
 });
+}

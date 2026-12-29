@@ -7,6 +7,7 @@
 // `hardcover.spec.ts`' shelf book with no audio passes through the page too.
 import { test, expect, type Page, type Request } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
+import { routeWork } from "./route-work";
 import { randomUUID } from "node:crypto";
 
 test.use({ serviceWorkers: "block" });
@@ -38,22 +39,6 @@ async function noHardcover(page: Page) {
   await page.route("**/api/hardcover", async (route) => {
     const real = await (await route.fetch()).json();
     await route.fulfill({ json: { ...real, configured: false } });
-  });
-}
-
-/** The work's reads (the library by work and its own) with `change` applied: a state the suite's server cannot make. */
-async function routeWork(page: Page, workId: string, change: (work: any) => any) {
-  await page.route("**/api/library", async (route) => {
-    const headers = { ...route.request().headers() };
-    delete headers["if-none-match"];
-    const response = await route.fetch({ headers });
-    const works = await response.json();
-    await route.fulfill({ status: 200, contentType: "application/json", json: works.map((work: any) => (work.workId === workId ? change(work) : work)) }).catch(() => {});
-  });
-  await page.route(`**/api/works/${encodeURIComponent(workId)}`, async (route) => {
-    if (route.request().method() !== "GET") return route.continue();
-    const response = await route.fetch();
-    await route.fulfill({ response, json: change(await response.json()) }).catch(() => {});
   });
 }
 
