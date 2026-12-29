@@ -86,6 +86,8 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual((root/"lisa.json").read_text(), "{}")
 
     def test_modal_manifest_and_synthetic_build_check_work_in_an_allowlist_only_folder(self):
+        import re
+        import shlex
         import subprocess
         image = Mock()
         sdk = Mock()
@@ -100,14 +102,26 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(any("rapidfuzz==3.14.3" in call.args for call in image.pip_install.call_args_list))
         _, sha = modal_image.release_image(image, ROOT/"worker", "a"*40)
         self.assertEqual(len(sha), 64)
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tools:
+            # Fleet selects the worker venv by absolute path without activating it.
+            # Make an accidental PATH lookup fail even on an activated developer shell.
+            wrong_python = Path(tools, "python3")
+            wrong_python.write_text("#!/bin/sh\nexit 73\n")
+            wrong_python.chmod(0o755)
+            child_env = {"PATH": tools + os.pathsep + os.environ["PATH"], **env}
             for name in modal_image.WORKER_FILES + modal_image.NATIVE_VITERBI_FILES:
                 dest = Path(tmp, name)
                 dest.parent.mkdir(exist_ok=True, parents=True)
                 dest.write_bytes((ROOT/"worker"/name).read_bytes())
-            for command in image.run_commands.call_args.args:
-                subprocess.run(command.replace("python3 -c", "python3 -B -c"), shell=True, check=True,
-                               cwd=tmp, env={"PATH": os.environ["PATH"], **env}, capture_output=True)
+            for step, command in enumerate(image.run_commands.call_args.args, 1):
+                command = command.replace("python3 -c", shlex.quote(sys.executable) + " -B -c", 1)
+                result = subprocess.run(command, shell=True, cwd=tmp, env=child_env, capture_output=True, text=True)
+                if result.returncode:
+                    # Never echo the inline program, environment or raw stderr.
+                    errors = re.findall(r"^(?:ModuleNotFoundError: No module named '[\w.]+'|[A-Za-z]+Error\b)",
+                                        result.stderr, re.MULTILINE)
+                    detail = errors[-1] if errors else "no Python exception identified"
+                    self.fail(f"Modal image check step {step} exited {result.returncode}: {detail}")
             self.assertEqual(Path(tmp, "REVISION").read_text().strip(), "a"*40)
         if evidence := os.environ.get("SONDER_WORKER_RESULTS"):
             Path(evidence, "modal").write_text("passed")
