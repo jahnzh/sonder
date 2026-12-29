@@ -331,8 +331,7 @@ test("Off while a run waits for the server: the run saves nothing, writes no rec
   await expect(line(page)).toHaveText("Not complete · 0 of 1 files", { timeout: 20_000 });
   // The line reads so before the save has started too: wait for the refusal's record.
   await expect.poll(() => saveState(page, book.recordingId), { timeout: 20_000 }).toBe("failed");
-  const before = refused;
-  expect(before).toBeGreaterThan(0);
+  expect(refused).toBeGreaterThan(0);
   // The next run reads the device (Keep on, the failed save) and waits for GET /api/device/keep.
   let release = () => {};
   const released = new Promise<void>((resolve) => (release = resolve));
@@ -343,8 +342,12 @@ test("Off while a run waits for the server: the run saves nothing, writes no rec
     await released;
     await route.continue().catch(() => {});
   });
-  await page.evaluate(() => window.dispatchEvent(new Event("sonder:library-works-stored")));
+  const libraryChanged = () => page.evaluate(() => window.dispatchEvent(new Event("sonder:library-works-stored")));
+  await libraryChanged();
   await held;
+  // An earlier pass can consume the first event and retry before this GET. Make the held pass eligible too.
+  await libraryChanged();
+  const before = refused;
   await keep(page).click();
   await expect(keep(page)).toHaveAttribute("aria-checked", "false");
   await expect(offQuestion(page)).toHaveCount(0);
