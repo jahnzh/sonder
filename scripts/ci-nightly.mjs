@@ -199,8 +199,12 @@ function main() {
   const date = new Date().toISOString().slice(0, 10);
   const log = path.join(out, `${date}-${sha.slice(0, 7)}.log`);
   const started = Date.now();
-  const run = spawnSync("bash", [path.join(ROOT, "scripts", "ci-run.sh"), "--level", "full", sha], { cwd: ROOT, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-  const output = `${run.stdout ?? ""}${run.stderr ?? ""}`;
+  // Merge before capture so an early stderr warning cannot follow the
+  // terminal guard record that ci-run forwards on stdout through tee.
+  const run = spawnSync("bash", [
+    "-c", 'exec bash "$@" 2>&1', "nightly", path.join(ROOT, "scripts", "ci-run.sh"), "--level", "full", sha,
+  ], { cwd: ROOT, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const output = run.stdout ?? "";
   fs.writeFileSync(log, output);
   const reportFile = latestReport(artifacts, sha, started);
   let report = null;

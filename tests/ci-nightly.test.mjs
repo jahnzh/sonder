@@ -190,3 +190,29 @@ test("missing full report preserves the terminal admission error and suppresses 
   }
   assert.equal(fleetDecision(null, "abc", null).issueError, "Issue updates suppressed: no full check report");
 });
+
+test("nightly keeps stderr warnings in order around the guard record on stdout", () => {
+  const { dir, calls } = fakeGh();
+  const scripts = path.join(dir, "scripts");
+  fs.cpSync(path.join(repository, "scripts"), scripts, { recursive: true });
+  fs.writeFileSync(path.join(dir, "git"), '#!/bin/sh\necho abc1234\n', { mode: 0o755 });
+  const env = { ...process.env, HOME: dir, PATH: dir + ":" + process.env.PATH };
+  delete env.SONDER_FULL_DEADLINE_MS;
+  const record = JSON.stringify({ error: "no eligible host fits after drain", host: null, infeasible_seconds: 605 });
+  for (const laterFailure of [false, true]) {
+    fs.writeFileSync(path.join(scripts, "ci-run.sh"), `echo warning >&2
+echo '${record}'
+${laterFailure ? "echo failed >&2" : ""}
+exit 75
+`);
+    const run = spawnSync(process.execPath, ["scripts/ci-nightly.mjs"], { cwd: dir, env, encoding: "utf8" });
+    assert.equal(run.status, 1, run.stderr);
+    const latest = JSON.parse(fs.readFileSync(path.join(dir, "artifacts/ci/nightly/latest.json"), "utf8"));
+    assert.equal(fs.readFileSync(latest.log, "utf8"), `warning\n${record}\n${laterFailure ? "failed\n" : ""}`);
+    assert.equal(latest.exit, 75);
+    assert.equal(latest.result, "incomplete");
+    assert.equal(latest.issueError, "Issue updates suppressed: no full check report (exit 75)" +
+      (laterFailure ? "" : ". Admission failed after 605s: no eligible host fits after drain"));
+    assert.deepEqual(calls(), []);
+  }
+});
