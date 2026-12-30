@@ -124,9 +124,38 @@ export function latestReport(artifacts, sha, since = 0) {
   return newest;
 }
 
+// Only summarize a terminal guard error. Earlier probes can recover, and
+// the raw record contains local paths that do not belong in the summary.
+function admissionError(output) {
+  const log = output.trimEnd();
+  let record;
+  try {
+    record = JSON.parse(log.slice(log.lastIndexOf("\n") + 1));
+  } catch {
+    return "";
+  }
+  if (record?.error !== "no eligible host fits after drain" || record.host !== null) return "";
+  const seconds = record.infeasible_seconds;
+  const elapsed = Number.isFinite(seconds) ? ` after ${seconds}s` : "";
+  const shortages = [];
+  for (const [host, fit] of Object.entries(record.fit ?? {})) {
+    if (Number.isFinite(fit?.shortfall_cpu) && fit.shortfall_cpu > 0) {
+      shortages.push(`${host} short by ${fit.shortfall_cpu} CPU`);
+    }
+  }
+  return `. Admission failed${elapsed}: ${record.error}${shortages.length ? " (" + shortages.join(", ") + ")" : ""}`;
+}
+
 // Incomplete infrastructure may preserve a blocking test verdict. It does
 // not authorize issue updates from a checkpoint or unverified failure list.
-export function fleetDecision(reportFile, sha, status) {
+export function fleetDecision(reportFile, sha, status, output = "") {
+  if (!reportFile) {
+    const exit = status == null ? "" : ` (exit ${status})`;
+    return {
+      result: "incomplete", failures: [],
+      issueError: `Issue updates suppressed: no full check report${exit}${admissionError(output)}`,
+    };
+  }
   try {
     const dir = path.dirname(reportFile);
     const report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
@@ -170,8 +199,13 @@ function main() {
   const date = new Date().toISOString().slice(0, 10);
   const log = path.join(out, `${date}-${sha.slice(0, 7)}.log`);
   const started = Date.now();
-  const run = spawnSync("bash", [path.join(ROOT, "scripts", "ci-run.sh"), "--level", "full", sha], { cwd: ROOT, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-  fs.writeFileSync(log, `${run.stdout ?? ""}${run.stderr ?? ""}`);
+  // Merge before capture so an early stderr warning cannot follow the
+  // terminal guard record that ci-run forwards on stdout through tee.
+  const run = spawnSync("bash", [
+    "-c", 'exec bash "$@" 2>&1', "nightly", path.join(ROOT, "scripts", "ci-run.sh"), "--level", "full", sha,
+  ], { cwd: ROOT, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const output = run.stdout ?? "";
+  fs.writeFileSync(log, output);
   const reportFile = latestReport(artifacts, sha, started);
   let report = null;
   try {
@@ -180,8 +214,10 @@ function main() {
     // no report to read
   }
   const fleet = hostname().split(".")[0] === "andi" || report?.browserBatchCount;
-  const decision = fleet ? fleetDecision(reportFile, sha, run.status) : null;
-  const failures = decision ? decision.failures : report ? failingTests(report) : run.status === 0 ? [] : [{ project: null, file: null, title: `the full check did not run to a report (exit ${run.status})`, line: null, message: "" }];
+  const decision = fleet || !reportFile
+    ? fleetDecision(reportFile, sha, run.status, output)
+    : null;
+  const failures = decision ? decision.failures : report ? failingTests(report) : [];
   let issues = { filed: [], skipped: [] };
   let issueError = decision?.issueError ?? null;
   try {
@@ -191,7 +227,8 @@ function main() {
   }
   const latest = { date, sha, exit: run.status, result: decision?.result ?? report?.result ?? null, report: reportFile, log, failures: failures.map(issueTitle), ...issues, issueError };
   fs.writeFileSync(path.join(out, "latest.json"), `${JSON.stringify(latest, null, 2)}\n`);
-  console.log(`nightly ${sha.slice(0, 7)}: ${latest.result ?? `exit ${run.status}`}, ${failures.length} failing, ${issues.filed.length} issue(s) filed${issueError ? `; filing failed: ${issueError}` : ""}`);
+  const detail = decision?.issueError ?? (issueError ? `filing failed: ${issueError}` : "");
+  console.log(`nightly ${sha.slice(0, 7)}: ${latest.result ?? `exit ${run.status}`}, ${failures.length} failing, ${issues.filed.length} issue(s) filed${detail ? `; ${detail}` : ""}`);
   if (issueError) process.exitCode = 1;
 }
 

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { failingTests, fileIssues, issueTitle, latestReport } from "../scripts/ci-nightly.mjs";
+import { failingTests, fileIssues, fleetDecision, issueTitle, latestReport } from "../scripts/ci-nightly.mjs";
 import { tempDir } from "./temp-dir.ts";
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
@@ -166,5 +166,53 @@ exec "$@"
     if (deadline) assert.equal(+actual, deadline);
     else assert.ok(+actual >= before + 14399998 && +actual <= clock() + 14400000);
     assert.match(fs.readFileSync(path.join(cwd, "limit"), "utf8"), /^-k 2 120 git fetch /);
+  }
+});
+
+test("missing full report preserves the terminal admission error and suppresses issue updates", () => {
+  const admission = JSON.stringify({
+    error: "no eligible host fits after drain", host: null, infeasible_seconds: 605,
+    fit: { ao: { shortfall_cpu: 3, shortfall_mib: 0 }, lisa: { status: "host pinned to ao" } },
+    lease_file: "/private/path",
+  });
+  const decision = fleetDecision(null, "abc", 75, `queued job\n${admission}\n`);
+  assert.deepEqual(decision, {
+    result: "incomplete", failures: [],
+    issueError: "Issue updates suppressed: no full check report (exit 75). Admission failed after 605s: no eligible host fits after drain (ao short by 3 CPU)",
+  });
+
+  // An earlier admission error or exit 75 alone cannot explain a later failure.
+  for (const output of ["", `${admission}\nother failure\n`, "{invalid"]) {
+    assert.deepEqual(fleetDecision(null, "abc", 75, output), {
+      result: "incomplete", failures: [],
+      issueError: "Issue updates suppressed: no full check report (exit 75)",
+    });
+  }
+  assert.equal(fleetDecision(null, "abc", null).issueError, "Issue updates suppressed: no full check report");
+});
+
+test("nightly keeps stderr warnings in order around the guard record on stdout", () => {
+  const { dir, calls } = fakeGh();
+  const scripts = path.join(dir, "scripts");
+  fs.cpSync(path.join(repository, "scripts"), scripts, { recursive: true });
+  fs.writeFileSync(path.join(dir, "git"), '#!/bin/sh\necho abc1234\n', { mode: 0o755 });
+  const env = { ...process.env, HOME: dir, PATH: dir + ":" + process.env.PATH };
+  delete env.SONDER_FULL_DEADLINE_MS;
+  const record = JSON.stringify({ error: "no eligible host fits after drain", host: null, infeasible_seconds: 605 });
+  for (const laterFailure of [false, true]) {
+    fs.writeFileSync(path.join(scripts, "ci-run.sh"), `echo warning >&2
+echo '${record}'
+${laterFailure ? "echo failed >&2" : ""}
+exit 75
+`);
+    const run = spawnSync(process.execPath, ["scripts/ci-nightly.mjs"], { cwd: dir, env, encoding: "utf8" });
+    assert.equal(run.status, 1, run.stderr);
+    const latest = JSON.parse(fs.readFileSync(path.join(dir, "artifacts/ci/nightly/latest.json"), "utf8"));
+    assert.equal(fs.readFileSync(latest.log, "utf8"), `warning\n${record}\n${laterFailure ? "failed\n" : ""}`);
+    assert.equal(latest.exit, 75);
+    assert.equal(latest.result, "incomplete");
+    assert.equal(latest.issueError, "Issue updates suppressed: no full check report (exit 75)" +
+      (laterFailure ? "" : ". Admission failed after 605s: no eligible host fits after drain"));
+    assert.deepEqual(calls(), []);
   }
 });
