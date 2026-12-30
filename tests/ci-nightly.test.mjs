@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { failingTests, fileIssues, issueTitle, latestReport } from "../scripts/ci-nightly.mjs";
+import { failingTests, fileIssues, fleetDecision, issueTitle, latestReport } from "../scripts/ci-nightly.mjs";
 import { tempDir } from "./temp-dir.ts";
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
@@ -167,4 +167,26 @@ exec "$@"
     else assert.ok(+actual >= before + 14399998 && +actual <= clock() + 14400000);
     assert.match(fs.readFileSync(path.join(cwd, "limit"), "utf8"), /^-k 2 120 git fetch /);
   }
+});
+
+test("missing full report preserves the terminal admission error and suppresses issue updates", () => {
+  const admission = JSON.stringify({
+    error: "no eligible host fits after drain", host: null, infeasible_seconds: 605,
+    fit: { ao: { shortfall_cpu: 3, shortfall_mib: 0 }, lisa: { status: "host pinned to ao" } },
+    lease_file: "/private/path",
+  });
+  const decision = fleetDecision(null, "abc", 75, `queued job\n${admission}\n`);
+  assert.deepEqual(decision, {
+    result: "incomplete", failures: [],
+    issueError: "Issue updates suppressed: no full check report (exit 75). Admission failed after 605s: no eligible host fits after drain (ao short by 3 CPU)",
+  });
+
+  // An earlier admission error or exit 75 alone cannot explain a later failure.
+  for (const output of ["", `${admission}\nother failure\n`, "{invalid"]) {
+    assert.deepEqual(fleetDecision(null, "abc", 75, output), {
+      result: "incomplete", failures: [],
+      issueError: "Issue updates suppressed: no full check report (exit 75)",
+    });
+  }
+  assert.equal(fleetDecision(null, "abc", null).issueError, "Issue updates suppressed: no full check report");
 });
