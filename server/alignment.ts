@@ -1510,7 +1510,6 @@ async function runAlignmentJobSteps(pending: AlignmentJob, run: RunLease) {
         },
         requeue: (current) => { transition.requeue(current); },
         localAudio,
-        audioLanguage: context.edition.language,
         audioFingerprint,
         current: () => run.lease,
         stopping: () => stopping,

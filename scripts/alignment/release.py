@@ -130,6 +130,9 @@ def release_modal(archive, revision, prior, rollback):
             if evidence["revision"] != revision or not re.fullmatch("im-[a-zA-Z0-9]+", evidence["imageId"]) or not re.fullmatch("[a-f0-9]{64}", evidence["manifest"]):
                 raise ValueError("invalid builder evidence")
             candidate = dict(**identity, imageId=evidence["imageId"], revision=revision, manifest=evidence["manifest"])
+            # Older committed builders can still publish dense-only images.
+            if evidence.get("sparseSync") == "adaptive-en-v1":
+                candidate["sparseSync"] = evidence["sparseSync"]
     return dict(current=candidate, previous=prior.get("current")), None
 
 

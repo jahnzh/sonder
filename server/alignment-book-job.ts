@@ -35,7 +35,7 @@ import { retireStagingName } from "./alignment-pool-sweep.ts";
 import * as transition from "./alignment-transitions.ts";
 import { publishAlignmentWithTrackOrder } from "./alignment-track-order.ts";
 import { sqlite } from "./db.ts";
-import { iso3, language } from "./language.ts";
+import { iso3 } from "./language.ts";
 import { verifiedEnglishForModal } from "./alignment-modal-language.ts";
 import type * as schema from "./schema.ts";
 
@@ -81,8 +81,6 @@ export type BookRun = {
   requeue?(job: AlignmentJob): void;
   /** Resolves a track's local server audio file path for Modal upload. */
   localAudio?(track: Track): string | null;
-  /** The recording's language tag; the English-only cloud image requires English audio metadata. */
-  audioLanguage?: string | null;
   /** Computes the recording's audio fingerprint so post-publish track reordering keeps maps current (#1010). */
   audioFingerprint?(recordingId: string): string;
   current(): WorkerLease | null;
@@ -101,10 +99,8 @@ async function tryModalFallback(
   current: AlignmentJob, book: BookText, tracks: Track[], run: BookRun, workerJobId: string, resume: boolean,
 ): Promise<{ handled: true } | { handled: false; job: AlignmentJob }> {
   const id = current.id, generation = current.generation;
-  // New sparse jobs may have misleading language tags; verify them before
-  // using the English-only image. Dense jobs keep their previous eligibility,
-  // and a cloud job already in flight must still be resumed and released.
-  if (current.sparseSync && !resume && (language(run.audioLanguage ?? "") !== "en" || !verifiedEnglishForModal(book)))
+  // Text can veto a sparse upload. Audio evidence is checked separately at admission.
+  if (current.sparseSync && !resume && !verifiedEnglishForModal(book))
     return { handled: false, job: current };
   if (!run.localAudio) return { handled: false, job: current };
   let written = "";
@@ -113,6 +109,7 @@ async function tryModalFallback(
     recordingId: current.recordingId,
     audioFingerprint: current.audioFingerprint,
     workerJobId,
+    sparseSync: current.sparseSync,
     book,
     tracks,
     resume,
@@ -136,13 +133,14 @@ async function tryModalFallback(
     onProgress: (progress, firstAnswer) => {
       written = recordProgress(id, generation, MODAL_HOST_ID, progress, written, firstAnswer);
     },
-    onResult: async (result) => {
-      publish(id, generation, book, tracks, result, run.audioFingerprint);
-      const job = storedJob(id);
-      if (job && job.generation === generation) await run.finished(job);
-    },
+    onResult: (result) => publish(id, generation, book, tracks, result, run.audioFingerprint),
   });
-  if (outcome.kind === "done" || outcome.kind === "stopped") return { handled: true };
+  if (outcome.kind === "done") {
+    const job = storedJob(id);
+    if (job && job.generation === generation) await run.finished(job);
+    return { handled: true };
+  }
+  if (outcome.kind === "stopped") return { handled: true };
   const latest = storedJob(id);
   if (!wanted(latest, generation) || run.stopping()) return { handled: true };
   const job = latest!;
@@ -173,7 +171,11 @@ export async function runBookJob(started: AlignmentJob, book: BookText, tracks: 
   const workerJobId = bookWorkerJobId(started);
   // A job this generation started, or sent a start for, in an earlier server process is polled again on its host.
   // That host is leased without staging: the worker's job there may be reading the staged files (HIGH 1).
-  const stored = started.bookJob?.id === workerJobId && !TERMINAL.has(started.bookJob.state) ? started.bookJob : undefined;
+  // Older servers could persist remote done before fetching the result. An active
+  // job with this marker still owns the original sandbox and must reconnect.
+  const prior = started.bookJob;
+  const stored = prior?.id === workerJobId && (!TERMINAL.has(prior.state) ||
+    (prior.hostId === MODAL_HOST_ID && prior.state === "done")) ? prior : undefined;
   let job: AlignmentJob | null = null;
   if (stored?.hostId === MODAL_HOST_ID) {
     const resumed = await tryModalFallback(started, book, tracks, run, workerJobId, true);

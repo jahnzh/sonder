@@ -67,9 +67,34 @@ Replace lisa with wsl or modal as needed. Explicit `all` attempts lisa, wsl and 
 
 Follow [spend controls](MODAL_FALLBACK.md) first. Use the authenticated Modal Python environment, explicitly set `ALIGNMENT_MODAL_WORKSPACE`, `ALIGNMENT_MODAL_ENVIRONMENT` and the matching app name, and confirm the account limits before setting `ALIGNMENT_MODAL_ZERO_NET_SPEND_CONFIRMED=1`. Never put tokens in arguments. Build and storage can incur cost. The runtime Sandbox ledger guards jobs separately.
 
-The release builds the committed allowlist in isolation, checks file hashes, the native kernel, pinned weights and a synthetic dense result during build, publishes a revision tag, then resolves the published image and checks its immutable ID. The atomic selector in `worker-releases/modal.json` binds the ID to the workspace, environment, app, revision, protocol and manifest. Each new Sandbox reads it. Running Sandboxes retain their IDs. An invalid selector fails through the existing CPU fallback. This command never enables Modal, launches a GPU Sandbox or changes spend policy.
+The release builds the committed allowlist in isolation, checks file hashes, the native kernel, pinned weights and synthetic dense and adaptive English sparse results during build, publishes a revision tag, then resolves the published image and checks its immutable ID. The atomic selector in `worker-releases/modal.json` binds the ID to the workspace, environment, app, revision, protocol and manifest. Each new Sandbox reads it. Running Sandboxes retain their IDs. An invalid selector fails through the existing CPU fallback. This command never enables Modal, launches a GPU Sandbox or changes spend policy.
 
 Before the first managed release, the server still uses its configured bootstrap name. Preserve a verified bootstrap deployment independently. The first managed release has no managed predecessor. From the second distinct release, `--target modal --rollback --apply` selects the prior verified ID without rebuilding. Keep both images available. A successful build checks packaging only. Verify real GPU quality separately under authorized spend limits.
+
+### Qualifying a sparse Modal image
+
+Deploy the matching server first. Keep production Modal disabled during initial qualification.
+Independently confirm the dedicated workspace, environment, app and provider budget in the dashboard.
+Verify the provider enforces a $0 net spend limit and reports zero billed spend. Check remaining credits
+after metered usage, reporting lag, outstanding reservations and holds. Confirm that credits cover the
+image build and storage, including retained rollback images, as well as the test runtime. Stop if any
+cost, coverage or limit is uncertain. Get separate authorization for build, storage and test usage.
+The builder has a 30-minute timeout. The runtime reservation covers neither build nor storage.
+Use the reviewed revision and the independent Modal release command in an isolated test data directory
+with a fixture database. Preserve the previous selector and image. A dry run only prints the plan.
+
+For one authorized smoke test use an isolated server with a single generated English speech recording
+(about two minutes, under 5 MiB), a dedicated English-tagged edition, matching synthetic ebook, one L4, 4 vCPU, 16 GiB, concurrency one
+and a 300-second timeout. This reserves $0.125 at Sonder’s conservative $1.50/hour rate.
+Exercise normal admission with no local GPU in the fixture pool. Check the immutable ID, sparse English
+CUDA diagnostics, mapped sentence IDs, track bounds and timing against the generated reference,
+termination and final ledger charge. Stop on any fallback, billing uncertainty or mismatch.
+Before enabling production, qualify full-book timing and coverage independently under a separate approval.
+
+To roll back, disable Modal and let existing sandboxes terminate under their original IDs.
+Use the verified predecessor command above where available. With no predecessor leave Modal disabled
+until a known-good release is selected. A dense-only selector keeps sparse jobs local. Preserve holds,
+ledger history and published maps throughout.
 
 ## Reproducible benchmark
 
